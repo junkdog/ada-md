@@ -284,7 +284,7 @@ def proof():
     others = len(re.search(r"^# doc (.*)$", text, re.M)[1].split()) - 1
     words = {4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven"}
     return (f'<p class="proof"><a href="#performance">First in {first} of {total} measurements</a> against '
-            f'{words.get(others, others)} other terminal viewers, on time, CPU and memory.</p>')
+            f'{words.get(others, others)} other interactive terminal viewers, on time, CPU and memory.</p>')
 
 
 def spoken(ms):
