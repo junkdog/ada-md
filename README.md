@@ -179,6 +179,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `M` | the mouse, or the terminal's own selection |
 | `?` | help |
 | `q` `Esc` | quit; `Esc` clears a selection first, and `C-c` always quits |
+| `C-z` | suspend to the shell, back with `fg` |
 
 Search and the lists' filters are smart-case. In the search prompt, `Esc` puts the previous search
 back, an empty pattern repeats the last one, and `↑` `↓` walk this session's searches. Prompts and

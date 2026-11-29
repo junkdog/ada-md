@@ -257,7 +257,7 @@ fn event_loop(
                 let cell = Cells::new(cell.w, cell.h);
                 effects.set_encoder(images::Encoder::new(proto, cell).wire(wire));
             }
-            let edit = msg == Msg::Edit;
+            let handed = msg.hands_over_terminal();
             let listing = msg.may_list_themes();
             saving |= msg == Msg::SaveConfig;
             // An effect's results apply before any input queued behind the message, so a quick
@@ -266,13 +266,15 @@ fn event_loop(
             for cmd in update(state, msg) {
                 results.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
             }
-            if edit {
-                // the editor may have left the terminal another size
+            if handed {
+                // the editor, or the shell ada was suspended to, may have left the terminal
+                // another size
                 let now = terminal_size()?;
                 if now != state.size {
                     results.push(Msg::Resize { size: now });
                 }
-                // the input thread waits after sending `Edit`, so it can't steal the editor's keys
+                // the input thread waits after sending `Edit` or `Suspend`, so it can't steal the
+                // editor's keys, nor read the tty before raw mode is back
                 let _ = resume.send(true);
             }
             if listing {
@@ -371,6 +373,10 @@ fn run_cmd(
 ) -> Result<Option<Msg>, String> {
     match cmd {
         Cmd::SpawnEditor { file, line } => edit(terminal, &file, line, mouse),
+        Cmd::Suspend => {
+            suspend(terminal, mouse).map_err(|e| format!("terminal: {e}"))?;
+            Ok(None)
+        }
         Cmd::Mouse(on) => {
             capture_mouse(on).map_err(|e| format!("terminal: {e}"))?;
             Ok(None)
@@ -408,16 +414,7 @@ fn edit(terminal: &mut Term, file: &Path, line: u32, mouse: bool) -> Result<Opti
     };
     restore_terminal();
     let status = Command::new(program(&argv[0])).args(&argv[1..]).status();
-    let back = || -> io::Result<Term> {
-        enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen, Clear(ClearType::All))?;
-        if mouse {
-            capture_mouse(true)?;
-        }
-        // A new screen has a blank last frame, so the next draw paints every cell.
-        new_screen()
-    };
-    *terminal = back().map_err(|e| format!("terminal: {e}"))?;
+    *terminal = take_back(mouse).map_err(|e| format!("terminal: {e}"))?;
     Ok(Some(match status {
         Ok(status) => Msg::EditorExited {
             status: status.code().unwrap_or(-1),
@@ -427,6 +424,38 @@ fn edit(terminal: &mut Term, file: &Path, line: u32, mouse: bool) -> Result<Opti
             error: e.to_string(),
         },
     }))
+}
+
+/// Take the terminal again after handing it over: raw mode, a cleared alternate screen, the
+/// mouse when `mouse` says so, and a new screen, whose blank last frame makes the next draw paint
+/// every cell.
+fn take_back(mouse: bool) -> io::Result<Term> {
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen, Clear(ClearType::All))?;
+    if mouse {
+        capture_mouse(true)?;
+    }
+    new_screen()
+}
+
+/// `C-z`: give the terminal back and stop with the rest of the process group, as the tty would
+/// stop it outside raw mode, so a shell script that ran ada stops with it; on `fg`, take the
+/// terminal again. A group that ignores `SIGTSTP` (no job control) doesn't stop: the screen comes
+/// straight back.
+#[cfg(unix)]
+fn suspend(terminal: &mut Term, mouse: bool) -> io::Result<()> {
+    restore_terminal();
+    // SAFETY: `kill` only sends a signal; 0 names this process's group.
+    unsafe {
+        libc::kill(0, libc::SIGTSTP);
+    }
+    *terminal = take_back(mouse)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn suspend(_: &mut Term, _: bool) -> io::Result<()> {
+    Ok(())
 }
 
 /// The program a command line names. On Windows, a bare name is looked up on `%PATH%` with each
@@ -537,17 +566,19 @@ fn ask_terminal(
     send(Msg::Resize { size }, tx, resume, keymap)
 }
 
-/// Send `msg` to the main loop. After `Edit`, `SaveConfig` and a change in the settings it waits
-/// on `resume` for the main loop: until the editor quits, to hear whether the save box opened, and
-/// whether the theme list did. False when the main loop is gone.
+/// Send `msg` to the main loop. After `Edit`, `Suspend`, `SaveConfig` and a change in the settings
+/// it waits on `resume` for the main loop: until the editor quits or ada is back in the
+/// foreground, to hear whether the save box opened, and whether the theme list did. False when the
+/// main loop is gone.
 fn send(msg: Msg, tx: &Sender<Msg>, resume: &Receiver<bool>, keymap: &mut Keymap) -> bool {
-    let (edit, save) = (msg == Msg::Edit, msg == Msg::SaveConfig);
+    let (handed, save) = (msg.hands_over_terminal(), msg == Msg::SaveConfig);
     let listing = msg.may_list_themes();
     if tx.send(msg).is_err() {
         return false;
     }
-    // While the editor runs, the terminal's input is the editor's.
-    if edit && resume.recv().is_err() {
+    // While the editor runs, the terminal's input is the editor's, and while ada is suspended,
+    // the shell's.
+    if handed && resume.recv().is_err() {
         return false;
     }
     if save {

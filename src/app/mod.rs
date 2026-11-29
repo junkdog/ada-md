@@ -243,6 +243,9 @@ pub enum Msg {
     SettingsSave,
     /// `Esc`: close the settings, putting back the settings they opened with.
     SettingsCancel,
+    /// `C-z`, in every mode: give the terminal back and stop, as a shell's job control does,
+    /// until `fg` (unix).
+    Suspend,
     Quit,
     // world → app: the payload is recorded, because these read the outside world
     DocLoaded {
@@ -351,6 +354,12 @@ impl Msg {
         self.is_world() || matches!(self, Msg::Highlighted { .. } | Msg::ImageReady { .. })
     }
 
+    /// Messages after which the terminal's input isn't ada's until the main loop says so: the
+    /// editor's while it runs, the shell's while ada is suspended.
+    pub fn hands_over_terminal(&self) -> bool {
+        matches!(self, Msg::Edit | Msg::Suspend)
+    }
+
     /// Messages that would start a load, or that `update` turns away while a navigation waits
     /// for its document: the interactive loop holds them until it has arrived (O-32).
     pub fn waits_for_load(&self) -> bool {
@@ -380,7 +389,11 @@ impl Msg {
         self.is_result()
             || matches!(
                 self,
-                Msg::Init { .. } | Msg::Graphics { .. } | Msg::Resize { .. } | Msg::Open { .. }
+                Msg::Init { .. }
+                    | Msg::Graphics { .. }
+                    | Msg::Resize { .. }
+                    | Msg::Open { .. }
+                    | Msg::Suspend
             )
     }
 }
@@ -445,6 +458,8 @@ pub enum Cmd {
         path: PathBuf,
         text: String,
     },
+    /// Stop the process group with the terminal handed back, and take it again on `SIGCONT`.
+    Suspend,
     Quit,
 }
 
@@ -1696,6 +1711,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             .highlighted(doc_gen, block, lines, spans.0)
             .into_iter()
             .collect(),
+        Msg::Suspend => vec![Cmd::Suspend],
         Msg::Quit => {
             state.quit = true;
             vec![Cmd::Quit]

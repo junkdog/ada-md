@@ -61,6 +61,7 @@ ada 1.2 reads an Obsidian vault as Obsidian shows it, and pages git and man in p
 
 - `e` in vim, neovim, gvim, mvim and `view` opens with ada's top line at the top of the window, not partway down.
 - A cell both bold and dim shows bold, in every frame, on a terminal with one intensity (WezTerm).
+- `C-z` suspends ada to the shell.
 <!-- 1.2 release, item 1: Dependabot's #9 (unicode-width 0.2.3, Unicode 18's widths), if users see it change. -->
 
 <!-- 1.2 release, item 5: a Performance section from the bar's measurements against v1.1.0, if there's a win to state. -->

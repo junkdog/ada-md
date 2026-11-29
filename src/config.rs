@@ -408,7 +408,7 @@ pub fn default_text() -> String {
 # Keys: each action takes a key or a list of keys, and setting one replaces its defaults.
 # Keys look like j, G, ctrl-d, alt-x, shift-up, space, enter, esc, tab, shift-tab,
 # backspace, up, down, left, right, home, end, pageup, pagedown, f1–f12; two keys pressed in
-# turn are written \"]]\" or \"g g\". Ctrl-C always quits.
+# turn are written \"]]\" or \"g g\". Ctrl-C always quits, and Ctrl-Z suspends.
 [keys]
 ",
     );

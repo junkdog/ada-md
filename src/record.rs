@@ -118,6 +118,7 @@ messages! {
     "settings-keep" => SettingsKeep {},
     "settings-save" => SettingsSave {},
     "settings-cancel" => SettingsCancel {},
+    "suspend" => Suspend {},
     "quit" => Quit {},
     "doc-loaded" => DocLoaded { path, mtime, text, vault, embeds, doc },
     "doc-failed" => DocFailed { path, error },
@@ -1048,6 +1049,7 @@ mod tests {
             Msg::SettingsKeep,
             Msg::SettingsSave,
             Msg::SettingsCancel,
+            Msg::Suspend,
             Msg::ConfigWritten {
                 path: "/home/u/.config/ada/config.toml".into(),
             },

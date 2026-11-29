@@ -245,6 +245,7 @@ impl Effects {
             | Cmd::Osc52(_)
             | Cmd::Mouse(_)
             | Cmd::WriteConfig { .. }
+            | Cmd::Suspend
             | Cmd::Quit => None,
         }
     }

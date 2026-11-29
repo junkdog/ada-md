@@ -230,6 +230,10 @@ impl Key {
         self == Key::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
     }
 
+    fn is_ctrl_z(self) -> bool {
+        self == Key::new(KeyCode::Char('z'), KeyModifiers::CONTROL)
+    }
+
     /// `ctrl-d`, `C-d`, `alt-x`, `shift-up`, `S-Tab`, `pagedown`, `f5`, `G`, `/`.
     pub fn parse(spec: &str) -> Option<Self> {
         let mut mods = KeyModifiers::NONE;
@@ -584,6 +588,12 @@ impl Keymap {
     pub fn map(&mut self, key: KeyEvent) -> Option<Msg> {
         if key.kind == KeyEventKind::Release {
             return None;
+        }
+        // Raw mode leaves `C-z` to ada: it suspends in every mode, as the terminal's would, and
+        // the mode it leaves is the one `fg` comes back to. Windows' console has no job control.
+        if cfg!(unix) && Key::of(&key).is_ctrl_z() {
+            self.pending = None;
+            return Some(Msg::Suspend);
         }
         let sorting = matches!(self.mode, Mode::Sort(_));
         let themes = matches!(self.mode, Mode::Themes(_));
@@ -1209,6 +1219,32 @@ mod tests {
         assert_eq!(press(&mut km, KeyCode::Char('S')), Some(Msg::SaveConfig));
         km.no_confirm();
         assert_eq!(press(&mut km, KeyCode::Char('q')), Some(Msg::Quit));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_z_suspends_in_every_mode_and_keeps_it() {
+        let ctrl_z = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        let mut km = Keymap::default();
+        assert_eq!(km.map(ctrl_z), Some(Msg::Suspend));
+        // a pending `]` is dropped, as any key that completes no binding drops it
+        assert_eq!(press(&mut km, KeyCode::Char(']')), None);
+        assert_eq!(km.map(ctrl_z), Some(Msg::Suspend));
+        assert_eq!(press(&mut km, KeyCode::Char(']')), None);
+        // the search prompt is still open after `fg`, with what was typed
+        assert_eq!(press(&mut km, KeyCode::Char('/')), Some(Msg::SearchOpen));
+        assert!(press(&mut km, KeyCode::Char('a')).is_some());
+        assert_eq!(km.map(ctrl_z), Some(Msg::Suspend));
+        assert!(matches!(
+            press(&mut km, KeyCode::Char('b')),
+            Some(Msg::SearchInput { pattern, .. }) if pattern == "ab"
+        ));
+        assert_eq!(press(&mut km, KeyCode::Esc), Some(Msg::SearchCancel));
+        for open in [KeyCode::Char('?'), KeyCode::F(2), KeyCode::Char('o')] {
+            assert!(press(&mut km, open).is_some());
+            assert_eq!(km.map(ctrl_z), Some(Msg::Suspend));
+            assert!(press(&mut km, KeyCode::Esc).is_some());
+        }
     }
 
     #[test]
