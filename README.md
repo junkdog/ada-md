@@ -35,8 +35,8 @@ More of it, one feature at a time, on [the site](https://junkdog.github.io/ada-m
 - **Wiki links that survive moves:** a `[[link]]` is found by name anywhere in the vault, as in
   Obsidian.
 - **Search that sees through markup:** a regex `foo bar` finds `**foo** _bar_`.
-- **A git pager:** diffs and `git blame` in their files' languages, changed words picked out, and
-  `n` `N` and `o` between files and commits.
+- **A git pager:** diffs and `git blame` in each file's language, changed words marked, and the
+  outline to jump between commits and files.
 - **One previewer for fzf:** notes, code, logs, JSON and images, in place of both `bat` and
   `kitten icat`.
 
@@ -83,7 +83,7 @@ cargo ordered --locked   # target/release/ada
 Rust 1.95 or newer. ada is pure Rust, except for jemalloc in a static musl build, which needs a C
 compiler and `make`. Git integration runs the `git` command.
 
-**Windows** is new in 1.1 and has seen less use than Linux and macOS. The config and themes are in
+**Windows** has seen less use than Linux and macOS. The config and themes are in
 `%APPDATA%\ada`, `~` in `[links] roots` is `%USERPROFILE%`, links and images open in their default
 apps, and the editor falls back to `notepad`. Windows Terminal 1.22 and later draws sixel images.
 
@@ -99,8 +99,8 @@ ada --line 120 notes/today.md        # start at line 120
 ada -n all notes/today.md            # line numbers: off, code or all
 ```
 
-`Tab` and `Enter` follow links, `[[wiki links]]` anywhere in the vault
-([Links in a vault](#links-in-a-vault)), and `BS` comes back.
+`Tab` and `Enter` follow links, `[[wiki links]]` across the vault too
+([Links in a vault](#links-in-a-vault)); `BS` goes back.
 
 ### In place of less, bat and cat
 
@@ -117,8 +117,8 @@ ls -l --color=always | ada           # text in its own colors keeps them
 export PAGER='ada -F' MANPAGER='ada -F'
 ```
 
-ada prints when stdout isn't a terminal, and `-F` prints when the text fits on the screen, as
-`less -F` does. A man page is highlighted from `man`'s own output, and `o` lists its sections.
+ada prints instead of paging when stdout isn't a terminal, and with `-F` when the text fits on
+the screen. Man pages are highlighted, and `o` lists their sections.
 
 ![a man page in ada, its outline open: NAME to SEE ALSO, the schedule's subsections, OPTIONS picked](site/media/man-outline.png)
 
@@ -129,8 +129,8 @@ git config --global core.pager 'ada -F'
 git config --global interactive.diffFilter 'ada --color-only'
 ```
 
-Diffs and `git blame` are highlighted in their files' languages, changed words stand out, `n` `N`
-step between files and commits, and `o` lists them.
+Diffs and `git blame` are highlighted in each file's language, changed words marked. `n` `N` step
+between files and commits, and `o` lists them.
 
 ![git log -p paged by ada, its outline open: four commits and their files with the lines added and removed, the second commit's Rust picked](site/media/git-outline.png)
 
@@ -172,7 +172,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `s` | sort a table by a column; `C-←` `C-→` pick another table |
 | `w`, `←` `→` | wrap code, or scroll it sideways |
 | `#` | line numbers on or off |
-| `p` | a note's properties (its front matter) shown or hidden |
+| `p` | show or hide a note's properties (front matter) |
 | `B` | the theme's background, or the terminal's |
 | `T` | pick a theme, previewing each; `C-←` `C-→` switch between dark and light |
 | `r` | read the file again |
@@ -185,12 +185,12 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `q` `Esc` | quit; `Esc` clears a selection first, and `C-c` always quits |
 | `C-z` | suspend to the shell, back with `fg` |
 
-Search and the lists' filters are smart-case. A search is a regex in Rust's
-[`regex`](https://docs.rs/regex/latest/regex/#syntax) syntax, with Unicode's `\w`, `\d`, `\s`,
-`\b` and case folding, but not the `\p{…}` classes, left out to keep ada small. In the search
-prompt, `Esc` puts the previous search back, an empty pattern repeats the last one, and `↑` `↓`
-walk this session's searches. Prompts and filters edit as a shell does: `←` `→`, `C-a` `C-e`,
-`C-u` and `C-w`. A jump tints the rows it landed on until the next key.
+Search and the lists' filters are smart-case. Searches are Rust
+[`regex`](https://docs.rs/regex/latest/regex/#syntax) patterns, Unicode-aware but without the
+`\p{…}` classes, left out to keep ada small. In the search prompt, `Esc` puts the previous search
+back, an empty pattern repeats the last one, and `↑` `↓` walk this session's searches. Prompts
+and filters edit as a shell does: `←` `→`, `C-a` `C-e`, `C-u` and `C-w`. A jump tints the rows it
+landed on until the next key.
 
 The wheel scrolls, a click follows a link, and a drag, double or triple click selects text, a word,
 or a paragraph (a line of code, a table cell). A copy is the document's text, not the screen's:
@@ -201,10 +201,10 @@ with `Shift` held; `M` hands them the mouse, and `mouse = false` starts that way
 
 ## Configuration
 
-ada reads `~/.config/ada/config.toml` (`$XDG_CONFIG_HOME/ada/config.toml`), on macOS too, not
-`~/Library` (on Windows, `%APPDATA%\ada\config.toml`), and flags on the command line win. The first interactive run creates
-it with every option commented out at its default. It's the only file ada writes unasked; an empty
-file keeps it from coming back.
+ada reads `$XDG_CONFIG_HOME/ada/config.toml`, `~/.config/ada/config.toml` by default, macOS
+included (on Windows, `%APPDATA%\ada\config.toml`), and flags on the command line win. The first
+interactive run creates it with every option commented out at its default. It's the only file ada
+writes unasked; an empty file keeps it from coming back.
 
 `F2` or `,` opens the settings: every option with its value, each change shown behind the popup at
 once. `•` marks a value the config file doesn't have; `a` keeps the changes for this session, `s`
@@ -228,7 +228,7 @@ line_numbers = "code"      # number rows by source line: off, code (code and tex
 
 [markdown]
 flavor = "auto"            # Obsidian's markdown in an Obsidian vault; or "commonmark", "obsidian"
-properties = "show"        # front matter as key and value rows above the note (`p`); "hide", or "source" as written
+properties = "show"        # front matter as rows above the note (`p`); "hide", or "source" as written
 
 [links]
 roots = ["~/notes"]       # where links are looked up by name; see Links in a vault
@@ -246,36 +246,33 @@ Keys are written like `j`, `G`, `ctrl-d`, `alt-x`, `shift-up`, `space`, `enter`,
 
 ### Links in a vault
 
-A `[[wiki link]]` resolves beside its note first, then by name anywhere under the note's root, as
-in Obsidian: the nearest directory above the note that `roots` lists or that holds one of
-`root_markers`. An Obsidian vault needs no setup; any other folder of notes takes one line in
-`roots`. A bare file name such as `![[cat.png]]` is looked up the same way; a path with folders,
-`[x](Projects/Note.md)`, is found beside the note, else from the root, as Obsidian writes a
-markdown link in its absolute link format. Names match ignoring case, and dot folders are
-skipped. When several files share a name, the one in a folder named like the note's wins
-(`10-projects/sift` → `40-archive/sift`); otherwise the link shows as broken and lists them, and
-`[[folder/name]]` picks one. A name no file has can be another name a note gives itself, in the
-`aliases` of its front matter, as in Obsidian. `[[note#Setup#Linux]]` names the heading Linux
-under Setup.
+A `[[wiki link]]` resolves beside its note first, then by name anywhere under the note's root: the
+nearest directory above it that `roots` lists or that holds one of `root_markers`. An Obsidian
+vault needs no setup; any other folder of notes takes one line in `roots`.
+
+- Names match ignoring case, dot folders are skipped, and a note's front matter `aliases` are
+  names too. `![[cat.png]]` is found the same way.
+- A path with folders, `[x](Projects/Note.md)`, is found beside the note, else from the root.
+- When several files share a name, the one in a folder named like the note's wins
+  (`10-projects/sift` → `40-archive/sift`); otherwise the link shows as broken and lists them,
+  and `[[folder/name]]` picks one.
+- `[[note#Setup#Linux]]` leads to the heading Linux under Setup, `[[note#^id]]` to a block.
 
 ### Obsidian notes
 
-A note under a `.obsidian` folder reads as Obsidian shows it: a single newline breaks the line,
-unless the vault turns on strict line breaks, and a block's `^id` at its end is hidden. `flavor`
-under `[markdown]`, or `--flavor`, reads every note one way (`commonmark` or `obsidian`), stdin
-too. In any note, `$…$` and `$$…$$` are typeset as Unicode text, and an embedded note alone in its
-paragraph, `![[note]]`, `![[note#Heading]]` or `![[note#^id]]`, shows that note, the heading's
-section of it or the block, in place under a link to it; it reloads when that note changes.
-Beside other text, an embed is the link. `[[note#^id]]` leads to the block, and the task
-statuses of Obsidian's themes, `- [/]` in progress, `[-]` cancelled, `[>]`, `[<]`, `[!]`, `[?]`
-and `[*]`, draw as task boxes of their own.
+A note in an Obsidian vault (a `.obsidian` folder above it) reads as Obsidian shows it: a single
+newline breaks the line (unless the vault has strict line breaks on), and block ids are hidden.
+`--flavor`, or `flavor` under `[markdown]`, reads every note, stdin too, as `commonmark` or
+`obsidian`. In any note:
 
-Front matter, YAML between `---` lines or TOML between `+++` lines, shows above the note as its
-properties: a dim row for each key and its value, lists joined, `tags` as tags and `[[links]]`
-followable, then how many more past the first six. `p` hides them, or shows them again;
-`properties = "source"` under `[markdown]` shows the front matter as written instead, as ada does
-when it can't read it. A `title` heads the outline and the heading path of a note without an H1,
-and search finds what the rows show.
+- **Math:** `$…$` and `$$…$$` are typeset as Unicode text.
+- **Embeds:** `![[note]]`, `![[note#Heading]]` or `![[note#^id]]` alone in its paragraph shows the
+  note, section or block in place, and reloads with it. Beside other text, an embed is a link.
+- **Tasks:** the statuses of Obsidian's themes, `[/]` `[-]` `[>]` `[<]` `[!]` `[?]` `[*]`, get
+  boxes of their own.
+- **Properties:** front matter, YAML or TOML, shows above the note as a dim row per key, tags as
+  tags and `[[links]]` followable. `p` hides them; `properties = "source"` shows the front matter
+  as written. A `title` stands in for a missing H1 in the outline.
 
 ### Themes
 
@@ -337,10 +334,11 @@ crates.io, [ada-parse](https://crates.io/crates/ada-parse), versioned with ada.
 Stdin and files with no extension are judged by their first 8 KB: a diff, `git blame`, a mermaid
 diagram, JSON, YAML, TOML, HTML, a log, a config file, code, or markdown. Other piped text is shown
 line for line, and a file with no extension falls back to markdown, as a `README` should. Piped
-text in its own colors keeps them, except a diff, which ada highlights itself; `-l ansi` keeps any
-input's. A piped png, jpeg or
-gif is shown as an image. Logs and JSON highlight at any line length; themes style log levels with
-`markup.error`, `markup.warning`, `markup.info` and `markup.debug`. `-l NAME` overrides the guess.
+text keeps its own colors, unless it's a diff, which ada colors itself (`-l ansi` keeps them
+anyway). A piped png, jpeg or gif is shown as an image. `-l NAME` overrides the guess.
+
+Logs and JSON highlight at any line length; themes style log levels with `markup.error`,
+`markup.warning`, `markup.info` and `markup.debug`.
 
 ## Images
 
@@ -388,8 +386,8 @@ a session becomes a bug report. `--headless` replays it off-screen and prints th
 ## Demos
 
 The recording at the top is made with [VHS](https://github.com/charmbracelet/vhs) from
-`demo/demo.tape`, over the made-up notes in `demo/notes`; the site's clips and stills, the git and
-man stills above among them, come from `site/build.zsh`. To record the top one again:
+`demo/demo.tape`, over the made-up notes in `demo/notes`; the site's clips and the stills above
+come from `site/build.zsh`. To record the top one again:
 
 ```zsh
 cargo build --release

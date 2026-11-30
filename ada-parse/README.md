@@ -57,18 +57,15 @@ cargo run -p ada-parse --example incremental
   Dockerfile, `.env`, fstab, Git's own files (config, ignore, attributes, mailmap, link), INI, Java
   properties, JSON, logs, Makefile, nginx, OpenSSH's `ssh_config`, `sshd_config` and
   `known_hosts`, pkg-config, Terraform, TOML, XML, YAML.
-- **Text:** man pages as `man` shows them (`col -bx`'d, bat's `Manpage`), C in their synopses;
-  markdown as source (CommonMark and GitHub's tables, strikethrough and links), a fence's code in its
-  language.
+- **Text:** man pages as `man` prints them (`col -bx`'d), C in their synopses; markdown source
+  (CommonMark, GitHub's tables, strikethrough and links), a fence's code one raw span.
 
 `Lang::ALL` lists them. Languages arrive in most releases.
 
 Code inside code is lexed in its own language, its scopes inside the host's: SQL and regexes in
 other languages' strings (each regex in its engine's dialect, `keyword.other.DML.sql` inside a
 Python string's scopes), HTML's styles and scripts, PHP's HTML, a Dockerfile's `RUN` and Nix's
-build phases as shell, nginx's Lua blocks. A markdown fence's code (and front matter) is lexed by its
-language's own lexer, its kinds that language's: on the run path through `Rules::guest`, which a
-theme's table answers with that language's rules; on the span path it is one raw kind.
+build phases as shell, nginx's Lua blocks.
 
 ## Performance
 
@@ -90,14 +87,15 @@ Single-threaded, on an AMD Ryzen AI MAX+ PRO 395 (November 2026):
   token-only [logos](https://crates.io/crates/logos) lexer on JSON and Rust, which gives
   tokens where ada-parse gives scopes.
 
-Code size is the trade: every language is compiled in, about 7 MB of a release binary for all
-of them (x86_64, fat LTO, stripped).
+Code size is the trade: every language is compiled in, about 4.4 MB of ada's release binary
+(x86_64, fat LTO, stripped).
 
 ## Stability
 
 ada-parse is versioned with ada and released with it. Its API is `lex`, `Span`, `State` and
 `Lang` (its lookups, `name`, `base`, `scopes` and `line_by_line`), and it follows semver: a
-breaking change waits for ada 2.0. New `Lang` variants are not breaking (`#[non_exhaustive]`).
+breaking change waits for ada 2.0. New `Lang` variants are not breaking (`#[non_exhaustive]`),
+and go at the end, so a variant's discriminant holds.
 
 What the lexers give is behavior, not API, and changes in any release: a kind's number and
 scopes, where spans start and end, and which names, extensions and first lines the lookups
