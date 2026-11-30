@@ -235,7 +235,8 @@ roots = ["~/notes"]       # where links are looked up by name; see Links in a va
 root_markers = [".obsidian"]  # a directory holding one of these is a root too (the default)
 
 [keys]
-# setting an action replaces its keys; keys it takes from another action leave it
+# setting an action replaces all its keys (ctrl-e no longer scrolls down here), and a key it
+# takes from another action is removed there; two actions set to one key share it, with a warning
 scroll_down = ["j", "down", "ctrl-n"]
 top = "g g"
 quit = "q"
@@ -327,7 +328,7 @@ are reported with the file, line and column.
 
 Code and config files (`main.rs`, `Cargo.lock`, `Makefile`, `.zshrc`, or a `#!` first line) are
 highlighted, with the git gutter, search, `e` and `--line` working on their lines. ada's own lexers
-cover 73 languages, plus SQL and regexes inside other languages' strings; the other languages bat
+cover 73 languages, and lex SQL and regexes inside other languages' strings too; the other languages bat
 knows open plain, as does other text. Binary files aren't shown. The lexers are a library on
 crates.io, [ada-parse](https://crates.io/crates/ada-parse), versioned with ada.
 
@@ -344,9 +345,11 @@ Logs and JSON highlight at any line length; themes style log levels with `markup
 
 An image alone in its paragraph is drawn inline, and `Enter` on a link to a png, jpeg or gif shows
 it full screen (`Enter` again opens your image viewer). A gif shows its first frame. ada asks the
-terminal what it supports: kitty's graphics protocol, then sixel (foot, wezterm), then half-block
-characters. Inside tmux it uses half-blocks ([KNOWN_ISSUES.md](KNOWN_ISSUES.md)).
-`--image-protocol` overrides the choice, and `--no-images` turns images off.
+terminal what it supports: kitty's graphics protocol, then sixel (foot), then iTerm2's protocol
+where the environment names a terminal that speaks it, then half-block characters. WezTerm gets
+iTerm2 images and Konsole half-blocks, whatever they answer. Inside tmux it uses half-blocks
+([KNOWN_ISSUES.md](KNOWN_ISSUES.md)). `--image-protocol` overrides the choice, and `--no-images`
+turns images off.
 
 `--print` draws images too when it writes to a terminal or an fzf pane (or `--height N` is given).
 It can't ask the terminal there, so kitty and Ghostty get kitty images and everything else, tmux
