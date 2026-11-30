@@ -445,10 +445,7 @@ fn take_back(mouse: bool) -> io::Result<Term> {
 #[cfg(unix)]
 fn suspend(terminal: &mut Term, mouse: bool) -> io::Result<()> {
     restore_terminal();
-    // SAFETY: `kill` only sends a signal; 0 names this process's group.
-    unsafe {
-        libc::kill(0, libc::SIGTSTP);
-    }
+    let _ = rustix::process::kill_current_process_group(rustix::process::Signal::TSTP);
     *terminal = take_back(mouse)?;
     Ok(())
 }
