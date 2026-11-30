@@ -3,8 +3,8 @@ name: 📦 Release
 # Builds the Linux, macOS and Windows binaries of a version tag and drafts a GitHub release with them
 # (REL-01, REL-03). Pushing a `v*` tag starts it; run it by hand to build an existing tag again,
 # with `dry_run` to keep the archives as workflow artifacts and leave the releases alone. A dry run
-# also builds any branch or commit, whatever its version (`gh workflow run release.yml -f tag=main
-# -f dry_run=true`), to try the jobs before a tag. A tag with a pre-release part (`v1.0.0-rc.1`)
+# also builds any branch or commit (its full SHA: checkout can't fetch a short one), whatever its version
+# (`gh workflow run release.yml -f tag=main -f dry_run=true`), to try the jobs before a tag. A tag with a pre-release part (`v1.0.0-rc.1`)
 # drafts a pre-release. The draft's text is CHANGELOG.md's section for the version, a pre-release's from its
 # release's. Publishing the draft, and `cargo publish`, stay manual.
 on:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to build, e.g. v1.0.0-rc.1; with dry_run, also a branch or commit
+        description: Existing tag to build, e.g. v1.0.0-rc.1; with dry_run, also a branch or a commit's full SHA
         required: true
       dry_run:
         description: Build only, no release
