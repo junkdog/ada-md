@@ -2,7 +2,8 @@
 # commits (log/), `o` lists the commits and their files, each with how it changed; Down to the
 # second commit's Rust, then a filter to the TOML schedule's last change. `g` goes back to the
 # top, so the clip ends as it starts. Your own git config is left out (its pager, its colors), and
-# GIT_PAGER is ada, as core.pager would be.
+# GIT_PAGER is ada, as core.pager would be. Two stills: the page as it opens (git.png), and the
+# outline on the second commit's Rust (git-outline.png, the README's).
 Output "media/git.gif"
 Set Width 680
 Set Height 420
@@ -20,6 +21,8 @@ Type "o"
 Sleep 1.2s
 Down@400ms 4
 Sleep 600ms
+Screenshot "media/git-outline.png"
+Sleep 300ms
 Enter
 Sleep 3s
 Type "o"

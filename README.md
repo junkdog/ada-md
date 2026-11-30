@@ -120,6 +120,8 @@ export PAGER='ada -F' MANPAGER='ada -F'
 ada prints when stdout isn't a terminal, and `-F` prints when the text fits on the screen, as
 `less -F` does. A man page is highlighted from `man`'s own output, and `o` lists its sections.
 
+![a man page in ada, its outline open: NAME to SEE ALSO, the schedule's subsections, OPTIONS picked](site/media/man-outline.png)
+
 ### As git's pager
 
 ```zsh
@@ -129,6 +131,8 @@ git config --global interactive.diffFilter 'ada --color-only'
 
 Diffs and `git blame` are highlighted in their files' languages, changed words stand out, `n` `N`
 step between files and commits, and `o` lists them.
+
+![git log -p paged by ada, its outline open: four commits and their files with the lines added and removed, the second commit's Rust picked](site/media/git-outline.png)
 
 ### As an fzf previewer
 
@@ -383,9 +387,9 @@ a session becomes a bug report. `--headless` replays it off-screen and prints th
 
 ## Demos
 
-The recording above is made with [VHS](https://github.com/charmbracelet/vhs) from
-`demo/demo.tape`, over the made-up notes in `demo/notes`; the site's clips come from
-`site/build.zsh`. To record it again:
+The recording at the top is made with [VHS](https://github.com/charmbracelet/vhs) from
+`demo/demo.tape`, over the made-up notes in `demo/notes`; the site's clips and stills, the git and
+man stills above among them, come from `site/build.zsh`. To record the top one again:
 
 ```zsh
 cargo build --release
