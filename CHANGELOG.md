@@ -7,7 +7,6 @@ before it.
 
 ada 1.2 reads an Obsidian vault as Obsidian shows it, and pages git and man in place of delta and less: diffs and
 `git blame` in their files' languages. 73 languages on ada-parse's lexers, up from 61.
-<!-- 1.2 release, item 5: add "at 1.1's speed or better" to the lead only if the bar is measured as met. -->
 
 ### Obsidian vaults
 
@@ -56,15 +55,14 @@ ada 1.2 reads an Obsidian vault as Obsidian shows it, and pages git and man in p
 - Front matter shows as property rows instead of a code block; `properties = "source"` shows it as 1.1 did.
 - A theme from before 1.2 gets highlights (reversed) and tags (its inline code's style) derived.
 - A code file in the viewer drops the code block's label and closing rows, as `--print` did in 1.1.
+- A search no longer takes regex's `\p{…}` classes (`\p{Greek}`), left out to keep ada small; `\w`, `\d`, `\s`,
+  `\b` and case folding are still Unicode's.
 
 ### Fixes
 
 - `e` in vim, neovim, gvim, mvim and `view` opens with ada's top line at the top of the window, not partway down.
 - A cell both bold and dim shows bold, in every frame, on a terminal with one intensity (WezTerm).
 - `C-z` suspends ada to the shell.
-<!-- 1.2 release, item 1: Dependabot's #9 (unicode-width 0.2.3, Unicode 18's widths), if users see it change. -->
-
-<!-- 1.2 release, item 5: a Performance section from the bar's measurements against v1.1.0, if there's a win to state. -->
 
 ## [1.1.0](https://github.com/junkdog/ada-md/compare/v1.0.0..v1.1.0) (2026-11-18)
 
