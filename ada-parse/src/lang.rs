@@ -23,10 +23,6 @@ pub enum Lang {
     Bash,
     /// bat's `Diff`.
     Diff,
-    /// bat's `Manpage`: a man page as `man` shows it (X-188).
-    Manpage,
-    /// bat's `Markdown`: markdown as source, a fence's code in its language (X-189).
-    Markdown,
     /// bat's `INI`.
     Ini,
     /// bat's `TOML`.
@@ -49,8 +45,6 @@ pub enum Lang {
     GitMailmap,
     /// bat's `Git Link`.
     GitLink,
-    /// bat's `Git Config`: git's config files, and `.gitmodules` (X-177).
-    GitConfig,
     /// bat's `fstab`: fstab, crypttab and mtab.
     Fstab,
     /// pkg-config's `.pc` files and their templates (X-146): ada's own, bat's set has no syntax
@@ -92,28 +86,6 @@ pub enum Lang {
     CSharp,
     /// bat's `Go`.
     Go,
-    /// bat's `x86_64 Assembly`: NASM's, YASM's, MASM's and GAS's x86 and x86-64 (X-171). A `.s`
-    /// or `.S` file, which bat's set names ARM's, is told by its text ([`Lang::for_assembly`]).
-    X86Asm,
-    /// bat's `ARM Assembly`: ARM32's and AArch64's, GAS's and armasm's (X-171).
-    ArmAsm,
-    /// RISC-V's assembly, GAS's and RARS's (X-181): ada's own, bat's set has no syntax for it.
-    /// Its files are `.s` and `.S`, told by their text ([`Lang::for_assembly`]).
-    RiscvAsm,
-    /// MIPS's assembly, GAS's, MARS's and SPIM's (X-181): ada's own, as RISC-V's.
-    MipsAsm,
-    /// Z80's assembly, the Game Boy's SM83's with it: rgbds', sjasmplus', z80asm's, sdas', TASM's
-    /// (X-181). ada's own, as RISC-V's; `.z80` and `.zmac` files, `.asm`, `.s` and `.inc` by their
-    /// text.
-    Z80Asm,
-    /// 6502's assembly, 65C02's and 65816's with it: ca65's, DASM's, ACME's, 64tass', NESASM's
-    /// (X-181). ada's own, as RISC-V's; `.a65`, `.ca65`, `.dasm` and `.acme` files, `.s`, `.asm`
-    /// and `.inc` by their text.
-    Mos6502Asm,
-    /// 68k's assembly, 68000's to 68060's and ColdFire's: Motorola's syntax (vasm's, Devpac's,
-    /// ASM-One's, asm68k's, AS', Easy68K's) and GAS's, MIT's too (X-183). ada's own, as RISC-V's;
-    /// `.x68` and `.68k` files, `.s`, `.S`, `.asm` and `.inc` by their text.
-    M68kAsm,
     /// bat's `Python`.
     Python,
     /// bat's `Lua`.
@@ -134,10 +106,6 @@ pub enum Lang {
     Scala,
     /// bat's `Groovy`: Groovy's files, Gradle's build scripts, Jenkinsfiles.
     Groovy,
-    /// bat's `Dart` (X-169).
-    Dart,
-    /// bat's `Perl` (X-170).
-    Perl,
     /// bat's `Haskell`.
     Haskell,
     /// bat's `Literate Haskell`: prose around Haskell's code (Bird tracks, `\begin{code}`,
@@ -176,6 +144,39 @@ pub enum Lang {
     Racket,
     /// bat's `Clojure`, on the Lisp family's second scanner (X-006).
     Clojure,
+    // 1.2's languages, after 1.1.0's so those keep their discriminants (`Lang::X as isize`)
+    /// bat's `Manpage`: a man page as `man` shows it (X-188).
+    Manpage,
+    /// bat's `Markdown`: markdown as source, a fence's code in its language (X-189).
+    Markdown,
+    /// bat's `Git Config`: git's config files, and `.gitmodules` (X-177).
+    GitConfig,
+    /// bat's `x86_64 Assembly`: NASM's, YASM's, MASM's and GAS's x86 and x86-64 (X-171). A `.s`
+    /// or `.S` file, which bat's set names ARM's, is told by its text ([`Lang::for_assembly`]).
+    X86Asm,
+    /// bat's `ARM Assembly`: ARM32's and AArch64's, GAS's and armasm's (X-171).
+    ArmAsm,
+    /// RISC-V's assembly, GAS's and RARS's (X-181): ada's own, bat's set has no syntax for it.
+    /// Its files are `.s` and `.S`, told by their text ([`Lang::for_assembly`]).
+    RiscvAsm,
+    /// MIPS's assembly, GAS's, MARS's and SPIM's (X-181): ada's own, as RISC-V's.
+    MipsAsm,
+    /// Z80's assembly, the Game Boy's SM83's with it: rgbds', sjasmplus', z80asm's, sdas', TASM's
+    /// (X-181). ada's own, as RISC-V's; `.z80` and `.zmac` files, `.asm`, `.s` and `.inc` by their
+    /// text.
+    Z80Asm,
+    /// 6502's assembly, 65C02's and 65816's with it: ca65's, DASM's, ACME's, 64tass', NESASM's
+    /// (X-181). ada's own, as RISC-V's; `.a65`, `.ca65`, `.dasm` and `.acme` files, `.s`, `.asm`
+    /// and `.inc` by their text.
+    Mos6502Asm,
+    /// 68k's assembly, 68000's to 68060's and ColdFire's: Motorola's syntax (vasm's, Devpac's,
+    /// ASM-One's, asm68k's, AS', Easy68K's) and GAS's, MIT's too (X-183). ada's own, as RISC-V's;
+    /// `.x68` and `.68k` files, `.s`, `.S`, `.asm` and `.inc` by their text.
+    M68kAsm,
+    /// bat's `Dart` (X-169).
+    Dart,
+    /// bat's `Perl` (X-170).
+    Perl,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).

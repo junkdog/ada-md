@@ -27,8 +27,10 @@ change in any release.
 
 - `Lang`'s new variants: `Dart`, `Perl`, `GitConfig`, `Manpage`, `Markdown`, `X86Asm`, `ArmAsm`, `RiscvAsm`,
   `MipsAsm`, `Z80Asm`, `Mos6502Asm` and `M68kAsm`, found by `from_token` and `from_file_name`.
-- `Lang::assembly_by_text` says whether a file's name (`.s`, `.S`, `.asm`, `.inc`) leaves its architecture to its
-  text, and gives the name's guess; `Lang::is_assembly` tells the seven families from other languages.
+- `Lang::for_assembly` tells an assembly file's family from its text: the registers, mnemonics and directives it
+  names. `Lang::assembly_by_text` says whether a file's name (`.s`, `.S`, `.asm`, `.inc`) leaves its architecture to
+  its text, and gives the name's guess; `Lang::assembly_by_dir` gives the guess of its directories (`arch/x86/`,
+  `sysdeps/aarch64/`); `Lang::is_assembly` tells the seven families from other languages.
 - `Lang::for_include` and `Lang::is_include`: a `.i` file is 68k's where its text says so, and plain otherwise
   (SWIG's interfaces, `gcc -E`'s output).
 
