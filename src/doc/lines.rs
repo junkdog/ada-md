@@ -214,10 +214,13 @@ mod avx2 {
             let mut pairs = _mm256_setzero_si256();
             let mut dollars = _mm256_setzero_si256();
             for (k, chunk) in group.iter().enumerate() {
-                let p = chunk.as_ptr();
+                // the chunk's address with `bytes`' provenance: a pointer from the chunk's
+                // `&[u8; 64]` may read only its 64 bytes, so its load at `p + 33` reading
+                // `p + 64` was undefined behavior (Miri, Stacked Borrows)
+                let p = bytes.as_ptr().with_addr(chunk.as_ptr().addr());
                 // SAFETY: the loads at `p` and `p + 32` are inside the chunk, those at `p + 1`
                 // and `p + 33` reach `p + 64`, the next chunk's first byte or the text's last
-                // (held out of the chunks); none needs alignment
+                // (held out of the chunks), all inside `bytes`; none needs alignment
                 let (lo, hi, lo1, hi1) = unsafe {
                     (
                         _mm256_loadu_si256(p.cast()),
