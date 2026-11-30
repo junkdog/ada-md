@@ -51,7 +51,9 @@ memchr = "2.8"
 # `simd`: on x86_64, the scan for markup bytes takes 16 a step (SSSE3, detected at runtime) instead of one
 # whose speed hangs on where its loop lands in `.text` (PAR-005).
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["simd"] }
-regex = "1"
+# Unicode's case folding (smart-case search, the sniffers' `(?i)`) and Perl's classes (`\w`, `\s`, `\d`,
+# `\b`), not the `\p{…}` classes nothing of ada's uses: those tables were a third of regex's size (BIN-004).
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 toml = { version = "1.1", default-features = false, features = ["std", "parse"] }
 unicode-segmentation = "1.13"
 unicode-width = "0.2"

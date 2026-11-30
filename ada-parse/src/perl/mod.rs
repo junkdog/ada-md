@@ -646,6 +646,20 @@ const W_FH: u16 = 19 << 8;
 const W_PHASE: u16 = 20 << 8;
 /// `AUTOLOAD`, `DESTROY`: a callback's name after `sub`.
 const W_CALLBACK: u16 = 21 << 8;
+/// The actions whose word is written first, as its leaf ([`Scan::word`]): a bit an action.
+const LEADS: u32 = {
+    let a = [
+        W_FN, W_KW, W_MY, W_COND, W_FOR, W_BLOCK, W_WORDOP, W_SUB, W_PKG, W_USE, W_REQUIRE,
+        W_LABEL, W_DO, W_LIST, W_FH,
+    ];
+    let mut m = 0;
+    let mut i = 0;
+    while i < a.len() {
+        m |= 1 << (a[i] >> 8);
+        i += 1;
+    }
+    m
+};
 /// A value after it, not a term: `time`, `wantarray`, `shift` (`shift // 0`), `__FILE__`.
 const W_VALUE: u16 = 1 << 13;
 /// A special variable's name after a sigil (`$ENV`, `@ARGV`, `$_`).
@@ -1914,7 +1928,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 A_NAME => self.name(p),
                 A_DOLLAR => self.dollar(p),
-                A_DIGIT => self.number(p),
+                // one arm a handler, so that each is one copy in the loop: a number from a digit
+                // or a term's `.5`; a variable from `@`, or `%`, `&` and `*` where one starts
+                A_DIGIT | A_DOT if c != b'.' || self.dot_number(p) => self.number(p),
+                A_AT | A_PERCENT | A_AMP | A_STAR if c == b'@' || self.sigil_at(c, p) => {
+                    self.sigil(p)
+                }
                 A_QUOTE => self.quote(p),
                 A_LPAREN => self.lparen(p),
                 A_RPAREN => self.rparen(p),
@@ -1935,7 +1954,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 A_SEMI => self.semi(p),
                 A_MINUS => self.minus(p),
                 A_OP => self.op(p),
-                A_AT => self.at(p),
                 A_PERCENT => self.percent(p),
                 A_AMP => self.amp(p),
                 A_STAR => self.star(p),
@@ -2051,7 +2069,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             // `:`: `::` a package's (`::foo()`), else the ternary's or an attribute's
             _ => {
                 if c1 == b':' {
-                    return self.name(p);
+                    return self.name_out(p);
                 }
                 if !SOL && matches!(self.prev, P_SUB | P_SUBNAME) {
                     return self.attributes(p);
@@ -2074,7 +2092,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         match b.get(p + 1).copied().unwrap_or(b'\n') {
             b'>' => return self.arrow(p),
             b'-' => {
-                self.put_hot(p, p + 2, ARITH);
+                self.put(p, p + 2, ARITH);
                 if self.prev != P_VALUE {
                     self.prev = P_TERM;
                 }
@@ -2125,12 +2143,17 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
     }
 
-    /// `.` at `p`: concatenation, a range, `...`, or a number's `.5` where a term starts.
+    /// Whether the `.` at `p` starts a number (`.5`): before a digit, where a term starts.
+    #[inline(always)]
+    fn dot_number(&self, p: usize) -> bool {
+        self.term() && self.b.get(p + 1).is_some_and(u8::is_ascii_digit)
+    }
+
+    /// `.` at `p`, not a number's ([`Scan::dot_number`]): concatenation, a range, `...`.
     #[inline(always)]
     fn dot(&mut self, p: usize) -> usize {
         let b = self.b;
         match b.get(p + 1).copied().unwrap_or(b'\n') {
-            b'0'..=b'9' if self.term() => self.number(p),
             b'.' => {
                 let n = if b.get(p + 2) == Some(&b'.') { 3 } else { 2 };
                 self.op_token(p, n, RANGE)
@@ -2192,12 +2215,23 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.op_token(p, n, kind)
     }
 
-    /// `%` at `p`: a hash where a term starts, else modulo.
+    /// Whether sigil `c` (`%`, `&`, `*`) at `p` starts a variable where a term starts: a hash; a
+    /// sub's call (`&foo`, `&$code`, `&{…}`) but `&&`; a glob before a name, `{`, `$` or `:`
+    /// (`*STDOUT`, `*{…}`).
+    #[inline(always)]
+    fn sigil_at(&self, c: u8, p: usize) -> bool {
+        let c1 = self.b.get(p + 1).copied().unwrap_or(b'\n');
+        self.term()
+            && match c {
+                b'%' => true,
+                b'&' => c1 != b'&',
+                _ => is_name_start(c1) || matches!(c1, b'{' | b'$' | b':'),
+            }
+    }
+
+    /// `%` at `p`, not a hash's ([`Scan::sigil_at`]): modulo.
     #[inline(always)]
     fn percent(&mut self, p: usize) -> usize {
-        if self.term() {
-            return self.sigil(p);
-        }
         let n = if self.b.get(p + 1) == Some(&b'=') {
             2
         } else {
@@ -2206,15 +2240,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.op_token(p, n, if n == 2 { ASSIGN } else { ARITH })
     }
 
-    /// `&` at `p`: a sub's call where a term starts (`&foo`, `&$code`, `&{…}`), else `&&`,
-    /// `&&=`, `&=`, `&.`, `&`.
+    /// `&` at `p`, not a sub's call ([`Scan::sigil_at`]): `&&`, `&&=`, `&=`, `&.`, `&`.
     #[inline(always)]
     fn amp(&mut self, p: usize) -> usize {
         let b = self.b;
         let at = |i: usize| b.get(p + i).copied().unwrap_or(b'\n');
-        if self.term() && at(1) != b'&' {
-            return self.sigil(p);
-        }
         let (n, kind) = match at(1) {
             b'&' if at(2) == b'=' => (3, ASSIGN),
             b'&' => (2, LOGICAL),
@@ -2226,14 +2256,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.op_token(p, n, kind)
     }
 
-    /// `*` at `p`: a glob where a term starts (`*STDOUT`, `*{…}`), else `**`, `**=`, `*=`, `*`.
+    /// `*` at `p`, not a glob ([`Scan::sigil_at`]): `**`, `**=`, `*=`, `*`.
     #[inline(always)]
     fn star(&mut self, p: usize) -> usize {
         let b = self.b;
         let at = |i: usize| b.get(p + i).copied().unwrap_or(b'\n');
-        if self.term() && (is_name_start(at(1)) || matches!(at(1), b'{' | b'$' | b':')) {
-            return self.sigil(p);
-        }
         let (n, kind) = match at(1) {
             b'*' if at(2) == b'=' => (3, ASSIGN),
             b'*' => (2, ARITH),
@@ -2264,7 +2291,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.forvar = false;
         self.push(f);
         if f == F_SIG {
-            self.put_hot(p, p + 1, PARAMS_B);
+            self.put(p, p + 1, PARAMS_B);
             return self.signature(p + 1);
         }
         self.put_hot(p, p + 1, GROUP_B);
@@ -2282,7 +2309,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.prev = P_BLOCK;
             }
             F_SIG => {
-                self.put_hot(p, p + 1, PARAMS_E);
+                self.put(p, p + 1, PARAMS_E);
                 self.prev = P_SUBNAME;
             }
             _ => {
@@ -2412,6 +2439,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// A closer with frames above its opener's: they're dropped, if one it closes is open
     /// below them; the frame it closes, or 0 (and nothing dropped).
     #[cold]
+    #[inline(never)]
     fn unwind(&mut self, closes: fn(u8) -> bool) -> u8 {
         let levels = self.depth.min(LEVELS);
         let mut i = 0;
@@ -2474,38 +2502,48 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.bareword(p, e)
     }
 
+    /// [`Scan::name`] out of line, for the rare callers (`::foo`, `&Foo::bar`): one copy of it
+    /// beside the code loop's.
+    #[inline(never)]
+    fn name_out(&mut self, p: usize) -> usize {
+        self.name(p)
+    }
+
     /// A word `b[p..e]` with an entry in [`WORDS`] (`w` its info).
     #[inline(never)]
     fn word(&mut self, p: usize, e: usize, w: u16) -> usize {
         let b = self.b;
         let leaf = leaf_of(w);
         let action = w & W_ACTION;
+        if matches!(action, W_USE | W_REQUIRE) && self.pp == 0 && !SOL {
+            self.pp = self.depth.saturating_add(1);
+            self.pp_at = p;
+        }
+        if LEADS >> (action >> 8) & 1 != 0 {
+            // the word itself first, one write for every action that starts with it
+            self.put_hot(p, e, leaf);
+        }
         match action {
             W_FN | W_KW => {
-                self.put_hot(p, e, leaf);
                 self.prev = if w & W_VALUE != 0 { P_VALUE } else { P_TERM };
                 e
             }
             W_MY => {
-                self.put_hot(p, e, leaf);
                 if self.prev != P_COND {
                     self.prev = P_TERM;
                 }
                 e
             }
             W_COND | W_FOR => {
-                self.put_hot(p, e, leaf);
                 self.prev = P_COND;
                 self.forvar = action == W_FOR;
                 e
             }
             W_BLOCK => {
-                self.put_hot(p, e, leaf);
                 self.prev = P_BLOCK;
                 e
             }
             W_WORDOP => {
-                self.put_hot(p, e, leaf);
                 self.prev = P_TERM;
                 e
             }
@@ -2521,26 +2559,18 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             W_QUOTE => self.quote_op(p, e),
             W_SUB => {
-                self.put_hot(p, e, leaf);
                 self.prev = P_SUB;
                 self.sub_name(e)
             }
             W_PKG => {
-                self.put_hot(p, e, leaf);
                 self.prev = P_PKG;
                 self.module(e, NS_DECL)
             }
             W_USE | W_REQUIRE => {
-                if self.pp == 0 && !SOL {
-                    self.pp = self.depth.saturating_add(1);
-                    self.pp_at = p;
-                }
-                self.put_hot(p, e, leaf);
                 self.prev = P_PKG;
                 self.module(e, NS_PP)
             }
             W_LABEL => {
-                self.put_hot(p, e, leaf);
                 self.prev = P_LABEL;
                 let q = skip_blanks(b, e);
                 if b.get(q).is_some_and(|&c| is_name_start(c)) {
@@ -2554,12 +2584,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 e
             }
             W_DO => {
-                self.put_hot(p, e, leaf);
                 self.prev = P_ANON;
                 e
             }
             W_LIST => {
-                self.put_hot(p, e, leaf);
                 self.prev = P_LIST;
                 e
             }
@@ -2574,7 +2602,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 b.len()
             }
             W_FH => {
-                self.put_hot(p, e, leaf);
                 self.prev = P_TERM;
                 e
             }

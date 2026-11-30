@@ -17,7 +17,7 @@ mod tests;
 mod text;
 
 use crate::emit::{Rules, Run, Runs, Sink, Spans};
-use crate::prim::{WORD, char_len, is_word, is_word_starting, word_end};
+use crate::prim::{WORD, char_len, is_word, is_word_starting, wide_word_end, word_end};
 use crate::regex;
 use crate::sql;
 use crate::words::{Words, text_len};
@@ -1037,8 +1037,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 A_NAME => self.name(p),
                 A_DIGIT => self.number(p),
-                A_DQUOTE => self.dquote(p),
-                A_SQUOTE => self.squote(p),
+                // one arm, so that the string's code is one copy in the loop
+                A_DQUOTE | A_SQUOTE => self.quote(p, if c == b'"' { D_DQ } else { D_SQ }),
                 A_COLON => self.colon(p),
                 A_AT => self.at_sign(p),
                 A_HASH => self.hash(p),
@@ -1187,7 +1187,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             e += 1;
         }
         if e < n && b[e] >= 0x80 {
-            e = word_end(b, e);
+            e = wide_word_end(b, e);
         }
         let next = if e < n { b[e] } else { 0 };
         let w = WORDS.value(&b[p..e], &INFO);
@@ -1520,7 +1520,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             b'"' | b'\'' => {
                 let sk = K_ATOM | if c == b'"' { D_DQ } else { D_SQ };
                 self.put(p, p + 2, flavor(sk) + BEGIN);
-                return self.str_body(p + 2, sk);
+                return self.str_body_out(p + 2, sk);
             }
             b':' if b.get(p + 2) != Some(&b':') => return p + 2,
             _ => {}

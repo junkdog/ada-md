@@ -814,18 +814,29 @@ fn ident_starts(b: &[u8], p: usize) -> bool {
 }
 
 /// Where the identifier at `p` ends: its name bytes, characters past ASCII, escapes (a `\` and
-/// the character after it; a hex escape's digits and one blank after them).
+/// the character after it; a hex escape's digits and one blank after them). The name bytes'
+/// run inline; from the first character past ASCII or escape on, [`ident_end_rest`] (BIN-008).
 #[inline(always)]
 fn ident_end(b: &[u8], p: usize) -> usize {
     let n = b.len();
     let mut e = p;
+    while e < n && NAME[usize::from(b[e])] {
+        e += 1;
+    }
+    if e < n && (b[e] >= 0x80 || b[e] == b'\\' && e + 1 < n) {
+        ident_end_rest(b, e)
+    } else {
+        e
+    }
+}
+
+/// [`ident_end`] on from the character past ASCII or the escape at `p`, out of line: one copy
+/// of the escape's steps rather than one in each of the identifier's callers.
+#[inline(never)]
+fn ident_end_rest(b: &[u8], p: usize) -> usize {
+    let n = b.len();
+    let mut e = p;
     loop {
-        while e < n && NAME[usize::from(b[e])] {
-            e += 1;
-        }
-        if e >= n {
-            return n;
-        }
         let c = b[e];
         if c >= 0x80 {
             e = (e + char_len(c)).min(n);
@@ -833,6 +844,12 @@ fn ident_end(b: &[u8], p: usize) -> usize {
             e = escape_end(b, e);
         } else {
             return e;
+        }
+        while e < n && NAME[usize::from(b[e])] {
+            e += 1;
+        }
+        if e >= n {
+            return n;
         }
     }
 }
@@ -1423,24 +1440,16 @@ impl<'b, 'c, K: Sink, const S: bool> Scan<'b, 'c, K, S> {
         while p < n {
             let c = b[p];
             let was = p;
-            p = match class(c) {
+            let cl = class(c);
+            p = match cl {
                 C_BLANK => blanks(b, p + 1),
-                C_NAME | C_WIDE => self.word(p),
-                // an escape starts an identifier; a `\` at the line's end is nothing
-                C_BACKSLASH if p + 1 < n => self.word(p),
-                C_DASH => {
-                    if b.get(p + 1) == Some(&b'-') && b.get(p + 2) == Some(&b'>') {
-                        // `-->`, CSS's CDC: nothing
-                        p + 3
-                    } else if ident_starts(b, p) {
-                        self.word(p)
-                    } else if self.number_starts(p) && !self.sign_is_op(p) {
-                        self.number(p)
-                    } else {
-                        self.operator(p)
-                    }
-                }
-                C_DIGIT => self.number(p),
+                // one arm a handler, so that each is one copy in the loop: an identifier from a
+                // letter, past ASCII, an escape or a `-` ([`Scan::word_at`]); a number from a
+                // digit, a sign or a `.` ([`Scan::number_at`])
+                C_NAME | C_WIDE | C_BACKSLASH | C_DASH if self.word_at(cl, p) => self.word(p),
+                C_DIGIT | C_DASH | C_PLUS | C_DOT if self.number_at(cl, p) => self.number(p),
+                // `-->`, CSS's CDC: nothing
+                C_DASH if b.get(p + 1) == Some(&b'-') && b.get(p + 2) == Some(&b'>') => p + 3,
                 C_DOT => self.dot(p),
                 C_HASH => self.hash(p),
                 C_COLON => self.colon(p),
@@ -1463,19 +1472,14 @@ impl<'b, 'c, K: Sink, const S: bool> Scan<'b, 'c, K, S> {
                 },
                 C_AT => self.at_rule(p),
                 C_BANG => self.bang(p),
-                C_PLUS => {
-                    if self.number_starts(p) && !self.in_selector() && !self.sign_is_op(p) {
-                        self.number(p)
-                    } else {
-                        self.operator(p)
-                    }
-                }
                 C_CARET
                     if S && c == b'$' && b.get(p + 1).is_some_and(|&d| NAME[usize::from(d)]) =>
                 {
                     self.variable(p)
                 }
-                C_STAR | C_GT | C_AMP | C_PIPE | C_LT | C_CARET => self.operator(p),
+                C_DASH | C_PLUS | C_STAR | C_GT | C_AMP | C_PIPE | C_LT | C_CARET => {
+                    self.operator(p)
+                }
                 _ if S && c == b'%' => self.percent(p),
                 _ => p + 1,
             };
@@ -1589,7 +1593,7 @@ impl<'b, 'c, K: Sink, const S: bool> Scan<'b, 'c, K, S> {
         let b = self.b;
         let e = ident_end(b, p);
         let top = self.top();
-        if is_block(top) {
+        let value = if is_block(top) {
             let mode = match self.mode {
                 M_START => {
                     if top == F_KEYFRAMES {
@@ -1609,9 +1613,9 @@ impl<'b, 'c, K: Sink, const S: bool> Scan<'b, 'c, K, S> {
                 }
                 m => m,
             };
-            return match mode {
-                M_SEL => self.sel_word(p, e),
-                M_VALUE => self.value_word(p, e),
+            match mode {
+                M_SEL => false,
+                M_VALUE => true,
                 M_NAME if S => {
                     // a declaration's name after an interpolation in it
                     let k = if self.vflags & V_CUSTOM != 0 {
@@ -1620,24 +1624,36 @@ impl<'b, 'c, K: Sink, const S: bool> Scan<'b, 'c, K, S> {
                         PROP
                     };
                     self.put(p, e, k);
-                    e
+                    return e;
                 }
-                _ => self.prelude_word(p, e),
-            };
+                _ => return self.prelude_word(p, e),
+            }
+        } else {
+            match top {
+                F_LINES if !(b[p] == b'-' && b.get(p + 1) == Some(&b'-')) => {
+                    self.put(p, e, LINE_NAME);
+                    return e;
+                }
+                F_FN | F_MATH | F_BRACES | F_COND_VAL | F_INTERP | F_INTERP_D | F_INTERP_S
+                | F_MAP | F_PARAM_VAL | F_PARAMS | F_IF | F_LINES => true,
+                F_SELP => false,
+                _ => return self.word_in(top, p, e),
+            }
+        };
+        // a value's and a selector's word each on one call, inlined once
+        if value {
+            self.value_word(p, e)
+        } else {
+            self.sel_word(p, e)
         }
+    }
+
+    /// The identifier `b[p..e]` in frame `top`, neither a value's nor a selector's: an+b's, a
+    /// condition's, an attribute selector's, a selector's arguments, a function's name.
+    #[inline(always)]
+    fn word_in(&mut self, top: u8, p: usize, e: usize) -> usize {
+        let b = self.b;
         match top {
-            F_FN | F_MATH | F_BRACES | F_COND_VAL => self.value_word(p, e),
-            F_INTERP | F_INTERP_D | F_INTERP_S | F_MAP | F_PARAM_VAL | F_PARAMS | F_IF => {
-                self.value_word(p, e)
-            }
-            F_LINES => {
-                if b[p] == b'-' && b.get(p + 1) == Some(&b'-') {
-                    return self.value_word(p, e);
-                }
-                self.put(p, e, LINE_NAME);
-                e
-            }
-            F_SELP => self.sel_word(p, e),
             F_NTH => {
                 let w = &b[p..e];
                 if is(w, b"of") {
@@ -2412,6 +2428,34 @@ impl<'b, 'c, K: Sink, const S: bool> Scan<'b, 'c, K, S> {
         }
     }
 
+    /// Whether an identifier starts at `p`, a byte of class `cl` there (the code loop's arm of
+    /// [`Scan::word`]): a letter, a byte past ASCII, an escape (a `\` at the line's end is
+    /// nothing), a `-` before one or another `-` but not `-->` (CSS's CDC).
+    #[inline(always)]
+    fn word_at(&self, cl: u8, p: usize) -> bool {
+        let b = self.b;
+        match cl {
+            C_NAME | C_WIDE => true,
+            C_BACKSLASH => p + 1 < b.len(),
+            _ => {
+                !(b.get(p + 1) == Some(&b'-') && b.get(p + 2) == Some(&b'>')) && ident_starts(b, p)
+            }
+        }
+    }
+
+    /// Whether a number starts at `p`, a byte of class `cl` there, not an identifier's (the code
+    /// loop's arm of [`Scan::number`]): a digit; a sign before one that isn't an operator (in a
+    /// selector, `+` is the next-sibling combinator); a `.` ([`Scan::dot_number`]).
+    #[inline(always)]
+    fn number_at(&self, cl: u8, p: usize) -> bool {
+        match cl {
+            C_DIGIT => true,
+            C_DASH => self.number_starts(p) && !self.sign_is_op(p),
+            C_PLUS => self.number_starts(p) && !self.in_selector() && !self.sign_is_op(p),
+            _ => self.dot_number(p),
+        }
+    }
+
     /// Whether a number starts at `p`, a sign there: a digit, or `.` and a digit, after it.
     #[inline(always)]
     fn number_starts(&self, p: usize) -> bool {
@@ -2423,9 +2467,23 @@ impl<'b, 'c, K: Sink, const S: bool> Scan<'b, 'c, K, S> {
         }
     }
 
-    /// A `.` at `p`: a class in a selector, a number before a digit.
+    /// Whether the `.` at `p` starts a number ([`Scan::number_at`]): a digit after it, at a
+    /// keyframes block's item start (`.5%`) or where no selector is read. An item's start in
+    /// another block is a selector's, as [`Scan::item`] decides for a `.`.
+    #[inline(always)]
+    fn dot_number(&self, p: usize) -> bool {
+        self.b.get(p + 1).is_some_and(u8::is_ascii_digit)
+            && if self.mode == M_START && is_block(self.top()) {
+                self.top() == F_KEYFRAMES
+            } else {
+                !self.in_selector()
+            }
+    }
+
+    /// A `.` at `p`, not a number's ([`Scan::dot_number`]): a class in a selector, `...`.
     #[inline(always)]
     fn dot(&mut self, p: usize) -> usize {
+        debug_assert!(!self.dot_number(p));
         let b = self.b;
         // SCSS: `...`, a rest argument
         if S && b.get(p + 1) == Some(&b'.') && b.get(p + 2) == Some(&b'.') {
@@ -2434,7 +2492,7 @@ impl<'b, 'c, K: Sink, const S: bool> Scan<'b, 'c, K, S> {
         }
         if self.mode == M_START && is_block(self.top()) {
             if self.top() == F_KEYFRAMES {
-                return self.number_or_skip(p);
+                return p + 1;
             }
             self.item(p);
         }
@@ -2451,16 +2509,7 @@ impl<'b, 'c, K: Sink, const S: bool> Scan<'b, 'c, K, S> {
             }
             return p + 1;
         }
-        self.number_or_skip(p)
-    }
-
-    #[inline(always)]
-    fn number_or_skip(&mut self, p: usize) -> usize {
-        if self.b.get(p + 1).is_some_and(u8::is_ascii_digit) {
-            self.number(p)
-        } else {
-            p + 1
-        }
+        p + 1
     }
 
     /// A `#` at `p`: an id in a selector, a color in a value.

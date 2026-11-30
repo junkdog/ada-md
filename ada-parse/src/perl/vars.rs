@@ -186,12 +186,7 @@ impl<K: Sink> Scan<'_, '_, K> {
     }
 
     /// `@` at `p`; `%`, `&` and `*` where a term starts: an array, a hash, a sub's call, a glob,
-    /// or their dereferences.
-    #[inline(always)]
-    pub(super) fn at(&mut self, p: usize) -> usize {
-        self.sigil(p)
-    }
-
+    /// or their dereferences ([`Scan::sigil_at`]); a parameter's after `\` in a prototype.
     #[inline(always)]
     pub(super) fn sigil(&mut self, p: usize) -> usize {
         let b = self.b;
@@ -206,15 +201,15 @@ impl<K: Sink> Scan<'_, '_, K> {
                 if s == b'&' {
                     self.put(p, p + 1, DEREF);
                     self.prev = P_TERM;
-                    return self.name(p + 1);
+                    return self.name_out(p + 1);
                 }
                 return self.var_path(p, p + 1);
             }
             if s == b'&' {
                 // `&foo`: a sub's call
-                self.put_hot(p, p + 1, DEREF);
+                self.put(p, p + 1, DEREF);
                 let w = WORDS.value(&b[p + 1..e], &INFO) & W_ACTION;
-                self.put_hot(
+                self.put(
                     p + 1,
                     e,
                     if matches!(w, W_FN | W_LIST | W_DO) {

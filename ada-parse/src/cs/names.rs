@@ -5,7 +5,7 @@
 
 use super::words::{self, *};
 use super::*;
-use crate::prim::{is_word_starting, word_end};
+use crate::prim::{is_word_starting, wide_word_end};
 
 /// Whether `X122_SOL` builds the floor probe: every name a variable, every keyword its leaf, no
 /// declaration, type or group read (`x122`'s floor).
@@ -41,7 +41,7 @@ pub(super) fn name_end(b: &[u8], p: usize) -> usize {
         e += 1;
     }
     if e < b.len() && b[e] >= 0x80 {
-        e = word_end(b, e);
+        e = wide_word_end(b, e);
     }
     e
 }

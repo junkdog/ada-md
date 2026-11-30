@@ -116,6 +116,13 @@ static YIELDS: [[bool; 256]; 8] = {
 
 /// What a string's text is (plain, a docstring's, SQL, a regex) at a line's start or its open.
 impl<K: Sink> Scan<'_, '_, K> {
+    /// [`Scan::string`] out of line, for a prefixed string (`f"…"`, `rb'…'`) from the name's
+    /// handler: the loop's quote holds the one copy inlined.
+    #[inline(never)]
+    pub(super) fn string_out(&mut self, p0: usize, q: usize) -> usize {
+        self.string(p0, q)
+    }
+
     /// A string at `p0` (its prefix there, its quote at `q`).
     #[inline(always)]
     pub(super) fn string(&mut self, p0: usize, q: usize) -> usize {

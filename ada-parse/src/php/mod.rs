@@ -1472,8 +1472,15 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 M_HTML => self.html(p),
                 M_COMMENT | M_DOC => self.block_comment(p),
                 M_SINGLE => self.single(p),
-                M_DOUBLE => self.double(p, DOUBLE),
-                M_BACKTICK => self.double(p, BACKTICK),
+                // one arm, so that `double` is one copy in the loop
+                M_DOUBLE | M_BACKTICK => {
+                    let base = if self.mode == M_DOUBLE {
+                        DOUBLE
+                    } else {
+                        BACKTICK
+                    };
+                    self.double(p, base)
+                }
                 _ => self.heredoc_body(p),
             };
             if p >= n {
@@ -3097,7 +3104,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.put(p, n, NOWDOC);
             return n;
         }
-        self.double(p, HEREDOC)
+        self.double_out(p, HEREDOC)
+    }
+
+    /// [`Scan::double`] out of line, for a here-document's line: the loop's string modes hold
+    /// the one copy inlined.
+    #[inline(never)]
+    fn double_out(&mut self, p: usize, base: u16) -> usize {
+        self.double(p, base)
     }
 
     /// A variable at `p`'s `$`, or a variable's call (`$f(`).
@@ -3215,9 +3229,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             return e;
         }
         let k = KEYWORDS.value(&b[p..e], &KW_INFO);
-        if k != W_NONE {
-            return self.keyword(p, e, k);
+        if k != W_NONE
+            && let Some(q) = self.keyword(p, e, k)
+        {
+            return q;
         }
+        // one copy of `bare` in the loop: a keyword's word that isn't one where it stands too
         self.bare(p, e);
         e
     }
@@ -3422,16 +3439,16 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         Some(e)
     }
 
-    /// A keyword `b[p..e]`, `k`.
+    /// A keyword `b[p..e]`, `k`: where it goes on, or `None` where the word isn't one where it
+    /// stands, for [`Scan::name`]'s [`Scan::bare`].
     #[inline(always)]
-    fn keyword(&mut self, p: usize, e: usize, k: u8) -> usize {
+    fn keyword(&mut self, p: usize, e: usize, k: u8) -> Option<usize> {
         let b = self.b;
         // bat's `::` lookahead comes before its types, modifiers and constants: `Double::for()`
         if k >= W_TYPE && k != W_STATIC {
             let q = skip(b, e);
             if b.get(q) == Some(&b':') && b.get(q + 1) == Some(&b':') {
-                self.bare(p, e);
-                return e;
+                return None;
             }
         }
         let (kind, prev) = match k {
@@ -3449,19 +3466,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     let q = skip_space(b, e);
                     self.put(p, q, ABSTRACT);
                     self.prev = P_BEGIN;
-                    return q;
+                    return Some(q);
                 } else {
                     (MODIFIER, P_BEGIN)
                 }
             }
-            W_VAR => {
-                if self.top() == F_CLASS && &b[p..e] == b"var" {
-                    (MODIFIER, P_PROP)
-                } else {
-                    self.bare(p, e);
-                    return e;
-                }
-            }
+            W_VAR if self.top() == F_CLASS && &b[p..e] == b"var" => (MODIFIER, P_PROP),
             W_STATIC => {
                 if next_byte(b, e) == b':' {
                     (LANGUAGE, P_END)
@@ -3498,22 +3508,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     (STORAGE_TYPE, P_BEGIN)
                 }
             }
-            W_TRAIT => {
-                if skip_space(b, 0) == p && b.get(skip(b, e)).is_some_and(|&c| name_start(c)) {
-                    (TRAIT_TYPE, P_TRAIT)
-                } else {
-                    self.bare(p, e);
-                    return e;
-                }
+            W_TRAIT
+                if skip_space(b, 0) == p && b.get(skip(b, e)).is_some_and(|&c| name_start(c)) =>
+            {
+                (TRAIT_TYPE, P_TRAIT)
             }
-            W_NAMESPACE => {
-                if skip_space(b, 0) == p {
-                    (NAMESPACE_KEYWORD, P_NS)
-                } else {
-                    self.bare(p, e);
-                    return e;
-                }
-            }
+            W_NAMESPACE if skip_space(b, 0) == p => (NAMESPACE_KEYWORD, P_NS),
             W_USE => match self.top() {
                 F_NONE | F_BLOCK => {
                     let q = skip(b, e);
@@ -3533,7 +3533,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                         }
                         self.put(q, f, STORAGE_TYPE);
                         self.prev = P_USE;
-                        return f;
+                        return Some(f);
                     }
                     (USE, P_USE)
                 }
@@ -3549,14 +3549,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             W_INCLUDE => (INCLUDE, P_BEGIN),
             W_EXTENDS => (MODIFIER, P_BEGIN),
             W_IMPLEMENTS => (MODIFIER, P_BEGIN),
-            W_CONSTRUCT => {
-                if next_byte(b, e) == b'(' {
-                    (CONSTRUCT, P_CALLEE)
-                } else {
-                    self.bare(p, e);
-                    return e;
-                }
-            }
+            W_CONSTRUCT if next_byte(b, e) == b'(' => (CONSTRUCT, P_CALLEE),
             W_ARRAY => {
                 if b.get(e) == Some(&b'(') {
                     (CONSTRUCT, P_ARRAY)
@@ -3570,27 +3563,21 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     let q = skip(b, e);
                     self.push(F_CATCH);
                     self.prev = P_BEGIN;
-                    return q + 1;
+                    return Some(q + 1);
                 }
                 (EXCEPTION, P_BEGIN)
             }
-            W_GOTO => {
-                if b.get(skip(b, e)).is_some_and(|&c| name_start(c)) && skip(b, e) > e {
-                    (GOTO, P_GOTO)
-                } else {
-                    self.bare(p, e);
-                    return e;
-                }
+            W_GOTO if b.get(skip(b, e)).is_some_and(|&c| name_start(c)) && skip(b, e) > e => {
+                (GOTO, P_GOTO)
             }
-            _ => {
-                // `insteadof`, `callable` and the words listed only to be told apart
-                self.bare(p, e);
-                return e;
-            }
+            // `insteadof`, `callable` and the words listed only to be told apart, and the words
+            // above where they aren't keywords (`var` outside a class, `trait` not leading its
+            // line, `__construct` not called …): [`Scan::name`]'s `bare`
+            _ => return None,
         };
         self.put(p, e, kind);
         self.prev = prev;
-        e
+        Some(e)
     }
 
     /// A number at `p` (a digit, or `.` and one).

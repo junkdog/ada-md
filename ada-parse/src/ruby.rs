@@ -11,7 +11,9 @@
 
 use crate::emit::{Rules, Run, Runs, Sink, Spans};
 use crate::heredoc::{Label, Lead, Queue, Tail};
-use crate::prim::{WORD, char_len, is_name_start, is_word, is_word_starting, word_end};
+use crate::prim::{
+    WORD, char_len, is_name_start, is_word, is_word_starting, wide_word_end, word_end,
+};
 use crate::words::{Words, text_len};
 use crate::{Out, State};
 
@@ -1502,7 +1504,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.resume(0)
         } else if self.top() >= 0x80 {
             self.regex_at = usize::MAX;
-            self.string(0)
+            self.string_out(0)
         } else if self.b.first() == Some(&b'=') && self.b.starts_with(b"=begin") {
             self.put(0, 6, DOC_BEGIN);
             self.put(6, self.b.len(), DOC);
@@ -1558,12 +1560,19 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     }
                     e
                 }
-                A_NAME => self.name(p),
+                // one arm a handler, so that each is one copy in the loop: a name from a letter
+                // or past ASCII where a word starts; a string from any of its three quotes
+                A_NAME | A_WIDE if c < 0x80 || is_word_starting(b, p) => self.name(p),
                 A_UPPER => self.constant(p),
                 A_DIGIT => self.number(p),
-                A_DQ => self.open(p, p + 1, string_byte(S_DQ, D_KIND), 0),
-                A_SQ => self.open(p, p + 1, string_byte(S_SQ, D_KIND), 0),
-                A_BACKTICK => self.open(p, p + 1, string_byte(S_BT, D_KIND), 0),
+                A_DQ | A_SQ | A_BACKTICK => {
+                    let kind = match c {
+                        b'"' => S_DQ,
+                        b'\'' => S_SQ,
+                        _ => S_BT,
+                    };
+                    self.open(p, p + 1, string_byte(kind, D_KIND), 0)
+                }
                 A_HASH if self.ruby_interp && matches!(b.get(p + 1), Some(b'{' | b'@' | b'$')) => {
                     self.body_interp(p)
                 }
@@ -1645,13 +1654,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     self.block_open(p + 1)
                 }
                 A_RBRACE => self.rbrace(p),
-                A_WIDE => {
-                    if is_word_starting(b, p) {
-                        self.name(p)
-                    } else {
-                        p + char_len(c)
-                    }
-                }
+                A_WIDE => p + char_len(c),
                 _ => p + 1,
             };
         }
@@ -1783,7 +1786,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     F_SQL => self.sql_body(p + 1),
                     // the string under it cut with the frames past those kept: code goes on
                     t if t < 0x80 => p + 1,
-                    _ => self.string(p + 1),
+                    _ => self.string_out(p + 1),
                 }
             }
             F_BRACE => {
@@ -2268,7 +2271,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             e += 1;
         }
         if e < b.len() && b[e] >= 0x80 {
-            e = word_end(b, e);
+            e = wide_word_end(b, e);
         }
         let after = b.get(e).copied().unwrap_or(b'\n');
         if matches!(after, b':' | b'?' | b'!') {
@@ -2517,7 +2520,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     if b[p + 2].is_ascii_uppercase() && class_follows(b, word_end(b, p + 2)) {
                         return word_end(b, p + 2);
                     }
-                    return self.method(p + 2);
+                    return self.method_out(p + 2);
                 }
                 p + 2
             }
@@ -2537,8 +2540,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.put_hot(p + 1, e, SYMBOL);
                 e
             }
-            Some(b'"') => self.open(p, p + 2, string_byte(S_SYM_DQ, D_KIND), 0),
-            Some(b'\'') => self.open(p, p + 2, string_byte(S_SYM_SQ, D_KIND), 0),
+            Some(q @ (b'"' | b'\'')) => {
+                let kind = if q == b'"' { S_SYM_DQ } else { S_SYM_SQ };
+                self.open_out(p, p + 2, string_byte(kind, D_KIND), 0)
+            }
             Some(b'@') => {
                 let s = if b.get(p + 2) == Some(&b'@') {
                     p + 3
@@ -2647,6 +2652,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if !b.get(s).is_some_and(|&c| is_name_byte(c)) {
             return s;
         }
+        self.method(s)
+    }
+
+    /// [`Scan::method`] out of line, for `::x`: `.x`'s holds the one copy inlined.
+    #[inline(never)]
+    fn method_out(&mut self, s: usize) -> usize {
         self.method(s)
     }
 
@@ -3077,9 +3088,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if kind == S_REGEX_R {
             self.put(p, open, REGEX_R_TEXT + 1);
             self.push_regex(string_byte(kind, delim), aux);
-            return self.string(open);
+            return self.string_out(open);
         }
-        self.open(p, open, string_byte(kind, delim), aux)
+        self.open_out(p, open, string_byte(kind, delim), aux)
     }
 
     /// `/` at `p`, as Ruby's lexer reads it: a regex where an expression starts (`/=` too), `/=`,
@@ -3120,7 +3131,24 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     fn regex_open(&mut self, p: usize) -> usize {
         self.put(p, p + 1, REGEX_TEXT + 1);
         self.push_regex(string_byte(S_REGEX, D_KIND), 0);
-        self.string(p + 1)
+        self.string_out(p + 1)
+    }
+
+    /// [`Scan::open`] out of line, for the rare openers (`:"…"`, `%w[…]`), its body on
+    /// [`Scan::string_out`]: the loop's quotes hold the one copy of each inlined.
+    #[inline(never)]
+    fn open_out(&mut self, p: usize, q: usize, byte: u8, aux: u8) -> usize {
+        let kind = byte & 0xf;
+        self.put_hot(p, q, STRING + 3 * u16::from(kind) + 1);
+        self.push_string(byte, aux);
+        self.string_out(q)
+    }
+
+    /// [`Scan::string`] out of line, for the rare bodies (after an interpolation, `%r{…}`, a
+    /// regex's): [`Scan::open`] holds the one copy inlined.
+    #[inline(never)]
+    fn string_out(&mut self, p: usize) -> usize {
+        self.string(p)
     }
 
     /// A string's opener at `p..q`: its begin, then its body.

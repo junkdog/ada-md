@@ -5,20 +5,10 @@ use super::*;
 use crate::prim::find_in;
 
 impl<K: Sink> Scan<'_, '_, K> {
-    /// `"` at `p`: a heredoc (`"""`), a quoted key (`"…":`), or a string.
+    /// A quote at `p`, `d` its delimiter (`D_DQ`, `D_SQ`): a heredoc (`"""`, `'''`), a quoted
+    /// key (`"…":`), or a string (`"`) or a charlist (`'`).
     #[inline(always)]
-    pub(super) fn dquote(&mut self, p: usize) -> usize {
-        self.quote(p, D_DQ)
-    }
-
-    /// `'` at `p`: a heredoc (`'''`), a quoted key (`'…':`), or a charlist.
-    #[inline(always)]
-    pub(super) fn squote(&mut self, p: usize) -> usize {
-        self.quote(p, D_SQ)
-    }
-
-    #[inline(always)]
-    fn quote(&mut self, p: usize, d: u8) -> usize {
+    pub(super) fn quote(&mut self, p: usize, d: u8) -> usize {
         let b = self.b;
         let q = CLOSER[usize::from(d)];
         if !SOL
@@ -39,7 +29,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             self.k.undo(self.out, m);
             let sk = K_KEY | d;
             self.put(p, p + 1, flavor(sk) + BEGIN);
-            return self.str_body(p + 1, sk);
+            return self.str_body_out(p + 1, sk);
         }
         e
     }
@@ -137,6 +127,13 @@ impl<K: Sink> Scan<'_, '_, K> {
             }
         }
         self.str_body(0, sk)
+    }
+
+    /// [`Scan::str_body`] out of line, for the rare openers (a quoted key read again, `:"…"`):
+    /// [`Scan::quote`]'s string holds the one copy inlined in the loop.
+    #[inline(never)]
+    pub(super) fn str_body_out(&mut self, p: usize, sk: u8) -> usize {
+        self.str_body(p, sk)
     }
 
     /// A string's text from `p` of kind `sk`, its escapes and `#{…}`s, to its end, a `#{` (code

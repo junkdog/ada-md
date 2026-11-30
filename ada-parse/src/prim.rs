@@ -69,42 +69,78 @@ pub fn is_nd(c: char) -> bool {
 pub fn is_word(b: &[u8], i: usize) -> bool {
     match b.get(i) {
         Some(&c) if c < 0x80 => WORD[usize::from(c)],
-        Some(_) => wide_char_at(b, i).is_some_and(|c| c.is_alphabetic() || is_nd(c)),
+        Some(_) => wide_word_at(b, i),
         None => false,
     }
+}
+
+/// [`is_word`] past ASCII, out of line: the decode and Unicode's tests, once in the binary
+/// rather than in each caller (BIN-007).
+#[cold]
+fn wide_word_at(b: &[u8], i: usize) -> bool {
+    wide_char_at(b, i).is_some_and(is_wide_word)
+}
+
+/// A character past ASCII in `\w`: a letter or a decimal digit.
+fn is_wide_word(c: char) -> bool {
+    c.is_alphabetic() || is_nd(c)
 }
 
 /// [`is_word`] for the character that starts at byte `i`: a byte inside a character is none.
 pub fn is_word_starting(b: &[u8], i: usize) -> bool {
     match b.get(i) {
         Some(&c) if c < 0x80 => WORD[usize::from(c)],
-        Some(_) => wide_char(b, i).is_some_and(|c| c.is_alphabetic() || is_nd(c)),
+        Some(_) => wide_word_starting(b, i),
         None => false,
     }
 }
 
-/// Where the run of `\w` ([`is_word`]) at `p` ends: ASCII's bytes on the table at once, a
-/// character past ASCII decoded only where one is.
+/// [`is_word_starting`] past ASCII, out of line, as [`wide_word_at`].
+#[cold]
+fn wide_word_starting(b: &[u8], i: usize) -> bool {
+    wide_char(b, i).is_some_and(is_wide_word)
+}
+
+/// Where the run of `\w` ([`is_word`]) at `p` ends: ASCII's bytes on the table at once, inline;
+/// the run on from a byte past ASCII out of line ([`wide_word_end`]).
 pub fn word_end(b: &[u8], mut p: usize) -> usize {
-    loop {
+    while p < b.len() && WORD[usize::from(b[p])] {
+        p += 1;
+    }
+    if p < b.len() && b[p] >= 0x80 {
+        wide_word_end(b, p)
+    } else {
+        p
+    }
+}
+
+/// [`word_end`] on from the byte past ASCII at `p`: each such character decoded and tested,
+/// ASCII's bytes between them on the table. A scanner that ran a name's ASCII bytes itself calls
+/// it where that run stopped on one.
+#[cold]
+pub fn wide_word_end(b: &[u8], mut p: usize) -> usize {
+    while p < b.len() && b[p] >= 0x80 && wide_word_at(b, p) {
+        p += char_len(b[p]);
         while p < b.len() && WORD[usize::from(b[p])] {
             p += 1;
         }
-        if p < b.len() && b[p] >= 0x80 && is_word(b, p) {
-            p += char_len(b[p]);
-        } else {
-            return p.min(b.len());
-        }
     }
+    p.min(b.len())
 }
 
 /// Whether the character at `i` can start a name, `[[:alpha:]_]`.
 pub fn is_name_start(b: &[u8], i: usize) -> bool {
     match b.get(i) {
         Some(&c) if c < 0x80 => c.is_ascii_alphabetic() || c == b'_',
-        Some(_) => wide_char(b, i).is_some_and(char::is_alphabetic),
+        Some(_) => wide_alpha_starting(b, i),
         None => false,
     }
+}
+
+/// [`is_name_start`] past ASCII, out of line, as [`wide_word_at`].
+#[cold]
+fn wide_alpha_starting(b: &[u8], i: usize) -> bool {
+    wide_char(b, i).is_some_and(char::is_alphabetic)
 }
 
 /// An ASCII space other than the line's `\n`.

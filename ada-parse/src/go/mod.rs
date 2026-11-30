@@ -27,7 +27,7 @@ mod tests;
 mod text;
 
 use crate::emit::{Rules, Run, Runs, Sink, Spans};
-use crate::prim::{WORD, char_len, is_name_start, word_end};
+use crate::prim::{WORD, char_len, is_name_start, wide_word_end};
 use crate::regex;
 use crate::sql;
 use crate::words::{Words, text_len};
@@ -852,7 +852,7 @@ fn is_brace_frame(f: u8) -> bool {
 fn name_end(b: &[u8], p: usize) -> usize {
     let mut e = name_run(b, p + 1);
     if e < b.len() && b[e] >= 0x80 {
-        e = word_end(b, e);
+        e = wide_word_end(b, e);
     }
     e
 }

@@ -66,7 +66,7 @@ pub fn pixels(
 /// into. Nothing is asked of the terminal and every reply is suppressed (`q=2`): under fzf, a
 /// reply would arrive as keystrokes.
 pub fn transmit(
-    w: &mut impl Write,
+    w: &mut (impl Write + ?Sized),
     id: u32,
     payload: &Payload,
     cols: u16,
@@ -245,14 +245,14 @@ fn diacritic(n: u16) -> char {
 /// An APC stream of base64 chunks: the first carries `header`, every one but the last says more
 /// follow (`m=1`). A full chunk is held until the next byte arrives, so the last one is never
 /// empty.
-struct Chunks<'w, W: Write> {
+struct Chunks<'w, W: Write + ?Sized> {
     w: &'w mut W,
     header: Option<String>,
     buf: Vec<u8>,
     b64: Vec<u8>,
 }
 
-impl<'w, W: Write> Chunks<'w, W> {
+impl<'w, W: Write + ?Sized> Chunks<'w, W> {
     fn new(w: &'w mut W, header: String) -> Self {
         Chunks {
             w,
@@ -284,7 +284,7 @@ impl<'w, W: Write> Chunks<'w, W> {
     }
 }
 
-impl<W: Write> Write for Chunks<'_, W> {
+impl<W: Write + ?Sized> Write for Chunks<'_, W> {
     fn write(&mut self, mut data: &[u8]) -> io::Result<usize> {
         let n = data.len();
         while !data.is_empty() {

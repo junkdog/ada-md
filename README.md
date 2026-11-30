@@ -181,10 +181,12 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `q` `Esc` | quit; `Esc` clears a selection first, and `C-c` always quits |
 | `C-z` | suspend to the shell, back with `fg` |
 
-Search and the lists' filters are smart-case. In the search prompt, `Esc` puts the previous search
-back, an empty pattern repeats the last one, and `↑` `↓` walk this session's searches. Prompts and
-filters edit as a shell does: `←` `→`, `C-a` `C-e`, `C-u` and `C-w`. A jump tints the rows it
-landed on until the next key.
+Search and the lists' filters are smart-case. A search is a regex in Rust's
+[`regex`](https://docs.rs/regex/latest/regex/#syntax) syntax, with Unicode's `\w`, `\d`, `\s`,
+`\b` and case folding, but not the `\p{…}` classes, left out to keep ada small. In the search
+prompt, `Esc` puts the previous search back, an empty pattern repeats the last one, and `↑` `↓`
+walk this session's searches. Prompts and filters edit as a shell does: `←` `→`, `C-a` `C-e`,
+`C-u` and `C-w`. A jump tints the rows it landed on until the next key.
 
 The wheel scrolls, a click follows a link, and a drag, double or triple click selects text, a word,
 or a paragraph (a line of code, a table cell). A copy is the document's text, not the screen's:

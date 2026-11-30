@@ -4,9 +4,9 @@
 //! IAR); since X-181 RISC-V's and MIPS's (GAS's, MARS's and RARS's), Z80's (SM83's too: rgbds,
 //! sjasmplus, z80asm, sdas, TASM) and 6502's (ca65, DASM, ACME, 64tass, NESASM); since X-183
 //! 68k's (Motorola's syntax: vasm, Devpac, ASM-One, asm68k, AS, Easy68K; GAS's, MIT's `%d0` too),
-//! which bat's set has no grammar for either. One scan, the architecture a const generic of it
-//! ([`X86`] … [`M68K`]): its table's column, its comments, its immediates' `#`, `$` and `%`, its
-//! labels.
+//! which bat's set has no grammar for either. One scan, a copy of it a family (a const generic,
+//! [`copy_of`]), the architecture ([`X86`] … [`M68K`]) a value within it: its table's column, its
+//! comments, its immediates' `#`, `$` and `%`, its labels.
 //!
 //! A line is a statement or a few: a label, then a mnemonic, a directive or a macro's name at the
 //! statement's head, then operands. One loop over a line's bytes, a byte's action one load from a
@@ -402,8 +402,7 @@ static WORDS_RM: Words<2048, N_RM, { text_len(&WORD_TEXT_RM) }, true> = Words::n
 const N_8: usize = WORD_LIST_8.len();
 static WORD_TEXT_8: [&[u8]; N_8] = texts(WORD_LIST_8);
 static WORDS_8: Words<2048, N_8, { text_len(&WORD_TEXT_8) }, true> = Words::new(&WORD_TEXT_8);
-static INFO_X86: [u16; N + 1] = info(WORD_LIST, false);
-static INFO_ARM: [u16; N + 1] = info(WORD_LIST, true);
+static INFO_XA: [[u16; 2]; N + 1] = pair(info(WORD_LIST, false), info(WORD_LIST, true));
 static INFO_RM: [[u16; 2]; N_RM + 1] = pair(info(WORD_LIST_RM, false), info(WORD_LIST_RM, true));
 static INFO_8: [[u16; 2]; N_8 + 1] = pair(info(WORD_LIST_8, false), info(WORD_LIST_8, true));
 const N_68: usize = WORD_LIST_68.len();
@@ -423,28 +422,19 @@ const fn pair<const M: usize>(first: [u16; M], second: [u16; M]) -> [[u16; 2]; M
     t
 }
 
-/// The scan's copy an architecture runs on (X-182): x86's and ARM's each their own, RISC-V's and
+/// The scan's copy an architecture runs on (X-182): x86's and ARM's one ([`X86`]), RISC-V's and
 /// MIPS's one ([`RV`]), Z80's, 6502's and 68k's one ([`Z80`]), the architecture a value within
 /// it. A family shares all but a few readings, so a copy each was its size twice over. 68k joined
 /// Z80's and 6502's in X-186 (the user's choice: 32 KB for a few percent of the three's
-/// instructions, its tests of the architecture), its table still its own.
+/// instructions, its tests of the architecture), its table still its own; ARM joined x86 in
+/// BIN-002, on their one table already.
 const fn copy_of(a: u8) -> u8 {
     match a {
+        X86 | ARM => X86,
         RV | MIPS => RV,
         Z80 | M65 | M68K => Z80,
         _ => a,
     }
-}
-
-/// Whether `a`'s copy runs `a` alone ([`copy_of`]): its architecture known where it's built.
-const fn solo(a: u8) -> bool {
-    let mut n = 0;
-    let mut i = 0;
-    while i < ARCHES as u8 {
-        n += (copy_of(i) == a) as u8;
-        i += 1;
-    }
-    n == 1
 }
 
 /// Whether `w` is one of x86inc's temporaries (`DECLARE_REG_TMP`'s `t0`-`t14`, with a size
@@ -483,9 +473,9 @@ pub(crate) fn word_on_each(w: &[u8]) -> [u16; ARCHES] {
         if a == 0 && x86inc_tmp(w) {
             REG
         } else {
-            INFO_X86[a]
+            INFO_XA[a][0]
         },
-        INFO_ARM[a],
+        INFO_XA[a][1],
         INFO_RM[r][0],
         INFO_RM[r][1],
         INFO_8[e][0],
@@ -671,8 +661,8 @@ impl<const A: u8> crate::CarryRuns for Scan<'_, '_, Runs<'_>, A> {
     }
 }
 
-/// The scan of a line; `A` its copy ([`X86`], [`ARM`], [`RV`] for RISC-V's and MIPS's, [`Z80`]
-/// for Z80's, 6502's and 68k's: [`copy_of`]), `arch` its architecture. Every field but `arch` and `arg`
+/// The scan of a line; `A` its copy ([`X86`] for x86's and ARM's, [`RV`] for RISC-V's and MIPS's,
+/// [`Z80`] for Z80's, 6502's and 68k's: [`copy_of`]), `arch` its architecture. Every field but `arch` and `arg`
 /// is the line's own, set where the line starts ([`Scan::lex_line`]), so a block's carried scan
 /// lexes as the line API does.
 struct Scan<'b, 'c, K: Sink, const A: u8> {
@@ -708,26 +698,30 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
     /// Z80's, 6502's and 68k's: `$FF`, `%0101`, a label in the first column; no GAS but 68k's
     /// where its text says.
     const EIGHT: bool = A == Z80;
-    /// The copy runs one architecture ([`solo`]).
-    const SOLO: bool = solo(A);
 
-    /// Whether the architecture is `a`: on a copy of one architecture ([`solo`]) known where it's
-    /// built, on a family's a test of [`Scan::arch`].
+    /// Whether the architecture is `a`: false where the copy is built when `a` is another family's,
+    /// else a test of [`Scan::arch`].
     #[inline(always)]
     fn is(&self, a: u8) -> bool {
-        copy_of(a) == A && (Self::SOLO || self.arch == a)
+        copy_of(a) == A && self.arch == a
     }
 
     /// What a word is on this architecture (its table's lookup, its column's value); 0 for none.
     #[inline(always)]
     fn word(&self, w: &[u8]) -> u16 {
         match A {
-            X86 => WORDS.value(w, &INFO_X86),
-            ARM => WORDS.value(w, &INFO_ARM),
+            X86 => WORDS.value(w, &INFO_XA)[usize::from(self.arch & 1)],
             RV => WORDS_RM.value(w, &INFO_RM)[usize::from(self.arch & 1)],
             _ if self.is(M68K) => WORDS_68.value(w, &INFO_68),
             _ => WORDS_8.value(w, &INFO_8)[usize::from(self.arch & 1)],
         }
+    }
+
+    /// [`Scan::word`] out of line, for the rare lookups (an 8-bit family's first-column `.x`): a
+    /// name's, a head's next token's and a directive's hold it inlined.
+    #[inline(never)]
+    fn word_out(&self, w: &[u8]) -> u16 {
+        self.word(w)
     }
 
     #[inline(always)]
@@ -779,7 +773,7 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
     /// ARM's and 68k's as their text says ([`GAS`]).
     #[inline(always)]
     fn gas(&self) -> bool {
-        A == RV || (A <= ARM || self.is(M68K)) && self.arg & GAS != 0
+        A == RV || (A == X86 || self.is(M68K)) && self.arg & GAS != 0
     }
 
     /// A write: one call on the run sink.
@@ -877,8 +871,17 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
             let c = b[p];
             let from = p;
             p = match ACT[usize::from(c)] {
-                // a letter past ASCII starts a name too (X-186), on the one call of `name`
-                a @ (A_NAME | A_WIDE) if a == A_NAME || !SOL && wide_name(b, p) => self.name(p, p),
+                // a letter past ASCII starts a name too (X-186), on the one call of `name`; on the
+                // Z80, 6502 and 68k copy, a `$` before one its text too ([`Scan::dollar_name`])
+                a @ (A_NAME | A_WIDE | A_DOLLAR)
+                    if match a {
+                        A_NAME => true,
+                        A_WIDE => !SOL && wide_name(b, p),
+                        _ => Self::EIGHT && self.dollar_name(p),
+                    } =>
+                {
+                    self.name(p, p + usize::from(Self::EIGHT && a == A_DOLLAR))
+                }
                 A_SPACE => {
                     let mut e = p + 1;
                     while e < n && ACT[usize::from(b[e])] == A_SPACE {
@@ -890,7 +893,12 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
                         e
                     }
                 }
-                A_DIGIT => self.number(p, p),
+                // a number from a digit or `.5`, on its one call
+                a @ (A_DIGIT | A_DOT)
+                    if a == A_DIGIT || b.get(p + 1).is_some_and(u8::is_ascii_digit) =>
+                {
+                    self.number(p, p)
+                }
                 A_DOT => self.dot(p),
                 A_COMMA => {
                     self.put_hot(p, p + 1, SEPARATOR);
@@ -993,6 +1001,12 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
         self.operand(s, p, e, w)
     }
 
+    /// [`Scan::name`] out of line, for `$foo`: the loop's holds the one copy inlined.
+    #[inline(never)]
+    fn name_out(&mut self, s: usize, p: usize) -> usize {
+        self.name(s, p)
+    }
+
     /// An operand's name `p..e` (its text from `s`), `w` its word.
     #[inline(always)]
     fn operand(&mut self, s: usize, p: usize, mut e: usize, w: u16) -> usize {
@@ -1008,7 +1022,7 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
             w & 0xff
         } else if w == 0 && (self.is(ARM) || self.is(RV) || self.is(M68K)) {
             self.arm_operand(p, e)
-        } else if A == X86 && w == 0 && x86inc_tmp(&self.b[p..e]) {
+        } else if self.is(X86) && w == 0 && x86inc_tmp(&self.b[p..e]) {
             REGISTER
         } else {
             if Self::EIGHT && self.b.get(e) == Some(&b':') && self.is(M65) {
@@ -1131,7 +1145,7 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
             if (c == b'=' || c == b'.' || Self::EIGHT && c == b':') && self.labels_next(e)
                 || Self::EIGHT && s == 0 && c == b'.' && {
                     let t = self.name_end(q);
-                    t > q + 1 && self.word(&b[q..t]) & HEAD != 0
+                    t > q + 1 && self.word_out(&b[q..t]) & HEAD != 0
                 }
             {
                 self.put_hot(s, e, NAME);
@@ -1465,11 +1479,12 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
         NAME
     }
 
-    /// A `.`: a directive at a statement's head (GAS's; MASM's `.code`), a local label
-    /// (`.L1:`, NASM's `.loop:`), a symbol, a section's name, NASM's `..plt`, or the location
-    /// counter alone.
+    /// A `.`, not a number's (`.5`, the code loop's): a directive at a statement's head (GAS's;
+    /// MASM's `.code`), a local label (`.L1:`, NASM's `.loop:`), a symbol, a section's name,
+    /// NASM's `..plt`, or the location counter alone.
     #[inline(always)]
     fn dot(&mut self, p: usize) -> usize {
+        debug_assert!(!self.b.get(p + 1).is_some_and(u8::is_ascii_digit));
         let b = self.b;
         match b.get(p + 1) {
             Some(&c) if starts_name(c) => {
@@ -1484,7 +1499,7 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
                     if !SOL
                         && Self::EIGHT
                         && p == 0
-                        && (self.word(&b[p..e]) & HEAD == 0
+                        && (self.word_out(&b[p..e]) & HEAD == 0
                             || self.is(M68K) && self.label_68k(p, e))
                     {
                         // a local label in the first column (rgbds' `.loop`, DASM's): no
@@ -1527,7 +1542,6 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
                 self.put_hot(p, e, MODIFIER);
                 e
             }
-            Some(c) if c.is_ascii_digit() => self.number(p, p),
             _ => {
                 self.put_hot(p, p + 1, CURRENT);
                 p + 1
@@ -1572,6 +1586,13 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
             return e;
         }
         p
+    }
+
+    /// [`Scan::number`] out of line, for the immediates (AT&T's `$4`, ARM's `#4`, `#-4`): the
+    /// loop's digit holds the one copy inlined.
+    #[inline(never)]
+    fn number_out(&mut self, s: usize, p: usize) -> usize {
+        self.number(s, p)
     }
 
     /// A number from `p` (its text from `s`: an immediate's `#` or `$`): its run of letters,
@@ -1799,8 +1820,10 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
         }
         if self.is(ARM) {
             return match b.get(p + 1) {
-                Some(c) if c.is_ascii_digit() => self.number(p, p + 1),
-                Some(b'-') if b.get(p + 2).is_some_and(u8::is_ascii_digit) => self.number(p, p + 2),
+                Some(c) if c.is_ascii_digit() => self.number_out(p, p + 1),
+                Some(b'-') if b.get(p + 2).is_some_and(u8::is_ascii_digit) => {
+                    self.number_out(p, p + 2)
+                }
                 _ => p + 1,
             };
         }
@@ -2093,10 +2116,25 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
         }
     }
 
-    /// A `$`: AT&T's immediate (`$4`), NASM's location counter (`$`, `$$`), a name; MIPS's
-    /// register (`$t0`, `$31`, `$f2`); Z80's and 6502's hex number (`$FF`).
+    /// Whether the `$` at `p` starts a name's text (`$foo`), on the Z80, 6502 and 68k copy: a
+    /// name's byte after it, but not a hex digit (`$ff`, a number). The loop's name arm takes
+    /// it there: one copy of [`Scan::name`], 9.6 KB less for 2–6% of those rare languages'
+    /// speed (BIN-008); the other copies keep theirs out of line ([`Scan::name_out`]), as fast
+    /// as two, their code unchanged (the arm's `$` a constant `false` there).
+    #[inline(always)]
+    fn dollar_name(&self, p: usize) -> bool {
+        self.b
+            .get(p + 1)
+            .is_some_and(|&c| starts_name(c) && (SOL || !c.is_ascii_hexdigit()))
+    }
+
+    /// A `$`: AT&T's immediate (`$4`), NASM's location counter (`$`, `$$`), a name (on the Z80,
+    /// 6502 and 68k copy, the loop's: [`Scan::dollar_name`]); MIPS's register (`$t0`, `$31`,
+    /// `$f2`); Z80's and 6502's hex number (`$FF`). The immediate and the name on out-of-line
+    /// copies: the loop's digit and name hold the ones inlined.
     #[inline(always)]
     fn dollar(&mut self, p: usize) -> usize {
+        debug_assert!(!(Self::EIGHT && self.dollar_name(p)));
         let b = self.b;
         if !SOL && Self::EIGHT && b.get(p + 1).is_some_and(u8::is_ascii_hexdigit) {
             return self.prefixed(p, p + 1, HEX);
@@ -2110,12 +2148,12 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
             return e;
         }
         match b.get(p + 1) {
-            Some(c) if c.is_ascii_digit() => self.number(p, p + 1),
+            Some(c) if c.is_ascii_digit() => self.number_out(p, p + 1),
             Some(b'$') => {
                 self.put_hot(p, p + 2, CURRENT);
                 p + 2
             }
-            Some(&c) if starts_name(c) => self.name(p, p + 1),
+            Some(&c) if !Self::EIGHT && starts_name(c) => self.name_out(p, p + 1),
             _ => {
                 self.put_hot(p, p + 1, CURRENT);
                 p + 1

@@ -1534,8 +1534,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     }
                     e
                 }
-                A_NAME => self.name(p),
-                A_DIGIT => self.number(p),
+                // one arm a handler, so that each is one copy in the loop: a name from a letter
+                // or past ASCII where a word starts; a number from a digit or `.5`
+                A_NAME | A_WIDE if c < 0x80 || is_word_starting(b, p) => self.name(p),
+                A_DIGIT | A_DOT if c != b'.' || b.get(p + 1).is_some_and(u8::is_ascii_digit) => {
+                    self.number(p)
+                }
                 A_QUOTE => self.string(p, p),
                 A_HASH => self.comment(p),
                 A_DOT => self.dot(p),
@@ -1562,13 +1566,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     }
                     p + 1
                 }
-                A_WIDE => {
-                    if is_word_starting(b, p) {
-                        self.name(p)
-                    } else {
-                        p + char_len(c)
-                    }
-                }
+                A_WIDE => p + char_len(c),
                 _ => {
                     self.prev = P_OP;
                     p + 1
@@ -1612,7 +1610,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             && (q == b'"' || q == b'\'')
             && let Some(_) = prefix(&b[p..e])
         {
-            return self.string(p, e);
+            return self.string_out(p, e);
         }
         let w = WORDS.value(&b[p..e], &INFO);
         if self.prev == P_DOT {
@@ -2157,12 +2155,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         p + 1
     }
 
-    /// `.` at `p`: a number's (`.5`), `...`, a relative import's dots, or an accessor.
+    /// `.` at `p`, not a number's (`.5`, the loop's): `...`, a relative import's dots, or an
+    /// accessor.
     #[inline(always)]
     fn dot(&mut self, p: usize) -> usize {
         let b = self.b;
         match b.get(p + 1) {
-            Some(b'0'..=b'9') => return self.number(p),
             Some(b'.') if b.get(p + 2) == Some(&b'.') && self.head != H_FROM => {
                 self.put(p, p + 3, CONSTANT);
                 self.prev = P_VALUE;

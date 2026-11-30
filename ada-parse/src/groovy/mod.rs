@@ -15,7 +15,9 @@ mod tests;
 mod text;
 
 use crate::emit::{Rules, Run, Runs, Sink, Spans};
-use crate::prim::{WORD, char_len, is_word, is_word_starting, skip_spaces, word_end};
+use crate::prim::{
+    WORD, char_len, is_word, is_word_starting, skip_spaces, wide_word_end, word_end,
+};
 use crate::regex;
 use crate::sql;
 use crate::words::{Words, text_len};
@@ -1310,7 +1312,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             e += 1;
         }
         if e < b.len() && b[e] >= 0x80 {
-            e = word_end(b, e);
+            e = wide_word_end(b, e);
         }
         let w = WORDS.value(&b[p..e], &INFO);
         if !SOL && w & (W_SQL | W_RE) != 0 {

@@ -1568,7 +1568,7 @@ impl<K: Sink> Scan<'_, '_, K> {
                 let e = digits(p + prefix, ok);
                 if e > p + prefix {
                     self.put(p, p + prefix, kind + 1);
-                    self.put_hot(p + prefix, e, kind);
+                    self.put(p + prefix, e, kind);
                     return e;
                 }
             }
@@ -1586,17 +1586,17 @@ impl<K: Sink> Scan<'_, '_, K> {
             }
             let x = self.exponent(f);
             if e > p {
-                self.put_hot(p, e, FLOAT);
+                self.put(p, e, FLOAT);
             }
-            self.put_hot(e, e + 1, FLOAT_DOT);
+            self.put(e, e + 1, FLOAT_DOT);
             if x > e + 1 {
-                self.put_hot(e + 1, x, FLOAT);
+                self.put(e + 1, x, FLOAT);
             }
             return x.max(e + 1);
         }
         let x = self.exponent(e);
         if x > e {
-            self.put_hot(p, x, FLOAT);
+            self.put(p, x, FLOAT);
             return x;
         }
         self.put_hot(p, e, INT);

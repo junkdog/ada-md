@@ -703,7 +703,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             let c = b[p];
             p = match CLASS[usize::from(c)] {
                 C_BLANK => blanks(b, p + 1),
-                C_NAME => self.name(p, name_end(b, p)),
+                // one arm, so that `name` is one copy in the loop: a letter, or past ASCII where
+                // a name starts
+                C_NAME | C_WIDE if c < 0x80 || is_name_start(b, p) => self.name(p, name_end(b, p)),
                 C_DIGIT => self.number(p),
                 C_QUOTE => {
                     self.put_hot(p, p + 1, STRING_BEGIN);
@@ -760,13 +762,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 C_DOT => self.dot(p),
                 C_OP => self.op(p),
-                C_WIDE => {
-                    if is_name_start(b, p) {
-                        self.name(p, name_end(b, p))
-                    } else {
-                        p + char_len(c)
-                    }
-                }
+                C_WIDE => p + char_len(c),
                 _ => p + 1,
             };
         }
@@ -970,7 +966,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.put_hot(p, p + 1, INTERP_END);
                 self.pop();
                 match self.top() {
-                    F_STRING => self.string(p + 1),
+                    F_STRING => self.string_out(p + 1),
                     F_HEREDOC => self.heredoc_text(p + 1),
                     _ => p + 1,
                 }
@@ -1222,6 +1218,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
     }
 
+    /// [`Scan::string`] out of line, for a string's text after an interpolation's `}`: the
+    /// loop's `"` holds the one copy inlined.
+    #[inline(never)]
+    fn string_out(&mut self, p: usize) -> usize {
+        self.string(p)
+    }
+
     /// A quoted string's text from `p`: to its close, the line's end, or an interpolation's
     /// opener.
     #[inline(always)]
@@ -1332,16 +1335,26 @@ fn is_key(b: &[u8], q: usize) -> bool {
 /// `\U\h{8}`; `p` for none.
 #[inline(always)]
 fn escape_end(b: &[u8], p: usize) -> usize {
+    match b.get(p + 1) {
+        Some(b'n' | b'r' | b't' | b'"' | b'\\') => p + 2,
+        Some(b'u' | b'U') => unicode_escape_end(b, p),
+        _ => p,
+    }
+}
+
+/// [`escape_end`]'s `\u` and `\U` at `p`, out of line (they are rare, the hex tests long).
+#[inline(never)]
+fn unicode_escape_end(b: &[u8], p: usize) -> usize {
     let hex = |from: usize, k: usize| {
         b.get(from..from + k)
             .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
     };
-    match b.get(p + 1) {
-        Some(b'n' | b'r' | b't' | b'"' | b'\\') => p + 2,
-        Some(b'u') if hex(p + 2, 8) => p + 10,
-        Some(b'u') if hex(p + 2, 4) => p + 6,
-        Some(b'U') if hex(p + 2, 8) => p + 10,
-        _ => p,
+    if hex(p + 2, 8) {
+        p + 10
+    } else if b[p + 1] == b'u' && hex(p + 2, 4) {
+        p + 6
+    } else {
+        p
     }
 }
 

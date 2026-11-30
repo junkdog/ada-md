@@ -125,12 +125,14 @@ pub fn render(doc: &Doc, theme: &Theme, params: LayoutParams, opts: Options) -> 
 const PIECE: usize = 64 * 1024;
 
 /// [`render`] into `w`, a piece at a time, as [`run`] writes to stdout: no UTF-8 check, no copy.
+/// One copy for every writer (stdout, `-F`'s buffer, a test's): a call a 64 KB piece, where a
+/// copy a writer was 54 KB more of the binary, image decoding with it (BIN-001).
 pub fn write(
     doc: &Doc,
     theme: &Theme,
     params: LayoutParams,
     opts: Options,
-    w: &mut impl Write,
+    w: &mut dyn Write,
 ) -> io::Result<()> {
     let lay_out = || {
         let mut measure = Measure::new(doc, &theme.glyphs);
@@ -218,7 +220,7 @@ fn paint_on(
     overlay: &Overlay,
     rows: Range<usize>,
     n: usize,
-    w: &mut impl Write,
+    w: &mut dyn Write,
 ) -> io::Result<()> {
     let batches = rows.len().div_ceil(BATCH);
     thread::scope(|s| {
@@ -432,12 +434,7 @@ enum Drawn {
 
 impl Drawn {
     /// Decode the image `at` shows, and for kitty send it.
-    fn new(
-        pictures: &Pictures,
-        at: &ImageSlot,
-        slot: u32,
-        w: &mut impl Write,
-    ) -> io::Result<Drawn> {
+    fn new(pictures: &Pictures, at: &ImageSlot, slot: u32, w: &mut dyn Write) -> io::Result<Drawn> {
         let Some(Some((path, px))) = pictures.files.get(at.link as usize) else {
             return Ok(Drawn::Failed(String::new()));
         };

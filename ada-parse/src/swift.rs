@@ -8,7 +8,7 @@
 //! extended syntax, where `#` starts a comment.
 
 use crate::emit::{Rules, Run, Runs, Sink, Spans};
-use crate::prim::{WORD, char_len, is_word, is_word_starting, wide_space, word_end};
+use crate::prim::{WORD, char_len, is_word, is_word_starting, wide_space, wide_word_end, word_end};
 use crate::regex;
 use crate::words::{Words, text_len};
 use crate::{Out, State};
@@ -870,7 +870,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             e += 1;
         }
         if e < b.len() && b[e] >= 0x80 {
-            e = word_end(b, e);
+            e = wide_word_end(b, e);
         }
         let w = WORDS.value(&b[p..e], &INFO);
         if w >> 8 != 0 {

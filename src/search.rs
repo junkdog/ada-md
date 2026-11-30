@@ -571,6 +571,24 @@ mod tests {
         assert_eq!(found(md, "Tldr", 80), ["Tldr"]);
     }
 
+    /// What a search keeps of Unicode (BIN-004): Perl's classes and case folding. Not `\p{…}`
+    /// (README's search paragraph), but a `--workspace` build has it through xtask's fancy-regex,
+    /// whose features unify with ada's, so that isn't asserted here.
+    #[test]
+    fn a_search_keeps_perls_classes_and_case_folding() {
+        let first = |re: &str, text: &str| {
+            let re = compile(re).unwrap();
+            re.find(text).map(|m| m.as_str().to_owned())
+        };
+        assert_eq!(first(r"\w+", "– über").as_deref(), Some("über"));
+        assert_eq!(first(r"\d+", "x ١٢٣").as_deref(), Some("١٢٣"));
+        assert_eq!(
+            first(r"\bstraße\b", "Die STRASSE, die Straße").as_deref(),
+            Some("Straße")
+        );
+        assert_eq!(first("ärger", "ÄRGER").as_deref(), Some("ÄRGER"));
+    }
+
     /// The binary search over a unit's segments finds what a scan of all of them finds, on every
     /// fixture (diagrams draw some labels twice, so their segments overlap), down to one column.
     #[test]
