@@ -604,6 +604,7 @@ fn a_block_lexes_as_its_lines() {
 
 /// Each construct repeated on one long line lexes in linear time (the guide's mistake 17).
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_are_linear() {
     for unit in [
         "mov eax, [rbx+4] ",

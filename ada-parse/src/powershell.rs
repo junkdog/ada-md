@@ -3057,6 +3057,7 @@ mod tests {
     /// run of `a-a-…` before `.exe`, a verb's `.+?` to the line's end, a number's digits) are
     /// memoized or bounded, so a long line stays linear.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn long_lines_stay_linear() {
         let lines = [
             "${".repeat(30000),

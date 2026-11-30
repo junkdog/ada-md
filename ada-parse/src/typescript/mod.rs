@@ -3973,6 +3973,7 @@ mod tests {
 
     /// Long lines lex in linear time: a line of unclosed generics, groups and templates.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn long_lines_stay_linear() {
         for unit in ["a<b(", "(x: ", "`${", "<T,>(", "f<(", "{ a: (", "/*", "@x("] {
             let line = unit.repeat(20_000);

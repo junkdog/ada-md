@@ -384,6 +384,7 @@ fn openers_at_a_lines_end() {
 
 /// Each construct repeated on one long line lexes in linear time (the guide's mistake 17).
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_are_linear() {
     for unit in [
         "[", "](", "[a](", "[a](b \"", "[a](b '", "![", "<a x=\"", "<a x='", "<a ", "</a", "`",

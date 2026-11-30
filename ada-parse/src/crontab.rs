@@ -698,6 +698,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn long_lines_lex_in_linear_time() {
         for unit in ["1-5,", "*/", "x5", "# TODO", "@", "A", ", "] {
             let line = format!("{}{}", "* * * ", unit.repeat(200_000));

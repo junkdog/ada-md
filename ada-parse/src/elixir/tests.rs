@@ -312,6 +312,7 @@ fn a_block_lexes_as_its_lines() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_lex_in_linear_time() {
     for unit in [
         "def f(a) when is_atom(a), do: \"#{a}\" <> ~r/x+/ ",

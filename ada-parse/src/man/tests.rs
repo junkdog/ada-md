@@ -294,6 +294,7 @@ fn c() {
 
 /// Long lines lex in linear time: a line of `(`s or `-`s each looking back or ahead.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_stay_linear() {
     use std::time::Instant;
     let time = |unit: &str, n: usize| {

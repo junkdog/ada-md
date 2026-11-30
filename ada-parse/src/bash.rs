@@ -4672,6 +4672,7 @@ mod tests {
     /// Lines of the fast loop's constructs repeated, and of the hand-overs from it, lex in
     /// linear time.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn long_lines_stay_linear() {
         let lines = [
             "x=".repeat(30000),

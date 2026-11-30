@@ -434,6 +434,7 @@ fn a_block_lexes_as_its_lines() {
 
 /// Each construct repeated on one long line lexes in linear time.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_lex_in_linear_time() {
     for unit in [
         "a:b",
@@ -487,6 +488,7 @@ fn a_backslash_at_the_end_moves_on() {
 
 /// The old scanner's long lines (its memoized runs) stay linear on this one too.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn the_old_scanners_long_lines_stay_linear() {
     let lines = [
         format!("a {{ b: {}", "a-".repeat(30000)),

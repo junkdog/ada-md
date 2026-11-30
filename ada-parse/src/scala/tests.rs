@@ -635,6 +635,7 @@ fn spans_stay_in_order_on_every_line() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_lex_in_linear_time() {
     for unit in [
         "a(",

@@ -284,6 +284,7 @@ fn a_block_lexes_as_its_lines() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_lex_in_linear_time() {
     for unit in [
         "a ",
@@ -681,6 +682,7 @@ fn a_shell_block_lexes_as_its_lines() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_shell_lines_lex_in_linear_time() {
     for (head, unit) in [
         ("{ postPatch = ''", "${a} "),
@@ -875,6 +877,7 @@ fn a_file_block_lexes_as_its_lines() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_file_lines_lex_in_linear_time() {
     for (head, unit) in [
         ("a = writeText \"a.json\" ''", "[1, ${a}, "),

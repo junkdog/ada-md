@@ -467,6 +467,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn long_lines_lex_in_linear_time() {
         for unit in ["Requires: a >= 1, ", "x=${a}$$@b@\\#", "Libs: -la ", "${@"] {
             let line = unit.repeat(20_000);

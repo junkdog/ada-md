@@ -3048,6 +3048,7 @@ mod tests {
     /// the rest of the line from every start) and `identifier_create` stepping a long run of
     /// spaces: both linear now, so these take microseconds, not minutes.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn long_lines_stay_linear() {
         let comments = "COMMENT ON TABLE\x0c\x0c\x0c\x0c t x ".repeat(3000);
         let create = format!("CREATE TABLE 'a{}x", " ".repeat(60000));

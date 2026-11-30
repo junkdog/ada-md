@@ -1615,6 +1615,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn long_lines_lex_in_linear_time() {
         for lang in [Lang::SshConfig, Lang::SshdConfig] {
             for unit in [

@@ -72,6 +72,7 @@ fn namespaces_and_escapes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn backslash_runs_are_linear() {
     // G-001's shape: a run of backslashes, words and a colon
     for n in [32, 1024, 65536] {
@@ -127,6 +128,7 @@ fn deep_nesting_keeps_its_bodies() {
 /// Long lines of shapes that make a scan read ahead stay linear: each shape's line at four times
 /// the length takes well under sixteen times as long (the best of three).
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_stay_linear() {
     let shapes: &[(Lang, &str)] = &[
         (Lang::Lisp, "\\"),

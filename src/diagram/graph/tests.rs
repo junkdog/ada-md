@@ -255,6 +255,7 @@ fn what_doesnt_parse_is_left_as_source() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn big_graphs_stay_bounded() {
     let n = 120;
     let mut src = String::from("graph TD\n");

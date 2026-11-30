@@ -290,6 +290,7 @@ mod tests {
     /// A long line of comments, behind a deep quote's markers, strips in linear time (PAR-013:
     /// each comment looked back to its line's start, 3.8 s for 80,000 on one line).
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn a_long_line_of_comments_is_linear() {
         let n = 100_000;
         let text = ">".repeat(1000) + &" %%a%%".repeat(n) + "\n";
