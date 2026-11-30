@@ -775,6 +775,24 @@ static CLS: [u8; 256] = {
     t
 };
 
+/// [`CLS`] for [`Scan::name`]'s loop: [`C_STOP_HI`] past ASCII, where the loop stops (as at a 0)
+/// and the name goes to [`Scan::wide_name`], which reads it again by characters. Read on through
+/// such bytes, as `CLS` does, the loop crossed a whole run of names and non-word characters
+/// (`y�y�…`, `y` and a no-break space…) for each name in it, while the name ended at its first
+/// non-word character: quadratic (fuzz round 15).
+static NAME_CLS: [u8; 256] = {
+    let mut t = [C_STOP_HI; 256];
+    let mut c = 0;
+    while c < 128 {
+        t[c] = CLS[c];
+        c += 1;
+    }
+    t
+};
+/// A byte past ASCII in [`NAME_CLS`]: negative as an `i8`, so one signed test stops the loop at it
+/// and at a 0.
+const C_STOP_HI: u8 = 0x80;
+
 /// A name's ASCII bytes past its first: `[$\w]`.
 static NAME: [bool; 256] = {
     let mut t = [false; 256];
@@ -1144,15 +1162,18 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let n = b.len();
         let mut bits = CLS[usize::from(b[p])];
         let mut e = p + 1;
+        let mut stop = 0;
         while e < n {
-            let k = CLS[usize::from(b[e])];
-            if k == 0 {
+            let k = NAME_CLS[usize::from(b[e])];
+            if (k as i8) <= 0 {
+                stop = k;
                 break;
             }
             bits |= k;
             e += 1;
         }
-        if bits & C_HI != 0 {
+        // a byte past ASCII ends the ASCII run: the name goes on, or ends there, by characters
+        if stop != 0 {
             return self.wide_name(p, top);
         }
         self.name_to(p, e, top, bits)
@@ -3971,11 +3992,24 @@ mod tests {
         );
     }
 
-    /// Long lines lex in linear time: a line of unclosed generics, groups and templates.
+    /// Long lines lex in linear time: a line of unclosed generics, groups and templates, and of
+    /// names each ended by a non-word character past ASCII (fuzz round 15: `name` read each to
+    /// the line's end).
     #[test]
     #[cfg_attr(miri, ignore)]
     fn long_lines_stay_linear() {
-        for unit in ["a<b(", "(x: ", "`${", "<T,>(", "f<(", "{ a: (", "/*", "@x("] {
+        for unit in [
+            "a<b(",
+            "(x: ",
+            "`${",
+            "<T,>(",
+            "f<(",
+            "{ a: (",
+            "/*",
+            "@x(",
+            "y\u{fffd}",
+            "y\u{a0}",
+        ] {
             let line = unit.repeat(20_000);
             let t = std::time::Instant::now();
             let _ = marked(Lang::TypeScript, &[&line]);
