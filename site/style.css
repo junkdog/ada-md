@@ -107,8 +107,11 @@ figcaption { margin-top: .5rem; font-size: .88rem; color: var(--muted); }
 .pair .card .text + figure { margin-top: 0; }
 .side { display: grid; grid-template-columns: minmax(0, var(--clip)) 1fr; gap: var(--gap); align-items: center; }
 .side .text { margin: 0; }
+/* the clip on the right, so two side cards in a row zigzag */
+.side.flip { grid-template-columns: 1fr minmax(0, var(--clip)); }
+.side.flip figure { order: 1; }
 @media (max-width: 1424px) {
-  .media-2, .pair, .side { grid-template-columns: minmax(0, var(--clip)); }
+  .media-2, .pair, .side, .side.flip { grid-template-columns: minmax(0, var(--clip)); }
   .card, .pair { max-width: calc(var(--clip) + 32px); }
   .side .text { order: -1; }
   .pair { row-gap: 5rem; }
