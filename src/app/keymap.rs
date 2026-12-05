@@ -479,6 +479,9 @@ pub struct Keymap {
     selecting: bool,
     /// The button has been dragged since it went down.
     dragged: bool,
+    /// The row a right-button drag was last at, until the button is released: the drag pans
+    /// the document, its rows following the pointer.
+    pan: Option<u16>,
     /// The last press: its cell, when, and its count, which presses on the same cell in quick
     /// succession raise.
     last_press: Option<((u16, u16), Instant, u8)>,
@@ -768,7 +771,8 @@ impl Keymap {
     /// The wheel scrolls the document (under the search prompt too), moves through a list or the
     /// settings, or scrolls the help; sideways, it scrolls code. A left button released on the
     /// cell it went down on clicks there in normal mode and in the settings; a drag isn't a click.
-    /// The save box takes no mouse.
+    /// A drag with the right button pans the document (under the search prompt too) or the help,
+    /// its rows following the pointer. The save box takes no mouse.
     ///
     /// In normal mode, the left button selects text too (ADR-38): each press is a
     /// [`Msg::Press`], counted 2 and 3 when it comes within `MULTI_CLICK` of the one before on
@@ -823,6 +827,27 @@ impl Keymap {
                     col: at.0,
                     row: at.1,
                 })
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                self.pan = Some(at.1);
+                return None;
+            }
+            // the pointer moved down: so do the rows, bringing what's above into view
+            MouseEventKind::Drag(MouseButton::Right) => {
+                let from = self.pan.replace(at.1)?;
+                let by = i32::from(from) - i32::from(at.1);
+                match self.mode {
+                    _ if by == 0 => return None,
+                    Mode::Normal | Mode::Search(_) => Some(Msg::Scroll {
+                        by: ScrollBy::Rows(by),
+                    }),
+                    Mode::Help => Some(Msg::HelpScroll { by }),
+                    _ => None,
+                }
+            }
+            MouseEventKind::Up(MouseButton::Right) => {
+                self.pan = None;
+                return None;
             }
             MouseEventKind::Drag(_) => {
                 self.pressed = None;
@@ -1121,6 +1146,42 @@ mod tests {
         press(&mut km, KeyCode::Char('S'));
         assert_eq!(down(&mut km), None, "the save box waits for an answer");
         assert_eq!(press(&mut km, KeyCode::Char('n')), Some(Msg::SaveCancel));
+    }
+
+    #[test]
+    fn a_right_button_drag_pans_with_the_pointer() {
+        let mut km = Keymap::default();
+        let right = MouseButton::Right;
+        let rows = |by| {
+            Some(Msg::Scroll {
+                by: ScrollBy::Rows(by),
+            })
+        };
+        assert_eq!(mouse(&mut km, MouseEventKind::Down(right), 7, 10), None);
+        // down: the rows follow, so what's above comes into view
+        assert_eq!(mouse(&mut km, MouseEventKind::Drag(right), 7, 14), rows(-4));
+        assert_eq!(mouse(&mut km, MouseEventKind::Drag(right), 9, 14), None);
+        assert_eq!(mouse(&mut km, MouseEventKind::Drag(right), 9, 12), rows(2));
+        assert_eq!(mouse(&mut km, MouseEventKind::Up(right), 9, 12), None);
+        // released: a stray drag pans nothing
+        assert_eq!(mouse(&mut km, MouseEventKind::Drag(right), 9, 5), None);
+        // under the search prompt and in the help too, not in a list
+        press(&mut km, KeyCode::Char('/'));
+        mouse(&mut km, MouseEventKind::Down(right), 7, 10);
+        assert_eq!(mouse(&mut km, MouseEventKind::Drag(right), 7, 7), rows(3));
+        mouse(&mut km, MouseEventKind::Up(right), 7, 7);
+        press(&mut km, KeyCode::Esc);
+        press(&mut km, KeyCode::Char('?'));
+        mouse(&mut km, MouseEventKind::Down(right), 7, 10);
+        assert_eq!(
+            mouse(&mut km, MouseEventKind::Drag(right), 7, 11),
+            Some(Msg::HelpScroll { by: -1 })
+        );
+        mouse(&mut km, MouseEventKind::Up(right), 7, 11);
+        press(&mut km, KeyCode::Char('q'));
+        press(&mut km, KeyCode::Char('o'));
+        mouse(&mut km, MouseEventKind::Down(right), 7, 10);
+        assert_eq!(mouse(&mut km, MouseEventKind::Drag(right), 7, 11), None);
     }
 
     #[test]

@@ -202,9 +202,10 @@ back, an empty pattern repeats the last one, and `↑` `↓` walk this session's
 and filters edit as a shell does: `←` `→`, `C-a` `C-e`, `C-u` and `C-w`. A jump tints the rows it
 landed on until the next key.
 
-The wheel scrolls, a click follows a link, and a drag, double or triple click selects text, a word,
-or a paragraph (a line of code, a table cell). A copy is the document's text, not the screen's:
-paragraphs unwrapped, code without line numbers or wrap marks, table cells as tab-separated values,
+The wheel scrolls, as does a drag with the right button held, the rows following the pointer. A
+click follows a link, and a drag, double or triple click selects text, a word, or a paragraph (a
+line of code, a table cell). A copy is the document's text, not the screen's: paragraphs
+unwrapped, code without line numbers or wrap marks, table cells as tab-separated values,
 or as a markdown table once whole rows and the header are in. `y` copies over OSC 52, or every
 selection is copied as it's made with `copy_on = "select"`. Most terminals select their own way
 with `Shift` held; `M` hands them the mouse, and `mouse = false` starts that way.

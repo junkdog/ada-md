@@ -349,9 +349,9 @@ pub fn default_text() -> String {
 # Code blocks, heading bars, table stripes, the status bar and popups keep theirs either way.
 # theme_bg = true
 
-# Take the mouse (`M` toggles it): the wheel scrolls, a click follows a link, and a drag
-# selects. Most terminals still select their own way with Shift held; false leaves the mouse
-# to the terminal.
+# Take the mouse (`M` toggles it): the wheel and a right-button drag scroll, a click follows a
+# link, and a drag selects. Most terminals still select their own way with Shift held; false
+# leaves the mouse to the terminal.
 # mouse = true
 
 # With the mouse taken, a drag selects text, a double click a word, and a triple click a
