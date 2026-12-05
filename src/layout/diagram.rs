@@ -56,6 +56,7 @@ pub(super) fn layout(
     if let Some(info) = b.out.code.get_mut(code.id as usize) {
         *info = CodeInfo {
             key: None,
+            was: None,
             width: canvas.width().min(usize::from(u16::MAX)) as u16,
             window: avail,
         };

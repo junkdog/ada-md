@@ -61,7 +61,7 @@ pub fn line(b: &[u8], out: &mut Out) {
     scan(b, out, &mut Push);
 }
 
-/// [`line`]'s runs by theme rule written to `k` (X-163): inline in a block's loop, as the line
+/// [`line()`]'s runs by theme rule written to `k` (X-163): inline in a block's loop, as the line
 /// formats' are (X-050), [`crate::lex_runs`]' line too. Read from its spans, a line cost ada's
 /// path ~118 instructions past its scan (X-074's run sink, a table call a line, ran 3–4% slower
 /// in ada).
@@ -74,7 +74,7 @@ impl crate::LineScan for RunLine {
     }
 }
 
-/// [`line`] on the sink `k`. The grammar's patterns in its order, but only those that can
+/// [`line()`] on the sink `k`. The grammar's patterns in its order, but only those that can
 /// match a line starting with its first byte (X-163): a context line, the commonest, is the
 /// Perforce to-file's test alone.
 #[inline(always)]
@@ -231,7 +231,7 @@ fn find(b: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// A unified diff's hunk header, `@@ -a[,b] +c[,d] @@ section` (X-174), or a combined diff's,
 /// `@@@ -a,b -c,d +e,f @@@ section` (X-176): how many of the old file's lines and the new file's
-/// the hunk holds, and where its section text is, the bytes [`line`] gives the section's kind.
+/// the hunk holds, and where its section text is, the bytes `line` gives the section's kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hunk {
     /// The old file's lines; a combined diff's first parent's.

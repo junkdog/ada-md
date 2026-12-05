@@ -10,7 +10,7 @@
 
 use crate::prim::WORD;
 
-/// A pattern for [`matches`]: a byte of a class, a run of bytes (ASCII's case ignored), a
+/// A pattern for [`matches()`]: a byte of a class, a run of bytes (ASCII's case ignored), a
 /// sequence, ordered alternatives, a greedy counted repeat, `\b`; and a class's whole run, one
 /// byte or more, never given back (`[0-9a-z]{1,}` where no byte of its class can follow).
 #[derive(Clone, Copy)]

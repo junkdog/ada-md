@@ -9,12 +9,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
-use super::effects::{Stdin, stdin_of};
+use super::effects::{Stdin, stdin_for};
 use super::{Cmd, Computed, Document, Msg, State, load_doc};
 use crate::doc::{Embeds, Flavor};
 use crate::filetype::FileType;
 use crate::layout::{LayoutParams, Sort};
 use crate::links::Resolver;
+use crate::text::Text;
 use crate::theme::Glyphs;
 
 /// What the loader needs to prepare a document the way `update` would install it.
@@ -28,7 +29,7 @@ pub struct Prepare {
     /// The text ada holds for the file already, on screen or cached, with the notes its embeds
     /// name. If the file and those still read the same, `update` has its document, and nothing is
     /// parsed.
-    pub known: Option<(Arc<str>, Embeds)>,
+    pub known: Option<(Text, Embeds)>,
     /// The type `-l` gives the file.
     pub forced: Option<FileType>,
     /// Which markdown a note is read as, with the vault the load finds (ADR-45).
@@ -73,7 +74,7 @@ pub fn prepare(msg: Msg, how: &Prepare) -> Msg {
     else {
         return msg;
     };
-    let known = (how.known.as_ref()).is_some_and(|(t, e)| *t == text && *e == embeds);
+    let known = (how.known.as_ref()).is_some_and(|(t, e)| **t == *text && *e == embeds);
     let doc = (!known).then(|| {
         let (glyphs, params) = (&how.glyphs, how.params);
         let read = (how.forced, how.flavor.dialect(vault), embeds.clone());
@@ -107,7 +108,7 @@ pub fn spawn_worker(
     let (jobs, rx) = mpsc::channel::<Job>();
     thread::spawn(move || {
         for (path, how) in rx {
-            let loaded = load_doc(&path, stdin_of(&stdin).as_ref(), &*resolver);
+            let loaded = load_doc(&path, stdin_for(&stdin, &path).as_ref(), &*resolver);
             if tx.send(prepare(loaded, &how)).is_err() {
                 return;
             }

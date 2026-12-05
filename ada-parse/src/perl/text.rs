@@ -188,7 +188,7 @@ pub(super) fn escape_end(b: &[u8], q: usize, end: usize) -> usize {
 }
 
 /// Where a `printf` placeholder at `q` (a `%`) ends before `end`, as bat reads one, or `None`:
-/// `%%`, or `%` [index] [flags] [width] [vector or precision] [size] conversion.
+/// `%%`, or `%` \[index\] \[flags\] \[width\] \[vector or precision\] \[size\] conversion.
 pub(super) fn placeholder_end(b: &[u8], q: usize, end: usize) -> Option<usize> {
     let at = |i: usize| if i < end { b[i] } else { 0 };
     let mut e = q + 1;

@@ -17,7 +17,8 @@ impl State {
         let doc = self
             .doc
             .as_ref()
-            .filter(|d| self.config.live_reload != LiveReload::Off && d.path.as_os_str() != "-")?;
+            .filter(|d| self.config.live_reload != LiveReload::Off || self.follows(d))
+            .filter(|d| d.path.as_os_str() != "-")?;
         Some(Cmd::Watch {
             path: doc.path.clone(),
             mtime: doc.mtime,
@@ -28,8 +29,9 @@ impl State {
     /// The watched file changed on disk: read it again, or, with `notify` (FEAT-014), mark it
     /// until `r` does. A change back to the time of the text on screen takes the mark away.
     pub(super) fn file_changed(&mut self, path: &Path, mtime: Option<u64>) -> Vec<Cmd> {
-        if path.as_os_str() == "-" {
-            return self.stdin_read();
+        // a followed file is read on from its end (FEAT-027)
+        if let Some(cmds) = self.followed_changed(path) {
+            return cmds;
         }
         let Some(doc) = self.doc.as_mut() else {
             return Vec::new();

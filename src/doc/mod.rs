@@ -1,5 +1,5 @@
 //! The document IR (ADR-01, ADR-02): an owned, markup-free block tree, parsed once per source
-//! version. Nothing downstream of [`parse`] sees pulldown-cmark types.
+//! version. Nothing downstream of [`parse()`] sees pulldown-cmark types.
 
 mod comments;
 pub mod embed;
@@ -18,6 +18,7 @@ use std::ops::BitOr;
 use std::sync::Arc;
 
 use crate::diagram::Diagram;
+use crate::text::Text;
 
 pub use embed::{Embed, Embedded, Embeds};
 pub use fence::language as fence_language;
@@ -352,7 +353,8 @@ pub struct CodeBlock {
     /// Indexes per-document code data such as line widths and highlighting.
     pub id: CodeId,
     pub lang: Option<Box<str>>,
-    pub text: Arc<str>,
+    /// Its text, which a whole file's grows in as more of the file is read (FEAT-027).
+    pub text: Text,
     /// Content hash, the key of the highlight cache (P3).
     pub hash: u64,
     /// The source line of the first line of code.
@@ -368,7 +370,7 @@ pub struct CodeBlock {
     pub diagram: Option<Arc<Diagram>>,
     /// The input as it came, escapes and all, of text in its own colors (FEAT-022,
     /// [`crate::highlight::ANSI`]): `text` is without them, and the highlighting reads them.
-    pub colors: Option<Arc<str>>,
+    pub colors: Option<Text>,
 }
 
 impl CodeBlock {
@@ -378,7 +380,7 @@ impl CodeBlock {
     }
 
     /// The text its highlighting reads: the input with its escapes, for text in its own colors.
-    pub fn highlight_text(&self) -> &Arc<str> {
+    pub fn highlight_text(&self) -> &Text {
         self.colors.as_ref().unwrap_or(&self.text)
     }
 }

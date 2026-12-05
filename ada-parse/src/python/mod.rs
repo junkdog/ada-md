@@ -358,7 +358,7 @@ const NC_MAGIC_VAR: u16 = 5;
 const NC_LANGUAGE: u16 = 6;
 const NC_CONSTANT: u16 = 7;
 
-/// A string's leaves: [`STR`] and 32 a text scope ([`T_SINGLE`]…), each one of these.
+/// A string's leaves: [`STR`] and 32 a text scope ([`TEXT_SCOPES`]), each one of these.
 const STR: u16 = 256;
 const S_TEXT: u16 = 0;
 const S_BEGIN: u16 = 1;
@@ -1160,7 +1160,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     line_on::<_, false>(b, state, out, Spans::new());
 }
 
-/// [`line`]'s runs by theme rule pushed to `runs`.
+/// [`line()`]'s runs by theme rule pushed to `runs`.
 #[inline(never)]
 pub fn line_runs(
     b: &[u8],

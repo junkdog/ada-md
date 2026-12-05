@@ -116,7 +116,7 @@ pub(crate) fn boundary(l: &Line, i: usize) -> bool {
     (i > 0 && w(i - 1)) != w(i)
 }
 
-/// [`doctype`] at `k`, where a `<!` is.
+/// The `doctype` pattern at `k`, where a `<!` is.
 pub(crate) fn doctype_at(l: &Line, k: usize) -> Option<M> {
     let word = l.b.get(k + 2..k + 9)?;
     if !(word.eq_ignore_ascii_case(b"DOCTYPE") && boundary(l, k + 9)) {
@@ -126,14 +126,14 @@ pub(crate) fn doctype_at(l: &Line, k: usize) -> Option<M> {
     Some(M::new(k, k + 9).g(1, k, k + 2).g(group, k + 2, k + 9))
 }
 
-/// [`declaration`] at `k`, where a `<!` is.
+/// The `declaration` pattern at `k`, where a `<!` is.
 pub(crate) fn declaration_at(l: &Line, k: usize, kw: &[u8]) -> Option<M> {
     let e = k + 2 + kw.len();
     (l.b.get(k + 2..e) == Some(kw) && boundary(l, e))
         .then(|| M::new(k, e).g(1, k, k + 2).g(2, k + 2, e))
 }
 
-/// [`unknown_open`] at `k`, where a `<!` is.
+/// The `unknown_open` pattern at `k`, where a `<!` is.
 pub(crate) fn unknown_at(l: &Line, k: usize) -> M {
     let e = l.run(k + 2, |c| {
         !matches!(c, b'?' | b'/' | b'<' | b'>') && !is_space(c)
@@ -141,7 +141,7 @@ pub(crate) fn unknown_at(l: &Line, k: usize) -> M {
     M::new(k, e).g(1, k, k + 2).g(2, k + 2, e)
 }
 
-/// [`attr_type`] at `p`.
+/// The `attr_type` pattern at `p`.
 pub(crate) fn attr_type_at(l: &Line, p: usize) -> Option<M> {
     const WORDS: [&[u8]; 9] = [
         b"CDATA",
@@ -164,7 +164,7 @@ pub(crate) fn attr_type_at(l: &Line, p: usize) -> Option<M> {
         .map(|w| M::new(p, p + w.len()))
 }
 
-/// [`attr_default`] at `k`, where a `#` is.
+/// The `attr_default` pattern at `k`, where a `#` is.
 pub(crate) fn attr_default_at(l: &Line, k: usize) -> Option<M> {
     let rest = &l.b[k + 1..];
     [&b"FIXED"[..], b"IMPLIED", b"REQUIRED"]
@@ -173,7 +173,7 @@ pub(crate) fn attr_default_at(l: &Line, k: usize) -> Option<M> {
         .map(|w| M::new(k, k + 1 + w.len()).g(1, k, k + 1))
 }
 
-/// [`dtd_attr_name`] at `p`.
+/// The `dtd_attr_name` pattern at `p`.
 pub(crate) fn dtd_attr_name_at(l: &Line, p: usize) -> Option<M> {
     if !(l.is(p, is_name2_start) && boundary(l, p)) {
         return None;
@@ -185,7 +185,7 @@ pub(crate) fn dtd_attr_name_at(l: &Line, p: usize) -> Option<M> {
         .map(|e| M::new(p, e))
 }
 
-/// [`placeholder`] at `k`, where a `#` is.
+/// The `placeholder` pattern at `k`, where a `#` is.
 pub(crate) fn placeholder_at(l: &Line, k: usize) -> Option<M> {
     let rest = &l.b[k + 1..];
     if rest.starts_with(b"PCDATA") {
@@ -195,7 +195,7 @@ pub(crate) fn placeholder_at(l: &Line, k: usize) -> Option<M> {
         .then(|| M::new(k, k + 6).g(1, k, k + 1))
 }
 
-/// [`marked_name`] at `k`, where the mark is.
+/// The `marked_name` pattern at `k`, where the mark is.
 pub(crate) fn marked_name_at(l: &Line, k: usize) -> Option<M> {
     if !l.is(k + 1, is_name2_start) {
         return None;
@@ -204,7 +204,7 @@ pub(crate) fn marked_name_at(l: &Line, k: usize) -> Option<M> {
     (l.at(e) == Some(b';')).then(|| M::new(k, e + 1).g(1, k, k + 1).g(2, e, e + 1))
 }
 
-/// [`char_ref`] at `k`, where a `&#` is.
+/// The `char_ref` pattern at `k`, where a `&#` is.
 pub(crate) fn char_ref_at(l: &Line, k: usize, hex: bool) -> Option<M> {
     let x = usize::from(hex);
     let marked = !hex || l.is(k + 2, |c| c == b'x' || c == b'X');
@@ -222,7 +222,7 @@ pub(crate) fn char_ref_at(l: &Line, k: usize, hex: bool) -> Option<M> {
     (l.at(e) == Some(b';')).then(|| M::new(k, e + 1).g(1, k, k + 2 + x).g(2, e, e + 1))
 }
 
-/// [`dtd_name`] at `p`.
+/// The `dtd_name` pattern at `p`.
 pub(crate) fn dtd_name_at(l: &Line, p: usize) -> Option<M> {
     if !l.is(p, is_name2_start) {
         return None;
@@ -232,7 +232,7 @@ pub(crate) fn dtd_name_at(l: &Line, p: usize) -> Option<M> {
         .then(|| M::new(p, e))
 }
 
-/// [`preprocessor_xml`] at `k`, where a `<?` is.
+/// The `preprocessor_xml` pattern at `k`, where a `<?` is.
 pub(crate) fn preprocessor_xml_at(l: &Line, k: usize) -> Option<M> {
     let ahead = |i: usize| l.is(i, |c| matches!(c, b'?' | b'<' | b'>') || is_space(c));
     let q = k + 2;
@@ -257,7 +257,7 @@ pub(crate) fn preprocessor_xml_at(l: &Line, k: usize) -> Option<M> {
     None
 }
 
-/// [`preprocessor_other`] at `k`, where a `<?` is.
+/// The `preprocessor_other` pattern at `k`, where a `<?` is.
 pub(crate) fn preprocessor_other_at(l: &Line, k: usize) -> Option<M> {
     let q = k + 2;
     if !l.is(q, is_name2_start) {
@@ -318,7 +318,7 @@ pub(crate) fn qname(l: &Line, q: usize, mut m: M, first: usize) -> Option<M> {
     Some(m.g(first + 3 + usize::from(!lvalid), q, e))
 }
 
-/// [`attribute`] at `p`.
+/// The `attribute` pattern at `p`.
 pub(crate) fn attribute_at(l: &Line, p: usize) -> Option<M> {
     let free = |c: u8| !matches!(c, b'=' | b'/' | b'<' | b'>') && !is_space(c);
     let ahead = |e: usize| {

@@ -497,7 +497,7 @@ pub fn line_objcpp(b: &[u8], state: &mut State, out: &mut Out) {
     line_on(b, state, out, L_OBJCPP, Spans::new());
 }
 
-/// [`line`]'s runs by theme rule pushed to `runs`.
+/// [`line()`]'s runs by theme rule pushed to `runs`.
 #[inline(never)]
 pub fn line_runs(
     b: &[u8],

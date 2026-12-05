@@ -4,12 +4,12 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use super::{Cmd, Dir, Document, Loaded, Prepared, ScrollAnchor, State};
 use crate::doc::{AnchorId, AnchorKind, Doc, LineRange, LinkId, LinkKind};
 use crate::filetype::FileType;
 use crate::links::{self, LocalTarget, Resolved, Target};
+use crate::text::Text;
 
 /// Recently visited documents kept parsed and laid out, besides the current one.
 const CACHE: usize = 15;
@@ -42,7 +42,7 @@ pub(super) struct Entry {
     focus: Option<LinkId>,
 }
 
-/// The status while the rest of stdin is read (PGR-008).
+/// The status until stdin ends, its lines shown as they come (PGR-008, FEAT-027).
 pub const READING: &str = "reading stdin…";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -603,17 +603,9 @@ impl State {
         vec![self.load_cmd(entry.path)]
     }
 
-    /// The rest of stdin has been read (PGR-008): the document on screen, what was read of it
-    /// at startup, is read again, keeping its place, as `r` reads a file. Elsewhere, stdin's
-    /// document is read whole when it's next shown.
-    pub(super) fn stdin_read(&mut self) -> Vec<Cmd> {
-        if self.status.as_deref() == Some(READING) {
-            self.status = None;
-        }
-        if self.nav.is_some() {
-            return Vec::new();
-        }
-        let Some(entry) = self.entry().filter(|e| e.path.as_os_str() == "-") else {
+    /// Read the document on screen again whole, keeping its place: the input it shows grew.
+    pub(super) fn read_whole(&mut self) -> Vec<Cmd> {
+        let Some(entry) = self.entry() else {
             return Vec::new();
         };
         self.nav = Some(Nav {
@@ -629,7 +621,7 @@ impl State {
         &mut self,
         mut nav: Nav,
         (mtime, vault, embeds): Loaded,
-        text: Arc<str>,
+        text: Text,
         prepared: Option<Prepared>,
     ) -> Vec<Cmd> {
         if nav.op == NavOp::Reload {

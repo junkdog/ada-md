@@ -5,6 +5,7 @@
 mod diffs;
 mod effects;
 mod find;
+mod follow;
 mod handoff;
 mod imaging;
 mod input;
@@ -25,10 +26,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::config::LiveReload;
-use crate::doc::{CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, Vault};
+use crate::doc::{
+    BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, Vault,
+};
 use crate::filetype::FileType;
 use crate::git::LineMarks;
-use crate::highlight::{self, CodeSpans, Epoch, Highlights, Job, SyntaxTheme};
+use crate::highlight::{self, CodeSpans, Epoch, Grown, Highlights, Job, SyntaxTheme};
 use crate::images::{self, Encoded, Graphics, ImageCache, ImageKey, ImageMode, Probe, Proto, Wire};
 use crate::layout::{
     self, ImageFit, Layout, LayoutParams, LineNumbers, Measure, PropertiesMode, RowKind, TableMode,
@@ -36,6 +39,7 @@ use crate::layout::{
 use crate::links::{LocalTarget, Resolved};
 use crate::search::SearchMap;
 use crate::select::{self, CopyOn, Selection};
+use crate::text::{Tail, Text};
 use crate::theme::{Glyphs, Theme};
 
 pub use effects::{
@@ -54,6 +58,7 @@ pub(crate) use run::{draw_frame, init_terminal, restore_terminal};
 pub use save::Saving;
 use settings::{Change, ConfigUse};
 pub use settings::{Hit, MIN_WIDTH, NextStart, Row, SettingsPopup, Value};
+pub use watch::Watcher;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
@@ -134,6 +139,8 @@ pub enum Msg {
         dir: Dir,
     },
     Follow,
+    /// `F`: the bottom, staying there as the input grows (FEAT-027); again, stop.
+    Tail,
     /// A left click on the screen's cell `col`, `row`, released where it was pressed: the link
     /// drawn there is followed, as `Enter` follows the focused one.
     Click {
@@ -252,7 +259,7 @@ pub enum Msg {
         path: PathBuf,
         /// Milliseconds since the epoch, when known.
         mtime: Option<u64>,
-        text: Arc<str>,
+        text: Text,
         /// The Obsidian vault the file is in, if any, which with the `flavor` setting decides how
         /// a note is read (ADR-45).
         vault: Vault,
@@ -296,6 +303,16 @@ pub enum Msg {
     FileChanged {
         path: PathBuf,
         mtime: Option<u64>,
+    },
+    /// Stdin has more to read since it was last read, or has `ended` (PGR-008, FEAT-027).
+    StdinGrew {
+        ended: bool,
+    },
+    /// `more`, whole lines read of `path` past the `from` bytes read of it before (FEAT-027).
+    Appended {
+        path: PathBuf,
+        from: u64,
+        more: Tail,
     },
     /// The config file, read for `S`: a missing one reads as the file ada would write.
     ConfigRead {
@@ -342,6 +359,8 @@ impl Msg {
                 | Msg::ImagesProbed { .. }
                 | Msg::EditorExited { .. }
                 | Msg::FileChanged { .. }
+                | Msg::StdinGrew { .. }
+                | Msg::Appended { .. }
                 | Msg::ConfigRead { .. }
                 | Msg::ConfigWritten { .. }
                 | Msg::ConfigFailed { .. }
@@ -371,6 +390,8 @@ impl Msg {
                 | Msg::Forward
                 | Msg::Reload
                 | Msg::FileChanged { .. }
+                | Msg::StdinGrew { .. }
+                | Msg::Appended { .. }
                 | Msg::EditorExited { .. }
         )
     }
@@ -451,6 +472,14 @@ pub enum Cmd {
     },
     /// Stop watching, with live reload turned off.
     Unwatch,
+    /// Take the whole lines read of stdin since it was last read (FEAT-027): `Appended`.
+    TakeStdin,
+    /// Read the whole lines a followed file grew by past its first `from` bytes (FEAT-027):
+    /// `Appended`, from `u64::MAX` when it shrank or its name holds another file now.
+    ReadOn {
+        path: PathBuf,
+        from: u64,
+    },
     /// Read the config file, for `S` to compare the settings in effect with.
     ReadConfig(PathBuf),
     /// Write the config file. Only the interactive loop does: a replay never touches it.
@@ -496,6 +525,8 @@ pub struct Config {
     pub language: Option<(PathBuf, FileType)>,
     /// Which markdown notes are read as: `--flavor` over `[markdown] flavor` (ADR-45).
     pub flavor: Flavor,
+    /// `-f`: start at the end, following the input as it grows (FEAT-027).
+    pub follow: bool,
 }
 
 impl Config {
@@ -527,6 +558,7 @@ impl Default for Config {
             file: None,
             language: None,
             flavor: Flavor::Auto,
+            follow: false,
         }
     }
 }
@@ -540,7 +572,8 @@ pub struct Document {
     /// How it was read, if markdown (ADR-45).
     pub dialect: Dialect,
     pub mtime: Option<u64>,
-    pub text: Arc<str>,
+    /// The text as read, which grows in place as a growing input is followed (FEAT-027).
+    pub text: Text,
     /// The notes its embeds name, as the load read them (OBS-007): transcluded in `doc`, and
     /// watched with the file.
     pub embeds: Embeds,
@@ -564,6 +597,10 @@ pub struct Document {
     diff_files: std::sync::OnceLock<Vec<diffs::DiffFile>>,
     /// A man page's sections and subsections, read on the first `o` (X-188).
     chapters: std::sync::OnceLock<Vec<manpage::Chapter>>,
+    /// The keys a whole file's block had as it grew (FEAT-027), oldest first, with the bytes of
+    /// its highlighting's text then: those since the one it shows meanwhile
+    /// ([`layout::CodeInfo::was`]), whose highlighting hadn't come when the block grew again.
+    grew: Vec<(u64, u32)>,
 }
 
 /// What a load read beside a document's text: the file's modification time, the Obsidian vault
@@ -580,7 +617,7 @@ impl Document {
     fn new(
         path: PathBuf,
         mtime: Option<u64>,
-        text: Arc<str>,
+        text: Text,
         glyphs: &Glyphs,
         params: LayoutParams,
         generation: u64,
@@ -589,7 +626,7 @@ impl Document {
         (forced, dialect, embeds): (Option<FileType>, Dialect, Embeds),
     ) -> Self {
         let filetype = forced.unwrap_or_else(|| FileType::of(&path, &text));
-        let doc = filetype.parse_with(&path, &text, dialect, &embeds);
+        let doc = filetype.parse_shared(&path, &text, dialect, &embeds);
         let measure = Measure::new(&doc, glyphs);
         let params = filetype.params(params);
         let layout = layout::layout_measured(&doc, &measure, glyphs, params);
@@ -614,7 +651,91 @@ impl Document {
             changed: false,
             diff_files: std::sync::OnceLock::new(),
             chapters: std::sync::OnceLock::new(),
+            grew: Vec::new(),
         }
+    }
+
+    /// Append `more`, whole lines read past the text (FEAT-027), when the document is a file of
+    /// text or code that grows in place: its block takes them, laid out after its rows; `whole`
+    /// is the text with them, when the reader made it already. False, and nothing changes, when
+    /// it must be read again whole instead: markdown, a diagram, a text that doesn't end a line,
+    /// an empty one.
+    fn append(&mut self, more: &str, whole: Option<Text>, glyphs: &Glyphs) -> bool {
+        if !matches!(self.filetype, FileType::Text { .. }) {
+            return false;
+        }
+        let Some(BlockKind::Code(code)) = self.doc.blocks.first().map(|b| &b.kind) else {
+            return false;
+        };
+        let (from, at) = (self.doc.unit_count, code.text.len());
+        let was = (
+            code.highlight_text().len() as u32,
+            self.layout.code.first().copied(),
+        );
+        // a block that shares the text takes it grown, rather than growing a copy
+        let same = |t: &Text| t.as_ptr() == self.text.as_ptr() && t.len() == self.text.len();
+        let shares = (same(&code.text), code.colors.as_ref().is_some_and(same));
+        let colored = (self.filetype == FileType::ANSI).then_some(more);
+        let shown = match colored {
+            Some(more) => highlight::ansi_shown(more),
+            None => self.filetype.shown_text(&self.path, more),
+        };
+        let mut text = self.text.clone();
+        match whole {
+            Some(whole) => text = whole,
+            None => text.push_str(more),
+        }
+        let shared = crate::doc::file::Shared {
+            text: shares.0.then(|| text.clone()),
+            colors: shares.1.then(|| text.clone()),
+        };
+        if !crate::doc::file::append(&mut self.doc, (&shown, colored), &shared) {
+            return false;
+        }
+        self.text = text;
+        self.prev = None;
+        self.search_map = None;
+        self.diff_files = std::sync::OnceLock::new();
+        self.chapters = std::sync::OnceLock::new();
+        if !layout::append_lines(
+            &mut self.layout,
+            &self.doc,
+            &self.measure,
+            glyphs,
+            (from, at),
+        ) {
+            let params = self.layout.params;
+            self.layout = self.lay_out(glyphs, params);
+        }
+        // what it was highlighted as stays until the new key's comes
+        if let (at, Some(old)) = was
+            && let Some(info) = self.layout.code.first_mut()
+        {
+            info.was = old.was;
+            self.grew.extend(old.key.map(|key| (key, at)));
+        }
+        true
+    }
+
+    /// The newest key a grown block had whose highlighting is `done` becomes the one it shows
+    /// meanwhile, and the older ones' highlighting goes (FEAT-027). The keys it drops.
+    fn promote(&mut self, done: impl Fn(u64) -> bool) -> Vec<u64> {
+        let Some(info) = self.layout.code.first_mut() else {
+            return Vec::new();
+        };
+        let mut gone = Vec::new();
+        if info.key.is_some_and(&done) {
+            gone.extend(info.was.take().map(|(k, _)| k));
+            gone.extend(self.grew.drain(..).map(|(k, _)| k));
+            return gone;
+        }
+        if let Some(i) = self.grew.iter().rposition(|&(k, _)| done(k)) {
+            gone.extend(info.was.map(|(k, _)| k));
+            gone.extend(self.grew[..i].iter().map(|&(k, _)| k));
+            info.was = Some(self.grew[i]);
+            self.grew.drain(..=i);
+        }
+        gone
     }
 
     /// Whether it is a diff, whose files `n`/`N` and `o` go between (X-174): one ada colors, or
@@ -786,6 +907,14 @@ pub struct State {
     /// The source lines of the heading, footnote or line a jump landed on, marked until the next
     /// key, click or scroll. Lines, not rows, so a relayout can't move the mark.
     pub landed: Option<LineRange>,
+    /// Following the input (FEAT-027): the view stays on the end as lines arrive.
+    pub following: bool,
+    /// Lines that arrived below since the view left the end, which the status bar counts.
+    pub below: u32,
+    /// Stdin has ended: `G` no longer follows it.
+    stdin_ended: bool,
+    /// The file `-f` or `F` follows: what it grows by is read on from its end, not read again.
+    follow_file: Option<PathBuf>,
     back: Vec<Entry>,
     forward: Vec<Entry>,
     /// Recently visited documents, most recent last, without the current one.
@@ -824,6 +953,7 @@ impl State {
         let next_start = NextStart {
             images: config.images,
         };
+        let following = config.follow;
         Self {
             // `main` adds the user's themes, and the first `T` the built-ins
             themes: Vec::new(),
@@ -849,6 +979,10 @@ impl State {
             generation: 0,
             focus: None,
             landed: None,
+            following,
+            below: 0,
+            stdin_ended: false,
+            follow_file: None,
             back: Vec::new(),
             forward: Vec::new(),
             cache: Vec::new(),
@@ -921,7 +1055,7 @@ impl State {
         &mut self,
         path: PathBuf,
         (mtime, vault, embeds): Loaded,
-        text: Arc<str>,
+        text: Text,
         prepared: Option<Prepared>,
     ) -> Vec<Cmd> {
         let params = self.params();
@@ -967,6 +1101,9 @@ impl State {
             && self.doc.as_ref().is_some_and(|d| d.path != old.path)
         {
             self.stash(old);
+            // another document: what followed the last stays behind with it (FEAT-027)
+            self.following = false;
+            self.below = 0;
         }
         self.focus = None;
         self.clear_selection();
@@ -1072,9 +1209,13 @@ impl State {
         &mut self,
         path: PathBuf,
         loaded: Loaded,
-        text: Arc<str>,
+        text: Text,
         prepared: Option<Prepared>,
     ) -> Vec<Cmd> {
+        // `-f` follows the file opened, read on as it grows
+        if self.config.follow && self.doc.is_none() && path.as_os_str() != "-" {
+            self.follow_file = Some(path.clone());
+        }
         let cmds = self.install(path, loaded, text, prepared);
         if let (Some(line), Some(doc)) = (self.config.start_line.take(), &self.doc) {
             self.scroll = doc.layout.row_for_line(line).unwrap_or(0);
@@ -1112,7 +1253,21 @@ impl State {
             theme: self.syntax.clone(),
             urgent,
             first: None,
+            grows: self.grows(doc, code, block),
         }))
+    }
+
+    /// For a whole file's block, which may grow (FEAT-027): what it was highlighted as before
+    /// it last grew, if that's here, for the worker to go on from.
+    fn grows(&self, doc: &Document, code: &CodeBlock, block: CodeId) -> Option<Grown> {
+        if !code.whole_file {
+            return None;
+        }
+        let was = doc.layout.code.get(block as usize).and_then(|i| i.was);
+        let base = was
+            .and_then(|(key, at)| Some((self.highlights.get_arc(key)?, at as usize)))
+            .filter(|(spans, _)| !spans.partial);
+        Some(Grown { base })
     }
 
     /// Jobs for every block not highlighted yet: the visible ones first, at the front of the
@@ -1159,6 +1314,7 @@ impl State {
                 theme: self.syntax.clone(),
                 urgent,
                 first: None,
+                grows: self.grows(doc, code, block),
             }));
         }
         cmds
@@ -1205,7 +1361,16 @@ impl State {
             // a result for the theme before the last switch has the wrong rules
             Some(spans) if spans.rules != self.syntax.id => None,
             Some(spans) => {
+                let done = !spans.partial;
                 self.highlights.insert(spans);
+                // a grown block's: what it shows meanwhile moves on, and its next job goes
+                if done && let Some(doc) = &mut self.doc {
+                    let highlights = &mut self.highlights;
+                    for key in doc.promote(|k| highlights.get(k).is_some_and(|s| !s.partial)) {
+                        highlights.remove(key);
+                    }
+                    return self.highlight_grown().into_iter().next();
+                }
                 None
             }
             // a replay: highlight again, if the block is still around
@@ -1222,6 +1387,7 @@ impl State {
                     theme: self.syntax.clone(),
                     urgent: true,
                     first: lines,
+                    grows: None,
                 }))
             }
         }
@@ -1420,6 +1586,13 @@ fn group_of(layout: &Layout, row: usize, line: u32) -> std::ops::Range<usize> {
 
 /// The only place state changes. Deterministic: no clock, environment or filesystem.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    let comes = msg.keeps_following();
+    let cmds = update_msg(state, msg);
+    state.keep_following(comes);
+    cmds
+}
+
+fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
     // a jump's mark lasts until the next thing the user does, so no timer wakes an idle ada
     if !msg.keeps_view() {
         state.landed = None;
@@ -1519,6 +1692,9 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.reload()
         }
         Msg::FileChanged { path, mtime } => state.file_changed(&path, mtime),
+        Msg::StdinGrew { ended } => state.stdin_grew(ended),
+        Msg::Tail => state.tail(),
+        Msg::Appended { path, from, more } => state.appended(&path, from, &more),
         Msg::Edit => {
             state.status = None;
             state.edit()
@@ -1674,6 +1850,10 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Scroll { by } => {
             state.status = None;
             state.scroll_by(by);
+            // `G` follows an input that still grows (FEAT-027)
+            if by == ScrollBy::Bottom && state.live() {
+                state.following = true;
+            }
             state.follow_drag();
             state.visible_jobs()
         }
@@ -3591,8 +3771,9 @@ mod tests {
         );
     }
 
-    /// PGR-008: the viewer shows what it read of stdin at first; once the rest is read, stdin's
-    /// document is read again where it is, without a "reloaded".
+    /// PGR-008: the viewer shows what it read of stdin at first; markdown, as the rest comes,
+    /// is read again where it is, without a "reloaded" (FEAT-027: text that grows in place takes
+    /// the lines instead, `app::follow`'s tests).
     #[test]
     fn the_rest_of_stdin_keeps_the_place() {
         let mut state = loaded("", 80, 20);
@@ -3606,13 +3787,7 @@ mod tests {
         );
         let line = top_line(&state);
         state.status = Some(READING.into());
-        let cmds = update(
-            &mut state,
-            Msg::FileChanged {
-                path: "-".into(),
-                mtime: None,
-            },
-        );
+        let cmds = update(&mut state, Msg::StdinGrew { ended: true });
         assert_eq!(only_load(&cmds), Some("-"));
         assert_eq!(state.status, None);
         let whole: String = (1..=5000).map(|n| format!("line {n}\n")).collect();

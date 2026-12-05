@@ -33,6 +33,7 @@ use selector::Selectors;
 use crate::app::{Computed, Msg};
 use crate::doc::{CodeBlock, CodeId};
 use crate::layout::{block_needs_expanding, expand_block, expand_tabs, expand_tabs_in};
+use crate::text::Text;
 use ada_parse::{FirstLine, Lang};
 
 /// Cached blocks before the cache starts over.
@@ -456,6 +457,10 @@ impl Words<'_> {
     }
 }
 
+/// The fewest lines a link of a grown block's highlighting holds but its newest (FEAT-027):
+/// a line's lookup walks a link for each this many lines before it, at most.
+const LINK: usize = 16 * 1024;
+
 /// The highlighting of one code block. Empty when the language isn't known.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodeSpans {
@@ -464,8 +469,16 @@ pub struct CodeSpans {
     pub rules: u64,
     /// Only the first lines, while the worker is still on the rest (O-05).
     pub partial: bool,
+    /// Its lines from line `first` on: those before are `earlier`'s.
     lines: LineRuns,
-    /// The styles of runs past the theme's rules: text in its own colors (FEAT-022).
+    /// A grown block's (FEAT-027): its highlighting before it grew, which holds its first
+    /// lines, so that growing copies none of them. A link shorter than [`LINK`] lines is joined
+    /// into the next ([`CodeSpans::grown`]), so the chain is a link for each `LINK` lines at
+    /// most, which a line's lookup walks from the newest.
+    earlier: Option<Arc<CodeSpans>>,
+    first: u32,
+    /// The styles of runs past the theme's rules: text in its own colors (FEAT-022). A grown
+    /// block's are the earlier lines' and more.
     palette: Vec<Style>,
 }
 
@@ -475,9 +488,23 @@ impl CodeSpans {
         &self.palette
     }
 
+    /// Whether line `n` is highlighted: a partial result's first lines only.
+    pub fn covers(&self, n: u32) -> bool {
+        n < self.line_count()
+    }
+
+    /// Line `n`'s runs, wherever in the chain they are.
+    fn runs(&self, n: u32) -> Option<&[Run]> {
+        let mut spans = self;
+        while n < spans.first {
+            spans = spans.earlier.as_deref()?;
+        }
+        spans.lines.line((n - spans.first) as usize)
+    }
+
     /// Line `n`'s runs; empty when the line is plain.
     pub fn line(&self, n: u32) -> &[Run] {
-        let runs = self.lines.line(n as usize).unwrap_or_default();
+        let runs = self.runs(n).unwrap_or_default();
         let runs = &runs[marks(runs)..];
         match runs.len().checked_sub(2) {
             Some(i) if runs[i].rule.0 == ansi::FILL => &runs[..i],
@@ -488,7 +515,7 @@ impl CodeSpans {
     /// The background line `n`'s row takes past its text, text in its own colors' (PGR-007:
     /// an `ESC [ K` with a background set).
     pub fn fill(&self, n: u32) -> Option<crate::style::Color> {
-        let runs = self.lines.line(n as usize)?;
+        let runs = self.runs(n)?;
         let [fill, color] = runs.last_chunk()?;
         if fill.rule.0 != ansi::FILL {
             return None;
@@ -498,7 +525,7 @@ impl CodeSpans {
 
     /// Line `n`'s tint, if it's a diff's changed line (X-174).
     pub fn tint(&self, n: u32) -> Option<Tint> {
-        let first = self.lines.line(n as usize)?.first()?;
+        let first = self.runs(n)?.first()?;
         match first.rule.0 {
             Tint::INSERTED => Some(Tint::Inserted),
             Tint::DELETED => Some(Tint::Deleted),
@@ -508,7 +535,7 @@ impl CodeSpans {
 
     /// Line `n`'s changed words, if it's a diff's changed line paired with another (FEAT-023).
     pub fn words(&self, n: u32) -> Words<'_> {
-        let runs = self.lines.line(n as usize).unwrap_or_default();
+        let runs = self.runs(n).unwrap_or_default();
         let runs = &runs[..marks(runs)];
         let tinted = runs
             .first()
@@ -518,7 +545,30 @@ impl CodeSpans {
 
     /// How many lines are highlighted.
     pub fn line_count(&self) -> u32 {
-        self.lines.len() as u32
+        self.first + self.lines.len() as u32
+    }
+
+    /// Spans of a block that grew (FEAT-027): `lines`, those it grew by, after `earlier`'s.
+    /// An earlier link shorter than [`LINK`] lines is joined into them, so that a block grown a
+    /// line at a time copies a link's lines at most each time, and one grown a batch at a time
+    /// copies none.
+    fn grown(mut self, earlier: Arc<CodeSpans>) -> Self {
+        let mut earlier = Some(earlier);
+        while let Some(prev) = earlier.take() {
+            // the first link, a block highlighted whole, is never copied
+            if prev.lines.len() >= LINK || prev.earlier.is_none() || prev.partial {
+                earlier = Some(prev);
+                break;
+            }
+            let mut lines = prev.lines.clone();
+            lines.append(std::mem::take(&mut self.lines), 0);
+            self.lines = lines;
+            self.first = prev.first;
+            earlier = prev.earlier.clone();
+        }
+        self.first = earlier.as_ref().map_or(0, |e| e.line_count());
+        self.earlier = earlier;
+        self
     }
 
     /// A block's spans from its lines' runs, as something other than ada's lexers found them:
@@ -536,9 +586,8 @@ impl CodeSpans {
         Self {
             key: 0,
             rules,
-            partial: false,
             lines: runs.shrink(),
-            palette: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -777,6 +826,8 @@ fn highlight_own(key: u64, lang: Lang, text: &str, theme: &SyntaxTheme) -> CodeS
         key,
         rules: theme.id,
         partial: false,
+        earlier: None,
+        first: 0,
         palette: Vec::new(),
         lines: lines.done(),
     };
@@ -1228,6 +1279,8 @@ impl Lexer {
             key,
             rules: theme.id,
             partial: false,
+            earlier: None,
+            first: 0,
             lines: lines.done(),
             palette: Vec::new(),
         };
@@ -1384,6 +1437,8 @@ impl<'a> Carrier<'a> {
             key,
             rules: self.theme.id,
             partial: false,
+            earlier: None,
+            first: 0,
             lines: lines.done(),
             palette: Vec::new(),
         };
@@ -1480,6 +1535,8 @@ pub struct Highlighter<'a> {
     rest: Lines<'a>,
     lines: LineRuns,
     buf: String,
+    /// A grown block's highlighting before it grew, which its lines come after (FEAT-027).
+    earlier: Option<Arc<CodeSpans>>,
 }
 
 impl<'a> Highlighter<'a> {
@@ -1521,6 +1578,7 @@ impl<'a> Highlighter<'a> {
             }),
             lines,
             buf,
+            earlier: None,
         }
     }
 
@@ -1616,19 +1674,99 @@ impl<'a> Highlighter<'a> {
             key: self.key,
             rules: self.rules,
             partial: true,
+            earlier: None,
+            first: 0,
             lines: self.lines.clone(),
             palette: self.palette(),
         }
     }
 
     pub fn finish(mut self) -> CodeSpans {
-        CodeSpans {
+        let spans = CodeSpans {
             key: self.key,
             rules: self.rules,
             partial: false,
+            earlier: None,
+            first: 0,
             palette: self.palette(),
             lines: self.lines.done(),
+        };
+        match self.earlier.take() {
+            Some(earlier) => spans.grown(earlier),
+            None => spans,
         }
+    }
+
+    /// [`Highlighter::finish`], keeping the lexer as the block's last line left it, for
+    /// [`Highlighter::resume`] to go on from when the block grows (FEAT-027).
+    fn finish_keeping(mut self) -> (CodeSpans, Option<Engine>) {
+        let palette = self.palette();
+        let lines = self.lines.done();
+        let engine = self.state.take();
+        let spans = CodeSpans {
+            key: self.key,
+            rules: self.rules,
+            partial: false,
+            earlier: None,
+            first: 0,
+            palette,
+            lines,
+        };
+        let spans = match self.earlier.take() {
+            Some(earlier) => spans.grown(earlier),
+            None => spans,
+        };
+        (spans, engine)
+    }
+
+    /// Go on highlighting a block that grew (FEAT-027), as key `key`: `base` is its
+    /// highlighting before, which `engine` finished with, and `more` the lines it grew by;
+    /// without a base, `more` is a block of its own, as `--print --follow` prints each batch.
+    fn resume(
+        key: u64,
+        base: Option<&Arc<CodeSpans>>,
+        mut engine: Engine,
+        more: &'a str,
+        theme: &'a SyntaxTheme,
+    ) -> Self {
+        let expand = block_needs_expanding(more);
+        let ansi = match &mut engine {
+            Engine::Parse(.., e) | Engine::Diff(_, e) | Engine::Blame(_, e) => {
+                *e |= expand;
+                false
+            }
+            Engine::Ansi(_) => true,
+            #[cfg(test)]
+            Engine::Stuck => false,
+        };
+        Self {
+            key,
+            rules: theme.id,
+            theme,
+            state: Some(engine),
+            rest: Lines::new(if ansi { ansi::lines_of(more) } else { more }),
+            lines: LineRuns::default(),
+            buf: String::new(),
+            earlier: base.cloned(),
+        }
+    }
+
+    /// Highlight `text`, which follows text whose highlighting `kept` finished, or else is the
+    /// first (FEAT-027): its spans, keyed `key`, and the lexer as its last line left it.
+    pub fn carried(
+        key: u64,
+        lang: &str,
+        text: &str,
+        kept: Option<Kept>,
+        theme: &SyntaxTheme,
+    ) -> (CodeSpans, Option<Kept>) {
+        let mut h = match kept {
+            Some(Kept(engine)) => Highlighter::resume(key, None, engine, text, theme),
+            None => Highlighter::new(key, lang, text, theme),
+        };
+        while h.step(usize::MAX) {}
+        let (spans, engine) = h.finish_keeping();
+        (spans, engine.map(Kept))
     }
 }
 
@@ -1764,6 +1902,8 @@ fn lines_on(
         key,
         rules: theme.id,
         partial: false,
+        earlier: None,
+        first: 0,
         lines: lines.shrink(),
         palette: Vec::new(),
     }
@@ -1813,6 +1953,16 @@ impl Hasher for KeyHash {
 impl Highlights {
     pub fn get(&self, key: u64) -> Option<&CodeSpans> {
         self.done.get(&key).map(|s| &**s)
+    }
+
+    pub fn get_arc(&self, key: u64) -> Option<Arc<CodeSpans>> {
+        self.done.get(&key).cloned()
+    }
+
+    /// Drop `key`'s highlighting: a grown block's before it grew, once a later one is here
+    /// (FEAT-027).
+    pub fn remove(&mut self, key: u64) {
+        self.done.remove(&key);
     }
 
     pub fn is_pending(&self, key: u64) -> bool {
@@ -1865,7 +2015,7 @@ impl Highlights {
     /// process an arena a thread first ([`print::start`](crate::print::start)).
     pub fn compute_all(blocks: &[&CodeBlock], theme: &Arc<SyntaxTheme>) -> Self {
         let mut out = Self::default();
-        let mut todo: Vec<(u64, Box<str>, Arc<str>)> = Vec::new();
+        let mut todo: Vec<(u64, Box<str>, Text)> = Vec::new();
         for code in blocks {
             let (Some(key), Some(lang)) = (key(code), &code.lang) else {
                 continue;
@@ -1933,14 +2083,35 @@ pub struct Job {
     pub block: CodeId,
     pub key: u64,
     pub lang: Box<str>,
-    pub text: Arc<str>,
+    pub text: Text,
     pub theme: Arc<SyntaxTheme>,
     /// Visible blocks go to the front of the queue.
     pub urgent: bool,
     /// Only the first lines, as a replayed partial result had them (O-05). Replays run these
     /// inline; the worker never gets one.
     pub first: Option<u32>,
+    /// A whole file's block (FEAT-027): the worker keeps its lexer when it's done, and a block
+    /// that grew goes on from where `base` ended, if it kept that one's.
+    pub grows: Option<Grown>,
 }
+
+/// What a block that grows was highlighted as before (FEAT-027).
+#[derive(Clone, Debug, Default)]
+pub struct Grown {
+    /// The block's highlighting when it ended, complete, and the bytes of its text then.
+    pub base: Option<(Arc<CodeSpans>, usize)>,
+}
+
+impl PartialEq for Grown {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.base, &other.base) {
+            (Some((a, n)), Some((b, m))) => Arc::ptr_eq(a, b) && n == m,
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
+impl Eq for Grown {}
 
 impl Job {
     pub fn run(&self) -> Msg {
@@ -1984,6 +2155,13 @@ pub enum Request {
 /// Lines highlighted between two looks at the queue.
 const STEP: usize = 256;
 
+/// A lexer as the last line it read left it (FEAT-027), to go on from with
+/// [`Highlighter::carried`].
+pub struct Kept(Engine);
+
+/// The whole files' lexers the worker keeps (FEAT-027): the block on screen's, and one more.
+const KEPT: usize = 2;
+
 /// Start the highlight worker. It works through its queue, urgent jobs first, posting each
 /// result to `tx`. A block goes
 /// `STEP` lines at a time: in between, the worker takes new requests, and stops the block when
@@ -1998,6 +2176,7 @@ pub fn spawn_worker(tx: Sender<Msg>) -> Sender<Request> {
     let (requests, rx) = mpsc::channel::<Request>();
     let shared = Arc::new(Worker {
         inbox: Mutex::new((rx, Queue::default())),
+        kept: Mutex::new(VecDeque::new()),
         busy: Mutex::new(Busy::default()),
         changed: Condvar::new(),
         tx,
@@ -2012,6 +2191,9 @@ pub fn spawn_worker(tx: Sender<Msg>) -> Sender<Request> {
 struct Worker {
     /// The requests and the queue, held only between two steps of a block.
     inbox: Mutex<(Receiver<Request>, Queue)>,
+    /// The lexers of the last whole files' blocks, as their last lines left them, by key
+    /// (FEAT-027): the next job for a block that grew goes on from one.
+    kept: Mutex<VecDeque<(u64, Engine)>>,
     busy: Mutex<Busy>,
     changed: Condvar,
     tx: Sender<Msg>,
@@ -2051,6 +2233,37 @@ impl Worker {
         self.busy().generation == generation && self.tx.send(msg).is_ok()
     }
 
+    fn kept(&self) -> MutexGuard<'_, VecDeque<(u64, Engine)>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The highlighter for `job`: one that goes on from the lexer kept for its base, when the
+    /// block grew from that, else a new one from its first line.
+    fn highlighter<'j>(&self, job: &'j Job) -> (Highlighter<'j>, bool) {
+        let base = job.grows.as_ref().and_then(|g| g.base.as_ref());
+        if let Some((base, at)) = base.filter(|(b, _)| !b.partial && b.rules == job.theme.id) {
+            let mut kept = self.kept();
+            let found = kept.iter().position(|(key, _)| *key == base.key);
+            if let (Some(i), Some(more)) = (found, job.text.get(*at..))
+                && let Some((_, engine)) = kept.remove(i)
+            {
+                let h = Highlighter::resume(job.key, Some(base), engine, more, &job.theme);
+                return (h, true);
+            }
+        }
+        let h = Highlighter::new(job.key, &job.lang, &job.text, &job.theme);
+        (h, false)
+    }
+
+    /// Keep `engine`, the lexer `key`'s block finished with, in place of the oldest kept.
+    fn keep(&self, key: u64, engine: Engine) {
+        let mut kept = self.kept();
+        if kept.len() >= KEPT {
+            kept.pop_front();
+        }
+        kept.push_back((key, engine));
+    }
+
     /// The worker of generation `generation`.
     fn work(&self, generation: u64) {
         loop {
@@ -2076,8 +2289,9 @@ impl Worker {
             if !self.set_job(generation, Some(&job)) {
                 return;
             }
-            let mut h = Highlighter::new(job.key, &job.lang, &job.text, &job.theme);
-            let mut post_at = STEP as u32;
+            let (mut h, resumed) = self.highlighter(&job);
+            // a block that grew shows its last highlighting meanwhile: no first lines posted
+            let mut post_at = if resumed { u32::MAX } else { STEP as u32 };
             let mut stopped = false;
             while h.step(STEP) {
                 let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2110,11 +2324,21 @@ impl Worker {
             if stopped {
                 continue;
             }
+            let spans = match job.grows {
+                Some(_) => {
+                    let (spans, engine) = h.finish_keeping();
+                    if let Some(engine) = engine {
+                        self.keep(job.key, engine);
+                    }
+                    spans
+                }
+                None => h.finish(),
+            };
             let msg = Msg::Highlighted {
                 doc_gen: job.doc_gen,
                 block: job.block,
                 lines: None,
-                spans: Computed(Some(Arc::new(h.finish()))),
+                spans: Computed(Some(Arc::new(spans))),
             };
             if !self.post(generation, msg) {
                 return;
@@ -3648,6 +3872,7 @@ mod tests {
             theme: theme.clone(),
             urgent,
             first: None,
+            grows: None,
         }
     }
 
@@ -3743,6 +3968,7 @@ mod tests {
             theme: theme.clone(),
             urgent: true,
             first: None,
+            grows: None,
         };
         worker.send(Request::Job(long(1, 1500))).unwrap();
         let mut posted = Vec::new();
@@ -3922,6 +4148,7 @@ mod tests {
             theme: theme.clone(),
             urgent: false,
             first: None,
+            grows: None,
         };
         worker.send(Request::Job(job(0, STUCK, "x\n"))).unwrap();
         worker
@@ -3937,5 +4164,139 @@ mod tests {
             posted.push((block, spans.0.unwrap().line_count()));
         }
         assert_eq!(posted, [(0, 0), (1, 1)]);
+    }
+
+    /// FEAT-027: a block that grows is highlighted on from where its lexer stopped, and reads
+    /// as the whole block highlighted at once: a comment, a pen or a diff's file carried over
+    /// where it grew.
+    #[test]
+    fn a_grown_block_reads_as_the_whole() {
+        let theme = SyntaxTheme::new(&Theme::builtin().syntax);
+        let cases = [
+            (
+                "log",
+                "2026-12-05T12:00:00Z INFO start\n",
+                "2026-12-05T12:00:01Z WARN slow\n2026-12-05T12:00:02Z ERROR x\n",
+            ),
+            (
+                "rust",
+                "fn a() {}\n/* open\n",
+                "still */ fn b() {}\nlet\tx = 1;\n",
+            ),
+            ("json", "{\"a\": 1, /* x\n", "y */ \"b\": [true]}\n"),
+            (
+                ANSI,
+                "\x1b[31mred\nstill red\n",
+                "\x1b[0mplain \x1b[1mbold\n\x1b[42mx\x1b[K\n",
+            ),
+            (
+                "Diff",
+                "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-fn a() {}\n+fn b() {}\n",
+                " ctx\n@@ -9 +9 @@\n-let x = 1;\n+let x = 2;\n",
+            ),
+        ];
+        for (lang, first, more) in cases {
+            let whole = format!("{first}{more}");
+            let at_once = highlight(9, lang, &whole, &theme);
+            let mut h = Highlighter::new(1, lang, first, &theme);
+            while h.step(usize::MAX) {}
+            let (base, engine) = h.finish_keeping();
+            let base = Arc::new(base);
+            let engine = engine.unwrap_or_else(|| panic!("{lang}: a lexer"));
+            let mut h = Highlighter::resume(2, Some(&base), engine, more, &theme);
+            while h.step(usize::MAX) {}
+            let grown = h.finish();
+            assert_eq!(grown.line_count(), at_once.line_count(), "{lang}");
+            let lines = 0..at_once.line_count();
+            assert!(
+                lines.clone().any(|n| at_once.line(n).len() > 1),
+                "{lang}: highlighted"
+            );
+            for n in 0..at_once.line_count() {
+                assert_eq!(grown.runs(n), at_once.runs(n), "{lang} line {n}");
+                assert_eq!(grown.fill(n), at_once.fill(n), "{lang} line {n}");
+            }
+            assert_eq!(grown.palette(), at_once.palette(), "{lang}");
+        }
+    }
+
+    /// FEAT-027: a block that grows a line at a time chains its highlighting after the block
+    /// highlighted whole, the lines since joined into one link until it's [`LINK`] long.
+    #[test]
+    fn a_block_grown_a_line_at_a_time_chains_a_few_links() {
+        let theme = SyntaxTheme::new(&Theme::builtin().syntax);
+        let line = |n: u32| format!("2026-12-05T12:00:00Z INFO line {n}\n");
+        let mut whole = line(0);
+        let mut h = Highlighter::new(0, "log", &whole, &theme);
+        while h.step(usize::MAX) {}
+        let (spans, mut engine) = h.finish_keeping();
+        let mut spans = Arc::new(spans);
+        for n in 1..1000 {
+            let more = line(n);
+            whole.push_str(&more);
+            let mut h =
+                Highlighter::resume(u64::from(n), Some(&spans), engine.unwrap(), &more, &theme);
+            while h.step(usize::MAX) {}
+            let (next, kept) = h.finish_keeping();
+            (spans, engine) = (Arc::new(next), kept);
+            let mut depth = 0;
+            let mut link = Some(&*spans);
+            while let Some(s) = link {
+                depth += 1;
+                link = s.earlier.as_deref();
+            }
+            assert_eq!(depth, 2, "line {n}");
+        }
+        let at_once = highlight(9, "log", &whole, &theme);
+        assert_eq!(spans.line_count(), 1000);
+        for n in 0..1000 {
+            assert_eq!(spans.runs(n), at_once.runs(n), "line {n}");
+        }
+    }
+
+    /// FEAT-027: the worker keeps a whole file's lexer, and a job for the block grown goes on
+    /// from it: the lines before aren't lexed again, nor posted first.
+    #[test]
+    fn the_worker_goes_on_from_a_grown_blocks_lexer() {
+        let theme = Arc::new(SyntaxTheme::new(&Theme::builtin().syntax));
+        let (tx, rx) = mpsc::channel();
+        let worker = spawn_worker(tx);
+        let first = "fn a() {}\n/* open\n";
+        let whole = format!("{first}still */ fn b() {{}}\n");
+        let job = |key, text: &str, grows| Job {
+            doc_gen: 1,
+            block: 0,
+            key,
+            lang: "rust".into(),
+            text: text.into(),
+            theme: theme.clone(),
+            urgent: true,
+            first: None,
+            grows: Some(grows),
+        };
+        let next = || match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(Msg::Highlighted { lines, spans, .. }) => (lines, spans.0.unwrap()),
+            other => panic!("{other:?}"),
+        };
+        worker
+            .send(Request::Job(job(1, first, Grown::default())))
+            .unwrap();
+        let (_, base) = next();
+        let grows = Grown {
+            base: Some((Arc::clone(&base), first.len())),
+        };
+        worker.send(Request::Job(job(2, &whole, grows))).unwrap();
+        let (lines, grown) = next();
+        assert_eq!(lines, None, "no first lines posted");
+        assert!(
+            grown
+                .earlier
+                .as_ref()
+                .is_some_and(|e| Arc::ptr_eq(e, &base))
+        );
+        let at_once = highlight(9, "rust", &whole, &theme);
+        for n in 0..at_once.line_count() {
+            assert_eq!(grown.runs(n), at_once.runs(n), "line {n}");
+        }
     }
 }

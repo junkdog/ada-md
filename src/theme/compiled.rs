@@ -1,5 +1,5 @@
 //! The dark built-in themes compiled into ada (PRN-008): each as its TOML loads, written out as
-//! data by the [`compiled!`] macro, so a start with one of them parses no TOML. The toml crate's
+//! data by the `compiled!` macro, so a start with one of them parses no TOML. The toml crate's
 //! parse and the walk over it took 1.67 M of the 2.76 M instructions `ada -p` ran on an empty
 //! note. `compiled/dark.rs` is generated from the TOML by `compiled_themes_are_their_toml`
 //! (`ADA_REGEN_THEMES=1` rewrites it), which fails while the two differ. The light built-ins,

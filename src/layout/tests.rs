@@ -1029,3 +1029,86 @@ fn shown_code_is_the_code_laid_out() {
         }
     }
 }
+
+/// FEAT-027: lines a whole file grew by lay out after its rows as the whole file lays out at
+/// once: the same rows, spans and search segments, its block as wide. When the line numbers grow
+/// a digit, the rows before change too, and the lines aren't appended.
+#[test]
+fn appended_lines_lay_out_as_the_whole_file() {
+    let glyphs = Theme::builtin().glyphs;
+    let first =
+        "fn main() {\n\tlet x = 1; // a line long enough to wrap at forty columns and more\n";
+    let more = "}\n\n// ünïcode ✜ and\ttabs, wide 漢字 too, and a long line to wrap again here\n";
+    let cases = [
+        (true, LineNumbers::Off, 40),
+        (false, LineNumbers::Off, 40),
+        (true, LineNumbers::Code, 60),
+        (false, LineNumbers::Code, 30),
+    ];
+    for (code_wrap, line_numbers, width) in cases {
+        let p = LayoutParams {
+            code_wrap,
+            line_numbers,
+            code_labels: false,
+            ..params(width)
+        };
+        let mut doc = crate::doc::file::code(first, Some("rust"));
+        let measure = Measure::new(&doc, &glyphs);
+        let mut grown = layout_measured(&doc, &measure, &glyphs, p);
+        let (from, at) = (doc.unit_count, first.len());
+        let shared = crate::doc::file::Shared::default();
+        assert!(crate::doc::file::append(&mut doc, (more, None), &shared));
+        assert!(super::append_lines(
+            &mut grown,
+            &doc,
+            &measure,
+            &glyphs,
+            (from, at)
+        ));
+        let all = format!("{first}{more}");
+        let whole_doc = crate::doc::file::code(&all, Some("rust"));
+        assert_eq!(doc.line_starts, whole_doc.line_starts);
+        assert_eq!(doc.unit_count, whole_doc.unit_count);
+        assert_eq!(doc.blocks[0].src, whole_doc.blocks[0].src);
+        let whole = layout(&whole_doc, &glyphs, p);
+        let case = format!("wrap {code_wrap}, {line_numbers:?}, {width}");
+        assert_eq!(render(&grown), render(&whole), "{case}");
+        assert_eq!(grown.text, whole.text, "{case}");
+        assert_eq!(grown.spans, whole.spans, "{case}");
+        assert_eq!(grown.search, whole.search, "{case}");
+        assert_eq!(grown.block_rows, whole.block_rows, "{case}");
+        let kinds = |l: &Layout| {
+            l.rows
+                .iter()
+                .map(|r| (r.kind, r.spans.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&grown), kinds(&whole), "{case}");
+        let shape = |l: &Layout| (l.code[0].width, l.code[0].window, l.numbers, l.margin);
+        assert_eq!(shape(&grown), shape(&whole), "{case}");
+    }
+    // nine lines and one more: the numbers grow a digit
+    let p = LayoutParams {
+        line_numbers: LineNumbers::Code,
+        ..params(60)
+    };
+    let nine: String = (1..=9).map(|n| format!("line {n}\n")).collect();
+    let mut doc = crate::doc::file::code(&nine, None);
+    let measure = Measure::new(&doc, &glyphs);
+    let mut grown = layout_measured(&doc, &measure, &glyphs, p);
+    let (from, at) = (doc.unit_count, nine.len());
+    let shared = crate::doc::file::Shared::default();
+    assert!(crate::doc::file::append(
+        &mut doc,
+        ("line 10\n", None),
+        &shared
+    ));
+    assert!(!super::append_lines(
+        &mut grown,
+        &doc,
+        &measure,
+        &glyphs,
+        (from, at)
+    ));
+    assert_eq!(grown.row_count(), 9, "left as it was");
+}

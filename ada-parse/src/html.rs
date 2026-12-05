@@ -311,7 +311,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     line_on(b, state, out, Push);
 }
 
-/// [`line`]'s runs by theme rule pushed to `runs` (X-076): HTML's own tokens written as runs,
+/// [`line()`]'s runs by theme rule pushed to `runs` (X-076): HTML's own tokens written as runs,
 /// and an embed's CSS or JavaScript on the same runs, its rules seen with its language's bit
 /// (X-161).
 #[inline(never)]
@@ -339,7 +339,7 @@ fn line_on<K: Sink>(b: &[u8], state: &mut State, out: &mut Out, k: K) -> K {
 
 /// A block of HTML on one scan opened from `state` ([`crate::Carry`], X-067), `state` left as
 /// the last line leaves it. A line that starts inside an embed starts from the state, as
-/// [`line`]'s does.
+/// [`line()`]'s does.
 pub fn block(
     state: &mut State,
     spans: &mut Vec<crate::Span>,

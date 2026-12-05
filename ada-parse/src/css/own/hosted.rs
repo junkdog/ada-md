@@ -1,7 +1,7 @@
 //! CSS in another language's template (X-126): styled-components', emotion's and Lit's
 //! ``css`…` ``, ``styled.div`…` ``, ``createGlobalStyle`…` ``, ``keyframes`…` `` in JavaScript
 //! and TypeScript. The host finds the template's text and its stops (the closing `` ` ``, a
-//! `${`, the line's end) and hands each stretch between them to [`hosted`], which lexes it on
+//! `${`, the line's end) and hands each stretch between them to [`hosted()`], which lexes it on
 //! the host's sink as CSS lexes a line (a stretch's end a line's end, but that a string open at
 //! a `${` goes on after it), each kind with [`HOST_KIND`] set. The template's CSS state rides in
 //! the host's state as a [`Record`] of [`RECORD`] bytes, which the host keeps beside its frame
@@ -15,7 +15,7 @@ const _: () = assert!(KF_VENDOR < HOST_KIND);
 
 /// How many bytes a template's CSS state takes in its host's state.
 pub(crate) const RECORD: usize = 6;
-/// A template's CSS state ([`start`], [`hosted`]): the innermost six frames, the depth (up to
+/// A template's CSS state ([`start`], [`hosted()`]): the innermost six frames, the depth (up to
 /// six), the item's mode and value flags, the at-rule, what the stretch ended inside.
 pub(crate) type Record = [u8; RECORD];
 

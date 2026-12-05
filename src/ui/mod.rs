@@ -374,6 +374,10 @@ fn status_bar(buf: &mut Grid, area: Rect, state: &State) {
     if let Some(search) = &state.search {
         right.push_str(&format!(" {} ", search.counter()));
     }
+    // lines that came in below while the view was elsewhere (FEAT-027)
+    if state.below > 0 && state.view.is_none() {
+        right.push_str(&format!(" +{} ↓ ", state.below));
+    }
     let position = match (&state.view, &state.doc) {
         (Some(view), _) => format!("{}×{}", view.file.px.0, view.file.px.1),
         (None, Some(_)) => position(state),
@@ -516,7 +520,10 @@ fn display_name(doc: &Document) -> String {
 fn position(state: &State) -> String {
     let rows = state.doc.as_ref().map_or(0, |d| d.layout.row_count());
     let max = state.max_scroll();
-    if rows <= state.viewport_height() {
+    // following the input as it grows (FEAT-027), as `tail -f`
+    if state.following {
+        "Tail".to_owned()
+    } else if rows <= state.viewport_height() {
         "All".to_owned()
     } else if state.scroll == 0 {
         "Top".to_owned()

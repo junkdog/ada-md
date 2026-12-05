@@ -66,6 +66,12 @@ pub const FLAGS: &[Flag] = &[
         "print and exit when the document fits on the screen, as\nless -F does (a git pager: core.pager = ada -F)",
     ),
     flag(
+        Some('f'),
+        "follow",
+        SWITCH,
+        "start at the end and stay there as the input grows, as\ntail -f does: a pipe that hasn't ended, or a file appended to\n(F in the viewer); printing, keep printing what's appended",
+    ),
+    flag(
         None,
         "color-only",
         SWITCH,
@@ -263,6 +269,8 @@ pub struct Args {
     pub input: Option<Input>,
     pub print: bool,
     pub quit_if_one_screen: bool,
+    /// Follow the input as it grows (FEAT-027).
+    pub follow: bool,
     pub color_only: bool,
     pub width: Option<u16>,
     pub height: Option<u16>,
@@ -325,6 +333,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         match flag.as_str() {
             "-p" | "--print" => out.print = true,
             "-F" | "--quit-if-one-screen" => out.quit_if_one_screen = true,
+            "-f" | "--follow" => out.follow = true,
             "--color-only" => out.color_only = true,
             "-w" | "--width" => out.width = Some(number(&flag, &value(&flag)?)?),
             "--height" => out.height = Some(number(&flag, &value(&flag)?)?),

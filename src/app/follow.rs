@@ -1,0 +1,470 @@
+//! Following a growing input (FEAT-027, ADR-49): a pipe that hasn't ended shows its lines as
+//! they arrive, and a file of text or code takes the lines read past its end in place, laid out
+//! after its rows and highlighted on from where its lexer stopped, so an update costs what it
+//! adds. Markdown, and text too short yet for its type to be sure, is read again whole.
+
+use std::path::Path;
+
+use super::{Cmd, Document, Msg, State};
+use crate::doc::BlockKind;
+use crate::filetype::FileType;
+use crate::text::Tail;
+
+/// Text this long or longer keeps the type it was read as, as stdin's first frame types it
+/// (PGR-008); shorter text read without a type of its name's or `-l`'s is typed again whole as
+/// it grows, so that a pipe's first lines don't decide its type alone.
+pub(super) const TYPED: usize = 1 << 20;
+
+impl Document {
+    /// Whether lines read past its end are appended in place ([`Document::append`]), rather
+    /// than the whole read again: one whole file's block, of a type that won't change.
+    pub(super) fn grows(&self, forced: Option<FileType>) -> bool {
+        let typed =
+            forced.is_some() || FileType::by_path(&self.path).is_some() || self.text.len() >= TYPED;
+        let block = match self.doc.blocks.first().map(|b| &b.kind) {
+            Some(BlockKind::Code(code)) => code.whole_file && code.diagram.is_none(),
+            _ => false,
+        };
+        typed
+            && block
+            && self.doc.blocks.len() == 1
+            && matches!(self.filetype, FileType::Text { .. })
+            && self.text.ends_with('\n')
+    }
+}
+
+impl Msg {
+    /// Messages after which a view following the input stays on its end: what the input, the
+    /// terminal and the workers bring. After any other, a view moved off the end stops
+    /// following.
+    pub(super) fn keeps_following(&self) -> bool {
+        self.is_world()
+            || matches!(
+                self,
+                Msg::Highlighted { .. }
+                    | Msg::ImageReady { .. }
+                    | Msg::Init { .. }
+                    | Msg::Graphics { .. }
+                    | Msg::Resize { .. }
+            )
+    }
+}
+
+impl State {
+    /// After a message: a view that follows the input stays on its end when the message came
+    /// from outside (`comes`), and stops following when the user moved it off. Lines counted
+    /// below go once the end is on screen.
+    pub(super) fn keep_following(&mut self, comes: bool) {
+        if self.doc.is_none() {
+            return;
+        }
+        let end = self.max_scroll();
+        if self.following {
+            match comes {
+                true => self.scroll = end,
+                false => self.following = self.scroll >= end,
+            }
+        }
+        if self.scroll >= end {
+            self.below = 0;
+        }
+    }
+
+    /// Whether the document on screen can still grow: stdin before it ends, or the file
+    /// followed.
+    pub(super) fn live(&self) -> bool {
+        self.doc
+            .as_ref()
+            .is_some_and(|d| match d.path.as_os_str() == "-" {
+                true => !self.stdin_ended,
+                false => self.follows(d),
+            })
+    }
+
+    /// Whether `doc` is the file `-f` or `F` follows.
+    pub(super) fn follows(&self, doc: &Document) -> bool {
+        self.follow_file.as_ref() == Some(&doc.path)
+    }
+
+    /// `F`: the bottom, following the input from there; a file is followed from now on, read
+    /// on as it grows. Again, stop following.
+    pub(super) fn tail(&mut self) -> Vec<Cmd> {
+        self.status = None;
+        let Some(doc) = &self.doc else {
+            return Vec::new();
+        };
+        if self.following {
+            self.following = false;
+            self.status = Some("stopped following".into());
+            return Vec::new();
+        }
+        let mut cmds = Vec::new();
+        if doc.path.as_os_str() != "-" && !self.follows(doc) {
+            self.follow_file = Some(doc.path.clone());
+            cmds.extend(self.watch_cmd());
+        }
+        if doc.path.as_os_str() == "-" && self.stdin_ended {
+            self.status = Some("stdin has ended".into());
+        }
+        self.following = true;
+        self.scroll = self.max_scroll();
+        cmds.extend(self.visible_jobs());
+        cmds
+    }
+
+    /// The followed file changed on disk: read on from its end when its document grows in
+    /// place, else read it again whole. `None` for any other file.
+    pub(super) fn followed_changed(&mut self, path: &Path) -> Option<Vec<Cmd>> {
+        let doc = self
+            .doc
+            .as_ref()
+            .filter(|d| d.path == path && self.follows(d))?;
+        if self.nav.is_some() {
+            return Some(Vec::new());
+        }
+        if doc.grows(self.config.forced_type(path)) {
+            let from = doc.text.len() as u64;
+            return Some(vec![Cmd::ReadOn {
+                path: path.to_owned(),
+                from,
+            }]);
+        }
+        Some(self.read_whole())
+    }
+
+    /// Stdin has more to read, or has `ended` (PGR-008): the document on screen takes the lines
+    /// read since, in place when it grows, else is read again with them, keeping its place, as
+    /// `r` reads a file. Elsewhere, stdin's document is read with all that came when it's next
+    /// shown.
+    pub(super) fn stdin_grew(&mut self, ended: bool) -> Vec<Cmd> {
+        if ended && self.status.as_deref() == Some(super::READING) {
+            self.status = None;
+        }
+        self.stdin_ended |= ended;
+        if self.nav.is_some() {
+            return Vec::new();
+        }
+        let Some(doc) = self.doc.as_ref().filter(|d| d.path.as_os_str() == "-") else {
+            return Vec::new();
+        };
+        if doc.grows(self.config.forced_type(&doc.path)) {
+            return vec![Cmd::TakeStdin];
+        }
+        self.read_whole()
+    }
+
+    /// `more`, whole lines of `path` read past the `from` bytes before them: appended to the
+    /// document on screen when it is `path`'s and grows, else that document is read again. A
+    /// document that isn't on screen reads them when it's next shown.
+    pub(super) fn appended(&mut self, path: &Path, from: u64, tail: &Tail) -> Vec<Cmd> {
+        let more = tail.more();
+        if self.nav.is_some() {
+            return Vec::new();
+        }
+        let glyphs = &self.theme.glyphs;
+        let Some(doc) = self.doc.as_mut().filter(|d| d.path == path) else {
+            return Vec::new();
+        };
+        // a file that shrank or was replaced is read again whole
+        if doc.text.len() as u64 != from {
+            return self.read_whole();
+        }
+        if more.is_empty() {
+            return Vec::new();
+        }
+        let lines = doc.doc.unit_count;
+        let anchor = super::ScrollAnchor::capture(&doc.layout, self.scroll);
+        let rows = doc.layout.row_count();
+        let whole = tail.whole(doc.text.len()).cloned();
+        if !doc.append(more, whole, glyphs) {
+            return self.read_whole();
+        }
+        if !self.following {
+            self.below += doc.doc.unit_count - lines;
+        }
+        // rows laid out again (the line numbers grew a digit) keep the place by its line
+        if doc.layout.row_count() < rows
+            || doc
+                .layout
+                .rows
+                .get(rows as usize)
+                .is_some_and(|r| r.src.start == 0)
+        {
+            self.scroll = anchor.map_or(0, |a| a.restore(&doc.layout));
+        }
+        let highlights = &mut self.highlights;
+        for key in doc.promote(|k| highlights.get(k).is_some_and(|s| !s.partial)) {
+            highlights.remove(key);
+        }
+        if self.search.is_some() {
+            self.rematch_kept();
+        }
+        self.highlight_grown()
+    }
+
+    /// The job for the grown block on screen, unless one for it is under way: its result asks
+    /// for the next ([`State::highlighted`]), so that the worker never lexes it twice at once.
+    pub(super) fn highlight_grown(&mut self) -> Vec<Cmd> {
+        let Some(doc) = &self.doc else {
+            return Vec::new();
+        };
+        let Some(info) = doc.layout.code.first().copied() else {
+            return Vec::new();
+        };
+        let Some(key) = info
+            .key
+            .filter(|_| info.was.is_some() || !doc.grew.is_empty())
+        else {
+            return Vec::new();
+        };
+        let earlier = doc
+            .grew
+            .iter()
+            .map(|&(k, _)| k)
+            .chain(info.was.map(|(k, _)| k));
+        if !self.highlights.wants(key) || earlier.clone().any(|k| self.highlights.is_pending(k)) {
+            return Vec::new();
+        }
+        self.highlights.request(key);
+        self.highlights.urge(key);
+        self.job(doc, 0, key, true).into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Computed, Config, ScrollBy, Size, update};
+    use super::*;
+    use crate::config::LiveReload;
+    use crate::doc::Vault;
+    use crate::text::Text;
+    use crate::theme::Theme;
+
+    fn log(lines: std::ops::Range<u32>) -> String {
+        lines
+            .map(|n| format!("2026-12-05T12:00:00Z INFO line {n}\n"))
+            .collect()
+    }
+
+    /// A state showing `text` as `path`, typed a log, on a 80×20 screen.
+    fn showing(path: &str, text: &str, config: Config) -> State {
+        let log = FileType::Text { lang: Some("log") };
+        let mut state = State::new(
+            Theme::builtin(),
+            Config {
+                language: Some((path.into(), log)),
+                ..config
+            },
+        );
+        update(
+            &mut state,
+            Msg::Init {
+                size: Size { w: 80, h: 20 },
+            },
+        );
+        update(
+            &mut state,
+            Msg::DocLoaded {
+                path: path.into(),
+                mtime: None,
+                text: text.into(),
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            },
+        );
+        state
+    }
+
+    /// `more` appended to the document on screen, as the stdin reader posts it: a tail of the
+    /// whole text.
+    fn append(state: &mut State, path: &str, more: &str) -> Vec<Cmd> {
+        let mut text = state.doc.as_ref().unwrap().text.clone();
+        let from = text.len();
+        text.push_str(more);
+        let more = Tail { text, from };
+        update(
+            state,
+            Msg::Appended {
+                path: path.into(),
+                from: from as u64,
+                more,
+            },
+        )
+    }
+
+    fn is_load(cmds: &[Cmd]) -> bool {
+        cmds.iter().any(|c| matches!(c, Cmd::LoadDoc { .. }))
+    }
+
+    #[test]
+    fn a_pipe_that_grows_takes_its_lines_in_place() {
+        let mut state = showing("-", &log(0..100), Config::default());
+        let rows = state.doc.as_ref().unwrap().layout.row_count();
+        assert_eq!(
+            update(&mut state, Msg::StdinGrew { ended: false }),
+            [Cmd::TakeStdin]
+        );
+        let generation = state.doc.as_ref().unwrap().generation;
+        let cmds = append(&mut state, "-", &log(100..130));
+        assert!(!is_load(&cmds), "appended, not read again");
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!(doc.generation, generation);
+        assert_eq!(doc.layout.row_count(), rows + 30);
+        assert_eq!(&*doc.text, log(0..130));
+        assert_eq!(doc.doc.unit_count, 130);
+        // highlighted on from the block before it grew, once that's in
+        assert!(cmds.is_empty() || cmds.iter().all(|c| matches!(c, Cmd::Highlight(_))));
+        // not following: the view stays, the lines counted below
+        assert_eq!((state.scroll, state.following, state.below), (0, false, 30));
+    }
+
+    #[test]
+    fn f_follows_the_end_and_scrolling_up_stops_it() {
+        let mut state = showing("-", &log(0..100), Config::default());
+        update(&mut state, Msg::Tail);
+        let end = state.max_scroll();
+        assert!(state.following && end > 0);
+        assert_eq!(state.scroll, end);
+        append(&mut state, "-", &log(100..110));
+        assert_eq!(state.scroll, end + 10, "the view stays on the end");
+        assert_eq!(state.below, 0);
+        update(
+            &mut state,
+            Msg::Scroll {
+                by: ScrollBy::Rows(-3),
+            },
+        );
+        assert!(!state.following, "scrolled off the end");
+        append(&mut state, "-", &log(110..115));
+        assert_eq!((state.scroll, state.below), (end + 7, 5));
+        // `G` follows again, while the pipe hasn't ended
+        update(
+            &mut state,
+            Msg::Scroll {
+                by: ScrollBy::Bottom,
+            },
+        );
+        assert!(state.following);
+        assert_eq!((state.scroll, state.below), (state.max_scroll(), 0));
+        // `F` again stops
+        update(&mut state, Msg::Tail);
+        assert!(!state.following);
+        // once it has ended, `G` is only the bottom
+        update(&mut state, Msg::StdinGrew { ended: true });
+        update(&mut state, Msg::Scroll { by: ScrollBy::Top });
+        update(
+            &mut state,
+            Msg::Scroll {
+                by: ScrollBy::Bottom,
+            },
+        );
+        assert!(!state.following);
+    }
+
+    #[test]
+    fn follow_starts_at_the_end() {
+        let config = Config {
+            follow: true,
+            ..Config::default()
+        };
+        let state = showing("-", &log(0..100), config);
+        assert!(state.following);
+        assert_eq!(state.scroll, state.max_scroll());
+    }
+
+    #[test]
+    fn short_or_markdown_input_is_read_again_whole() {
+        let mut state = State::new(Theme::builtin(), Config::default());
+        update(
+            &mut state,
+            Msg::Init {
+                size: Size { w: 80, h: 20 },
+            },
+        );
+        update(
+            &mut state,
+            Msg::DocLoaded {
+                path: "-".into(),
+                mtime: None,
+                text: "# Title\n\nsome text\n".into(),
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            },
+        );
+        assert!(is_load(&update(
+            &mut state,
+            Msg::StdinGrew { ended: false }
+        )));
+    }
+
+    #[test]
+    fn a_text_that_isnt_the_one_shown_is_read_again_whole() {
+        let mut state = showing("-", &log(0..10), Config::default());
+        let cmds = update(
+            &mut state,
+            Msg::Appended {
+                path: "-".into(),
+                from: 3,
+                more: Tail {
+                    text: Text::from("x\n"),
+                    from: 0,
+                },
+            },
+        );
+        assert!(is_load(&cmds));
+    }
+
+    #[test]
+    fn a_followed_file_is_read_on_from_its_end() {
+        let config = Config {
+            follow: true,
+            live_reload: LiveReload::Off,
+            ..Config::default()
+        };
+        let text = log(0..50);
+        let state = &mut showing("app.log", &text, config);
+        assert_eq!(state.follow_file.as_deref(), Some(Path::new("app.log")));
+        assert!(
+            state.watch_cmd().is_some(),
+            "watched, live reload off or not"
+        );
+        let changed = Msg::FileChanged {
+            path: "app.log".into(),
+            mtime: Some(7),
+        };
+        let from = text.len() as u64;
+        let read_on = Cmd::ReadOn {
+            path: "app.log".into(),
+            from,
+        };
+        assert_eq!(update(state, changed.clone()), [read_on]);
+        append(state, "app.log", &log(50..60));
+        assert_eq!(state.doc.as_ref().unwrap().doc.unit_count, 60);
+        assert_eq!(state.scroll, state.max_scroll(), "-f follows");
+        // truncated or replaced: read again whole
+        let cmds = update(
+            state,
+            Msg::Appended {
+                path: "app.log".into(),
+                from: u64::MAX,
+                more: Tail::default(),
+            },
+        );
+        assert!(is_load(&cmds));
+    }
+
+    #[test]
+    fn f_follows_a_file_from_then_on() {
+        let config = Config {
+            live_reload: LiveReload::Off,
+            ..Config::default()
+        };
+        let state = &mut showing("app.log", &log(0..50), config);
+        assert!(state.watch_cmd().is_none());
+        let cmds = update(state, Msg::Tail);
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::Watch { .. })));
+        assert!(state.following && state.live());
+    }
+}

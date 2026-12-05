@@ -159,8 +159,8 @@ mod leaf {
     pub const TAG_BEGIN: u16 = 1;
     pub const TAG_END: u16 = 2;
     pub const BAD_TAG_END: u16 = 3;
-    /// A tag's name: its namespace, the `:`, its local name, then a bad name (as [`qname`]'s
-    /// groups 2 to 6 have them, the `:`'s first).
+    /// A tag's name: its namespace, the `:`, its local name, then a bad name (as
+    /// [`crate::xml::qname`]'s groups 2 to 6 have them, the `:`'s first).
     pub const TAG_NS: u16 = 4;
     pub const TAG_NAME: u16 = 7;
     pub const BAD_TAG_NAME: u16 = 8;
@@ -324,7 +324,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     state.set_word(w);
 }
 
-/// As [`line`], the line's runs written to `k` (X-072): a block's lines on one sink, as the
+/// As [`line()`], the line's runs written to `k` (X-072): a block's lines on one sink, as the
 /// line-format engine's, since all a line hands the next is the word.
 /// Inline in a block's loop, [`crate::lex_runs`]' line too (X-050).
 pub(crate) struct RunLine;

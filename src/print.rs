@@ -26,6 +26,7 @@ use crate::search::{Projection, SearchMap};
 use crate::theme::{StyleKey, Theme};
 use crate::ui::Painter;
 
+pub mod follow;
 pub mod stream;
 
 /// How to print, besides the layout.

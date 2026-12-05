@@ -263,38 +263,40 @@ fn cut(buf: &[u8], scanned: usize, limits: Limits) -> Option<usize> {
 }
 
 /// A run of whole lines of the input.
-struct Piece {
-    index: usize,
-    text: Arc<str>,
+pub(super) struct Piece {
+    pub(super) index: usize,
+    pub(super) text: Arc<str>,
     /// The file's line number of its first line.
-    first_line: u32,
+    pub(super) first_line: u32,
     /// The lexer's state at its start: JSON's `/* */` left open, else the default.
-    state: ada_parse::State,
-    /// Its highlighting, done by the reader for a [`Lexer::Carry`] language.
-    spans: Option<CodeSpans>,
+    pub(super) state: ada_parse::State,
+    /// Its highlighting, done by the reader for a [`Lexer::Carry`] language, or by whoever
+    /// carries the lexer from piece to piece (`--print --follow`'s).
+    pub(super) spans: Option<CodeSpans>,
 }
 
 /// What every piece is painted with.
-struct Paint<'a> {
-    theme: &'a Theme,
-    syntax: SyntaxTheme,
-    lexer: Lexer,
-    lang: Option<&'static str>,
-    params: LayoutParams,
-    lines: u32,
+pub(super) struct Paint<'a> {
+    pub(super) theme: &'a Theme,
+    pub(super) syntax: SyntaxTheme,
+    pub(super) lexer: Lexer,
+    pub(super) lang: Option<&'static str>,
+    pub(super) params: LayoutParams,
+    pub(super) lines: u32,
 }
 
 impl Paint<'_> {
     /// Paint a piece; `spare` is a layout no longer needed, and comes back for the next piece.
-    fn piece(&self, piece: Piece, spare: Layout) -> (Vec<u8>, Layout) {
+    pub(super) fn piece(&self, piece: Piece, spare: Layout) -> (Vec<u8>, Layout) {
         let text = Arc::clone(&piece.text);
         let doc = doc::file::code_piece(text, self.lang, piece.first_line, piece.index as u64);
         let BlockKind::Code(code) = &doc.blocks[0].kind else {
             unreachable!("a piece is one code block");
         };
-        let spans = match &self.lexer {
-            Lexer::Carry(_) => piece.spans,
-            lexer => lexer.highlight(code, &self.syntax, piece.state).0,
+        let spans = match (&self.lexer, piece.spans) {
+            (_, Some(spans)) => Some(spans),
+            (Lexer::Carry(_), None) => None,
+            (lexer, None) => lexer.highlight(code, &self.syntax, piece.state).0,
         };
         let mut highlights = Highlights::default();
         if let Some(spans) = spans {

@@ -120,7 +120,7 @@ pub struct Cursor<'l, 'o, 's, K: Sink> {
 }
 
 impl<'l, 'o, 's, K: Sink> Cursor<'l, 'o, 's, K> {
-    /// A cursor at `b`'s start, for a format that reads its lines without [`line`]: one whose
+    /// A cursor at `b`'s start, for a format that reads its lines without [`line()`]: one whose
     /// state isn't one word (Git Config's, X-177: its section beside bash's levels).
     #[inline(always)]
     pub fn new(b: &'l [u8], out: &'o mut Out<'s>, k: &'o mut K) -> Self {

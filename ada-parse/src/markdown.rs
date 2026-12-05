@@ -295,7 +295,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     scan(b, state, out, Push);
 }
 
-/// [`line`]'s runs by theme rule written to `k`: inline in a block's loop, as a man page's are,
+/// [`line()`]'s runs by theme rule written to `k`: inline in a block's loop, as a man page's are,
 /// [`crate::lex_runs`]' line too.
 pub(crate) struct RunLine;
 

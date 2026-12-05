@@ -15,7 +15,7 @@
 //! open for the name on the next line, and `ALTER TABLE` and `COMMENT ON … IS` end there.
 //! The stack never holds more than `main` and one context above it, so the state between
 //! lines is that context: a block comment, one of the five strings, a dollar-quoted string, or
-//! `identifier_create`; beside it, a dollar-quoted body's tag ([`line`]). `\w` past ASCII is a
+//! `identifier_create`; beside it, a dollar-quoted body's tag ([`line()`]). `\w` past ASCII is a
 //! letter or a decimal digit, `\s` Unicode's spaces, `\d` Unicode's decimal digits; `(?i)`
 //! folds ASCII case only (Oniguruma's `ſ` for `s` isn't followed).
 //!
@@ -74,7 +74,7 @@ pub(crate) const HASHES: u8 = 9;
 /// On its own only: a dollar-quoted string, `$tag$…$tag$` ([`Scan::label`] its tag).
 const DOLLAR: u8 = 10;
 /// Not a context: what `main` returns where a dollar-quoted body opens ([`Scan::opened`]), so
-/// [`line`] finds its closing tag before the body is read.
+/// [`line()`] finds its closing tag before the body is read.
 const OPEN_BODY: u8 = 11;
 
 // The kinds: an index into [`LEAVES`].

@@ -602,7 +602,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     *state = s.state();
 }
 
-/// [`line`]'s runs by theme rule pushed to `runs` (X-074, X-068's sink): [`crate::lex_runs`] for
+/// [`line()`]'s runs by theme rule pushed to `runs` (X-074, X-068's sink): [`crate::lex_runs`] for
 /// Java.
 #[inline(never)]
 pub fn line_runs(

@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use crate::text::Text;
+
 use super::lines::{code_line_count, line_starts};
 use super::{
     Block, BlockKind, CodeBlock, Doc, ImageSize, LineRange, LinkKind, LinkRef, UnitId, content_hash,
@@ -11,24 +13,31 @@ use super::{
 /// A whole file of code in `lang`, or of plain text when there is none. A mermaid file draws
 /// its diagram, as a mermaid block in a note does.
 pub fn code(text: &str, lang: Option<&str>) -> Doc {
-    let lines = code_line_count(text) as UnitId;
+    code_of(text.into(), lang)
+}
+
+/// [`code`] of `text`, which the block shares with whoever else holds it: the document's text,
+/// when the file shows as it is.
+pub fn code_of(text: Text, lang: Option<&str>) -> Doc {
+    let lines = code_line_count(&text) as UnitId;
+    let starts = line_starts(&text);
     Doc {
         blocks: vec![Block {
             kind: BlockKind::Code(CodeBlock {
                 id: 0,
                 lang: lang.map(Into::into),
-                text: text.into(),
-                hash: content_hash(text),
+                hash: content_hash(&text),
                 first_line: 1,
                 fenced: false,
                 whole_file: true,
                 first_unit: 0,
-                diagram: super::diagram(lang, text),
+                diagram: super::diagram(lang, &text),
                 colors: None,
+                text,
             }),
             src: LineRange::new(1, lines),
         }],
-        line_starts: line_starts(text),
+        line_starts: starts,
         code_count: 1,
         unit_count: lines,
         ..Doc::default()
@@ -39,13 +48,78 @@ pub fn code(text: &str, lang: Option<&str>) -> Doc {
 /// as a whole file of [`crate::highlight::ANSI`], whose highlighting reads them. Its hash is the
 /// input's, so that the same text in other colors is highlighted again.
 pub fn colored(colored: &str) -> Doc {
+    colored_of(&colored.into())
+}
+
+/// [`colored`], its block sharing `colored` with whoever else holds it: the document's text.
+pub fn colored_of(colored: &Text) -> Doc {
     let text = crate::highlight::ansi_shown(colored);
     let mut doc = code(&text, Some(crate::highlight::ANSI));
     if let Some(BlockKind::Code(code)) = doc.blocks.first_mut().map(|b| &mut b.kind) {
         code.hash = content_hash(colored);
-        code.colors = Some(colored.into());
+        code.colors = Some(colored.clone());
     }
     doc
+}
+
+/// More of a file [`code`] or [`colored`] made a document of (FEAT-027): `shown`, whole lines
+/// but at the input's end, appended to its block, whose text ends a line; with `colored`, the
+/// same lines with their escapes, of text in its own colors. Its lines and search units go on
+/// from where they were, and its hash from the one it had. A block that shares the document's
+/// text takes `shared`, that text grown by them already, in place of growing its own. False, and
+/// nothing changes, for a document that isn't one such block, or a diagram.
+pub fn append(doc: &mut Doc, (shown, colored): (&str, Option<&str>), shared: &Shared) -> bool {
+    let [
+        Block {
+            kind: BlockKind::Code(code),
+            src,
+        },
+    ] = &mut doc.blocks[..]
+    else {
+        return false;
+    };
+    if !code.whole_file
+        || code.diagram.is_some()
+        || !code.text.ends_with('\n')
+        || code.colors.is_some() != colored.is_some()
+    {
+        return false;
+    }
+    if shown.is_empty() {
+        return true;
+    }
+    let at = code.text.len() as u32;
+    let added = code_line_count(shown) as UnitId;
+    match &shared.text {
+        Some(text) => code.text = text.clone(),
+        None => code.text.push_str(shown),
+    }
+    code.hash = hash_on(code.hash, colored.unwrap_or(shown));
+    if let (Some(colors), Some(new)) = (&mut code.colors, colored) {
+        match &shared.colors {
+            Some(text) => *colors = text.clone(),
+            None => colors.push_str(new),
+        }
+    }
+    doc.line_starts
+        .extend(line_starts(shown).into_iter().map(|s| at + s));
+    doc.unit_count += added;
+    src.end = src.start + doc.unit_count.max(1) - 1;
+    true
+}
+
+/// What a block that shares the document's text takes from it when it grows ([`append`]): its
+/// text, or its text's colors.
+#[derive(Default)]
+pub struct Shared {
+    pub text: Option<Text>,
+    pub colors: Option<Text>,
+}
+
+/// A hash of text that follows text hashed to `prev`: another key for the block it grows.
+fn hash_on(prev: u64, text: &str) -> u64 {
+    use std::hash::BuildHasher;
+    foldhash::quality::FixedState::with_seed(0).hash_one((prev, text))
 }
 
 /// A piece of a longer file of code or text, printed a piece at a time (O-52): its lines, the
@@ -59,7 +133,7 @@ pub fn code_piece(text: Arc<str>, lang: Option<&str>, first_line: u32, hash: u64
             kind: BlockKind::Code(CodeBlock {
                 id: 0,
                 lang: lang.map(Into::into),
-                text,
+                text: text.into(),
                 hash,
                 first_line,
                 fenced: false,

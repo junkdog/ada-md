@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::doc::{self, Dialect, Doc, Embeds};
 use crate::highlight;
 use crate::layout::{LayoutParams, LineNumbers};
+use crate::text::Text;
 use crate::{links, sniff};
 
 /// The language of a header named `name` by its `text`: C, C++, Objective-C or Objective-C++
@@ -240,6 +241,18 @@ impl FileType {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 doc::file::image(&name)
             }
+        }
+    }
+
+    /// [`FileType::parse_with`] of `text`, which a whole file's block shares when the file shows
+    /// as it is, rather than holding a copy (FEAT-027).
+    pub fn parse_shared(&self, path: &Path, text: &Text, dialect: Dialect, embeds: &Embeds) -> Doc {
+        match self {
+            _ if *self == FileType::ANSI => doc::file::colored_of(text),
+            FileType::Text { lang } if matches!(self.shown_text(path, text), Cow::Borrowed(_)) => {
+                doc::file::code_of(text.clone(), *lang)
+            }
+            _ => self.parse_with(path, text, dialect, embeds),
         }
     }
 

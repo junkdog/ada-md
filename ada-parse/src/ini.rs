@@ -50,7 +50,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     crate::line_format::line::<Ini, _>(b, state, out, &mut Push);
 }
 
-/// [`line`]'s lexemes written to `k`, a run sink (X-069).
+/// [`line()`]'s lexemes written to `k`, a run sink (X-069).
 /// Inline in a block's loop, [`crate::lex_runs`]' line too (X-050).
 pub(crate) struct RunLine;
 

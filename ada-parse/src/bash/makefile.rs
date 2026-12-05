@@ -682,7 +682,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     line_on(b, state, out, &mut Push);
 }
 
-/// [`line`]'s runs by theme rule written to `k` (X-095), inline in a block's loop,
+/// [`line()`]'s runs by theme rule written to `k` (X-095), inline in a block's loop,
 /// [`crate::lex_runs`]' line too (X-050). A block isn't carried: a line's state round trip is ~6
 /// of its ~870 instructions in ada.
 pub(crate) struct RunLine;
@@ -694,7 +694,7 @@ impl crate::LineScan for RunLine {
     }
 }
 
-/// [`line`] on a sink.
+/// [`line()`] on a sink.
 #[inline(always)]
 fn line_on<K: Sink>(b: &[u8], state: &mut State, out: &mut Out, sink: &mut K) {
     let n = b.len();

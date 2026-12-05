@@ -15,7 +15,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::wrap::{cut, text_width};
 use super::{Builder, CodeInfo, RowKind, push_span};
-use crate::doc::{CodeBlock, InlineStyle, LineRange};
+use crate::doc::{CodeBlock, InlineStyle, LineRange, code_lines};
 use crate::highlight;
 use crate::theme::StyleKey;
 
@@ -27,6 +27,18 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
     {
         return;
     }
+    layout_from(b, code, src, (0, 0));
+}
+
+/// [`layout`]'s rows of `code`'s lines from line `from` (0-based) on, which starts at byte `at`
+/// of its text: all of them from `(0, 0)`, else those a whole file's text grew by (FEAT-027),
+/// laid out after its rows so far, its info widened to them.
+pub(super) fn layout_from(
+    b: &mut Builder<'_>,
+    code: &CodeBlock,
+    src: LineRange,
+    (from, at): (u32, usize),
+) {
     let block = code.id;
     let g = b.g;
     let avail = b.avail();
@@ -58,7 +70,7 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
 
     // a file of code is its lines alone: nothing around it to set it apart from
     let framed = !code.whole_file;
-    if framed {
+    if framed && from == 0 {
         b.begin_row();
         if lead > 0 {
             b.spaces(lead, StyleKey::CodeBlock);
@@ -75,9 +87,17 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
         b.end_row(fence, RowKind::Decor);
     }
 
-    let mut count = 0;
-    let mut widest = 0;
-    for (n, line) in code.lines().enumerate() {
+    let mut count = from;
+    let mut widest = match from {
+        0 => 0,
+        _ => b
+            .out
+            .code
+            .get(block as usize)
+            .map_or(0, |i| usize::from(i.width)),
+    };
+    for (n, line) in code_lines(&code.text[at..]).enumerate() {
+        let n = n + from as usize;
         count += 1;
         let line = expand_tabs(line);
         let unit = code.first_unit + n as u32;
@@ -132,8 +152,15 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
         widest = widest.max(text_width(&line));
     }
     if let Some(info) = b.out.code.get_mut(block as usize) {
+        // grown, the block keeps what it was highlighted as until its new key's comes: the
+        // document sets it (FEAT-027)
+        let was = match from {
+            0 => None,
+            _ => info.was,
+        };
         *info = CodeInfo {
             key: highlight::key(code),
+            was,
             width: widest.min(usize::from(u16::MAX)) as u16,
             window: inner,
         };

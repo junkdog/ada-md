@@ -29,6 +29,7 @@ pub mod sixel;
 pub mod sniff;
 pub mod stdin;
 pub mod style;
+pub mod text;
 pub mod theme;
 mod toml_walk;
 pub mod ui;

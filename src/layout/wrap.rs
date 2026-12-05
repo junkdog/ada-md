@@ -256,7 +256,7 @@ pub fn measure(runs: &[Run], doc: &Doc, glyphs: &Glyphs) -> (u16, u16, u16) {
     measure_buf(&w.buf)
 }
 
-/// [`measure`] of a flattened buffer.
+/// `measure`'s widths, of a flattened buffer.
 fn measure_buf(buf: &str) -> (u16, u16, u16) {
     let (mut min, mut whole, mut max, mut line, mut glued) = (0u16, 0u16, 0u16, 0u16, 0u16);
     let (mut started, mut pending) = (false, false);
@@ -358,7 +358,7 @@ impl Flat {
         });
     }
 
-    /// [`measure`] of cell `i`.
+    /// `measure`'s widths, of cell `i`.
     pub fn measure(&self, i: usize) -> (u16, u16, u16) {
         let c = self.cells[i];
         measure_buf(&self.all.buf[c.start as usize..c.end as usize])
@@ -1080,7 +1080,7 @@ impl Cuts {
         self.fill(from, room, end, gap_last).0
     }
 
-    /// [`Cuts::furthest`], and whether the room stopped it, not a rough byte before
+    /// `furthest`, and whether the room stopped it, not a rough byte before
     /// `from + room` or the buffer's end: then the line may be full, and [`fill_lines`] looks
     /// at the lines after it (LAY-011: a fill a rough byte stopped skips that in one test).
     #[inline(always)]

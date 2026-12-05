@@ -18,6 +18,9 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
 
 /// A pipe named on the command line (`ada <(cmd)`, a FIFO), read in stdin's place.
 static PIPE: OnceLock<File> = OnceLock::new();
@@ -39,6 +42,95 @@ pub fn input() -> Box<dyn Read + Send> {
     match PIPE.get() {
         Some(pipe) => Box::new(pipe),
         None => Box::new(io::stdin()),
+    }
+}
+
+/// A reader's bytes, read on a thread of their own a read at a time, so that what arrives can be
+/// waited for with a timeout: the viewer shows a pipe that pauses as far as it got (FEAT-027).
+pub struct Chunks {
+    rx: Receiver<io::Result<Vec<u8>>>,
+    /// What's left of the last chunk [`Read::read`] took.
+    left: Vec<u8>,
+    at: usize,
+    ended: bool,
+}
+
+/// What [`Chunks::next`] got.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Chunk {
+    Bytes(Vec<u8>),
+    /// Nothing came in time.
+    Paused,
+    Ended,
+}
+
+impl Chunks {
+    /// Read `input` on a thread, 64 KiB a read at most.
+    pub fn spawn(mut input: Box<dyn Read + Send>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            loop {
+                let mut buf = vec![0; 64 * 1024];
+                let read = match input.read(&mut buf) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        Ok(buf)
+                    }
+                    Err(e) => Err(e),
+                };
+                let last = read.as_ref().map_or(true, Vec::is_empty);
+                if tx.send(read).is_err() || last {
+                    return;
+                }
+            }
+        });
+        Self {
+            rx,
+            left: Vec::new(),
+            at: 0,
+            ended: false,
+        }
+    }
+
+    /// The next read's bytes, waited for at most `wait`, or for as long as it takes.
+    pub fn next(&mut self, wait: Option<Duration>) -> io::Result<Chunk> {
+        if self.ended {
+            return Ok(Chunk::Ended);
+        }
+        let got = match wait {
+            Some(wait) => match self.rx.recv_timeout(wait) {
+                Err(RecvTimeoutError::Timeout) => return Ok(Chunk::Paused),
+                got => got.ok(),
+            },
+            None => self.rx.recv().ok(),
+        };
+        match got {
+            Some(Ok(bytes)) if !bytes.is_empty() => Ok(Chunk::Bytes(bytes)),
+            Some(Err(e)) => {
+                self.ended = true;
+                Err(e)
+            }
+            _ => {
+                self.ended = true;
+                Ok(Chunk::Ended)
+            }
+        }
+    }
+}
+
+impl Read for Chunks {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.at == self.left.len() {
+            match self.next(None)? {
+                Chunk::Bytes(bytes) => (self.left, self.at) = (bytes, 0),
+                _ => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.left.len() - self.at);
+        buf[..n].copy_from_slice(&self.left[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
     }
 }
 

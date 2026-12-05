@@ -181,6 +181,15 @@ impl State {
         self.reproject();
     }
 
+    /// [`State::rematch`] after the document grew (FEAT-027): the match picked stays picked.
+    pub(super) fn rematch_kept(&mut self) {
+        let current = self.search.as_ref().and_then(|s| s.current);
+        self.rematch();
+        if let Some(search) = &mut self.search {
+            search.current = current.filter(|&c| (c as usize) < search.matches.len());
+        }
+    }
+
     /// Project the matches onto the current layout.
     pub(super) fn reproject(&mut self) {
         let (Some(search), Some(doc)) = (&mut self.search, &mut self.doc) else {

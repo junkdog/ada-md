@@ -222,7 +222,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     scan(b, state, out, &mut Push);
 }
 
-/// As [`line`], the line's runs written to `k` (X-072).
+/// As [`line()`], the line's runs written to `k` (X-072).
 /// Inline in a block's loop, [`crate::lex_runs`]' line too (X-050).
 pub(crate) struct RunLine;
 
@@ -233,7 +233,7 @@ impl crate::LineScan for RunLine {
     }
 }
 
-/// [`line`]'s scan, its lexemes written to `k`, held by reference (X-069's lesson).
+/// [`line()`]'s scan, its lexemes written to `k`, held by reference (X-069's lesson).
 #[inline(always)]
 fn scan<K: Sink>(b: &[u8], state: &mut State, out: &mut Out, k: &mut K) {
     let w = state.word();

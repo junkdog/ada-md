@@ -507,7 +507,7 @@ macro_rules! entries {
             line_on::<_, { copy_of($a) }, false>($a, b, state, out, Spans::new());
         }
 
-        #[doc = concat!("[`", stringify!($line), "`]'s runs by theme rule pushed to `runs`.")]
+        #[doc = concat!("[`", stringify!($line), "()`]'s runs by theme rule pushed to `runs`.")]
         #[inline(never)]
         pub fn $line_runs(
             b: &[u8],

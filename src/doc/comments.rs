@@ -6,7 +6,7 @@
 //! are left out, but for their line ends, so every line keeps its number, and the `>`s of a quote
 //! the comment opened in, so the quote goes on past it. A `%%` in code (a code span or block,
 //! math, front matter) opens none: code as pulldown-cmark reads the note as written, with the
-//! `$`s the parse masks before its first pass masked ([`super::parse`]). A note whose `%%`s all
+//! `$`s the parse masks before its first pass masked ([`super::parse()`]). A note whose `%%`s all
 //! look like code ([`look_like_code`]) is parsed as written, its first pass finding its code, and
 //! again without its comments only if that finds one; any other note's code is found by a pass of
 //! pulldown-cmark of its own ([`code`]) before the parse (PAR-021). Inside a comment, the next

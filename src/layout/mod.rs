@@ -13,6 +13,7 @@ pub use code::{
 #[cfg(test)]
 mod tests;
 
+use std::mem;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -324,6 +325,10 @@ pub struct HeadingRow {
 pub struct CodeInfo {
     /// The highlight cache key; `None` for plain code.
     pub key: Option<u64>,
+    /// The key of the block before it grew (FEAT-027), with the bytes of its highlighting's
+    /// text then: paint takes that key's highlighting for the lines it had until the key's own
+    /// comes, and the highlighter goes on from it.
+    pub was: Option<(u64, u32)>,
     /// The longest line, in columns.
     pub width: u16,
     /// Columns the code gets on each row.
@@ -626,8 +631,7 @@ fn relayout_lines(
     screen: bool,
 ) -> Layout {
     let numbers = number_width(lines, params);
-    // the rows lay out beside the numbers; `out.params` keeps the width asked for, which is
-    // what relayouts compare
+    // the width beside the numbers, which the margin's room is measured in
     let inner = LayoutParams {
         width: params.width - numbers,
         ..params
@@ -682,50 +686,25 @@ fn relayout_lines(
     code.clear();
     code.resize(doc.code_count as usize, CodeInfo::default());
     images.clear();
-    let mut b = Builder {
-        doc,
-        measure,
-        g: glyphs,
-        params: inner,
-        out: Layout {
-            params,
-            numbers,
-            margin,
-            text,
-            spans,
-            spans_end: 0,
-            rows,
-            block_rows,
-            anchor_rows,
-            headings,
-            hits,
-            search,
-            grids,
-            tables,
-            code,
-            images,
-        },
-        screen,
-        prefixes: Vec::new(),
-        spare: Vec::new(),
-        prefix_width: 0,
-        right_margin: margin,
-        text_key: StyleKey::Text,
-        list_depth: 0,
-        pin: None,
-        row_start: 0,
-        col: 0,
-        search_col: 0,
-        stripe: None,
-        striped: false,
-        scratch: Wrapped::default(),
-        wraps: wrap::Scratch::default(),
-        cells: Vec::new(),
-        flat: table::Cells::default(),
+    let out = Layout {
+        params,
+        numbers,
+        margin,
+        text,
+        spans,
+        spans_end: 0,
+        rows,
+        block_rows,
+        anchor_rows,
+        headings,
+        hits,
+        search,
+        grids,
+        tables,
+        code,
+        images,
     };
-    if margin > 0 {
-        b.push_prefix(&" ".repeat(margin as usize), StyleKey::Text);
-    }
+    let mut b = Builder::new(doc, measure, glyphs, out, screen);
     // properties that took no rows (hidden, or none to show) leave no gap
     let gap = |i: usize, b: &Builder<'_>| match i {
         0 => false,
@@ -749,6 +728,91 @@ fn relayout_lines(
         "text past the last span"
     );
     b.out
+}
+
+/// Lay out what [`crate::doc::file::append`] added to a document that is one whole-file code
+/// block (FEAT-027): the rows of its lines from line `from` (0-based), which starts at byte `at`
+/// of its text, after the rows `layout` has, as [`relayout`] lays them out, on the screen. False,
+/// and nothing changes, when the rows before them would change too: the line numbers grew a
+/// digit, or the document is no such block.
+pub fn append_lines(
+    layout: &mut Layout,
+    doc: &Doc,
+    measure: &Measure,
+    glyphs: &Glyphs,
+    (from, at): (u32, usize),
+) -> bool {
+    let params = layout.params;
+    let [
+        Block {
+            kind: BlockKind::Code(code),
+            src,
+        },
+    ] = &doc.blocks[..]
+    else {
+        return false;
+    };
+    if !code.whole_file
+        || code.diagram.is_some()
+        || number_width(doc.line_count(), params) != layout.numbers
+        || layout.block_rows.len() != 1
+    {
+        return false;
+    }
+    let out = mem::replace(layout, Layout::empty(params));
+    let mut b = Builder::new(doc, measure, glyphs, out, true);
+    code::layout_from(&mut b, code, *src, (from, at));
+    b.out.block_rows[0].end = b.out.row_count();
+    *layout = b.out;
+    true
+}
+
+impl<'a> Builder<'a> {
+    /// A builder that goes on from `out`, its numbers and margin set: the columns left of them
+    /// are taken from the width.
+    fn new(
+        doc: &'a Doc,
+        measure: &'a Measure,
+        glyphs: &'a Glyphs,
+        out: Layout,
+        screen: bool,
+    ) -> Self {
+        let (params, margin) = (out.params, out.margin);
+        // the rows lay out beside the numbers; `out.params` keeps the width asked for, which is
+        // what relayouts compare
+        let inner = LayoutParams {
+            width: params.width - out.numbers,
+            ..params
+        };
+        let mut b = Builder {
+            doc,
+            measure,
+            g: glyphs,
+            params: inner,
+            out,
+            screen,
+            prefixes: Vec::new(),
+            spare: Vec::new(),
+            prefix_width: 0,
+            right_margin: margin,
+            text_key: StyleKey::Text,
+            list_depth: 0,
+            pin: None,
+            row_start: 0,
+            col: 0,
+            search_col: 0,
+            stripe: None,
+            striped: false,
+            scratch: Wrapped::default(),
+            wraps: wrap::Scratch::default(),
+            cells: Vec::new(),
+            flat: table::Cells::default(),
+        };
+        if margin > 0 {
+            b.push_prefix(&" ".repeat(margin as usize), StyleKey::Text);
+        }
+        b
+    }
 }
 
 /// The columns line numbers take: the last line's digits and a space, when they're on and leave

@@ -3436,7 +3436,7 @@ pub fn line(b: &[u8], tsx: bool, state: &mut State, out: &mut Out) {
     *state = s.keep();
 }
 
-/// [`line`]'s runs by theme rule pushed to `runs` (X-074, X-068's sink): [`crate::lex_runs`] for
+/// [`line()`]'s runs by theme rule pushed to `runs` (X-074, X-068's sink): [`crate::lex_runs`] for
 /// TypeScript.
 #[inline(never)]
 pub fn line_runs(

@@ -708,7 +708,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     line_on::<_, false>(b, state, out, Spans::new());
 }
 
-/// [`line`]'s runs by theme rule pushed to `runs`.
+/// [`line()`]'s runs by theme rule pushed to `runs`.
 #[inline(never)]
 pub fn line_runs(
     b: &[u8],

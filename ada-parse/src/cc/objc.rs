@@ -204,7 +204,7 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
         )
     }
 
-    /// [`Scan::settle`]'s Objective-C: as [`Scan::objc_braces`] keeps them.
+    /// [`Scan::settle`]'s Objective-C: as [`OBJC_MASK`] keeps them.
     #[inline(always)]
     pub(super) fn settle_objc(&mut self) {
         self.braces &= OBJC_MASK;

@@ -94,9 +94,14 @@ impl Painter<'_> {
             return;
         };
         let info = self.layout.code.get(block as usize).copied();
-        let highlighted = info
-            .and_then(|i| i.key)
-            .and_then(|k| self.highlights.get(k));
+        // a block that grew shows its last highlighting for the lines it had (FEAT-027)
+        let highlighted = info.and_then(|i| {
+            let get = |k: Option<u64>| {
+                let spans = k.and_then(|k| self.highlights.get(k));
+                spans.filter(|s| s.covers(line))
+            };
+            get(i.key).or_else(|| get(i.was.map(|(k, _)| k)))
+        });
         let runs = highlighted.map_or(&[][..], |s| s.line(line));
         // text in its own colors' styles (FEAT-022)
         let palette = highlighted.map_or(&[][..], |s| s.palette());

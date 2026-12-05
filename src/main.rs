@@ -2,6 +2,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 use std::{env, fs, thread};
 
 use ada::app::{self, Config, Effects, Head, Msg, State};
@@ -15,6 +16,7 @@ use ada::layout::{ImageFit, LayoutParams, LineNumbers};
 use ada::links::{Resolver, RootedResolver};
 use ada::print::stream::Start;
 use ada::record::{self, Recorder, ReplayOptions};
+use ada::stdin::{Chunk, Chunks};
 use ada::theme::Theme;
 use ada::{completions, config, print, search, theme};
 
@@ -103,6 +105,7 @@ fn run() -> Result<(), String> {
         file,
         language: None,
         flavor: args.flavor.unwrap_or(settings.flavor),
+        follow: args.follow,
     };
 
     if let Some(path) = &args.replay {
@@ -159,10 +162,15 @@ fn run() -> Result<(), String> {
         .map(drop);
     }
 
-    // the viewer shows what it has read of stdin at first, the rest read meanwhile (PGR-008)
+    // the viewer shows what it has read of stdin at first, the rest read meanwhile (PGR-008);
+    // `-F` waits for a screenful, or for the end
     let (piped, rest) = match path == Path::new("-") {
         true => {
-            let (piped, rest) = read_stdin_start(forced)?;
+            let fit = args
+                .quit_if_one_screen
+                .then(|| crossterm::terminal::size().ok());
+            let screen = fit.flatten().map(|(_, h)| usize::from(h));
+            let (piped, rest) = read_stdin_start(forced, screen)?;
             (Some(piped), rest)
         }
         false => (None, None),
@@ -340,28 +348,47 @@ fn read_stdin_from(
 /// first frame's type is the whole input's but for what lies past it.
 const START: usize = 1 << 20;
 
-/// The rest of stdin to read, and the bytes read of it before.
-type Rest = (Box<dyn Read + Send>, Vec<u8>);
+/// How long stdin may pause before the viewer shows what came of it so far (FEAT-027): `tail -f
+/// log | ada` shows the log's last lines, not nothing until the pipe ends.
+const PAUSE: Duration = Duration::from_millis(40);
 
-/// What the viewer shows of stdin at first: all of it when it's no longer than [`START`]; else its
-/// whole lines in the first `START` bytes, and the rest to read, after the bytes read of it.
-fn read_stdin_start(forced: Option<FileType>) -> Result<(Piped, Option<Rest>), String> {
+/// The rest of stdin to read, and the bytes read of it past what's shown.
+type Rest = (Chunks, Vec<u8>);
+
+/// What the viewer shows of stdin at first: all of it when it ends within [`START`] bytes and
+/// without a pause; else its whole lines read by then, and the rest to read, after the bytes read
+/// of it past them. Its first bytes are waited for, however long they take. With `screen` (`-F`)
+/// it doesn't stop at a pause, but once it has a screen's rows of lines, which can't fit.
+fn read_stdin_start(
+    forced: Option<FileType>,
+    screen: Option<usize>,
+) -> Result<(Piped, Option<Rest>), String> {
     let err = |e: io::Error| format!("stdin: {e}");
-    let mut stdin = ada::stdin::input();
-    let mut bytes = Vec::new();
-    (&mut stdin)
-        .take(START as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(err)?;
-    if bytes.len() <= START || (forced.is_none() && filetype::image_ext(&bytes).is_some()) {
-        return read_stdin_from(stdin, bytes, None, forced).map(|p| (p, None));
+    let mut stdin = Chunks::spawn(ada::stdin::input());
+    let (mut bytes, mut lines, mut ended) = (Vec::new(), 0, false);
+    while bytes.len() <= START && screen.is_none_or(|rows| lines < rows) {
+        let wait = (!bytes.is_empty() && screen.is_none()).then_some(PAUSE);
+        match stdin.next(wait).map_err(err)? {
+            Chunk::Bytes(chunk) => {
+                lines += memchr::memchr_iter(b'\n', &chunk).count();
+                bytes.extend_from_slice(&chunk);
+            }
+            Chunk::Paused => break,
+            Chunk::Ended => {
+                ended = true;
+                break;
+            }
+        }
+    }
+    if ended || (forced.is_none() && filetype::image_ext(&bytes).is_some()) {
+        return read_stdin_from(Box::new(stdin), bytes, None, forced).map(|p| (p, None));
     }
     if forced.is_none() && filetype::is_binary(&bytes) {
         return Err("stdin: binary input (-l names a type to show it anyway)".into());
     }
     let lines = memchr::memrchr(b'\n', &bytes).map_or(0, |nl| nl + 1);
-    let shown = utf8(bytes[..lines].to_vec());
-    Ok((Piped::Text(shown), Some((stdin, bytes))))
+    let rest = bytes.split_off(lines);
+    Ok((Piped::Text(utf8(bytes)), Some((stdin, rest))))
 }
 
 fn text_of(bytes: Vec<u8>, forced: Option<FileType>) -> Result<Arc<str>, String> {
@@ -456,6 +483,17 @@ fn print_doc(
             .ok(),
         None => None,
     };
+    // `-f`: what the input holds, then what's appended to it, as `tail -f` (FEAT-027)
+    if args.follow {
+        let vault = match path == Path::new("-") {
+            true => Vault::None,
+            false => Vault::of(path),
+        };
+        let dialect = config.flavor.dialect(vault);
+        return print::follow::run(path, forced, theme, params, dialect)
+            .map(|()| true)
+            .map_err(|e| e.to_string());
+    }
     // A whole text file, or code ada lexes itself, prints a piece at a time (O-52, PRN-003); a
     // preview reads only its head, and `--line`, `--match` and `--gutter` need the whole layout.
     let mut read = Vec::new();
@@ -494,7 +532,7 @@ fn print_doc(
         }
     } else {
         match app::load_doc_head(path, None, head) {
-            Msg::DocLoaded { text, vault, .. } => (path, text, vault),
+            Msg::DocLoaded { text, vault, .. } => (path, Arc::from(&text), vault),
             Msg::DocFailed { path, error } => return Err(format!("{}: {error}", path.display())),
             other => return Err(format!("unexpected {other:?}")),
         }

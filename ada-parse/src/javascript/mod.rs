@@ -362,7 +362,7 @@ static RE_EMBED: regex::Embed<'static> = regex::Embed {
     text: RE,
 };
 
-/// A regex in a `"…"`, a `'…'` and a template ([`RE_STR`]): the host's end, its escapes and a
+/// A regex in a `"…"`, a `'…'` and a template ([`T_RE_STR`]): the host's end, its escapes and a
 /// template's `${` come first.
 static RE_STR_EMBED: [regex::Embed<'static>; 3] = [
     re_str_embed(&DQ_STOPS, 1, STR),
@@ -2574,7 +2574,7 @@ pub(crate) fn line_from_runs<'r>(
     s.k
 }
 
-/// [`line`]'s runs by theme rule pushed to `runs`.
+/// [`line()`]'s runs by theme rule pushed to `runs`.
 #[inline(never)]
 pub fn line_runs(
     b: &[u8],

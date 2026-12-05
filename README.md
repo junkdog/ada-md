@@ -114,11 +114,20 @@ journalctl -b -u sshd | ada
 curl -s https://example.com/api | ada -l json   # name the language when the guess is wrong
 ls -l --color=always | ada           # text in its own colors keeps them
 
+# following a growing input, as tail -f
+kubectl logs -f api | ada            # a pipe shows its lines as they come
+ada -f /var/log/app.log              # start at the end, and stay there as the file grows
+
 export PAGER='ada -F' MANPAGER='ada -F'
 ```
 
 ada prints instead of paging when stdout isn't a terminal, and with `-F` when the text fits on
 the screen. Man pages are highlighted, and `o` lists their sections.
+
+A pipe that hasn't ended shows its lines as they arrive. `F` (or `-f`) keeps the view on the end
+as the input grows, a file too; scrolling up stops it, the status bar counts the lines that come
+in below, and `G` or `F` follows again. A followed file that's truncated or replaced is read
+again from its start, as `tail -F` reopens it. `-p -f` keeps printing what's appended.
 
 ![a man page in ada, its outline open: NAME to SEE ALSO, the schedule's subsections, OPTIONS picked](site/media/man-outline.png)
 
@@ -159,7 +168,8 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `j` `k`, `↓` `↑`, `C-e` `C-y` | scroll a row |
 | `d` `u`, `C-d` `C-u` | half a page |
 | `Space` `b`, `PgDn` `PgUp`, `C-f` `C-b` | a page |
-| `g` `G`, `Home` `End` | top, bottom |
+| `g` `G`, `Home` `End` | top, bottom; `G` follows an input that still grows |
+| `F` | follow the input as it grows, as `tail -f`; again, stop |
 | `]]` `[[` | next, previous heading |
 | `]c` `[c` | next, previous git change |
 | `Tab` `S-Tab` | focus the next, previous link |

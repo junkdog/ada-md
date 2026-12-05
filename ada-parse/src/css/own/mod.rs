@@ -1022,7 +1022,7 @@ pub(crate) fn line_from_runs<'r>(
     line_on::<_, true, false>(b, from, state, out, k)
 }
 
-/// [`line`]'s runs by theme rule pushed to `runs`.
+/// [`line()`]'s runs by theme rule pushed to `runs`.
 #[inline(never)]
 pub fn line_runs(
     b: &[u8],

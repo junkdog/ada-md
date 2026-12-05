@@ -33,6 +33,7 @@ use crate::doc::{Embeds, Vault, embed};
 use crate::grid::Grid;
 use crate::images::{self, Probe, Proto, Wire};
 use crate::links::{LocalTarget, Resolved};
+use crate::text::{Tail, Text};
 use crate::ui;
 
 pub const HEADER: &str = "ada-rec 1";
@@ -78,6 +79,7 @@ messages! {
     "scroll-code-x" => ScrollCodeX { by },
     "focus-link" => FocusLink { dir },
     "follow" => Follow {},
+    "tail" => Tail {},
     "click" => Click { col, row },
     "press" => Press { col, row, count },
     "drag" => Drag { col, row },
@@ -128,6 +130,8 @@ messages! {
     "images-probed" => ImagesProbed { doc_gen, probes },
     "editor-exited" => EditorExited { status },
     "file-changed" => FileChanged { path, mtime },
+    "stdin-grew" => StdinGrew { ended },
+    "appended" => Appended { path, from, more },
     "config-read" => ConfigRead { path, text },
     "config-written" => ConfigWritten { path },
     "config-failed" => ConfigFailed { error },
@@ -285,6 +289,34 @@ impl Field for Arc<str> {
             Value::Blob(bytes) => String::from_utf8(bytes).ok().map(Arc::from),
             _ => None,
         }
+    }
+}
+
+impl Field for Text {
+    fn write(&self, key: &str, line: &mut String, blobs: &mut Vec<u8>) {
+        let _ = write!(line, " {key}:{}", self.len());
+        blobs.extend_from_slice(self.as_bytes());
+    }
+
+    fn read(value: Value) -> Option<Self> {
+        match value {
+            Value::Blob(bytes) => String::from_utf8(bytes).ok().map(Text::from),
+            _ => None,
+        }
+    }
+}
+
+/// The text read past a document's end alone; read back, a text of its own.
+impl Field for Tail {
+    fn write(&self, key: &str, line: &mut String, blobs: &mut Vec<u8>) {
+        let more = self.more();
+        let _ = write!(line, " {key}:{}", more.len());
+        blobs.extend_from_slice(more.as_bytes());
+    }
+
+    fn read(value: Value) -> Option<Self> {
+        let text = Text::read(value)?;
+        Some(Tail { text, from: 0 })
     }
 }
 
@@ -1060,6 +1092,16 @@ mod tests {
             Msg::FileChanged {
                 path: "notes/a.md".into(),
                 mtime: Some(1_760_535_362_999),
+            },
+            Msg::StdinGrew { ended: true },
+            Msg::Tail,
+            Msg::Appended {
+                path: "-".into(),
+                from: 12,
+                more: Tail {
+                    text: "more\nlines\n".into(),
+                    from: 0,
+                },
             },
             Msg::GitDiff {
                 doc_gen: 4,

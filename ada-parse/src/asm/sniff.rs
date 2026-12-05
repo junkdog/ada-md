@@ -38,7 +38,7 @@
 //!
 //! NASM's preprocessor (`%include`, `%macro`, `%define`, its conditionals and `%rep`, at a line's
 //! start) decides x86 alone. A tie is `default`'s where it's among the most voted, else the first
-//! of them in [`X86`] … [`M68K`]'s order. A `.i` is 68k's or none ([`include`]).
+//! of them in [`X86`] … [`M68K`]'s order. A `.i` is 68k's or none ([`include()`]).
 //!
 //! On this machine's clones (X-171's, X-181's and X-183's lists, the scratch classifiers'
 //! dialects): see vault `ada-parse.md`'s X-171 to X-186 sections for the agreement.

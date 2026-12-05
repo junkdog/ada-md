@@ -4,7 +4,8 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
+use std::mem;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -19,14 +20,17 @@ use crate::git;
 use crate::highlight::{self, Request};
 use crate::images::{self, mtime_of};
 use crate::links::{BuiltinResolver, Resolver};
+use crate::stdin::{Chunk, Chunks};
+use crate::text::{Tail, Text};
 
 pub struct Effects {
-    /// stdin, served for the path `-`: what was read of it at startup, then all of it once
-    /// [`Effects::read_rest`]'s thread has read the rest (PGR-008). The loader shares it.
+    /// stdin, served for the path `-`: what was read of it at startup, then its lines as
+    /// [`Effects::read_rest`]'s thread reads them and a load or a take takes them (PGR-008,
+    /// FEAT-027). The loader shares it.
     stdin: Stdin,
-    /// The rest of stdin, and the bytes read of it before, read on a thread once the workers
-    /// start.
-    rest: Option<(Box<dyn Read + Send>, Vec<u8>)>,
+    /// The rest of stdin, and the bytes read of it past what's shown, read on a thread once the
+    /// workers start.
+    rest: Option<(Chunks, Vec<u8>)>,
     /// The highlight worker's queue; without a worker, highlighting runs inline.
     highlight: Option<Sender<Request>>,
     /// Shared with the loader, which resolves a note's embeds with it (OBS-007).
@@ -50,12 +54,18 @@ pub struct Effects {
     loads: Option<Sender<Msg>>,
     /// The loader's queue, from the first navigation on.
     loader: Option<Sender<load::Job>>,
+    /// The file watched, and which file its name held then (FEAT-027): a followed file whose name
+    /// holds another since, rotated, is read again whole rather than on from its end.
+    watched: Option<(PathBuf, Option<FileId>)>,
 }
 
 impl Effects {
     pub fn new(stdin: Option<Arc<str>>) -> Self {
         Self {
-            stdin: Arc::new(Mutex::new(stdin)),
+            stdin: Arc::new(Mutex::new(Feed {
+                text: stdin.map(Text::from),
+                ..Feed::default()
+            })),
             rest: None,
             highlight: None,
             resolver: Arc::new(BuiltinResolver),
@@ -67,13 +77,15 @@ impl Effects {
             watcher: None,
             loads: None,
             loader: None,
+            watched: None,
         }
     }
 
-    /// Read `rest`, the rest of stdin after the bytes `read` of it, once the workers start: the
-    /// viewer shows what was read meanwhile, its first frame not waiting for a long input
-    /// (PGR-008). When it's read, stdin is all of it, and `FileChanged` for `-` says so.
-    pub fn read_rest(&mut self, rest: Box<dyn Read + Send>, read: Vec<u8>) {
+    /// Read `rest`, the rest of stdin after the bytes `read` of it past what the viewer shows,
+    /// once the workers start: its first frame doesn't wait for a long input (PGR-008), nor for
+    /// one that hasn't ended (FEAT-027). As bytes arrive, `StdinGrew` says so, once until a load
+    /// of `-` takes them (`stdin_for`); and once more when it ends.
+    pub fn read_rest(&mut self, rest: Chunks, read: Vec<u8>) {
         self.rest = Some((rest, read));
     }
 
@@ -105,24 +117,10 @@ impl Effects {
         }
         self.watcher = Some(Watcher::new(tx.clone()));
         self.loads = Some(tx.clone());
-        if let Some((rest, mut bytes)) = self.rest.take() {
+        if let Some((rest, read)) = self.rest.take() {
             let (stdin, tx) = (Arc::clone(&self.stdin), tx.clone());
-            thread::spawn(move || {
-                // past the cap, or failing, what was read stands
-                let _ = read_capped(rest, &mut bytes);
-                let text: Arc<str> = crate::stdin::text(bytes).into();
-                *stdin.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
-                let _ = tx.send(Msg::FileChanged {
-                    path: "-".into(),
-                    mtime: None,
-                });
-            });
+            thread::spawn(move || feed(rest, read, &stdin, &tx));
         }
-    }
-
-    /// What stdin holds so far.
-    fn stdin(&self) -> Option<Arc<str>> {
-        stdin_of(&self.stdin)
     }
 
     /// Run one command. Quick ones answer right away; slow ones go to a worker, which posts
@@ -137,7 +135,10 @@ impl Effects {
                 // with nothing on screen there is nothing to answer meanwhile: read it here
                 let tx = match &self.loads {
                     Some(tx) if !wait => tx,
-                    _ => return Some(load_doc(&path, self.stdin().as_ref(), &*self.resolver)),
+                    _ => {
+                        let stdin = stdin_for(&self.stdin, &path);
+                        return Some(load_doc(&path, stdin.as_ref(), &*self.resolver));
+                    }
                 };
                 let loader = self.loader.get_or_insert_with(|| {
                     let (stdin, resolver) = (Arc::clone(&self.stdin), Arc::clone(&self.resolver));
@@ -145,7 +146,8 @@ impl Effects {
                 });
                 match loader.send((path, prepare)) {
                     Err(mpsc::SendError((path, _))) => {
-                        Some(load_doc(&path, self.stdin().as_ref(), &*self.resolver))
+                        let stdin = stdin_for(&self.stdin, &path);
+                        Some(load_doc(&path, stdin.as_ref(), &*self.resolver))
                     }
                     Ok(()) => None,
                 }
@@ -220,6 +222,7 @@ impl Effects {
                 mtime,
                 embeds,
             } => {
+                self.watched = Some((path.clone(), file_id(&path)));
                 if let Some(watcher) = &mut self.watcher {
                     watcher.watch(path, mtime, embeds);
                 }
@@ -230,6 +233,24 @@ impl Effects {
                     watcher.unwatch();
                 }
                 None
+            }
+            Cmd::TakeStdin => Some(take_stdin(&self.stdin, self.loads.as_ref())),
+            Cmd::ReadOn { path, from } => {
+                let was = (self.watched.as_ref()).and_then(|(p, id)| (*p == path).then_some(*id));
+                let now = file_id(&path);
+                // rotated: another file under the name, read again whole
+                if was
+                    .flatten()
+                    .is_some_and(|was| now.is_some_and(|now| now != was))
+                {
+                    self.watched = Some((path.clone(), now));
+                    return Some(Msg::Appended {
+                        path,
+                        from: u64::MAX,
+                        more: Tail::default(),
+                    });
+                }
+                Some(read_on(&path, from, self.loads.as_ref()))
             }
             Cmd::ReadConfig(path) => Some(match config::read(&path) {
                 Ok(text) => Msg::ConfigRead {
@@ -316,18 +337,221 @@ fn open_with_system(target: &OsStr) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Stdin's text, shared by the UI thread's effects, the loader and the thread reading its rest.
-pub(crate) type Stdin = Arc<Mutex<Option<Arc<str>>>>;
+/// Stdin, shared by the UI thread's effects, the loader and the thread reading its rest.
+pub(crate) type Stdin = Arc<Mutex<Feed>>;
 
-/// What `stdin` holds so far.
-pub(crate) fn stdin_of(stdin: &Stdin) -> Option<Arc<str>> {
-    stdin.lock().unwrap_or_else(PoisonError::into_inner).clone()
+/// Stdin as the documents read it, and the bytes read past that (FEAT-027).
+#[derive(Debug, Default)]
+pub(crate) struct Feed {
+    /// What a load of `-` reads: the input's whole lines taken so far, as text.
+    text: Option<Text>,
+    /// Bytes read since, not taken yet: those from `start` on. A take moves `start` past its
+    /// lines rather than moving the bytes after them, which a fast pipe's takes did over and
+    /// over, until half the bytes are taken.
+    pending: Vec<u8>,
+    start: usize,
+    /// The input has ended, or reached [`MAX_DOC_BYTES`], or failed: what was read stands.
+    ended: bool,
+    /// A `StdinGrew` is on its way that no load has answered yet.
+    told: bool,
+}
+
+impl Feed {
+    /// The bytes read and not taken yet.
+    fn waiting(&self) -> &[u8] {
+        &self.pending[self.start..]
+    }
+}
+
+/// Read the rest of stdin into `stdin`'s feed, after the bytes `read` of it, posting
+/// `StdinGrew` to `tx` when bytes arrive and nothing told of them yet, and when it ends.
+fn feed(mut rest: Chunks, read: Vec<u8>, stdin: &Stdin, tx: &Sender<Msg>) {
+    let lock = || stdin.lock().unwrap_or_else(PoisonError::into_inner);
+    let tell = |feed: &mut Feed| {
+        if !mem::replace(&mut feed.told, true) {
+            let _ = tx.send(Msg::StdinGrew { ended: false });
+        }
+    };
+    {
+        let mut feed = lock();
+        feed.pending = read;
+        if !feed.pending.is_empty() {
+            tell(&mut feed);
+        }
+    }
+    // failing, what was read stands
+    while let Ok(Chunk::Bytes(mut bytes)) = rest.next(None) {
+        let mut feed = lock();
+        let had = feed.text.as_ref().map_or(0, |t| t.len()) + feed.waiting().len();
+        // past the cap, what was read stands
+        let room = (MAX_DOC_BYTES as usize).saturating_sub(had);
+        let over = bytes.len() > room;
+        bytes.truncate(room);
+        match feed.waiting().is_empty() {
+            true => (feed.pending, feed.start) = (bytes, 0),
+            false => feed.pending.extend_from_slice(&bytes),
+        }
+        tell(&mut feed);
+        if over {
+            break;
+        }
+    }
+    lock().ended = true;
+    let _ = tx.send(Msg::StdinGrew { ended: true });
+}
+
+/// What a load of `path` reads for stdin: for `-`, its text with the whole lines read since
+/// taken onto it ([`take_stdin`]); for any other path, nothing.
+pub(crate) fn stdin_for(stdin: &Stdin, path: &Path) -> Option<Text> {
+    if path != Path::new("-") {
+        return None;
+    }
+    let mut feed = stdin.lock().unwrap_or_else(PoisonError::into_inner);
+    take(&mut feed, usize::MAX);
+    feed.text.clone()
+}
+
+/// The most of stdin one `Appended` takes (FEAT-027): its lines are laid out on the UI thread,
+/// ~2 ms a MB, so a fast pipe's goes a frame's worth at a time, the screen drawn and keys read
+/// in between, rather than read whole again on the loader's thread, which lexed and laid out
+/// a pipe twice over as it outgrew each read.
+const TAKE: usize = 4 << 20;
+
+/// Take the whole lines read of stdin since it was last read, or all of it once it has ended,
+/// onto its text (FEAT-027), [`TAKE`] at most: `Appended` with them, even when there were none.
+/// When more is left, `StdinGrew` is posted to `tx` for it, behind what's queued.
+pub(crate) fn take_stdin(stdin: &Stdin, tx: Option<&Sender<Msg>>) -> Msg {
+    let mut feed = stdin.lock().unwrap_or_else(PoisonError::into_inner);
+    let from = feed.text.as_ref().map_or(0, |t| t.len());
+    if take(&mut feed, TAKE)
+        && let Some(tx) = tx
+    {
+        feed.told = true;
+        let _ = tx.send(Msg::StdinGrew { ended: false });
+    }
+    Msg::Appended {
+        path: "-".into(),
+        from: from as u64,
+        more: Tail {
+            text: feed.text.clone().unwrap_or_default(),
+            from,
+        },
+    }
+}
+
+/// Which file a name holds: its device and inode. `None` where ada doesn't tell (Windows), or
+/// for a name that holds none.
+type FileId = (u64, u64);
+
+fn file_id(path: &Path) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// The whole lines a followed file grew by past its first `from` bytes (FEAT-027), [`TAKE`] at
+/// most but for a line longer than that: `Appended`. When more is left, `FileChanged` is posted
+/// to `tx` for it, behind what's queued. A file shorter than `from` was truncated or replaced:
+/// `Appended` from `u64::MAX`, which no document's text is, reads it again whole, as `tail -F`
+/// reads it; [`Effects::run`] tells a replaced one as long or longer by its inode.
+pub(crate) fn read_on(path: &Path, from: u64, tx: Option<&Sender<Msg>>) -> Msg {
+    let appended = |from, more: String| Msg::Appended {
+        path: path.to_owned(),
+        from,
+        more: Tail {
+            text: more.into(),
+            from: 0,
+        },
+    };
+    let read = (|| {
+        let mut file = fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        if len < from {
+            return Ok(None);
+        }
+        io::Seek::seek(&mut file, io::SeekFrom::Start(from))?;
+        let left = (len - from).min(MAX_DOC_BYTES.saturating_sub(from));
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(left.min(TAKE as u64))
+            .read_to_end(&mut bytes)?;
+        // a line longer than a take is read whole
+        if !bytes.contains(&b'\n') && (bytes.len() as u64) < left {
+            (&mut file)
+                .take(left - bytes.len() as u64)
+                .read_to_end(&mut bytes)?;
+        }
+        let whole = memchr::memrchr(b'\n', &bytes).map_or(0, |nl| nl + 1);
+        let more =
+            left > whole as u64 && bytes[whole..].contains(&b'\n') || (bytes.len() as u64) < left;
+        bytes.truncate(whole);
+        Ok::<_, io::Error>(Some((bytes, more)))
+    })();
+    match read {
+        Ok(Some((bytes, more))) => {
+            if more && let Some(tx) = tx {
+                let _ = tx.send(Msg::FileChanged {
+                    path: path.to_owned(),
+                    mtime: None,
+                });
+            }
+            let text = match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            };
+            appended(from, text)
+        }
+        Ok(None) => appended(u64::MAX, String::new()),
+        // gone for a moment, as a file is while it's replaced: the next change reads it
+        Err(_) => appended(from, String::new()),
+    }
+}
+
+/// Take [`take_stdin`]'s lines onto the feed's text, `max` bytes of them at most but for a line
+/// longer than that: whether whole lines are left.
+fn take(feed: &mut Feed, max: usize) -> bool {
+    feed.told = false;
+    let last = |bytes: &[u8]| memchr::memrchr(b'\n', bytes).map(|nl| nl + 1);
+    let first = |bytes: &[u8]| memchr::memchr(b'\n', bytes).map(|nl| nl + 1);
+    let pending = feed.waiting();
+    let whole = match pending.len() <= max {
+        true if feed.ended => pending.len(),
+        true => last(pending).unwrap_or(0),
+        false => last(&pending[..max])
+            .or_else(|| first(pending))
+            .unwrap_or(if feed.ended { pending.len() } else { 0 }),
+    };
+    if whole == 0 {
+        return false;
+    }
+    let lines = &feed.pending[feed.start..feed.start + whole];
+    // a newline never falls inside a character, nor inside an escape that it would end; in the
+    // room past the text, so that a document that shows it takes the longer text uncopied
+    let text = feed.text.get_or_insert_default();
+    match std::str::from_utf8(lines) {
+        Ok(lines) => text.push_str(lines),
+        Err(_) => text.push_str(&crate::stdin::text(lines.to_vec())),
+    }
+    feed.start += whole;
+    if feed.start * 2 >= feed.pending.len() {
+        feed.pending.drain(..feed.start);
+        feed.start = 0;
+    }
+    let left = feed.waiting();
+    !left.is_empty() && (feed.ended || memchr::memchr(b'\n', left).is_some())
 }
 
 /// Read a document: `DocLoaded` with its text, or `DocFailed`. An image has no text, and a
 /// binary file fails. A note comes with the notes its embeds name, found by `resolver`, to be
 /// transcluded (OBS-007).
-pub fn load_doc(path: &Path, stdin: Option<&Arc<str>>, resolver: &dyn Resolver) -> Msg {
+pub fn load_doc(path: &Path, stdin: Option<&Text>, resolver: &dyn Resolver) -> Msg {
     match load_doc_head(path, stdin, None) {
         Msg::DocLoaded {
             path,
@@ -365,7 +589,7 @@ pub struct Head {
 /// [`load_doc`], reading only the `head` of a file that isn't markdown. A note is read whole: a
 /// link's reference definition or a footnote can come after everything that uses it. A file
 /// that is or may be markdown comes with the Obsidian vault it's in (ADR-45).
-pub fn load_doc_head(path: &Path, stdin: Option<&Arc<str>>, head: Option<Head>) -> Msg {
+pub fn load_doc_head(path: &Path, stdin: Option<&Text>, head: Option<Head>) -> Msg {
     if path == Path::new("-") {
         return Msg::DocLoaded {
             path: path.to_owned(),
@@ -637,6 +861,49 @@ mod tests {
                 resolved: vec![Resolved::Found("b.md".into())],
             }
         );
+    }
+
+    /// FEAT-027: a followed file is read on from where its text ends, whole lines only; one
+    /// shorter than that was truncated or replaced, and is read again whole.
+    #[test]
+    fn a_followed_file_is_read_on_in_whole_lines() {
+        let dir = std::env::temp_dir().join(format!("ada-read-on-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.log");
+        fs::write(&path, "one\ntwo\nthr").unwrap();
+        let read = |from| match read_on(&path, from, None) {
+            Msg::Appended { from, more, .. } => (from, more.more().to_owned()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(read(0), (0, "one\ntwo\n".into()));
+        assert_eq!(read(4), (4, "two\n".into()));
+        assert_eq!(read(8), (8, String::new()), "a line not ended yet waits");
+        assert_eq!(read(20), (u64::MAX, String::new()), "truncated");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// FEAT-027: a take holds `max` bytes of whole lines at most, the rest left for the next,
+    /// which it says is there; the end of the input takes its last line too.
+    #[test]
+    fn stdin_is_taken_a_bounded_batch_of_lines_at_a_time() {
+        let mut feed = Feed {
+            pending: b"aaaa\nbbbb\ncc".to_vec(),
+            ..Feed::default()
+        };
+        let text = |feed: &Feed| feed.text.as_deref().unwrap_or_default().to_owned();
+        assert!(take(&mut feed, 7), "a whole line is left");
+        assert_eq!(text(&feed), "aaaa\n");
+        assert!(!take(&mut feed, 7), "a line not ended isn't");
+        assert_eq!(text(&feed), "aaaa\nbbbb\n");
+        // a line longer than a take is taken whole
+        feed.pending.extend_from_slice(b"cccccccccc\nd\n");
+        assert!(take(&mut feed, 4));
+        assert_eq!(text(&feed), "aaaa\nbbbb\ncccccccccccc\n");
+        feed.pending.extend_from_slice(b"e");
+        feed.ended = true;
+        assert!(!take(&mut feed, 100));
+        assert_eq!(text(&feed), "aaaa\nbbbb\ncccccccccccc\nd\ne");
+        assert!(feed.waiting().is_empty());
     }
 
     #[test]
