@@ -3,7 +3,7 @@
 The important changes in each release of ada, newest first. A release includes the changes of the pre-releases
 before it.
 
-## [1.2.0](https://github.com/junkdog/ada-md/compare/v1.1.0..v1.2.0) (unreleased)
+## [1.2.0](https://github.com/junkdog/ada-md/compare/v1.1.0..v1.2.0) (2026-12-05)
 
 ada 1.2 reads an Obsidian vault as Obsidian shows it, and pages git and man in place of delta and less: diffs and
 `git blame` in their files' languages. 73 languages on ada-parse's lexers, up from 61.

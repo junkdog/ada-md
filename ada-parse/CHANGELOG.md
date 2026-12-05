@@ -5,7 +5,7 @@ The important changes in each release of ada-parse, newest first. ada-parse is v
 [changelog](https://github.com/junkdog/ada-md/blob/main/CHANGELOG.md). Items under `#[doc(hidden)]` are ada's and may
 change in any release.
 
-## [1.2.0](https://github.com/junkdog/ada-md/compare/v1.1.0..v1.2.0) (unreleased)
+## [1.2.0](https://github.com/junkdog/ada-md/compare/v1.1.0..v1.2.0) (2026-12-05)
 
 73 languages, up from 61: Dart, Perl, assembly in seven families, Git Config, man pages and markdown.
 
