@@ -50,6 +50,7 @@ use ada::layout::{LineNumbers, TableMode};
 use ada::links::{LocalTarget, Resolved};
 use ada::select::CopyOn;
 use ada::style::{Color, Kind, Modifier};
+use ada::text::Tail;
 use ada::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use libfuzzer_sys::arbitrary::{self, Arbitrary, Result, Unstructured};
@@ -377,6 +378,28 @@ fn diff(u: &mut Unstructured) -> Result<Arc<str>> {
     Ok(out.into())
 }
 
+/// `Msg::Appended` for `path`, read on past `from` bytes: a few whole lines, none now and then.
+fn appended(u: &mut Unstructured, path: PathBuf, from: u64) -> Result<Msg> {
+    let from = match u.int_in_range(0..=15)? {
+        0 => u64::MAX,
+        1 => u64::from(u.arbitrary::<u16>()?),
+        _ => from,
+    };
+    let mut more = String::new();
+    for _ in 0..u.int_in_range(0..=4)? {
+        more.push_str(&u.arbitrary::<Short>()?.0);
+        more.push('\n');
+    }
+    Ok(Msg::Appended {
+        path,
+        from,
+        more: Tail {
+            text: more.into(),
+            from: 0,
+        },
+    })
+}
+
 /// The stub world's answer to a command, if it has one. `drawn`: the encoder draws images for a
 /// terminal's protocol, kitty, sixel or iTerm2.
 fn answer(
@@ -423,7 +446,7 @@ fn answer(
                 _ => Msg::DocLoaded {
                     path,
                     mtime: u.arbitrary()?,
-                    text: doc.clone(),
+                    text: doc.clone().into(),
                     vault: ada::doc::Vault::None,
                     embeds: Default::default(),
                     doc: Computed(None),
@@ -587,6 +610,11 @@ fn answer(
                 error: "fuzz".into(),
             },
         }),
+        // a followed pipe's or file's next lines (FEAT-027): read on from where the command says
+        // (a pipe's from the first document's end, which a first batch meets), now and then a
+        // file rotated (`u64::MAX`) or read from elsewhere, which read the whole again
+        Cmd::TakeStdin => Some(appended(u, "-".into(), doc.len() as u64)?),
+        Cmd::ReadOn { path, from } => Some(appended(u, path, from)?),
         Cmd::Watch { .. }
         | Cmd::Unwatch
         | Cmd::HighlightOnly(_)
@@ -1405,7 +1433,7 @@ fuzz_target!(|data: &[u8]| {
     s.send(Msg::DocLoaded {
         path: if stdin { "-".into() } else { doc_path(name) },
         mtime: Some(1),
-        text: doc,
+        text: doc.into(),
         vault: ada::doc::Vault::None,
         embeds: Default::default(),
         doc: Computed(None),

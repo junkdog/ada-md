@@ -919,12 +919,21 @@ struct Scan<'b, 'c, K: Sink> {
     /// not yet; `0` where none starts past the line's start, as none is ever asked for at 0).
     last_bracket: usize,
     last_close: usize,
+    /// [`Scan::assigns`]'s last long answer and the starts it holds for, `as_from..=as_to`
+    /// (none where `as_from > as_to`): its first run is the same from each of them.
+    as_from: usize,
+    as_to: usize,
+    as_is: bool,
     /// The lowest level of the here-documents this line opened (`usize::MAX`: none yet): a later
     /// opener's levels go there.
     hd_at: usize,
     k: K,
     out: &'b mut Out<'c>,
 }
+
+/// How long [`Scan::assigns`]' first run is before its answer is kept for the starts in it:
+/// past what a command's first word takes, so the commonest lines store nothing.
+const ASSIGNS_KEPT: usize = 32;
 
 impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// A scan of `b`, built in place; the state is [`Scan::load`]'s.
@@ -942,6 +951,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             cont: false,
             last_bracket: usize::MAX,
             last_close: usize::MAX,
+            as_from: usize::MAX,
+            as_to: 0,
+            as_is: false,
             hd_at: usize::MAX,
             k,
             out,
@@ -1036,6 +1048,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.cont = false;
         self.last_bracket = usize::MAX;
         self.last_close = usize::MAX;
+        self.as_from = usize::MAX;
+        self.as_to = 0;
         self.hd_at = usize::MAX;
         let mut p = 0;
         if FALLS && !self.fast_ok() {
@@ -2134,9 +2148,15 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// Whether an assignment starts at `p` (bat's `is_variable`): `[^{}()=\s]*`, a bracketed
-    /// group of the same at most, then `=`.
+    /// group of the same at most, then `=`. The answer is the same from every start up to where
+    /// that first run stops, so a long run's is kept for them ([`ASSIGNS_KEPT`]): each command's
+    /// start in a run that holds many (`;";";"…`, separators and strings, no blank) read the run
+    /// to its end again, which was quadratic.
     #[inline(always)]
-    fn assigns(&self, p: usize) -> bool {
+    fn assigns(&mut self, p: usize) -> bool {
+        if p <= self.as_to && p >= self.as_from {
+            return self.as_is;
+        }
         let b = self.b;
         let n = b.len();
         let nbc = |mut i: usize| {
@@ -2145,15 +2165,22 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             i
         };
-        let mut i = nbc(p);
-        if i < n && matches!(b[i], b'(' | b'{') {
-            i = nbc(i + 1);
-            if i >= n || !matches!(b[i], b')' | b'}') {
-                return false;
+        let to = nbc(p);
+        let mut i = to;
+        let is = 'is: {
+            if i < n && matches!(b[i], b'(' | b'{') {
+                i = nbc(i + 1);
+                if i >= n || !matches!(b[i], b')' | b'}') {
+                    break 'is false;
+                }
+                i = nbc(i + 1);
             }
-            i = nbc(i + 1);
+            i < n && b[i] == b'='
+        };
+        if to - p >= ASSIGNS_KEPT {
+            (self.as_from, self.as_to, self.as_is) = (p, to, is);
         }
-        i < n && b[i] == b'='
+        is
     }
 
     /// `!` at a command's start: the logical not, a history expansion, or its mark.
@@ -4670,7 +4697,8 @@ mod tests {
     }
 
     /// Lines of the fast loop's constructs repeated, and of the hand-overs from it, lex in
-    /// linear time.
+    /// linear time; so do runs of commands with no blank (`;";"…`), which [`Scan::assigns`]
+    /// read to their end from each command's start.
     #[test]
     #[cfg_attr(miri, ignore)]
     fn long_lines_stay_linear() {
@@ -4684,6 +4712,9 @@ mod tests {
             "$(".repeat(20000),
             "; ".repeat(30000),
             "f ".repeat(30000),
+            // a run of commands and no blank: each start's assignment lookahead
+            ";\"".repeat(20000),
+            "a(;".repeat(20000),
         ];
         let t = std::time::Instant::now();
         let (mut state, mut spans) = (State::default(), Vec::new());

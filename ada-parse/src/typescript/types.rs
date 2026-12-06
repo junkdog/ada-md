@@ -481,13 +481,15 @@ impl<K: Sink> Scan<'_, '_, K> {
             let t = skip_blanks(b, e);
             if e > s
                 && (b.get(t) == Some(&b',') || (t > e && has(b, t, b"extends ")))
-                && type_args_end(b, p, true).is_some_and(|q| b.get(q) == Some(&b'('))
+                && self
+                    .args_end(p, true)
+                    .is_some_and(|q| b.get(q) == Some(&b'('))
             {
                 return Some(self.generic_arrow(p, F_T_ARROW_TP));
             }
             return Some(self.jsx_open(p));
         }
-        let q = type_args_end(b, p, true)?;
+        let q = self.args_end(p, true)?;
         if b.get(q) == Some(&b'(') {
             return Some(self.generic_arrow(p, F_T_ARROW_TP));
         }
@@ -517,31 +519,205 @@ impl<K: Sink> Scan<'_, '_, K> {
     #[inline(never)]
     pub(super) fn maybe_generic_call(&mut self, p: usize, e: usize, bits: u8) -> usize {
         let b = self.b;
-        if generic_call(b, e) {
+        if self.generic_call(e) {
             self.tok_far(p, e, ENTITY_FN);
             return self.type_args(e);
         }
         self.tok_far(p, e, var_kind(b[p], bits))
     }
-}
 
-/// Whether the `<` at `e` after a name opens a generic call's type arguments: they close
-/// before a `(` or a template, or open a bracket the line ends in (`useState<{`).
-#[inline(never)]
-pub(super) fn generic_call(b: &[u8], e: usize) -> bool {
-    if type_args_end(b, e, false).is_some_and(|q| matches!(b.get(q), Some(b'(' | b'`'))) {
-        return true;
+    /// Whether the `<` at `e` after a name opens a generic call's type arguments: they close
+    /// before a `(` or a template, or open a bracket the line ends in (`useState<{`).
+    #[inline(never)]
+    pub(super) fn generic_call(&mut self, e: usize) -> bool {
+        let b = self.b;
+        if self
+            .args_end(e, false)
+            .is_some_and(|q| matches!(b.get(q), Some(b'(' | b'`')))
+        {
+            return true;
+        }
+        let s = skip_blanks(b, e + 1);
+        matches!(b.get(s), Some(b'{' | b'[' | b'(')) && skip_blanks(b, s + 1) >= b.len()
     }
-    let s = skip_blanks(b, e + 1);
-    matches!(b.get(s), Some(b'{' | b'[' | b'(')) && skip_blanks(b, s + 1) >= b.len()
+
+    /// Whether a `<` at `p` right after a `)` opens type arguments that close before a `(`, as
+    /// bat reads a call's result called with them (`styled(X)<P>(…)`).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn call_type_args(&mut self, p: usize) -> bool {
+        self.args_end(p, false)
+            .is_some_and(|q| self.b.get(q) == Some(&b'('))
+    }
+
+    /// [`type_args_end`] on the scan's line: each scan made on its own until the line's have read
+    /// more than [`ARGS_BUDGET`] allows, then every `<` from there read at once
+    /// ([`type_args_ends`]), its answer looked up (a `<` that pass skipped, in a string it read,
+    /// scanned on its own still). A scan from each `<` of a run that holds many and closes none
+    /// read the run to its end again, which was quadratic (`a<b(a<b(…`).
+    #[inline(always)]
+    pub(super) fn args_end(&mut self, p: usize, defaults: bool) -> Option<usize> {
+        let d = usize::from(defaults);
+        if self.args.read & (1 << d) != 0
+            && let Some(e) = self.args.lookup(d, p)
+        {
+            return e;
+        }
+        let (e, stop) = type_args_scan(self.b, p, defaults);
+        self.args.spent += stop - p;
+        if self.args.spent > ARGS_BUDGET * self.b.len() + ARGS_BUDGET_MIN
+            && self.args.read & (1 << d) == 0
+        {
+            self.read_args(p, defaults);
+        }
+        e
+    }
+
+    /// [`Scan::args_end`]'s line read at once from `p`, for `defaults`.
+    #[cold]
+    #[inline(never)]
+    fn read_args(&mut self, p: usize, defaults: bool) {
+        let d = usize::from(defaults);
+        let ends = self.args.ends.get_or_insert_with(Box::default);
+        type_args_ends(self.b, p, defaults, &mut ends[d]);
+        self.args.read |= 1 << d;
+    }
 }
 
-/// Whether a `<` at `p` right after a `)` opens type arguments that close before a `(`, as
-/// bat reads a call's result called with them (`styled(X)<P>(…)`).
+/// How many bytes per byte of its line [`Scan::args_end`]'s scans read one by one, past
+/// [`ARGS_BUDGET_MIN`], before the rest of the line is read at once: far past what a line of
+/// code's type arguments take, so only a line that reads its runs again comes near.
+const ARGS_BUDGET: usize = 4;
+const ARGS_BUDGET_MIN: usize = 1024;
+
+/// [`Scan::args_end`]'s line read at once: by `defaults` (0, 1), each `<`'s answer from where the
+/// reading started, `(start, end)` by start, `end` 0 for none; `read`'s bits which are, and how
+/// many bytes the scans one by one have read. Lexed lines start it over ([`Scan::lex`]).
+/// One reading's answers: `(start, end)` by start, `end` 0 for none.
+type Ends = Vec<(u32, u32)>;
+
+/// The answers sit behind a box made only when a line first needs them, so a scan carries a
+/// pointer for them, not two vectors.
+#[derive(Default)]
+pub(super) struct Args {
+    pub(super) ends: Option<Box<[Ends; 2]>>,
+    pub(super) read: u8,
+    pub(super) spent: usize,
+}
+
+impl Args {
+    /// The line's answer for a `<` at `p`, read at once (`None` where that pass skipped it).
+    #[inline(always)]
+    fn lookup(&self, d: usize, p: usize) -> Option<Option<usize>> {
+        let ends = &self.args_ends()?[d];
+        let k = ends.binary_search_by_key(&(p as u32), |e| e.0).ok()?;
+        let e = ends[k].1 as usize;
+        Some((e != 0).then_some(e))
+    }
+
+    #[inline(always)]
+    fn args_ends(&self) -> Option<&[Ends; 2]> {
+        self.ends.as_deref()
+    }
+}
+
+/// [`type_args_end`] from every `<` at or past `from` at once, in one pass, each scan's answer
+/// pushed to `ends` as `(start, end)` (`end` 0 for none), by start: a `<` inside a string the
+/// scans open skip is no scan's start. Every scan open reads the same byte at once (strings
+/// skipped alike), so where they part is only in the nesting and the angle count each has from
+/// its start: a `>` fails those it finds nested, all of them below the rest, and closes the top
+/// one whose count it ends; a closer or a `;` fails those it finds at their own level, on top;
+/// any other byte no type holds fails them all. The open scans' levels and counts rise from the
+/// bottom, so each step's failures are the stack's ends.
 #[cold]
 #[inline(never)]
-pub(super) fn call_type_args(b: &[u8], p: usize) -> bool {
-    type_args_end(b, p, false).is_some_and(|q| b.get(q) == Some(&b'('))
+fn type_args_ends(b: &[u8], from: usize, defaults: bool, ends: &mut Vec<(u32, u32)>) {
+    ends.clear();
+    let n = b.len();
+    // the open scans: their answer's index in `ends`, the nesting and the angle count before
+    // their `<`; `open[..base]` failed
+    let mut open: Vec<(usize, i64, i64)> = Vec::new();
+    let mut base = 0;
+    let (mut nest, mut angle) = (0i64, 0i64);
+    let mut i = from;
+    while i < n {
+        let c = b[i];
+        if c == b'<' {
+            open.push((ends.len(), nest, angle));
+            ends.push((i as u32, 0));
+            angle += 1;
+            i += 1;
+            continue;
+        }
+        if open.len() == base {
+            // no scan open: only a `<` starts one
+            open.clear();
+            base = 0;
+            (nest, angle) = (0, 0);
+            i += 1;
+            continue;
+        }
+        match c {
+            b'>' => {
+                base += open[base..].partition_point(|o| o.1 < nest);
+                if let Some(&(k, _, a)) = open.last()
+                    && open.len() > base
+                    && a == angle - 1
+                {
+                    ends[k].1 = (i + 1) as u32;
+                    open.pop();
+                }
+                angle -= 1;
+            }
+            b'(' | b'[' | b'{' => nest += 1,
+            b')' | b']' | b'}' | b';' => {
+                while open.len() > base && open.last().is_some_and(|o| o.1 == nest) {
+                    open.pop();
+                }
+                if c != b';' {
+                    nest -= 1;
+                }
+            }
+            b'=' => {
+                if b.get(i + 1) == Some(&b'>') {
+                    i += 2;
+                    continue;
+                }
+                if !defaults || b.get(i + 1) == Some(&b'=') {
+                    base = open.len();
+                }
+            }
+            b'"' | b'\'' => {
+                i += 1;
+                while i < n && b[i] != c {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                if i >= n {
+                    return;
+                }
+            }
+            b'a'..=b'z'
+            | b'A'..=b'Z'
+            | b'0'..=b'9'
+            | b'_'
+            | b'$'
+            | b' '
+            | b'\t'
+            | b','
+            | b'.'
+            | b'|'
+            | b'&'
+            | b'?'
+            | b':'
+            | b'-'
+            | 0x80..=0xff => {}
+            _ => base = open.len(),
+        }
+        i += 1;
+    }
 }
 
 /// A type word's leaf and the previous token it leaves, by id: `None` for a type's name.
@@ -589,8 +765,15 @@ const ID_UNIQUE: u16 = words::id_of(b"unique");
 
 /// Where type arguments opening at `p` (a `<`) close, past their `>`: `None` where a byte no
 /// type holds comes first, a bracket closes below them, or the line ends. With `defaults`, type
-/// parameters' (`<T = {}>`): a `=` is a default's.
+/// parameters' (`<T = {}>`): a `=` is a default's. The scan's own lookaheads use
+/// [`Scan::args_end`].
 pub(super) fn type_args_end(b: &[u8], p: usize, defaults: bool) -> Option<usize> {
+    type_args_scan(b, p, defaults).0
+}
+
+/// [`type_args_end`], and where its scan stopped.
+#[inline(always)]
+fn type_args_scan(b: &[u8], p: usize, defaults: bool) -> (Option<usize>, usize) {
     let mut angle = 0u32;
     let mut nest = 0u32;
     let mut i = p;
@@ -600,17 +783,17 @@ pub(super) fn type_args_end(b: &[u8], p: usize, defaults: bool) -> Option<usize>
             b'<' => angle += 1,
             b'>' => {
                 if nest != 0 {
-                    return None;
+                    return (None, i);
                 }
                 angle -= 1;
                 if angle == 0 {
-                    return Some(i + 1);
+                    return (Some(i + 1), i + 1);
                 }
             }
             b'(' | b'[' | b'{' => nest += 1,
             b')' | b']' | b'}' => {
                 if nest == 0 {
-                    return None;
+                    return (None, i);
                 }
                 nest -= 1;
             }
@@ -620,7 +803,7 @@ pub(super) fn type_args_end(b: &[u8], p: usize, defaults: bool) -> Option<usize>
                     continue;
                 }
                 if !defaults || b.get(i + 1) == Some(&b'=') {
-                    return None;
+                    return (None, i);
                 }
             }
             b'"' | b'\'' => {
@@ -633,10 +816,10 @@ pub(super) fn type_args_end(b: &[u8], p: usize, defaults: bool) -> Option<usize>
                     i += 1;
                 }
                 if i >= b.len() {
-                    return None;
+                    return (None, b.len());
                 }
             }
-            b';' if nest == 0 => return None,
+            b';' if nest == 0 => return (None, i),
             b'a'..=b'z'
             | b'A'..=b'Z'
             | b'0'..=b'9'
@@ -653,11 +836,11 @@ pub(super) fn type_args_end(b: &[u8], p: usize, defaults: bool) -> Option<usize>
             | b';'
             | b'-'
             | 0x80..=0xff => {}
-            _ => return None,
+            _ => return (None, i),
         }
         i += 1;
     }
-    None
+    (None, b.len())
 }
 
 /// Whether a type from `p` (past a group's `):`) runs to an arrow's `=>` on the line: the
@@ -906,5 +1089,51 @@ pub(super) fn annotated_fn(b: &[u8], p: usize) -> bool {
         }
         Some(b'<') => type_args_end(b, v, true).is_some_and(|q| b.get(q) == Some(&b'(')),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{type_args_ends, type_args_scan};
+
+    /// [`type_args_ends`]' answers, read at once, are [`super::type_args_end`]'s from each `<`
+    /// one by one: lines of the bytes the scan tells apart, from each of their `<`, both ways a
+    /// `=` reads.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn type_args_read_at_once_as_one_by_one() {
+        const BYTES: &[u8] = b"<<<>>>(([[{{)]};==\"'\\a !,";
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut ends = Vec::new();
+        let mut checked = 0;
+        for _ in 0..20_000 {
+            let len = (next() % 48) as usize;
+            let line: Vec<u8> = (0..len)
+                .map(|_| BYTES[(next() % BYTES.len() as u64) as usize])
+                .collect();
+            for defaults in [false, true] {
+                for from in (0..len).filter(|&i| line[i] == b'<') {
+                    type_args_ends(&line, from, defaults, &mut ends);
+                    assert_eq!(ends.first().map(|e| e.0 as usize), Some(from));
+                    for &(s, e) in &ends {
+                        let want = type_args_scan(&line, s as usize, defaults).0;
+                        assert_eq!(
+                            (e != 0).then_some(e as usize),
+                            want,
+                            "{:?} from {s}, defaults {defaults}",
+                            String::from_utf8_lossy(&line)
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 100_000, "{checked}");
     }
 }

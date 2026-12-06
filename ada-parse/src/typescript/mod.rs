@@ -836,6 +836,9 @@ pub(super) struct Scan<'b, 'c, K: Sink> {
     /// An `async` before a `(` (`async (…) =>`): the `(`'s place, the `async`'s, and the
     /// writing's mark from before it.
     asy: (usize, usize, Mark),
+    /// The line's type arguments read at once, once its scans of them one by one read too much
+    /// ([`Scan::args_end`]).
+    args: types::Args,
     k: K,
     out: &'b mut Out<'c>,
 }
@@ -863,6 +866,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             re_arg: usize::MAX,
             css_arg: usize::MAX,
             asy: (usize::MAX, 0, Mark::NONE),
+            args: types::Args::default(),
             k,
             out,
         }
@@ -915,6 +919,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.css_arg = usize::MAX;
         self.asy.0 = usize::MAX;
         self.decl.0 = 0;
+        self.args.read = 0;
+        self.args.spent = 0;
         let mut p = 0;
         if self.prev == P_VALUE {
             self.line_start();
@@ -1460,7 +1466,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.prev = P_VALUE;
                 if self.b.get(e) == Some(&b'<') {
                     self.tok_far(p, e, info.leaf);
-                    if types::type_args_end(self.b, e, false)
+                    if self
+                        .args_end(e, false)
                         .is_some_and(|q| self.b.get(q) == Some(&b'('))
                     {
                         return Some(self.type_args(e));
@@ -1857,7 +1864,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
             }
             Some(b'<') if s == e => {
-                if types::generic_call(b, e) {
+                if self.generic_call(e) {
                     self.tok_far(p, e, ENTITY_FN);
                     return self.type_args(e);
                 }
@@ -2075,7 +2082,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 Some(b'.') => TYPE_MODULE,
                 Some(b'(') => ENTITY_FN,
                 Some(b'<')
-                    if types::type_args_end(b, e, false)
+                    if self
+                        .args_end(e, false)
                         .is_some_and(|q| b.get(q) == Some(&b'(')) =>
                 {
                     ENTITY_FN
@@ -3231,7 +3239,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         {
             return q;
         }
-        if self.prev == P_VALUE && p > 0 && b[p - 1] == b')' && types::call_type_args(b, p) {
+        if self.prev == P_VALUE && p > 0 && b[p - 1] == b')' && self.call_type_args(p) {
             // a call's result called with type arguments (`styled(X)<P>(…)`)
             return self.type_args(p);
         }
@@ -3994,27 +4002,36 @@ mod tests {
 
     /// Long lines lex in linear time: a line of unclosed generics, groups and templates, and of
     /// names each ended by a non-word character past ASCII (fuzz round 15: `name` read each to
-    /// the line's end).
+    /// the line's end); a name's `<` read its type arguments to where they'd close each, the
+    /// line's end or past (`a<b(…`, then a byte that fails them, quadratic until
+    /// [`Scan::args_end`] read them at once).
     #[test]
     #[cfg_attr(miri, ignore)]
     fn long_lines_stay_linear() {
-        for unit in [
-            "a<b(",
-            "(x: ",
-            "`${",
-            "<T,>(",
-            "f<(",
-            "{ a: (",
-            "/*",
-            "@x(",
-            "y\u{fffd}",
-            "y\u{a0}",
+        for (unit, tail) in [
+            ("a<b(", ""),
+            ("(x: ", ""),
+            ("`${", ""),
+            ("<T,>(", ""),
+            ("f<(", ""),
+            ("{ a: (", ""),
+            ("/*", ""),
+            ("@x(", ""),
+            ("y\u{fffd}", ""),
+            ("y\u{a0}", ""),
+            ("a<b", ""),
+            ("a<(x)", ""),
+            ("a<\"x\"(", ""),
+            ("a<b(", ">"),
+            ("a<b(", ")"),
+            ("a<b(", "\""),
+            ("x = <T>(", ""),
         ] {
-            let line = unit.repeat(20_000);
+            let line = unit.repeat(20_000) + tail;
             let t = std::time::Instant::now();
             let _ = marked(Lang::TypeScript, &[&line]);
             let _ = marked(Lang::TypeScriptReact, &[&line]);
-            assert!(t.elapsed().as_secs_f64() < 2.0, "{unit:?}");
+            assert!(t.elapsed().as_secs_f64() < 2.0, "{unit:?} {tail:?}");
         }
     }
 
