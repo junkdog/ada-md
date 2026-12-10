@@ -256,42 +256,42 @@
        "static" storage.modifier.java
        "final" storage.modifier.java
        "long" storage.type.primitive.java
-       "A" entity.name.constant.java
+       "A" variable.other.member.declaration.java entity.name.constant.java
        "=" keyword.operator.assignment.java
        "0x" constant.numeric.integer.hexadecimal.java punctuation.definition.numeric.hexadecimal.java
        "1F" constant.numeric.integer.hexadecimal.java
        "L" constant.numeric.integer.hexadecimal.java storage.type.numeric.java
        "," punctuation.separator.comma.java
-       "B" entity.name.constant.java
+       "B" variable.other.member.declaration.java entity.name.constant.java
        "=" keyword.operator.assignment.java
        "0b" constant.numeric.integer.binary.java punctuation.definition.numeric.binary.java
        "1010_1010" constant.numeric.integer.binary.java
        "L" constant.numeric.integer.binary.java storage.type.numeric.java
        "," punctuation.separator.comma.java
-       "C" entity.name.constant.java
+       "C" variable.other.member.declaration.java entity.name.constant.java
        "=" keyword.operator.assignment.java
        "0" constant.numeric.integer.octal.java punctuation.definition.numeric.octal.java
        "_17" constant.numeric.integer.octal.java
        "," punctuation.separator.comma.java
-       "D" entity.name.constant.java
+       "D" variable.other.member.declaration.java entity.name.constant.java
        "=" keyword.operator.assignment.java
        "0" constant.numeric.integer.octal.java punctuation.definition.numeric.octal.java
        "9" constant.numeric.integer.octal.java invalid.illegal.numeric.java
        "," punctuation.separator.comma.java
-       "E" entity.name.constant.java
+       "E" variable.other.member.declaration.java entity.name.constant.java
        "=" keyword.operator.assignment.java
        "1" constant.numeric.float.decimal.java
        "." constant.numeric.float.decimal.java punctuation.separator.decimal.java
        "5e-3" constant.numeric.float.decimal.java
        "f" constant.numeric.float.decimal.java storage.type.numeric.java
        "," punctuation.separator.comma.java
-       "F" entity.name.constant.java
+       "F" variable.other.member.declaration.java entity.name.constant.java
        "=" keyword.operator.assignment.java
        "." constant.numeric.float.decimal.java punctuation.separator.decimal.java
        "5" constant.numeric.float.decimal.java
        "d" constant.numeric.float.decimal.java storage.type.numeric.java
        "," punctuation.separator.comma.java
-       "G" entity.name.constant.java
+       "G" variable.other.member.declaration.java entity.name.constant.java
        "=" keyword.operator.assignment.java
        "0x" constant.numeric.float.hexadecimal.java punctuation.definition.numeric.hexadecimal.java
        "1" constant.numeric.float.hexadecimal.java
@@ -302,6 +302,7 @@
        "protected" storage.modifier.java
        "int" storage.type.primitive.java
        "[]" storage.modifier.array.java
+       "arr" variable.other.member.declaration.java
        "=" keyword.operator.assignment.java
        "new" keyword.other.storage.new.java
        "int" storage.type.primitive.java
@@ -313,6 +314,7 @@
        "2" constant.numeric.integer.decimal.java
        "}" punctuation.section.braces.end.java
        "," punctuation.separator.comma.java
+       "more" variable.other.member.declaration.java
        "[]" storage.modifier.array.java
        "=" keyword.operator.assignment.java
        "{" punctuation.section.block.begin.java
@@ -320,11 +322,13 @@
        ";" punctuation.terminator.java
   19 |     char c = '\'', d = '\u00e9'; String s = "unterminated
        "char" storage.type.primitive.java
+       "c" variable.other.member.declaration.java
        "=" keyword.operator.assignment.java
        "'" string.quoted.single.java punctuation.definition.string.begin.java
        "\\'" string.quoted.single.java constant.character.escape.java
        "'" string.quoted.single.java punctuation.definition.string.end.java
        "," punctuation.separator.comma.java
+       "d" variable.other.member.declaration.java
        "=" keyword.operator.assignment.java
        "'" string.quoted.single.java punctuation.definition.string.begin.java
        "\\u" string.quoted.single.java constant.character.escape.java
@@ -332,6 +336,7 @@
        "'" string.quoted.single.java punctuation.definition.string.end.java
        ";" punctuation.terminator.java
        "String" support.class.java
+       "s" variable.other.member.declaration.java
        "=" keyword.operator.assignment.java
        "\"" string.quoted.double.java punctuation.definition.string.begin.java
        "unterminated" string.quoted.double.java
@@ -668,23 +673,30 @@
        "enum" storage.type.java
        "Color" entity.name.class.java
        "{" punctuation.section.block.begin.java
-       "RED" support.class.java
+       "RED" constant.other.enum.java
        "," punctuation.separator.comma.java
-       "GREEN" entity.name.constant.java
+       "GREEN" constant.other.enum.java
+       "(" punctuation.section.parens.begin.java
+       "\"" string.quoted.double.java punctuation.definition.string.begin.java
+       "g" string.quoted.double.java
+       "\"" string.quoted.double.java punctuation.definition.string.end.java
+       ")" punctuation.section.parens.end.java
        "{" punctuation.section.block.begin.java
-       "x" variable.function.java
+       "void" storage.type.void.java
+       "x" entity.name.function.java
        "(" punctuation.section.parens.begin.java
        ")" punctuation.section.parens.end.java
        "{" punctuation.section.block.begin.java
        "}" punctuation.section.block.end.java
        "}" punctuation.section.block.end.java
        "," punctuation.separator.comma.java
-       "BLUE" support.class.java
+       "BLUE" constant.other.enum.java
        ";" punctuation.terminator.java
   35 |         private final int v;
        "private" storage.modifier.java
        "final" storage.modifier.java
        "int" storage.type.primitive.java
+       "v" variable.other.member.declaration.java
        ";" punctuation.terminator.java
   36 |     }
        "}" punctuation.section.block.end.java

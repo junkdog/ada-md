@@ -210,12 +210,6 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     /// the start of a context on bat's patterns.
     pub(super) fn code_run(&mut self, mut p: usize) -> usize {
         let b = self.b;
-        if p == 0 && !self.enum_checked {
-            self.enum_checked = true;
-            if self.top() == ENUM_BODY && self.enum_line() {
-                self.push(0, ENUM_CONSTANTS);
-            }
-        }
         loop {
             let top = self.top();
             if !is_frame(top) {
@@ -281,6 +275,10 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             TOP => self.top_word(n),
             CLASS_BODY | ENUM_BODY | ANON_BODY => self.body_word(n),
             METHOD_PARAMS | LAMBDA_PARAM_LIST | CATCH_PARAMS => self.param_word(n),
+            // a member's start where a constant should be (`enum E { int x; }`, invalid Java)
+            ENUM_CONSTANTS if matches!(n.group(), K_MODIFIER | K_PRIMITIVE | K_VOID | K_CLASS) => {
+                self.end_constants(n.p)
+            }
             ENUM_CONSTANTS => self.enum_constant(n.p),
             ANNOT_ARGS | ANNOT_ARGS_SQL => {
                 let b = self.b;
@@ -372,7 +370,9 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             }
             ENUM_CONSTANTS => {
                 return match c {
-                    b';' | b'}' => self.pop_at(p),
+                    b';' => self.end_constants(p),
+                    b'}' => self.pop_at(p),
+                    b'@' => self.annotation(p),
                     b',' => self.token(p, 1, COMMA),
                     b'0'..=b'9' => self.enum_constant(p),
                     _ => next(b, p),
@@ -380,7 +380,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             }
             ENUM_CONSTANT => {
                 return match c {
-                    b'{' => self.open(p, 1, ENUM_BODY, BLOCK_BEGIN),
+                    b'{' => self.open(p, 1, CLASS_BODY, BLOCK_BEGIN),
                     b'(' => self.open(p, 1, PARENS, PAREN_BEGIN),
                     _ => self.pop_at(p),
                 };
@@ -1422,7 +1422,8 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         }
     }
 
-    /// `field`'s words: a field's name, or the next member's start.
+    /// `field`'s words: a field's name, or the next member's start. The name is a declaration's
+    /// (FEAT-035), a constant's (all capitals) as well.
     fn field_word(&mut self, n: Name) -> usize {
         let b = self.b;
         let p = n.p;
@@ -1431,16 +1432,16 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         }
         let end = if n.plain() {
             let leaf = if n.capitals(b) {
-                ENTITY_CONSTANT
+                FIELD_CONSTANT
             } else {
-                PLAIN
+                FIELD_NAME
             };
             self.token(p, n.e - p, leaf)
         } else if let Some(u) = upper_word(b, p) {
-            self.token(p, u - p, ENTITY_CONSTANT)
+            self.token(p, u - p, FIELD_CONSTANT)
         } else {
             match ident(b, p) {
-                Some(e) => self.token(p, e - p, PLAIN),
+                Some(e) => self.token(p, e - p, FIELD_NAME),
                 None => return self.pop_at(p),
             }
         };
@@ -1490,6 +1491,15 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     // an enum's constants
 
     /// A constant's name at `p`, a word of `\w`: `constant.other.enum`.
+    /// The end of an enum's constants at `p`: the rest of its body is a class's.
+    fn end_constants(&mut self, p: usize) -> usize {
+        self.pop(p);
+        if self.top() == ENUM_BODY {
+            self.stack[self.depth - 1] = CLASS_BODY;
+        }
+        p
+    }
+
     fn enum_constant(&mut self, p: usize) -> usize {
         let b = self.b;
         let e = word_end(b, p);

@@ -43,13 +43,17 @@ use code::is_frame;
 const TOP: u8 = 0;
 /// A class's body, `}` closing it.
 const CLASS_BODY: u8 = 1;
-/// An enum's body: a class's, and a line of constants.
+/// An enum's body before its constants end: a class's after them ([`CLASS_BODY`]).
 const ENUM_BODY: u8 = 2;
 /// An anonymous class's body, whose `}` is a brace's.
 const ANON_BODY: u8 = 3;
 /// `{ … }` of statements: a method's, a block's, an initializer's.
 const BLOCK: u8 = 4;
-/// An enum's constants, to `;` or `}`.
+/// An enum's constants, from its body's `{` to `;` or `}`, as Java has them (FEAT-035): every
+/// name there a constant's, annotations and comments among them. bat looks for a line of
+/// constants at a line's start (`enum-body`'s `^(?=\s*([\p{Lu}_][\p{Lu}\p{Nd}_]*|…)\s*[,;{(])`),
+/// so a one-line enum's (`enum E { A, B }`), a capitalized one's (`Red,`) and one after an
+/// annotation read as a type and a field there.
 const ENUM_CONSTANTS: u8 = 5;
 /// After an enum constant: its arguments and body.
 const ENUM_CONSTANT: u8 = 6;
@@ -404,7 +408,6 @@ leaves! {
     ENTITY_CLASS = "entity.name.class.java",
     ENTITY_FUNCTION = "entity.name.function.java",
     ENTITY_CTOR = "entity.name.function.constructor.java",
-    ENTITY_CONSTANT = "entity.name.constant.java",
     NAMESPACE = "entity.name.namespace.java",
     NAMESPACE_DOT = "entity.name.namespace.java punctuation.accessor.dot.java",
     INHERITED = "entity.other.inherited-class.java",
@@ -491,6 +494,12 @@ leaves! {
     HBRACKET_BEGIN = "punctuation.section.brackets.begin.html",
     HBRACKET_END = "punctuation.section.brackets.end.html",
     INCOMPLETE = "invalid.illegal.incomplete.html",
+    // a field's name where it's declared (FEAT-035), which bat leaves plain and reads a
+    // constant's as `entity.name.constant`: the declaration's scope outermost, so that every
+    // theme colors it as bat does (`variable` is the text's color in all 14, and a constant's
+    // own scope, the deepest, still wins), and ada's outline lists it as a field
+    FIELD_NAME = "variable.other.member.declaration.java",
+    FIELD_CONSTANT = "variable.other.member.declaration.java entity.name.constant.java",
 }
 
 /// The scopes under `source.java` a kind carries, outermost first.
@@ -697,7 +706,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             at: 0,
             loop_at: (usize::MAX, 0),
             halt: false,
-            enum_checked: false,
             arrow: None,
             tag_line: None,
             word_at: std::cell::Cell::new((usize::MAX, 0)),
@@ -750,7 +758,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.at = 0;
         self.loop_at = (usize::MAX, 0);
         self.halt = false;
-        self.enum_checked = false;
         self.arrow = None;
         self.tag_line = None;
         self.word_at.set((usize::MAX, 0));
@@ -816,8 +823,6 @@ struct Scan<'b, 'c, K: Sink> {
     loop_at: (usize, usize),
     /// A loop at the line's end: nothing more to match.
     halt: bool,
-    /// Whether an enum's body was asked at the line's start for a line of constants.
-    enum_checked: bool,
     /// The last `)` followed by `\s*->`, once looked for.
     arrow: Option<Option<usize>>,
     /// Whether the line is `^\s*\*?\s*@`, once looked at.
@@ -1322,10 +1327,6 @@ static MODIFIERS: [&[u8]; 12] = [
     b"transient",
     b"default",
     b"volatile",
-];
-
-static PRIMITIVES: [&[u8]; 8] = [
-    b"boolean", b"byte", b"char", b"short", b"int", b"float", b"long", b"double",
 ];
 
 /// A number's parts, each bytes `s..e` of a leaf, the rest the number's base leaf.
@@ -1878,7 +1879,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 _ => self.any_pop(p),
             },
             ENUM_BLOCK => match c {
-                b'{' => Some(self.then(p, 1, &[ENUM_BODY], BLOCK_BEGIN)),
+                b'{' => Some(self.then(p, 1, &[ENUM_BODY, ENUM_CONSTANTS], BLOCK_BEGIN)),
                 _ => self.any_pop(p),
             },
             ANNOT_PATH => {
@@ -2182,34 +2183,6 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         };
         self.class_at.set((p, q, found));
         found
-    }
-
-    /// `enum-body`'s `^(?=\s*([\p{Lu}_][\p{Lu}\p{Nd}_]*|(?!primitives|modifiers)
-    /// [\p{Ll}_][\p{L}\p{N}_]*)\s*[,;{(])`, at the line's start.
-    fn enum_line(&self) -> bool {
-        let b = self.b;
-        let q = skip_spaces(b, 0);
-        let sep = |e: usize| matches!(b.get(skip_spaces(b, e)), Some(b',' | b';' | b'{' | b'('));
-        let upper = |b: &[u8], i: usize| is_upper(b, i) || b[i] == b'_';
-        if q < b.len() && upper(b, q) {
-            let e = run_of(b, next(b, q), |b, i| upper(b, i) || b[i].is_ascii_digit());
-            if sep(e) {
-                return true;
-            }
-        }
-        if q < b.len()
-            && (is_lower(b, q) || b[q] == b'_')
-            && !PRIMITIVES
-                .iter()
-                .chain(&MODIFIERS)
-                .any(|w| b[q..].starts_with(w))
-        {
-            let e = run_of(b, next(b, q), |b, i| {
-                b[i] == b'_' || (b[i] != b'$' && is_ident(b, i))
-            });
-            return sep(e);
-        }
-        false
     }
 
     /// `(?=(?:[\p{L}_$][\p{L}\p{N}_$]*)\s*\()` at `p`.
@@ -2789,12 +2762,106 @@ mod tests {
         has(&l, "Foo", "entity.name.class.java");
         has(&l, "T", "variable.parameter.type.java");
         has(&l, "Bar", "entity.other.inherited-class.java");
-        has(&l, "MAX", "entity.name.constant.java");
+        has(
+            &l,
+            "MAX",
+            "variable.other.member.declaration.java entity.name.constant.java",
+        );
         has(&l, "map", "entity.name.function.java");
         has(&l, "name", "variable.parameter.java");
         has(&l, "...", "keyword.operator.variadic.java");
         has(&l, "throws", "keyword.declaration.throws.java");
         has(&l, "return", "keyword.control.flow.return.java");
+    }
+
+    /// A field's name where it's declared is a declaration's (FEAT-035), each declarator's, a
+    /// constant's too, a type that ends its line's on the next line; a local's and a use's
+    /// aren't.
+    #[test]
+    fn field_declarations() {
+        const FIELD: &str = "variable.other.member.declaration.java";
+        const CONSTANT: &str = "variable.other.member.declaration.java entity.name.constant.java";
+        let l = [
+            "class A {",
+            "    private int count;",
+            "    static final int MAX = 3, MIN = 1;",
+            "    String name = \"x\", other;",
+            "    java.util.List<String> items = new ArrayList<>();",
+            "    int[] arr, café;",
+            "    Map<String, List<Integer>>",
+            "        later;",
+            "    @Inject Service service;",
+            "    void run() {",
+            "        int local = 1;",
+            "        this.count = local;",
+            "        new Object() { int inner; };",
+            "    }",
+            "    enum E { ONE, TWO; int code; }",
+            "    interface I { int CONST_2 = 1; }",
+            "}",
+        ];
+        for name in [
+            "count", "name", "other", "items", "arr", "café", "later", "service", "inner", "code",
+        ] {
+            has(&l, name, FIELD);
+        }
+        for name in ["MAX", "MIN", "CONST_2"] {
+            has(&l, name, CONSTANT);
+        }
+        let got = of(&l);
+        for name in ["local", "run", "ONE", "TWO", "A", "E", "I"] {
+            assert!(
+                !got.iter().any(|(t, s)| t == name && s.contains(FIELD)),
+                "{name:?} isn't a field's in {got:#?}"
+            );
+        }
+        // `count` in `this.count` isn't a declaration
+        assert_eq!(
+            got.iter()
+                .filter(|(t, s)| t == "count" && s == FIELD)
+                .count(),
+            1
+        );
+    }
+
+    /// An enum's constants run from its body's `{` to `;` or `}`, whatever their case and
+    /// wherever their line starts, annotated or not; its members after them, and a constant's
+    /// body's members, are a class's (FEAT-035). bat reads a constant at a line's start only.
+    #[test]
+    fn enum_constants() {
+        const ENUM: &str = "constant.other.enum.java";
+        const FIELD: &str = "variable.other.member.declaration.java";
+        let l = [
+            "enum A { ONE, TWO; int code; }",
+            "enum B { Red, Green }",
+            "enum C { Lone }",
+            "enum D {",
+            "    Alpha,",
+            "    Beta(1),",
+            "    @Deprecated",
+            "    Gamma {",
+            "        int inner;",
+            "        void run() {}",
+            "    },",
+            "    /** doc */ DELTA, epsilon",
+            "    ;",
+            "    private final int value;",
+            "    D() {}",
+            "}",
+            "enum E { ; int only; }",
+            "enum F { int bad; }",
+        ];
+        for name in [
+            "ONE", "TWO", "Red", "Green", "Lone", "Alpha", "Beta", "Gamma", "DELTA", "epsilon",
+        ] {
+            has(&l, name, ENUM);
+        }
+        for name in ["code", "inner", "value", "only", "bad"] {
+            has(&l, name, FIELD);
+        }
+        has(&l, "run", "entity.name.function.java");
+        has(&l, "D", "entity.name.function.constructor.java");
+        has(&l, "int", "storage.type.primitive.java");
     }
 
     #[test]

@@ -146,6 +146,7 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         "entity.name.variable" => Some(Kind::Var),
         // a declaration's only in these; PHP's and C's are accesses (`$this->x`, `n.value`)
         "variable.other.member" if matches!(lang, Lang::Rust | Lang::CSharp) => Some(Kind::Field),
+        // Go's and Java's field declarations (Java's constants' under `entity.name.constant`)
         "variable.other.member.declaration" => Some(Kind::Field),
         _ => None,
     })
@@ -500,6 +501,31 @@ mod tests {
                 (3, "field", "count"),
                 (3, "field", "Name"),
                 (3, "fn", "Foo"),
+            ])
+        );
+    }
+
+    /// Java's fields, constants among them; an enum's constants and a local aren't listed, nor
+    /// an anonymous class's field in a method (FEAT-035).
+    #[test]
+    fn java_fields() {
+        let text = "public class Foo {\n    private static final int MAX = 3, MIN = 1;\n    \
+                    private final Map<String, List<Integer>> cache = new HashMap<>();\n    \
+                    String a, b;\n    void run() {\n        int local = 1;\n        \
+                    Runnable r = new Runnable() {\n            int hidden;\n        };\n    }\n    \
+                    enum Color { RED, Green; int code; }\n}\n";
+        assert_eq!(
+            names("java", text),
+            own(&[
+                (1, "class", "Foo"),
+                (2, "field", "MAX"),
+                (2, "field", "MIN"),
+                (2, "field", "cache"),
+                (2, "field", "a"),
+                (2, "field", "b"),
+                (2, "fn", "run"),
+                (2, "class", "Color"),
+                (3, "field", "code"),
             ])
         );
     }
