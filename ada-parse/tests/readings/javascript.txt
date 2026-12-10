@@ -61,11 +61,11 @@
        "}" meta.brace.curly.end.js
    6 |   static count = 0
        "static" storage.modifier.js
-       "count" variable.other.property.js
+       "count" variable.other.member.declaration.js variable.other.property.js
        "=" keyword.operator.assignment.js
        "0" constant.numeric.js
    7 |   state = { open: false, 'quoted': "x\ty\u00e9" }
-       "state" variable.other.property.js
+       "state" variable.other.member.declaration.js variable.other.property.js
        "=" keyword.operator.assignment.js
        "{" meta.brace.curly.begin.js
        "open" constant.other.object.key.js string.unquoted.label.js
@@ -86,7 +86,7 @@
    8 |   @observable value: string = 'v'
        "@" tag.decorator.js punctuation.definition.tag.js
        "observable" tag.decorator.js entity.name.tag.js
-       "value" variable.other.property.js
+       "value" variable.other.member.declaration.js variable.other.property.js
        ":" keyword.operator.flowtype.annotation.js
        "string" constant.other.primitve.flowtype.js
        "=" keyword.operator.assignment.js

@@ -273,6 +273,8 @@ leaves! {
     OBJECT_PROP = ["variable.other.object.property"],
     PROPERTY = ["variable.other.property"],
     OBJ_PROPERTY = ["variable.object.property"],
+    // a class's or an interface's property where its body declares it, bat's scope inside (FEAT-035)
+    FIELD = ["variable.other.member.declaration", "variable.object.property"],
     ENUM_MEMBER = ["variable.other.enummember"],
     // support
     SUPPORT_CLASS = ["support.class"],
@@ -2250,7 +2252,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.tok(p, e, if typed { ENTITY_FN } else { PARAM })
     }
 
-    /// A class member's name `p..e` (`id` its word), or its modifier.
+    /// A class member's name `p..e` (`id` its word: a field's, a method's), or its modifier.
     #[inline(never)]
     fn class_member(&mut self, p: usize, e: usize, id: u16) -> usize {
         let b = self.b;
@@ -2326,7 +2328,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     {
                         ENTITY_FN
                     } else {
-                        OBJ_PROPERTY
+                        FIELD
                     };
                 self.tok_far(p, e, leaf);
                 self.tok_far(
@@ -2344,7 +2346,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             Some(b'=') if b.get(s + 1) != Some(&b'>') => {
                 self.assigned(p, e, s, A_NAMED);
-                self.tok_far(p, e, OBJ_PROPERTY);
+                self.tok_far(p, e, FIELD);
                 self.tok_far(s, s + 1, ASSIGN);
                 self.push(F_FIELD);
                 self.prev = P_OP;
@@ -2355,7 +2357,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 {
                     ENTITY_FN
                 } else {
-                    OBJ_PROPERTY
+                    FIELD
                 };
                 self.tok(p, e, leaf);
                 self.push(F_FIELD);
@@ -2364,7 +2366,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             _ => {
                 self.prev = P_MEMBER;
-                self.tok_far(p, e, OBJ_PROPERTY)
+                self.tok_far(p, e, FIELD)
             }
         }
     }
@@ -3772,7 +3774,11 @@ mod tests {
         has(&m, "b", "variable.object.property.ts");
         has(&m, "number", "support.type.primitive.ts");
         has(&m, "C", "entity.name.type.ts");
-        has(&m, "y", "variable.object.property.ts");
+        has(
+            &m,
+            "y",
+            "variable.other.member.declaration.ts variable.object.property.ts",
+        );
         has(&m, "x", "variable.other.readwrite.ts");
     }
 
@@ -3876,9 +3882,17 @@ mod tests {
         has(&m, "B", "entity.other.inherited-class.ts");
         has(&m, "C", "entity.other.inherited-class.ts");
         has(&m, "D", "entity.other.inherited-class.ts");
-        has(&m, "name", "variable.object.property.ts");
+        has(
+            &m,
+            "name",
+            "variable.other.member.declaration.ts variable.object.property.ts",
+        );
         has(&m, "cb", "entity.name.function.ts");
-        has(&m, "count", "variable.object.property.ts");
+        has(
+            &m,
+            "count",
+            "variable.other.member.declaration.ts variable.object.property.ts",
+        );
         has(&m, "readonly", "storage.modifier.ts");
         has(&m, "s", "variable.parameter.ts");
         has(&m, "Inject", "variable.other.readwrite.ts");
@@ -3886,7 +3900,11 @@ mod tests {
         has(&m, "size", "entity.name.function.ts");
         has(&m, "run", "entity.name.function.ts");
         has(&m, "I", "entity.name.type.interface.ts");
-        has(&m, "k", "variable.object.property.ts");
+        has(
+            &m,
+            "k",
+            "variable.other.member.declaration.ts variable.object.property.ts",
+        );
         has(&m, "m", "entity.name.function.ts");
         has(&m, "key", "variable.parameter.ts");
         has(&m, "any", "support.type.primitive.ts");

@@ -691,3 +691,30 @@ fn nesting_past_syntects_depth() {
     assert!(is(&t, "s", "string.quoted.single.python"), "{t:?}");
     assert!(is(&t, "len", "support.function.builtin.python"), "{t:?}");
 }
+
+/// A class attribute's name where the class's body declares it (FEAT-035): annotated or
+/// assigned at the body's own indentation, its class's color inside; not a method's local, a
+/// module's name, an instance's `self.x`, a one-line block's, a nested block's, or a
+/// comparison. A nested class's body and the outer one's after it both count.
+#[test]
+fn fields_where_a_class_body_declares_them() {
+    const F: &str = "variable.other.member.declaration.python";
+    let t = lex(
+        "top = 1\nclass Foo(\n    Base,\n):\n    \"\"\"Doc.\n    x = 1\n    \"\"\"\n\n    \
+                 count: int = 0\n    MAX = 3\n    id: str\n    # note\n    type: str = 'a'\n    \
+                 def run(self):\n        local = 1\n        self.attr = 2\n    def one(self): inner = 1\n    \
+                 if DEBUG:\n        hidden = 1\n    class Meta:\n        ordering = ['x']\n    \
+                 after = (\n        1)\n    same == 1\n    x.y = 2\nlater = 3\n",
+    );
+    has(&t, "count", F);
+    has(&t, "MAX", &format!("{F} variable.other.constant.python"));
+    has(&t, "id", &format!("{F} support.function.builtin.python"));
+    has(&t, "type", &format!("{F} support.function.builtin.python"));
+    has(&t, "ordering", F);
+    has(&t, "after", F);
+    for name in [
+        "top", "local", "attr", "inner", "hidden", "same", "y", "later",
+    ] {
+        assert!(!is(&t, name, F), "{name} in {t:?}");
+    }
+}

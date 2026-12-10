@@ -143,6 +143,8 @@ leaves! {
     STATIC_PROP = "variable.other.property.static.js",
     OBJECT = "variable.other.object.js",
     PROPERTY = "variable.other.property.js",
+    // a class's field where its body declares it, Babel's scope inside (FEAT-035)
+    FIELD = "variable.other.member.declaration.js variable.other.property.js",
     READWRITE = "variable.other.readwrite.js",
     TERMINATOR = "punctuation.terminator.statement.js",
     COMMA = "meta.delimiter.comma.js",
@@ -1547,7 +1549,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         e
     }
 
-    /// A class member's name `p..e`, or its modifier.
+    /// A class member's name `p..e` (a field's, a method's), or its modifier.
     #[inline(never)]
     fn class_member(&mut self, p: usize, e: usize) -> usize {
         let b = self.b;
@@ -1560,7 +1562,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 return self.open_params(s);
             }
             Some(b'=') => {
-                self.tok(p, e, PROPERTY);
+                self.tok(p, e, FIELD);
                 self.tok(s, s + 1, ASSIGN);
                 self.push(F_FIELD);
                 self.prev = P_OP;
@@ -1568,7 +1570,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             Some(b':') => {
                 // a field's annotation, then its value
-                self.tok(p, e, PROPERTY);
+                self.tok(p, e, FIELD);
                 self.push(F_FIELD);
                 return self.annotation(s);
             }
@@ -1584,7 +1586,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             b"static" => MODIFIER,
             b"get" | b"set" => ACCESSOR_KW,
             b"async" => STORAGE,
-            _ => PROPERTY,
+            _ => FIELD,
         };
         self.tok(p, e, leaf);
         self.prev = if leaf == ACCESSOR_KW {
@@ -2993,7 +2995,11 @@ mod tests {
         has(&m, ":", "keyword.operator.flowtype.annotation.js");
         has(&m, "?", "keyword.operator.flowtype.optional.js");
         has(&m, "void", "constant.other.primitve.flowtype.js");
-        has(&m, "p", "variable.other.property.js");
+        has(
+            &m,
+            "p",
+            "variable.other.member.declaration.js variable.other.property.js",
+        );
         has(&m, "mixed", "constant.other.primitve.flowtype.js");
         has(&m, "{", "meta.brace.curly.begin.js");
     }

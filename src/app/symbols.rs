@@ -146,7 +146,8 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         "entity.name.variable" => Some(Kind::Var),
         // a declaration's only in these; PHP's and C's are accesses (`$this->x`, `n.value`)
         "variable.other.member" if matches!(lang, Lang::Rust | Lang::CSharp) => Some(Kind::Field),
-        // Go's and Java's field declarations (Java's constants' under `entity.name.constant`)
+        // the field declarations of Go, Java, Python, TypeScript and JavaScript (a scope of the
+        // language's inside some: Java's constants', Python's builtins', TypeScript's property's)
         "variable.other.member.declaration" => Some(Kind::Field),
         _ => None,
     })
@@ -420,6 +421,7 @@ mod tests {
             names("py", text),
             own(&[
                 (1, "class", "Foo"),
+                (2, "field", "count"),
                 (2, "fn", "__init__"),
                 (2, "fn", "run"),
                 (3, "fn", "inner"),
@@ -526,6 +528,63 @@ mod tests {
                 (2, "fn", "run"),
                 (2, "class", "Color"),
                 (3, "field", "code"),
+            ])
+        );
+    }
+
+    /// Python's class attributes, a nested class's among them; a module's name, a method's
+    /// local and an instance's `self.x` aren't listed (FEAT-035).
+    #[test]
+    fn python_fields() {
+        let text = "LIMIT = 3\n@dataclass\nclass Point:\n    x: int = 0\n    MAX = 3\n    id: str\n    \
+                    def move(self):\n        step = 1\n        self.x += step\n    class Meta:\n        \
+                    ordering = ['x']\n    after = 1\n";
+        assert_eq!(
+            names("py", text),
+            own(&[
+                (1, "class", "Point"),
+                (2, "field", "x"),
+                (2, "field", "MAX"),
+                (2, "field", "id"),
+                (2, "fn", "move"),
+                (2, "class", "Meta"),
+                (3, "field", "ordering"),
+                (2, "field", "after"),
+            ])
+        );
+    }
+
+    /// TypeScript's class and interface properties, private names among them, and JavaScript's
+    /// class fields; a parameter property, an object's key and an access aren't listed (FEAT-035).
+    #[test]
+    fn typescript_and_javascript_fields() {
+        let ts = "export class Foo {\n  private static readonly count: number = 0;\n  #secret = 1;\n  \
+                  name?: string;\n  ready!: boolean\n  cb: () => void;\n  constructor(public id: string) {\n    \
+                  const o = { key: 1 };\n    this.count = o.key;\n  }\n}\ninterface Shape { readonly x: number; area(): number }\n";
+        assert_eq!(
+            names("ts", ts),
+            own(&[
+                (1, "class", "Foo"),
+                (2, "field", "count"),
+                (2, "field", "#secret"),
+                (2, "field", "name"),
+                (2, "field", "ready"),
+                (2, "fn", "cb"),
+                (1, "interface", "Shape"),
+                (2, "field", "x"),
+                (2, "fn", "area"),
+            ])
+        );
+        let js = "class Foo {\n  static count = 0\n  state = { open: false }\n  value\n  \
+                  render() {\n    this.props = 1\n  }\n}\n";
+        assert_eq!(
+            names("js", js),
+            own(&[
+                (1, "class", "Foo"),
+                (2, "field", "count"),
+                (2, "field", "state"),
+                (2, "field", "value"),
+                (2, "fn", "render"),
             ])
         );
     }

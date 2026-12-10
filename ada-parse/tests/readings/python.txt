@@ -71,12 +71,13 @@
        " stays." comment.block.documentation.python
        "'''" comment.block.documentation.python punctuation.definition.comment.end.python
   11 |     x: int = 0
+       "x" variable.other.member.declaration.python
        ":" punctuation.separator.annotation.variable.python
        "int" support.type.python
        "=" keyword.operator.assignment.python
        "0" constant.numeric.integer.decimal.python
   12 |     MAX_SIZE = 0x1F + 0o17 + 0b101 + 017 + 10L + 1_000j + .5e-3 + 1.
-       "MAX_SIZE" variable.other.constant.python
+       "MAX_SIZE" variable.other.member.declaration.python variable.other.constant.python
        "=" keyword.operator.assignment.python
        "0x" constant.numeric.integer.hexadecimal.python punctuation.definition.numeric.base.python
        "1F" constant.numeric.integer.hexadecimal.python

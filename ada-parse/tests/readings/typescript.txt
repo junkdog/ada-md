@@ -50,11 +50,11 @@
        ">" punctuation.definition.typeparameters.end.ts
        "{" punctuation.definition.block.ts
        "readonly" storage.modifier.ts
-       "x" variable.object.property.ts
+       "x" variable.other.member.declaration.ts variable.object.property.ts
        ":" keyword.operator.type.annotation.ts
        "T" entity.name.type.ts
        ";" punctuation.terminator.statement.ts
-       "y" variable.object.property.ts
+       "y" variable.other.member.declaration.ts variable.object.property.ts
        "?" keyword.operator.optional.ts
        ":" keyword.operator.type.annotation.ts
        "T" entity.name.type.ts
@@ -204,14 +204,14 @@
        "private" storage.modifier.ts
        "static" storage.modifier.ts
        "readonly" storage.modifier.ts
-       "count" variable.object.property.ts
+       "count" variable.other.member.declaration.ts variable.object.property.ts
        ":" keyword.operator.type.annotation.ts
        "number" support.type.primitive.ts
        "=" keyword.operator.assignment.ts
        "0" constant.numeric.decimal.ts
        ";" punctuation.terminator.statement.ts
   19 |   #secret = 1;
-       "#secret" variable.object.property.ts
+       "#secret" variable.other.member.declaration.ts variable.object.property.ts
        "=" keyword.operator.assignment.ts
        "1" constant.numeric.decimal.ts
        ";" punctuation.terminator.statement.ts
@@ -550,14 +550,14 @@
        "interface" storage.type.interface.ts
        "I" entity.name.type.interface.ts
        "{" punctuation.definition.block.ts
-       "a" variable.object.property.ts
+       "a" variable.other.member.declaration.ts variable.object.property.ts
        ":" keyword.operator.type.annotation.ts
        "(" punctuation.definition.parameters.begin.ts
        ")" punctuation.definition.parameters.end.ts
        "=>" storage.type.function.arrow.ts
        "void" support.type.primitive.ts
        ";" punctuation.terminator.statement.ts
-       "b" variable.object.property.ts
+       "b" variable.other.member.declaration.ts variable.object.property.ts
        "?" keyword.operator.optional.ts
        ":" keyword.operator.type.annotation.ts
        "(" punctuation.definition.parameters.begin.ts

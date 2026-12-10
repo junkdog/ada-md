@@ -323,7 +323,7 @@ static NAME_LEAVES: [[&str; 2]; 14] = [
     ["variable.annotation.function.python", ""],
     ["entity.name.function.python", ""],
     ["entity.name.class.python", ""],
-    ["", ""],
+    ["variable.other.member.declaration.python", ""],
     ["", ""],
     ["", ""],
     ["", "support.function.builtin.python"],
@@ -348,6 +348,9 @@ const R_DECO: u16 = 2;
 const R_DECO_CALL: u16 = 3;
 const R_DEF: u16 = 4;
 const R_CLASS: u16 = 5;
+/// A class attribute's name where its class's body declares it (`count: int = 0`), the name's
+/// class inside it (FEAT-035).
+const R_FIELD: u16 = 6;
 // A name's class, from the word table or its spelling (a constant's).
 const NC_GENERIC: u16 = 0;
 const NC_BUILTIN: u16 = 1;
@@ -479,7 +482,7 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
             usize::from((kind - NAMES) / 8),
             usize::from((kind - NAMES) % 8),
         );
-        if role < 6 {
+        if role < 7 {
             split(&mut out, NAME_LEAVES[role][0]);
             split(&mut out, CLASS_LEAVES[class]);
         }
@@ -1027,8 +1030,10 @@ const F_DICT: u8 = 15;
 /// An f-string's replacement field: this bit and the string's kind to go on with after its `}`
 /// ([`field`]).
 const F_FIELD: u8 = 0x80;
-/// The levels [`Scan::f`] holds: [`State::levels`] and the first twelve of its withs.
-const LEVELS: usize = 26;
+/// The levels [`Scan::f`] holds: [`State::levels`] and the first seven of its withs. The eighth,
+/// eleventh and twelfth hold the class bodies ([`Scan::cls`], [`Scan::pend`]); the ninth and
+/// tenth stay 0, markdown's own over a fence's state.
+const LEVELS: usize = 21;
 
 /// The field frame of an f-string of kind `sk`, `spec` in its format spec.
 #[inline(always)]
@@ -1255,6 +1260,14 @@ struct Scan<'b, 'c, K: Sink> {
     head: u8,
     /// The line ends in a `\`: the next one goes on with the statement.
     cont: bool,
+    /// The class bodies open, by their indentation plus one, the innermost first (0 for none);
+    /// a third one nested drops the outermost.
+    cls: [u8; 2],
+    /// A `class` header's indentation plus one, until its body's first line (0 for none).
+    pend: u8,
+    /// The line's first statement stands right in a class's body: a name it assigns or
+    /// annotates is a field's ([`R_FIELD`]).
+    body: bool,
     /// The depth a decorator's arguments opened at, 0 for none: inside them every write is
     /// [`META`]'s.
     deco: u8,
@@ -1303,6 +1316,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             fctx: 0,
             head: H_NONE,
             cont: false,
+            cls: [0; 2],
+            pend: 0,
+            body: false,
             deco: 0,
             meta: 0,
             gap: 0,
@@ -1325,13 +1341,16 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
     }
 
-    /// The scan's fields from `state`: the frames in its levels and the first twelve withs, the
-    /// string's context and the decorator's depth in the next two, the string's kind, the head
-    /// and the `\` in [`State::arg`].
+    /// The scan's fields from `state`: the frames in its levels and the first seven withs, the
+    /// class bodies in the eighth, eleventh and twelfth, the string's context and the
+    /// decorator's depth in the next two, the string's kind, the head and the `\` in
+    /// [`State::arg`].
     #[inline(always)]
     fn load(&mut self, state: &State) {
         self.f[..14].copy_from_slice(&state.levels);
-        self.f[14..].copy_from_slice(&state.withs[..12]);
+        self.f[14..].copy_from_slice(&state.withs[..7]);
+        self.pend = state.withs[7];
+        self.cls = [state.withs[10], state.withs[11]];
         self.depth = state.depth;
         self.tf = self.read_top();
         self.ctx = state.withs[12];
@@ -1349,7 +1368,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     fn state(&self) -> State {
         let mut s = State::default();
         s.levels.copy_from_slice(&self.f[..14]);
-        s.withs[..12].copy_from_slice(&self.f[14..]);
+        s.withs[..7].copy_from_slice(&self.f[14..]);
+        s.withs[7] = self.pend;
+        s.withs[10] = self.cls[0];
+        s.withs[11] = self.cls[1];
         s.withs[12] = if self.instr { self.ctx } else { self.fctx };
         s.withs[13] = self.deco;
         s.depth = self.depth;
@@ -1467,6 +1489,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// line where `SHARED` ([`Scan::code_shared`]).
     #[inline(always)]
     fn lex_line<const SHARED: bool>(&mut self) {
+        self.body = false;
+        // the code from its indentation's end where a class's body measured it
+        let mut from = 0;
+        if self.cls[0] | self.pend != 0 && !self.instr && self.depth == 0 && !self.cont {
+            from = self.class_line();
+        }
         self.prev = if self.depth > 0 {
             P_OPEN
         } else if self.cont {
@@ -1487,7 +1515,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.meta = META;
             self.gap = 0;
         }
-        let p = if self.instr { self.string_rest() } else { 0 };
+        let p = if self.instr { self.string_rest() } else { from };
         if SHARED {
             self.code_shared(p);
         } else {
@@ -1510,6 +1538,40 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.ctx = self.fctx;
             self.sk = 0;
         }
+    }
+
+    /// A logical line's start in a class's body or after a `class` header: its indentation closes
+    /// the bodies it is left of, opens the header's body where it is deeper, and says whether
+    /// the line stands right in the innermost one ([`Scan::body`]). A blank or comment line
+    /// changes nothing. Where its indentation ends.
+    #[inline(never)]
+    fn class_line(&mut self) -> usize {
+        let b = self.b;
+        let i = indentation(b);
+        if i == b.len() || b[i] == b'#' {
+            return i;
+        }
+        let ind = i.min(254) as u8 + 1;
+        while self.cls[0] > ind {
+            self.cls = [self.cls[1], 0];
+        }
+        if self.pend != 0 {
+            if ind > self.pend {
+                self.cls = [ind, self.cls[0]];
+            }
+            self.pend = 0;
+        }
+        self.body = self.cls[0] == ind;
+        i
+    }
+
+    /// A name at a statement's start in a class's body, ending at `e`: a field's where an
+    /// annotation's `:` or an assignment's `=` follows it.
+    #[inline(always)]
+    fn declares(&self, e: usize) -> bool {
+        let b = self.b;
+        let q = skip_blanks(b, e);
+        matches!(b.get(q), Some(b':' | b'=')) && b.get(q + 1) != Some(&b'=')
     }
 
     /// [`Scan::code`] out of line: on the run sink, one copy that the line API and a block's
@@ -1671,6 +1733,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.callee_of(p, act);
             }
             R_CALL
+        } else if prev == P_START && self.body && self.declares(e) {
+            R_FIELD
         } else {
             R_BARE
         };
@@ -1962,6 +2026,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             W_CLASS => {
                 self.head = H_CLASS;
+                if self.depth == 0 {
+                    // its body is the next line deeper than this one
+                    self.pend = indentation(self.b).min(254) as u8 + 1;
+                }
                 K_CLASS
             }
             W_LAMBDA => {
@@ -2458,9 +2526,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     _ => return p + 1,
                 };
                 if k != VAR_ANN {
-                    // a block's head ends: a statement may follow on the line
+                    // a block's head ends: a statement may follow on the line, in the block
                     self.head = H_NONE;
                     self.prev = P_START;
+                    self.body = false;
                 }
                 k
             }
@@ -2735,6 +2804,25 @@ fn skip_blanks(b: &[u8], mut e: usize) -> usize {
         e += 1;
     }
     e
+}
+
+/// Where a line's indentation ends: its blanks and form feeds, a byte each. Spaces eight a step.
+#[inline(always)]
+fn indentation(b: &[u8]) -> usize {
+    let mut i = 0;
+    while let Some(w) = b.get(i..i + 8) {
+        let x = u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]])
+            ^ 0x2020_2020_2020_2020;
+        if x != 0 {
+            i += (x.trailing_zeros() / 8) as usize;
+            break;
+        }
+        i += 8;
+    }
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\x0c') {
+        i += 1;
+    }
+    i
 }
 
 /// Whether the line from `e` ends a block's head: its last byte before a comment (outside
