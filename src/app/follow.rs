@@ -172,7 +172,7 @@ impl State {
         if more.is_empty() {
             return Vec::new();
         }
-        let lines = doc.doc.unit_count;
+        let (lines, links) = (doc.doc.unit_count, doc.doc.links.len());
         let anchor = super::ScrollAnchor::capture(&doc.layout, self.scroll);
         let rows = doc.layout.row_count();
         let whole = tail.whole(doc.text.len()).cloned();
@@ -196,10 +196,16 @@ impl State {
         for key in doc.promote(|k| highlights.get(k).is_some_and(|s| !s.partial)) {
             highlights.remove(key);
         }
+        // a diff's new paths (FEAT-029): the answer covers its links before them too
+        let resolve = (doc.doc.links.len() > links)
+            .then(|| super::nav::resolve_cmd(doc))
+            .flatten();
         if self.search.is_some() {
             self.rematch_kept();
         }
-        self.highlight_grown()
+        let mut cmds = self.highlight_grown();
+        cmds.extend(resolve);
+        cmds
     }
 
     /// The job for the grown block on screen, unless one for it is under way: its result asks

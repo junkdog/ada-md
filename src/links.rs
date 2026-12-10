@@ -36,6 +36,18 @@ pub enum LocalTarget {
     Path(String),
     /// A `[[wiki]]` name: `name.md` or `name`.
     Wiki(String),
+    /// A path a diff names (FEAT-029): from the note's directory, else from the top of the git
+    /// worktree that directory is in, and never looked up by name under a root.
+    Exact(String),
+}
+
+impl LocalTarget {
+    /// The name or path as written.
+    pub fn name(&self) -> &str {
+        match self {
+            LocalTarget::Path(s) | LocalTarget::Wiki(s) | LocalTarget::Exact(s) => s,
+        }
+    }
 }
 
 impl Target {
@@ -45,6 +57,13 @@ impl Target {
             LinkKind::Footnote(id) => return Target::Footnote(id),
             LinkKind::Email => return Target::External(format!("mailto:{dest}")),
             _ if dest.trim().is_empty() => return Target::Empty,
+            LinkKind::Path => {
+                let (path, frag) = split_frag(dest);
+                return Target::Local {
+                    target: LocalTarget::Exact(percent_decode(path)),
+                    frag: frag.map(percent_decode),
+                };
+            }
             LinkKind::Wiki { .. } => {
                 let (name, frag) = split_frag(dest);
                 return match name.trim() {
@@ -144,12 +163,38 @@ impl Resolver for BuiltinResolver {
             LocalTarget::Path(p) => vec![PathBuf::from(p)],
             LocalTarget::Wiki(name) if is_markdown(Path::new(name)) => vec![PathBuf::from(name)],
             LocalTarget::Wiki(name) => vec![PathBuf::from(format!("{name}.md")), name.into()],
+            LocalTarget::Exact(p) => return exact(dir, p),
         };
         let candidates: Vec<PathBuf> = candidates.iter().map(|p| normalize(&dir.join(p))).collect();
         match candidates.iter().find(|p| p.exists()) {
             Some(found) => Resolved::Found(found.clone()),
             None => Resolved::Broken(format!("no such file: {}", candidates[0].display())),
         }
+    }
+}
+
+/// [`LocalTarget::Exact`]'s `path` from `dir`, else from the top of the git worktree `dir` is
+/// in: git runs its pager there, but `git diff | ada` in a folder of the worktree reads its
+/// paths from where it runs.
+fn exact(dir: &Path, path: &str) -> Resolved {
+    if path.is_empty() {
+        return Resolved::Broken("empty link".into());
+    }
+    let here = normalize(&dir.join(path));
+    if here.exists() {
+        return Resolved::Found(here);
+    }
+    let dir = Some(dir).filter(|d| !d.as_os_str().is_empty());
+    let top = std::fs::canonicalize(dir.unwrap_or(Path::new(".")))
+        .ok()
+        .and_then(|d| {
+            d.ancestors()
+                .find(|a| a.join(".git").exists())
+                .map(Path::to_path_buf)
+        });
+    match top.map(|t| normalize(&t.join(path))) {
+        Some(found) if !Path::new(path).has_root() && found.exists() => Resolved::Found(found),
+        _ => Resolved::Broken(format!("no such file: {}", here.display())),
     }
 }
 
@@ -407,6 +452,54 @@ mod tests {
         };
         assert!(why.ends_with("gone.md"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A diff's path: from the directory it's read in, else from its git worktree's top, as
+    /// `git diff | ada` in a folder of the worktree reads it (FEAT-029).
+    #[test]
+    fn exact_paths_from_the_directory_then_the_worktree() {
+        let dir = std::env::temp_dir().join(format!("ada-exact-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app")).unwrap();
+        std::fs::write(dir.join("src/app/x.rs"), "x").unwrap();
+        std::fs::write(dir.join("top.rs"), "x").unwrap();
+        let exact = |from: &str, p: &str| {
+            BuiltinResolver.resolve(&dir.join(from).join("-"), &LocalTarget::Exact(p.into()))
+        };
+        assert_eq!(
+            exact("", "src/app/x.rs"),
+            Resolved::Found(dir.join("src/app/x.rs"))
+        );
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(
+            exact("src/app", "src/app/x.rs"),
+            Resolved::Found(canonical.join("src/app/x.rs"))
+        );
+        assert_eq!(
+            exact("src", "top.rs"),
+            Resolved::Found(canonical.join("top.rs"))
+        );
+        assert!(matches!(exact("src", "gone.rs"), Resolved::Broken(_)));
+        assert!(matches!(exact("", ""), Resolved::Broken(_)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_link_is_exact_with_its_line() {
+        let link = LinkRef {
+            dest: format!("{}#L12", crate::doc::file::dest("a #1.rs")).into(),
+            title: "".into(),
+            kind: LinkKind::Path,
+            src_line: 3,
+            size: crate::doc::ImageSize::NONE,
+        };
+        assert_eq!(
+            Target::of(&link),
+            Target::Local {
+                target: LocalTarget::Exact("a #1.rs".into()),
+                frag: Some("L12".into()),
+            }
+        );
     }
 
     #[test]

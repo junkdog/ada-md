@@ -212,6 +212,8 @@ impl RootedResolver {
             // a path with directories in it says where the file is: beside the note, else from
             // the root
             LocalTarget::Path(p) => return self.under_root(source, p),
+            // a diff's path names one file, from where the diff is read (FEAT-029)
+            LocalTarget::Exact(_) => return None,
         };
         if names.iter().any(String::is_empty) {
             return None;

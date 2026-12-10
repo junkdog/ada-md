@@ -2,6 +2,7 @@
 //! and the back and forward stacks. Documents loaded for a navigation arrive as `DocLoaded`; the
 //! history changes only once they have, so a failed load leaves it alone.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -72,17 +73,26 @@ pub(super) struct Nav {
 /// The local targets of `doc`'s links, the file at `path`, each with the file it's resolved
 /// from (a transcluded note's links from that note, OBS-007), without duplicates, and each
 /// link's index among them.
+///
+/// The targets are in the order their first links have, so links added after a document's
+/// (a growing diff's paths, FEAT-029) only add targets after its: an answer for the targets it
+/// had still holds for them. A map finds a target seen before, since a long `git log -p` has
+/// thousands of them.
 fn local_targets(doc: &Doc, path: &Path) -> (Vec<(PathBuf, LocalTarget)>, Vec<Option<usize>>) {
     let mut targets: Vec<(PathBuf, LocalTarget)> = Vec::new();
+    let mut seen: HashMap<(&Path, LocalTarget), usize> = HashMap::new();
     let index = (doc.links.iter().enumerate())
         .map(|(id, link)| match Target::of(link) {
             Target::Local { target, .. } => {
                 let from = doc.link_source(id as LinkId, path);
-                let at = targets.iter().position(|(f, t)| *t == target && f == from);
-                Some(at.unwrap_or_else(|| {
-                    targets.push((from.to_owned(), target));
-                    targets.len() - 1
-                }))
+                Some(
+                    *seen
+                        .entry((from, target))
+                        .or_insert_with_key(|(from, target)| {
+                            targets.push((from.to_path_buf(), target.clone()));
+                            targets.len() - 1
+                        }),
+                )
             }
             _ => None,
         })
@@ -154,8 +164,13 @@ impl Document {
                 Target::Local { frag, .. } => frag,
                 _ => None,
             };
+            // a diff's path opens in ada but for an image or a file of a kind ada doesn't
+            // read, and one without an extension too, which notes' links leave to the system
+            let path_link = link.kind == LinkKind::Path;
             self.links[id] = match answer {
-                Resolved::Found(path) if FileType::opens_in_ada(&path) => {
+                Resolved::Found(path)
+                    if FileType::opens_in_ada(&path) || path_link && path.extension().is_none() =>
+                {
                     LinkState::Doc { path, frag }
                 }
                 Resolved::Found(path) => LinkState::File(path),
@@ -209,14 +224,10 @@ impl State {
         let Some(doc) = self.doc_by_gen_mut(doc_gen) else {
             return;
         };
+        // an answer for fewer targets than the document has now is for the document before
+        // it grew (FEAT-029): the links it added wait for the answer asked for them
         let (_, index) = local_targets(&doc.doc, &doc.path);
-        doc.set_links(&index, |i| {
-            Some(
-                resolved
-                    .get(i)
-                    .map_or_else(|| Resolved::Broken("not resolved".into()), Resolved::clone),
-            )
-        });
+        doc.set_links(&index, |i| resolved.get(i).cloned());
     }
 
     /// The header rows of a table pinned over the top of the viewport, as the view draws them.
@@ -262,6 +273,7 @@ impl State {
         for hit in &doc.layout.hits {
             if let Some(s) = seen.get_mut(hit.link as usize)
                 && !*s
+                && doc.shows(hit.link)
             {
                 *s = true;
                 stops.push((hit.row, hit.link));
@@ -274,11 +286,12 @@ impl State {
     pub fn visible_focus(&self) -> Option<LinkId> {
         let focus = self.focus?;
         let doc = self.doc.as_ref()?;
-        doc.layout
-            .hits
-            .iter()
-            .any(|h| h.link == focus && self.visible(h.row))
-            .then_some(focus)
+        let on_screen = |h: &crate::layout::Hit| {
+            h.link == focus
+                && self.visible(h.row)
+                && !doc.layout.hit_cols(h, self.code_x).is_empty()
+        };
+        (doc.shows(focus) && doc.layout.hits.iter().any(on_screen)).then_some(focus)
     }
 
     /// `Tab` / `S-Tab`: the next link after the focused one, or the first one from the top of
@@ -323,6 +336,14 @@ impl State {
         let (row, link) = stops[next];
         self.focus = Some(link);
         self.reveal(row);
+        // a link in code shifted sideways out of its window (FEAT-029) shifts back into it
+        if let Some(doc) = &self.doc
+            && let Some(hit) = doc.layout.hits.iter().find(|h| h.link == link)
+            && let Some(start) = hit.window
+            && doc.layout.hit_cols(hit, self.code_x).is_empty()
+        {
+            self.code_x = hit.cols.start.saturating_sub(start);
+        }
     }
 
     fn entry(&self) -> Option<Entry> {
@@ -437,7 +458,7 @@ impl State {
         layout.hits[first..]
             .iter()
             .take_while(|h| h.row == r)
-            .find(|h| h.cols.contains(&col))
+            .find(|h| layout.hit_cols(h, self.code_x).contains(&col) && doc.shows(h.link))
             .map(|h| h.link)
     }
 

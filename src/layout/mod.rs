@@ -299,6 +299,10 @@ pub struct Hit {
     /// The row before ends inside the word this one starts with (a break after `-` or `/`, or
     /// in a word too long for the line), so the link's text has no space there.
     pub joined: bool,
+    /// In a line of code that doesn't wrap (FEAT-029), the column its block's window starts at:
+    /// `cols` are where the link is with the line unshifted, and [`Layout::hit_cols`] where it
+    /// shows.
+    pub window: Option<u16>,
 }
 
 /// Where a stretch of a search unit's text renders: bytes `start..end` of the unit, on `row`,
@@ -515,6 +519,21 @@ impl Layout {
 
     pub fn row_count(&self) -> u32 {
         self.rows.len() as u32
+    }
+
+    /// The columns `hit` shows in, the code shifted `code_x` columns sideways: a link in a line
+    /// of code that doesn't wrap moves with it, cut at its block's window, empty when out of it.
+    pub fn hit_cols(&self, hit: &Hit, code_x: u16) -> Range<u16> {
+        let (Some(start), Some(RowKind::Code { block, .. })) =
+            (hit.window, self.rows.get(hit.row as usize).map(|r| r.kind))
+        else {
+            return hit.cols.clone();
+        };
+        let info = self.code.get(block as usize).copied().unwrap_or_default();
+        let x = code_x.min(info.max_x());
+        let end = start + info.window;
+        let shift = |c: u16| c.saturating_sub(x).clamp(start, end);
+        shift(hit.cols.start)..shift(hit.cols.end)
     }
 
     pub fn spans<'a>(&'a self, row: &Row) -> impl Iterator<Item = (&'a str, &'a Span)> + 'a {
@@ -1333,6 +1352,22 @@ impl Builder<'_> {
         self.search_col = cols.end;
     }
 
+    /// A link's cells in a row of code (FEAT-029): in one that doesn't wrap, `window` is the
+    /// column its block's window starts at.
+    fn code_hit(&mut self, cols: Range<u16>, link: LinkId, joined: bool, window: Option<u16>) {
+        if !self.screen || cols.is_empty() {
+            return;
+        }
+        let row = self.out.row_count();
+        self.out.hits.push(Hit {
+            row,
+            cols,
+            link,
+            joined,
+            window,
+        });
+    }
+
     fn hit(&mut self, from: u16, to: u16, link: LinkId, joined: bool) {
         if !self.screen {
             return;
@@ -1351,6 +1386,7 @@ impl Builder<'_> {
             cols: from..to,
             link,
             joined,
+            window: None,
         });
     }
 

@@ -139,7 +139,8 @@ git config --global interactive.diffFilter 'ada --color-only'
 ```
 
 Diffs and `git blame` are highlighted in each file's language, changed words marked. `n` `N` step
-between files and commits, and `o` lists them.
+between files and commits, and `o` lists them. A file's path is a link when the file is there:
+`Tab` and `Enter` open it at its first change, and `BS` goes back to the diff.
 
 ![git log -p paged by ada, its outline open: four commits and their files with the lines added and removed, the second commit's Rust picked](site/media/git-outline.png)
 

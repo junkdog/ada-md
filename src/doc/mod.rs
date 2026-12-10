@@ -103,6 +103,8 @@ pub struct Doc {
     /// The notes transcluded into it (OBS-007), indexed by [`Embed::note`]: their links and
     /// anchors are ranges of the document's.
     pub embedded: Vec<Embedded>,
+    /// The links in a whole file's lines, by line: a diff's paths (FEAT-029).
+    pub code_links: Vec<CodeLink>,
 }
 
 impl Doc {
@@ -649,9 +651,27 @@ pub enum LinkKind {
     Reference,
     Autolink,
     Email,
-    Wiki { aliased: bool },
+    Wiki {
+        aliased: bool,
+    },
     Image,
     Footnote(FootnoteId),
+    /// A path in a diff's file header (FEAT-029): the file named exactly, from the directory the
+    /// diff is read in or the top of its git worktree, opened as a link to it is; no link at all
+    /// where there's no such file. Its destination is written as [`file::dest`] writes a name,
+    /// with a `#L<n>` after it for the line its first hunk starts on.
+    Path,
+}
+
+/// A link in a whole file's lines rather than in runs (FEAT-029): [`Doc::code_links`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeLink {
+    pub link: LinkId,
+    /// The line (from 0) of the document's one block.
+    pub line: u32,
+    /// Its bytes in the line, as read: before tabs are expanded.
+    pub start: u32,
+    pub end: u32,
 }
 
 #[derive(Debug)]

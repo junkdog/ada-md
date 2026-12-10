@@ -75,6 +75,9 @@ impl FileType {
         lang: Some("Manpage"),
     };
 
+    /// A diff ada colors itself (X-174): a git patch, unified, context or combined.
+    pub const DIFF: FileType = FileType::Text { lang: Some("Diff") };
+
     /// Text in its own colors (FEAT-022): colored stdin that isn't a diff ada colors itself, or
     /// any text `-l ansi` names.
     pub const ANSI: FileType = FileType::Text {

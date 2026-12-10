@@ -20,7 +20,7 @@ use crate::highlight::{self, Highlights, SyntaxTheme, Words};
 use crate::images::{self, Probe, Proto};
 use crate::kitty;
 use crate::layout::{self, ImageSlot, Layout, LayoutParams, Measure, Row, RowKind};
-use crate::links::{self, LocalTarget, Resolved, Resolver, Target};
+use crate::links::{self, Resolved, Resolver, Target};
 use crate::pixels::{self, HalfBlock};
 use crate::search::{Projection, SearchMap};
 use crate::theme::{StyleKey, Theme};
@@ -80,8 +80,7 @@ impl Pictures {
                     return None;
                 };
                 // only an image is drawn: other links aren't looked for, under a root or not
-                let (LocalTarget::Path(name) | LocalTarget::Wiki(name)) = &target;
-                if !links::is_image(Path::new(name)) {
+                if !links::is_image(Path::new(target.name())) {
                     return None;
                 }
                 let Resolved::Found(path) = resolver.resolve(source, &target) else {

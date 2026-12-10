@@ -414,6 +414,7 @@ impl Field for Embeds {
             let (kind, name) = match &n.target {
                 LocalTarget::Wiki(name) => ("wiki", name),
                 LocalTarget::Path(name) => ("path", name),
+                LocalTarget::Exact(name) => ("exact", name),
             };
             let mtime = n.mtime.map_or_else(|| "none".to_owned(), |m| m.to_string());
             let _ = writeln!(text, "from {}", quote(&n.from.to_string_lossy()));
@@ -446,9 +447,10 @@ impl Field for Embeds {
         while let Some(from) = next(&mut rest) {
             let from = field(from, "from")?;
             let target = next(&mut rest)?;
-            let target = match field(target, "wiki") {
-                Some(name) => LocalTarget::Wiki(name),
-                None => LocalTarget::Path(field(target, "path")?),
+            let target = match (field(target, "wiki"), field(target, "exact")) {
+                (Some(name), _) => LocalTarget::Wiki(name),
+                (_, Some(name)) => LocalTarget::Exact(name),
+                _ => LocalTarget::Path(field(target, "path")?),
             };
             let path = field(next(&mut rest)?, "file")?;
             let (mtime, len) = next(&mut rest)?

@@ -10,12 +10,13 @@
 //! its continuation's first column.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::wrap::{cut, text_width};
 use super::{Builder, CodeInfo, RowKind, push_span};
-use crate::doc::{CodeBlock, InlineStyle, LineRange, code_lines};
+use crate::doc::{CodeBlock, CodeLink, InlineStyle, LineRange, code_lines};
 use crate::highlight;
 use crate::theme::StyleKey;
 
@@ -96,10 +97,30 @@ pub(super) fn layout_from(
             .get(block as usize)
             .map_or(0, |i| usize::from(i.width)),
     };
-    for (n, line) in code_lines(&code.text[at..]).enumerate() {
+    // a whole file's links, by line: a diff's paths (FEAT-029)
+    let doc = b.doc;
+    let all_links: &[CodeLink] = if code.whole_file {
+        &doc.code_links
+    } else {
+        &[]
+    };
+    let mut links = &all_links[all_links.partition_point(|l| l.line < from)..];
+    for (n, raw) in code_lines(&code.text[at..]).enumerate() {
         let n = n + from as usize;
         count += 1;
-        let line = expand_tabs(line);
+        let line = expand_tabs(raw);
+        // the line's links, their bytes in the line as expanded
+        let mut on_line = Vec::new();
+        while let Some((l, rest)) = links.split_first()
+            && l.line as usize <= n
+        {
+            links = rest;
+            if l.line as usize == n
+                && let Some(bytes) = expanded(raw, &line, l.start as usize..l.end as usize)
+            {
+                on_line.push((l.link, bytes));
+            }
+        }
         let unit = code.first_unit + n as u32;
         let line_src = LineRange::line(code.first_line + n as u32);
         if b.params.code_wrap {
@@ -118,6 +139,15 @@ pub(super) fn layout_from(
                     let col = b.col;
                     let range = from..from + chunk.len() as u32;
                     b.search_seg(unit, range, col..col + text_width(chunk) as u16);
+                    let piece = from as usize..from as usize + chunk.len();
+                    for (link, bytes) in &on_line {
+                        let (s, e) = (bytes.start.max(piece.start), bytes.end.min(piece.end));
+                        if s < e {
+                            let at = |i: usize| col + text_width(&chunk[..i - piece.start]) as u16;
+                            let joined = s == piece.start && i > 0;
+                            b.code_hit(at(s)..at(e), *link, joined, None);
+                        }
+                    }
                 }
                 b.text(chunk, StyleKey::CodeText);
                 b.fill(avail, StyleKey::CodeBlock);
@@ -137,6 +167,10 @@ pub(super) fn layout_from(
             if !line.is_empty() {
                 let col = b.col;
                 b.search_seg(unit, 0..line.len() as u32, col..col + inner);
+                for (link, bytes) in &on_line {
+                    let at = |i: usize| col.saturating_add(text_width(&line[..i]) as u16);
+                    b.code_hit(at(bytes.start)..at(bytes.end), *link, false, Some(col));
+                }
             }
             // The whole line, in a span `inner` columns wide that paint slices.
             let look = (StyleKey::CodeText, InlineStyle::NONE, None);
@@ -178,6 +212,19 @@ pub(super) fn layout_from(
         LineRange::NONE
     };
     b.end_row(close, RowKind::Decor);
+}
+
+/// Bytes `bytes` of `raw`, a line as read, in `line`, the line with its tabs expanded: where the
+/// expanded text before them ends, as tab stops count from the line's start.
+fn expanded(raw: &str, line: &str, bytes: Range<usize>) -> Option<Range<usize>> {
+    raw.get(bytes.clone())?;
+    // a line with nothing to expand is the line as read
+    if line.as_ptr() == raw.as_ptr() {
+        return Some(bytes);
+    }
+    let at = |i: usize| expand_tabs(&raw[..i]).len();
+    let range = at(bytes.start)..at(bytes.end);
+    line.get(range.clone()).map(|_| range)
 }
 
 /// Tabs to spaces at stops of four, and other control characters to spaces. Layout and the

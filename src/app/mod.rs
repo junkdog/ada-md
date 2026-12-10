@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use crate::config::LiveReload;
 use crate::doc::{
-    BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, Vault,
+    BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, LinkKind, Vault,
 };
 use crate::filetype::FileType;
 use crate::git::LineMarks;
@@ -597,6 +597,8 @@ pub struct Document {
     diff_files: std::sync::OnceLock<Vec<diffs::DiffFile>>,
     /// A man page's sections and subsections, read on the first `o` (X-188).
     chapters: std::sync::OnceLock<Vec<manpage::Chapter>>,
+    /// A diff's reading of its paths as links (FEAT-029), which goes on as it grows.
+    paths: Option<diffs::PathScan>,
     /// The keys a whole file's block had as it grew (FEAT-027), oldest first, with the bytes of
     /// its highlighting's text then: those since the one it shows meanwhile
     /// ([`layout::CodeInfo::was`]), whose highlighting hadn't come when the block grew again.
@@ -626,7 +628,15 @@ impl Document {
         (forced, dialect, embeds): (Option<FileType>, Dialect, Embeds),
     ) -> Self {
         let filetype = forced.unwrap_or_else(|| FileType::of(&path, &text));
-        let doc = filetype.parse_shared(&path, &text, dialect, &embeds);
+        let mut doc = filetype.parse_shared(&path, &text, dialect, &embeds);
+        let paths = (filetype == FileType::DIFF).then(|| {
+            let mut scan = diffs::PathScan::default();
+            if let Some(BlockKind::Code(code)) = doc.blocks.first().map(|b| &b.kind) {
+                let found = scan.scan(&code.text);
+                diffs::add_links(&mut doc, found);
+            }
+            scan
+        });
         let measure = Measure::new(&doc, glyphs);
         let params = filetype.params(params);
         let layout = layout::layout_measured(&doc, &measure, glyphs, params);
@@ -651,6 +661,7 @@ impl Document {
             changed: false,
             diff_files: std::sync::OnceLock::new(),
             chapters: std::sync::OnceLock::new(),
+            paths,
             grew: Vec::new(),
         }
     }
@@ -693,6 +704,9 @@ impl Document {
             return false;
         }
         self.text = text;
+        if let Some(found) = self.paths.as_mut().map(|scan| scan.scan(&shown)) {
+            self.links_found(found);
+        }
         self.prev = None;
         self.search_map = None;
         self.diff_files = std::sync::OnceLock::new();
@@ -715,6 +729,31 @@ impl Document {
             self.grew.extend(old.key.map(|key| (key, at)));
         }
         true
+    }
+
+    /// Take the links a diff's lines added to it found (FEAT-029): new ones wait for the
+    /// resolver; those whose first hunk came lead to its line.
+    fn links_found(&mut self, found: diffs::Found) {
+        for (link, at) in diffs::add_links(&mut self.doc, found) {
+            if let Some(LinkState::Doc { frag, .. }) = self.links.get_mut(link as usize) {
+                *frag = Some(format!("L{at}"));
+            }
+        }
+        let n = self.doc.links.len();
+        self.links.resize(n, LinkState::Pending);
+        self.images.resize(n, None);
+    }
+
+    /// Whether `link` shows as a link: a diff's path does only once it leads to a file
+    /// (FEAT-029), every other link always.
+    pub fn shows(&self, link: LinkId) -> bool {
+        match self.doc.links.get(link as usize).map(|l| l.kind) {
+            Some(LinkKind::Path) => matches!(
+                self.links.get(link as usize),
+                Some(LinkState::Doc { .. } | LinkState::File(_))
+            ),
+            _ => true,
+        }
     }
 
     /// The newest key a grown block had whose highlighting is `done` becomes the one it shows
@@ -743,7 +782,7 @@ impl Document {
     /// it (PGR-001, PGR-004).
     pub fn is_diff(&self) -> bool {
         match self.filetype {
-            FileType::Text { lang: Some("Diff") } => true,
+            FileType::DIFF => true,
             FileType::ANSI => !self.diff_files().is_empty(),
             _ => false,
         }
@@ -753,7 +792,7 @@ impl Document {
     /// without its escapes, on its first `n` or `o`.
     pub(super) fn diff_files(&self) -> &[diffs::DiffFile] {
         match self.filetype {
-            FileType::Text { lang: Some("Diff") } => self
+            FileType::DIFF => self
                 .diff_files
                 .get_or_init(|| diffs::files(&self.filetype.shown_text(&self.path, &self.text))),
             FileType::ANSI => self
@@ -2925,6 +2964,184 @@ mod tests {
         assert!(top_line(&state) >= 120);
         update(&mut state, Msg::Forward);
         assert_eq!(state.status.as_deref(), Some("nothing to go forward to"));
+    }
+
+    /// A diff on stdin, as git pages it: `src/x.rs`, which is there, and `gone.rs`, which isn't.
+    fn paged_diff() -> String {
+        "diff --git a/src/x.rs b/src/x.rs\n--- a/src/x.rs\n+++ b/src/x.rs\n@@ -10,2 +12,2 @@\n\
+         -a\n+b\n c\ndiff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n+++ b/gone.rs\n\
+         @@ -1 +1 @@\n-x\n+y\n"
+            .to_owned()
+    }
+
+    /// The diff loaded and its paths resolved.
+    fn paged() -> State {
+        let mut state = loaded("", 80, 20);
+        let cmds = load_at(&mut state, "-", &paged_diff());
+        assert_eq!(state.doc.as_ref().unwrap().filetype, FileType::DIFF);
+        let Some(Cmd::ResolveLinks { doc_gen, targets }) = cmds
+            .iter()
+            .find(|c| matches!(c, Cmd::ResolveLinks { .. }))
+            .cloned()
+        else {
+            panic!("no ResolveLinks in {cmds:?}");
+        };
+        assert_eq!(
+            targets,
+            [
+                ("-".into(), LocalTarget::Exact("src/x.rs".into())),
+                ("-".into(), LocalTarget::Exact("gone.rs".into()))
+            ]
+        );
+        // waiting for the resolver, a path is no link yet
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        assert_eq!(state.status.as_deref(), Some("no links"));
+        update(
+            &mut state,
+            Msg::LinksResolved {
+                doc_gen,
+                resolved: vec![
+                    Resolved::Found("src/x.rs".into()),
+                    Resolved::Broken("no such file: gone.rs".into()),
+                ],
+            },
+        );
+        state.status = None;
+        state
+    }
+
+    /// FEAT-029: a diff's path that leads to a file is a link, followed as a wiki link is, and
+    /// `Back` returns to the diff; one that doesn't is no link, and isn't marked broken.
+    #[test]
+    fn a_diffs_paths_open_their_files_and_back_returns() {
+        let mut state = paged();
+        // on the path's cells, the code wrapped or shifted sideways
+        let glyphs = state.theme.glyphs.clone();
+        let doc = state.doc.as_mut().unwrap();
+        let shown = |layout: &Layout, code_x: u16| {
+            let hit = layout.hits.iter().find(|h| h.link == 0).unwrap();
+            // the row's cells, ascii: a span's text cut or padded to its width
+            let mut row = String::new();
+            for (t, span) in layout.spans(&layout.rows[hit.row as usize]) {
+                let w = usize::from(span.width);
+                row.push_str(&format!("{t:w$}"));
+            }
+            let cols = layout.hit_cols(hit, code_x);
+            let x = match hit.window {
+                Some(_) => usize::from(code_x.min(layout.code[0].max_x())),
+                None => 0,
+            };
+            row[cols.start as usize + x..cols.end as usize + x].to_owned()
+        };
+        assert_eq!(shown(&doc.layout, 0), "src/x.rs");
+        let params = doc.layout.params;
+        let narrow = LayoutParams {
+            code_wrap: false,
+            width: 20,
+            ..params
+        };
+        doc.relayout(&glyphs, narrow);
+        assert!(doc.layout.hits[0].window.is_some());
+        assert_eq!(shown(&doc.layout, 0), "", "past the window");
+        assert_eq!(shown(&doc.layout, 10), "src/", "half in it");
+        assert_eq!(
+            shown(&doc.layout, 99),
+            "src/x.rs",
+            "shifted as far as it goes"
+        );
+        // focused, a link out of the window comes into it
+        state.code_x = 0;
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        let doc = state.doc.as_mut().unwrap();
+        assert_eq!(shown(&doc.layout, state.code_x), "src/x.rs");
+        state.focus = None;
+        state.code_x = 0;
+        doc.relayout(&glyphs, params);
+        assert!(
+            doc.layout.hits.iter().any(|h| h.link == 1),
+            "laid out, not shown"
+        );
+        assert!(doc.shows(0) && !doc.shows(1));
+
+        // the one link is the only stop, and the only entry `l` lists
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        assert_eq!(focused_dest(&state).as_deref(), Some("src/x.rs#L12"));
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        assert_eq!(focused_dest(&state).as_deref(), Some("src/x.rs#L12"));
+        let entries = super::find::link_entries(state.doc.as_ref().unwrap());
+        assert_eq!(entries.len(), 1);
+
+        let cmds = update(&mut state, Msg::Follow);
+        assert_eq!(only_load(&cmds), Some("src/x.rs"));
+        let rust: String = (1..=40).map(|n| format!("let x{n} = {n};\n")).collect();
+        load_at(&mut state, "src/x.rs", &rust);
+        assert_eq!(path(&state), "src/x.rs");
+        assert_eq!(
+            state.landed,
+            Some(LineRange::line(12)),
+            "landed on the hunk's line"
+        );
+
+        assert_eq!(only_load(&update(&mut state, Msg::Back)), Some("-"));
+        load_at(&mut state, "-", &paged_diff());
+        assert_eq!(path(&state), "-");
+        assert_eq!(focused_dest(&state).as_deref(), Some("src/x.rs#L12"));
+    }
+
+    /// FEAT-029: a growing diff's new paths are links after the ones it had, and one whose
+    /// first hunk comes later learns its line, its answer kept.
+    #[test]
+    fn a_growing_diffs_paths_go_on() {
+        let mut state = paged();
+        let glyphs = state.theme.glyphs.clone();
+        let doc = state.doc.as_mut().unwrap();
+        let more = "diff --git a/src/y.rs b/src/y.rs\n--- a/src/y.rs\n+++ b/src/y.rs\n";
+        assert!(doc.append(more, None, &glyphs));
+        assert_eq!(doc.doc.links.len(), 3);
+        assert_eq!(doc.links[2], LinkState::Pending);
+        assert!(doc.layout.hits.iter().any(|h| h.link == 2 && h.row == 13));
+        assert!(doc.append("@@ -1 +5 @@\n-a\n+b\n", None, &glyphs));
+        assert_eq!(&*doc.doc.links[2].dest, "src/y.rs#L5");
+
+        // a document that only grows keeps its targets in order: an answer for fewer is for
+        // the links it had, and leaves the new one waiting
+        let doc_gen = doc.generation;
+        let cmd = nav::resolve_cmd(doc);
+        let Some(Cmd::ResolveLinks { targets, .. }) = cmd else {
+            panic!("{cmd:?}");
+        };
+        assert_eq!(targets[2].1, LocalTarget::Exact("src/y.rs".into()));
+        update(
+            &mut state,
+            Msg::LinksResolved {
+                doc_gen,
+                resolved: vec![
+                    Resolved::Found("src/x.rs".into()),
+                    Resolved::Broken("no such file: gone.rs".into()),
+                ],
+            },
+        );
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!(doc.links[2], LinkState::Pending);
+        update(
+            &mut state,
+            Msg::LinksResolved {
+                doc_gen,
+                resolved: vec![
+                    Resolved::Found("src/x.rs".into()),
+                    Resolved::Broken("no such file: gone.rs".into()),
+                    Resolved::Found("src/y.rs".into()),
+                ],
+            },
+        );
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!(
+            doc.links[2],
+            LinkState::Doc {
+                path: "src/y.rs".into(),
+                frag: Some("L5".into())
+            }
+        );
     }
 
     #[test]

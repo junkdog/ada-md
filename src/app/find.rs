@@ -115,12 +115,12 @@ fn matches_filter(text: &str, filter: &str) -> bool {
 
 /// Each link once, in row order, with the text it renders as: the text of its spans on every
 /// row it spans, whitespace collapsed.
-fn link_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
+pub(super) fn link_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
     let layout = &doc.layout;
     let mut entries: Vec<OutlineEntry<'_>> = Vec::new();
     // per link: its entry, and the last row its text was taken from
     let mut seen: Vec<Option<(usize, u32)>> = vec![None; doc.doc.links.len()];
-    for hit in &layout.hits {
+    for hit in layout.hits.iter().filter(|h| doc.shows(h.link)) {
         let Some(slot) = seen.get_mut(hit.link as usize) else {
             continue;
         };

@@ -176,7 +176,7 @@ pub fn image(name: &str) -> Doc {
 
 /// A link to the file `name` next to the document, escaped so that it reads back as that name
 /// rather than as a fragment or a scheme.
-fn dest(name: &str) -> String {
+pub fn dest(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
         match c {

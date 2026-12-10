@@ -82,7 +82,10 @@ impl SearchMap {
             let hidden = match link.kind {
                 LinkKind::Inline | LinkKind::Reference | LinkKind::Image => true,
                 LinkKind::Wiki { aliased } => aliased,
-                LinkKind::Autolink | LinkKind::Email | LinkKind::Footnote(_) => false,
+                // a diff's path is the text it's on (FEAT-029)
+                LinkKind::Autolink | LinkKind::Email | LinkKind::Footnote(_) | LinkKind::Path => {
+                    false
+                }
             };
             if hidden && !link.dest.is_empty() {
                 let owner = id as LinkId;

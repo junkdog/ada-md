@@ -4427,6 +4427,7 @@ impl<'s> Builder<'s> {
             table_count: self.tables,
             code_count: self.code_blocks,
             unit_count: self.units,
+            code_links: Vec::new(),
         }
     }
 }

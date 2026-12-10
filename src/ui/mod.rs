@@ -244,6 +244,20 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
             }
         }
     }
+    // a link in code's lines, a diff's path (FEAT-029), takes the link's look once it leads to
+    // a file, and is no link until then
+    if !doc.doc.code_links.is_empty() {
+        for &(y, r) in lines {
+            let first = layout.hits.partition_point(|h| h.row < r);
+            for hit in layout.hits[first..].iter().take_while(|h| h.row == r) {
+                if doc.shows(hit.link)
+                    && matches!(layout.rows[r as usize].kind, RowKind::Code { .. })
+                {
+                    patch(buf, y, layout.hit_cols(hit, state.code_x), StyleKey::Link);
+                }
+            }
+        }
+    }
     if let Some(search) = &state.search {
         for &(y, r) in lines {
             for cells in search.projection.on_rows(r..r + 1) {
@@ -271,7 +285,12 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
     if let Some(focus) = state.visible_focus() {
         for &(y, r) in lines {
             for hit in layout.hits.iter().filter(|h| h.row == r && h.link == focus) {
-                patch(buf, y, hit.cols.clone(), StyleKey::LinkFocused);
+                patch(
+                    buf,
+                    y,
+                    layout.hit_cols(hit, state.code_x),
+                    StyleKey::LinkFocused,
+                );
             }
         }
     }
