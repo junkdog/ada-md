@@ -95,7 +95,7 @@ actions! {
         Search => "search", "search with a regex", ["/"],
         SearchNext => "search_next", "the next match, or a diff's file", ["n"],
         SearchPrev => "search_prev", "the previous match, or file", ["N"],
-        Outline => "outline", "the headings, or a diff's files", ["o"],
+        Outline => "outline", "headings, diff files, or definitions", ["o"],
         Links => "links", "the list of links", ["l"],
     }
     "View" {

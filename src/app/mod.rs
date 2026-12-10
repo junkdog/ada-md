@@ -18,6 +18,7 @@ mod save;
 mod selecting;
 mod settings;
 mod sort;
+mod symbols;
 mod watch;
 
 use std::ffi::OsString;
@@ -597,6 +598,8 @@ pub struct Document {
     diff_files: std::sync::OnceLock<Vec<diffs::DiffFile>>,
     /// A man page's sections and subsections, read on the first `o` (X-188).
     chapters: std::sync::OnceLock<Vec<manpage::Chapter>>,
+    /// A source file's definitions, read on the first `o` (FEAT-034).
+    symbols: std::sync::OnceLock<Vec<symbols::Symbol>>,
     /// A diff's reading of its paths as links (FEAT-029), which goes on as it grows.
     paths: Option<diffs::PathScan>,
     /// The keys a whole file's block had as it grew (FEAT-027), oldest first, with the bytes of
@@ -661,6 +664,7 @@ impl Document {
             changed: false,
             diff_files: std::sync::OnceLock::new(),
             chapters: std::sync::OnceLock::new(),
+            symbols: std::sync::OnceLock::new(),
             paths,
             grew: Vec::new(),
         }
@@ -711,6 +715,7 @@ impl Document {
         self.search_map = None;
         self.diff_files = std::sync::OnceLock::new();
         self.chapters = std::sync::OnceLock::new();
+        self.symbols = std::sync::OnceLock::new();
         if !layout::append_lines(
             &mut self.layout,
             &self.doc,
@@ -814,6 +819,32 @@ impl Document {
         }
         self.chapters
             .get_or_init(|| manpage::chapters(&self.filetype.shown_text(&self.path, &self.text)))
+    }
+
+    /// The language of a source file whose definitions `o` lists (FEAT-034): code in one of
+    /// ada's own lexers, but not a diff or a man page, whose `o` lists their own.
+    fn source_lang(&self) -> Option<ada_parse::Lang> {
+        match self.filetype {
+            FileType::Text { lang: Some(name) } => {
+                ada_parse::Lang::from_name(name).filter(|&l| symbols::lists(l))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether it is a source file, whose definitions `o` lists (FEAT-034).
+    pub fn is_source(&self) -> bool {
+        self.source_lang().is_some()
+    }
+
+    /// A source file's definitions; none for any other document.
+    pub(super) fn symbols(&self) -> &[symbols::Symbol] {
+        let Some(lang) = self.source_lang() else {
+            return &[];
+        };
+        self.symbols.get_or_init(|| {
+            symbols::symbols(lang, &self.filetype.shown_text(&self.path, &self.text))
+        })
     }
 
     pub fn search_map(&mut self, theme: &Theme) -> &SearchMap {
@@ -3912,6 +3943,71 @@ mod tests {
         update(&mut state, Msg::OutlineMove { by: 2 });
         update(&mut state, Msg::OutlinePick);
         assert_eq!(state.scroll, sub.min(state.max_scroll()));
+    }
+
+    /// FEAT-034: `o` in a source file lists its definitions, nested, each with what it
+    /// defines, filters by that too, and jumps to the one picked; a diff of the same code
+    /// lists its files instead (`outline_lists_a_diffs_files`).
+    #[test]
+    fn outline_lists_a_source_files_definitions() {
+        let body: String = (1..=30)
+            .map(|i| format!("        let v{i} = {i};\n"))
+            .collect();
+        let text = format!(
+            "struct Point {{\n    x: i32,\n}}\n\nimpl Point {{\n    fn new() -> Self {{\n{body}        \
+             Point {{ x: 0 }}\n    }}\n}}\n\nfn main() {{}}\n"
+        );
+        let mut state = loaded("x", 80, 10);
+        update(
+            &mut state,
+            Msg::DocLoaded {
+                path: "x.rs".into(),
+                mtime: None,
+                text: text.as_str().into(),
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            },
+        );
+        let doc = state.doc.as_ref().unwrap();
+        assert!(doc.is_source() && !doc.is_diff() && !doc.is_man_page());
+        update(&mut state, Msg::OpenOutline);
+        let listed = |state: &State| -> Vec<(u8, String, Option<String>)> {
+            state
+                .outline_entries()
+                .iter()
+                .map(|e| (e.level, e.text.to_string(), e.dest.clone()))
+                .collect()
+        };
+        assert_eq!(
+            listed(&state),
+            [
+                (1, "Point".into(), Some("struct".into())),
+                (2, "x".into(), Some("field".into())),
+                (1, "Point".into(), Some("impl".into())),
+                (2, "new".into(), Some("fn".into())),
+                (1, "main".into(), Some("fn".into())),
+            ]
+        );
+        let main = state.outline_entries()[4].row;
+        update(&mut state, Msg::OutlineMove { by: 4 });
+        update(&mut state, Msg::OutlinePick);
+        assert_eq!(state.scroll, main.min(state.max_scroll()));
+        update(&mut state, Msg::OpenOutline);
+        update(
+            &mut state,
+            Msg::OutlineFilter {
+                text: "fn".into(),
+                cursor: Cursor::END,
+            },
+        );
+        assert_eq!(
+            listed(&state),
+            [
+                (2, "new".into(), Some("fn".into())),
+                (1, "main".into(), Some("fn".into())),
+            ]
+        );
     }
 
     #[test]

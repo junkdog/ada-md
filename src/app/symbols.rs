@@ -1,0 +1,523 @@
+//! A source file's definitions (FEAT-034): its types, functions and fields, what `o` lists in
+//! place of headings, as a man page's sections are listed ([`super::manpage`]). They are the
+//! names ada-parse's lexers already mark as a definition's (`entity.name.*`, and the field
+//! declarations a few mark), read by an allowlist of scope families: calls and member accesses
+//! carry none of them.
+//!
+//! The file is lexed again, on the run API with rules of its own (a rule a definition's kind,
+//! none for the rest): [`ada_parse::lex`] would link every scanner's span copy into ada beside
+//! the run copy the highlighter uses (X-072).
+
+use ada_parse::{Lang, Rule, Rules, Run, State};
+
+/// What a definition defines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum Kind {
+    Module,
+    Class,
+    Struct,
+    Enum,
+    Trait,
+    Interface,
+    Union,
+    Impl,
+    Type,
+    Function,
+    Macro,
+    Field,
+    Var,
+}
+
+impl Kind {
+    const ALL: [Kind; 13] = [
+        Kind::Module,
+        Kind::Class,
+        Kind::Struct,
+        Kind::Enum,
+        Kind::Trait,
+        Kind::Interface,
+        Kind::Union,
+        Kind::Impl,
+        Kind::Type,
+        Kind::Function,
+        Kind::Macro,
+        Kind::Field,
+        Kind::Var,
+    ];
+
+    /// How the outline names it, after the definition's name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Module => "mod",
+            Kind::Class => "class",
+            Kind::Struct => "struct",
+            Kind::Enum => "enum",
+            Kind::Trait => "trait",
+            Kind::Interface => "interface",
+            Kind::Union => "union",
+            Kind::Impl => "impl",
+            Kind::Type => "type",
+            Kind::Function => "fn",
+            Kind::Macro => "macro",
+            Kind::Field => "field",
+            Kind::Var => "var",
+        }
+    }
+
+    /// A kind the definitions after it on its line nest under.
+    fn holds(self) -> bool {
+        !matches!(self, Kind::Function | Kind::Macro | Kind::Field | Kind::Var)
+    }
+
+    /// A field or variable: under a function, a local, and not listed.
+    fn is_member(self) -> bool {
+        matches!(self, Kind::Field | Kind::Var)
+    }
+}
+
+/// One definition: its name, where it is, and how deep it is nested.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    /// The line (from 1) its name is on.
+    pub line: u32,
+    /// 1 at the top level, one more for each definition it is nested in.
+    pub level: u8,
+    pub kind: Kind,
+    pub name: String,
+}
+
+/// Whether `lang` is a language whose definitions `o` lists: not a diff's, whose `o` lists its
+/// files, nor a man page's, whose `o` lists its sections.
+pub fn lists(lang: Lang) -> bool {
+    !matches!(lang, Lang::Diff | Lang::Manpage)
+}
+
+/// What a scope (under the language's base) says a name defines, if it is a definition's.
+fn classify(lang: Lang, scope: &str) -> Option<Kind> {
+    // not a definition the outline lists: C's `#define f(x)`, a parameter named as a function,
+    // Clojure's `(fn name …)`, Scala's `package`, JSDoc's types
+    const LEFT_OUT: &[&str] = &[
+        "entity.name.function.preprocessor",
+        "entity.name.function.prepocessor",
+        "entity.name.function.name-of-parameter",
+        "entity.name.function.fn",
+        "entity.name.namespace.header",
+        "entity.name.type.instance",
+    ];
+    if LEFT_OUT.iter().any(|f| in_family(scope, f)) {
+        return None;
+    }
+    if in_family(scope, "entity.name.function") {
+        return Some(Kind::Function);
+    }
+    // the scope as it is, then without its last part, the language's (`entity.name.struct.rust`)
+    let family = scope.rsplit_once('.').map_or(scope, |(f, _)| f);
+    [scope, family].into_iter().find_map(|s| match s {
+        "entity.name.module"
+        | "entity.name.namespace"
+        | "entity.name.namespace.scoped"
+        | "entity.name.type.module" => Some(Kind::Module),
+        "entity.name.class" | "entity.name.type.class" => Some(Kind::Class),
+        "entity.name.struct" => Some(Kind::Struct),
+        "entity.name.enum" | "entity.name.type.enum" => Some(Kind::Enum),
+        "entity.name.trait" => Some(Kind::Trait),
+        "entity.name.interface" | "entity.name.type.interface" | "entity.name.protocol" => {
+            Some(Kind::Interface)
+        }
+        "entity.name.union" => Some(Kind::Union),
+        "entity.name.impl" => Some(Kind::Impl),
+        "entity.name.type.alias" | "entity.name.type.typedef" | "entity.name.type.using" => {
+            Some(Kind::Type)
+        }
+        // a type's name where it's referred to as well in these: TypeScript's `T` in
+        // `x: T`, Terraform's block types (`dynamic`, `content`)
+        "entity.name.type"
+            if !matches!(
+                lang,
+                Lang::TypeScript | Lang::TypeScriptReact | Lang::JavaScript | Lang::Terraform
+            ) =>
+        {
+            Some(Kind::Type)
+        }
+        "entity.name.macro" => Some(Kind::Macro),
+        // Kotlin's `val` and `var`, a class's properties; Lisp's `defvar`
+        "entity.name.variable" if lang == Lang::Kotlin => Some(Kind::Field),
+        "entity.name.variable" => Some(Kind::Var),
+        // a declaration's only in these; PHP's and C's are accesses (`$this->x`, `n.value`)
+        "variable.other.member" if matches!(lang, Lang::Rust | Lang::CSharp) => Some(Kind::Field),
+        "variable.other.member.declaration" => Some(Kind::Field),
+        _ => None,
+    })
+}
+
+/// `scope` is `family`, or one of its sub-scopes (`family.…`).
+fn in_family(scope: &str, family: &str) -> bool {
+    scope
+        .strip_prefix(family)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// A highlighter's rules that give each definition kind's lexemes the [`Kind`]'s number as
+/// their rule, and every other lexeme none.
+struct Definitions {
+    lang: Lang,
+    table: Vec<Rule>,
+}
+
+impl Rules for Definitions {
+    fn table(&self) -> &[Rule] {
+        &self.table
+    }
+
+    fn resolve(&mut self, kind: u16) -> Rule {
+        let scopes = self.lang.scopes(kind);
+        let defines = scopes.iter().rev().find_map(|s| classify(self.lang, s));
+        let rule = Rule(defines.map_or(Rule::NONE, |k| k as u16));
+        let k = usize::from(kind);
+        if k >= self.table.len() {
+            self.table.resize(k + 1, Rule(Rule::UNSET));
+        }
+        self.table[k] = rule;
+        rule
+    }
+}
+
+/// Lines lexed a call, so that the runs held at once stay bounded.
+const CHUNK: usize = 4096;
+
+/// Every definition in `text`, in `lang`, in order.
+pub fn symbols(lang: Lang, text: &str) -> Vec<Symbol> {
+    let mut rules = Definitions {
+        lang,
+        table: Vec::new(),
+    };
+    let (mut spans, mut buf) = (Vec::new(), String::new());
+    let (mut runs, mut ends) = (Vec::new(), Vec::new());
+    let mut state = State::default();
+    let mut nest = Nesting::default();
+    let mut out = Vec::new();
+    let (mut rest, mut line_no) = (text, 0u32);
+    loop {
+        runs.clear();
+        ends.clear();
+        let next = ada_parse::lex_lines_runs(
+            lang,
+            rest,
+            CHUNK,
+            &mut state,
+            (&mut spans, &mut buf),
+            None,
+            &mut rules,
+            &mut runs,
+            &mut ends,
+        );
+        let mut lines = rest.split('\n');
+        let mut from = 0;
+        for &end in &ends {
+            let line = lines.next().unwrap_or_default();
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            line_no = line_no.saturating_add(1);
+            let end = end as usize;
+            nest.line(line, line_no, &runs[from..end], &mut out);
+            from = end;
+        }
+        match next {
+            Some(at) if at > 0 && at <= rest.len() => rest = &rest[at..],
+            _ => break,
+        }
+    }
+    out
+}
+
+/// The definitions a line's runs mark, each with how deep it is nested.
+#[derive(Default)]
+struct Nesting {
+    /// The definitions still open, by their line's indentation: the outermost first.
+    open: Vec<(usize, Kind)>,
+    /// The indentation of C++'s `template<…>` header, from its line until the definition it
+    /// heads: GNU's style indents the declaration under it, which is no deeper than the header.
+    template: Option<usize>,
+}
+
+impl Nesting {
+    fn line(&mut self, line: &str, line_no: u32, runs: &[Run], out: &mut Vec<Symbol>) {
+        let mut names: Vec<(Kind, usize, usize)> = Vec::new();
+        let mut start = 0;
+        for run in runs {
+            let end = (run.end as usize).min(line.len());
+            if let Some(&kind) = Kind::ALL.get(usize::from(run.rule.0)) {
+                match names.last_mut() {
+                    // one name the line split: `App.Foo`, `Foo::Bar`, `App\Models`
+                    Some((k, _, e))
+                        if *k == kind
+                            && line.get(*e..start).is_some_and(|gap| {
+                                gap.bytes().all(|b| matches!(b, b'.' | b':' | b'\\'))
+                            }) =>
+                    {
+                        *e = end;
+                    }
+                    _ => names.push((kind, start, end)),
+                }
+            }
+            start = end;
+        }
+        let text = line.trim_start();
+        let mut indent = line.len() - text.len();
+        // a header's next definition takes it; a statement's end drops it
+        let open = names.is_empty() && !text.contains([';', '{', '}']);
+        if let Some(header) = self.template.take() {
+            if open {
+                self.template = Some(header);
+            } else if !names.is_empty() {
+                indent = indent.min(header);
+            }
+        }
+        if open && text.starts_with("template") {
+            self.template = Some(indent);
+        }
+        let mut first: Option<(u8, Kind)> = None;
+        for (kind, s, e) in names {
+            let Some(name) = line.get(s..e).map(str::trim).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let level = match first {
+                None => {
+                    while self.open.last().is_some_and(|&(i, _)| i >= indent) {
+                        self.open.pop();
+                    }
+                    let parent = self.open.last().map(|&(_, k)| k);
+                    if kind.is_member() && parent == Some(Kind::Function) {
+                        continue;
+                    }
+                    let level = u8::try_from(self.open.len() + 1).unwrap_or(u8::MAX);
+                    self.open.push((indent, kind));
+                    first = Some((level, kind));
+                    level
+                }
+                // after a definition on its line: under it, if it holds definitions
+                Some((level, holder)) => {
+                    if kind.is_member() && holder == Kind::Function {
+                        continue;
+                    }
+                    if holder.holds() {
+                        level.saturating_add(1)
+                    } else {
+                        level
+                    }
+                }
+            };
+            out.push(Symbol {
+                line: line_no,
+                level,
+                kind,
+                name: name.to_owned(),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(token: &str, text: &str) -> Vec<(u32, u8, &'static str, String)> {
+        let lang = Lang::from_token(token).unwrap();
+        symbols(lang, text)
+            .into_iter()
+            .map(|s| (s.line, s.level, s.kind.label(), s.name))
+            .collect()
+    }
+
+    fn names(token: &str, text: &str) -> Vec<(u8, &'static str, String)> {
+        listed(token, text)
+            .into_iter()
+            .map(|(_, level, kind, name)| (level, kind, name))
+            .collect()
+    }
+
+    fn own(v: &[(u8, &'static str, &str)]) -> Vec<(u8, &'static str, String)> {
+        v.iter().map(|&(l, k, n)| (l, k, n.to_owned())).collect()
+    }
+
+    #[test]
+    fn rust_types_fields_and_methods() {
+        let text = "pub struct Point {\n    pub x: i32,\n    y: i32,\n}\n\n\
+                    trait Area {\n    fn area(&self) -> f32;\n}\n\n\
+                    impl Area for Point {\n    fn area(&self) -> f32 {\n        let p = Point { x: 1, y: 2 };\n        p.x as f32\n    }\n}\n\n\
+                    mod inner {\n    pub enum Shape { Circle, Square }\n}\n\
+                    type Alias = Vec<u8>;\nmacro_rules! m { () => {} }\nfn main() {}\n";
+        assert_eq!(
+            listed("rs", text),
+            [
+                (1, 1, "struct", "Point".into()),
+                (2, 2, "field", "x".into()),
+                (3, 2, "field", "y".into()),
+                (6, 1, "trait", "Area".into()),
+                (7, 2, "fn", "area".into()),
+                (10, 1, "impl", "Point".into()),
+                (11, 2, "fn", "area".into()),
+                (17, 1, "mod", "inner".into()),
+                (18, 2, "enum", "Shape".into()),
+                (20, 1, "type", "Alias".into()),
+                (21, 1, "macro", "m".into()),
+                (22, 1, "fn", "main".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_definition_on_a_types_line_nests_under_it() {
+        assert_eq!(
+            names("rs", "struct P { x: i32, y: i32 }\nfn f() {}\n"),
+            own(&[
+                (1, "struct", "P"),
+                (2, "field", "x"),
+                (2, "field", "y"),
+                (1, "fn", "f"),
+            ])
+        );
+    }
+
+    #[test]
+    fn locals_under_a_function_are_not_listed() {
+        let text = "class A {\n    val p = 1\n    fun f() {\n        val local = 1\n    }\n}\n\
+                    fun g() {\n    var other = 2\n}\n";
+        assert_eq!(
+            names("kt", text),
+            own(&[
+                (1, "class", "A"),
+                (2, "field", "p"),
+                (2, "fn", "f"),
+                (1, "fn", "g"),
+            ])
+        );
+    }
+
+    #[test]
+    fn go_fields_and_methods() {
+        let text = "type Point struct {\n\tX int\n\tY int\n}\n\
+                    func (p Point) Area() float64 { return 0 }\n\
+                    func main() {\n\tp := Point{X: 1}\n\t_ = p.X\n}\n";
+        assert_eq!(
+            names("go", text),
+            own(&[
+                (1, "type", "Point"),
+                (2, "field", "X"),
+                (2, "field", "Y"),
+                (1, "fn", "Area"),
+                (1, "fn", "main"),
+            ])
+        );
+    }
+
+    #[test]
+    fn python_by_indentation() {
+        let text = "class Foo(Base):\n    count: int = 0\n    def __init__(self):\n        self.x = 1\n\
+                    \n    async def run(self):\n        def inner(): pass\n\ndef top(): pass\n";
+        assert_eq!(
+            names("py", text),
+            own(&[
+                (1, "class", "Foo"),
+                (2, "fn", "__init__"),
+                (2, "fn", "run"),
+                (3, "fn", "inner"),
+                (1, "fn", "top"),
+            ])
+        );
+    }
+
+    /// TypeScript's `T` is `entity.name.type` where it's declared and where it's used alike.
+    #[test]
+    fn typescript_leaves_type_references_out() {
+        let text = "export class Foo<T> extends Bar {\n  constructor(x: T) { super(); }\n  run(): void {}\n}\n\
+                    interface Shape { area(): number }\ntype Alias = string;\nnamespace NS {}\n";
+        assert_eq!(
+            names("ts", text),
+            own(&[
+                (1, "class", "Foo"),
+                (2, "fn", "run"),
+                (1, "interface", "Shape"),
+                (2, "fn", "area"),
+                (1, "type", "Alias"),
+                (1, "mod", "NS"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_name_split_in_spans_is_one() {
+        assert_eq!(
+            names("ex", "defmodule App.Foo do\n  def run(x), do: x\nend\n"),
+            own(&[(1, "class", "App.Foo"), (2, "fn", "run")])
+        );
+        assert_eq!(
+            names("pl", "package Foo::Bar;\nsub new { }\n"),
+            own(&[(1, "mod", "Foo::Bar"), (1, "fn", "new")])
+        );
+    }
+
+    #[test]
+    fn c_leaves_macros_and_accesses_out() {
+        let text = "#define MAX(a, b) ((a) > (b) ? (a) : (b))\n\
+                    typedef struct node { int value; } node_t;\n\
+                    static int add(int a, int b) { return a + b; }\n\
+                    int main(void) { node_t n; n.value = add(1, 2); return 0; }\n";
+        assert_eq!(
+            names("c", text),
+            own(&[(1, "type", "node_t"), (1, "fn", "add"), (1, "fn", "main")])
+        );
+    }
+
+    /// GNU's style indents a declaration under its `template<…>`: no deeper than the
+    /// declarations before it.
+    #[test]
+    fn a_template_header_doesnt_nest_its_declaration() {
+        let text = "class A {\n  public:\n    A() { }\n\n    template<typename T>\n      A(T t) { }\n\n    \
+                    template<typename T>\n      void f(T t) { }\n\n    \
+                    template<typename T,\n\t     typename U>\n      A(T t, U u) { }\n};\n";
+        assert_eq!(
+            names("cpp", text),
+            own(&[
+                (1, "class", "A"),
+                (2, "fn", "A"),
+                (2, "fn", "A"),
+                (2, "fn", "f"),
+                (2, "fn", "A"),
+            ])
+        );
+    }
+
+    #[test]
+    fn csharp_fields_and_properties() {
+        let text = "namespace App {\n    public class Foo {\n        private int count;\n        \
+                    public string Name { get; set; }\n        public Foo(int c) { this.count = c; }\n    }\n}\n";
+        assert_eq!(
+            names("cs", text),
+            own(&[
+                (1, "mod", "App"),
+                (2, "class", "Foo"),
+                (3, "field", "count"),
+                (3, "field", "Name"),
+                (3, "fn", "Foo"),
+            ])
+        );
+    }
+
+    #[test]
+    fn many_lines_in_chunks() {
+        // `fn f32()` and `fn f64()` among them, named as primitives are
+        let text: String = (0..3 * CHUNK)
+            .map(|i| format!("fn f{i}() {{}}\n"))
+            .collect();
+        let found = listed("rs", &text);
+        assert_eq!(found.len(), 3 * CHUNK);
+        let last = found.last().unwrap();
+        assert_eq!((last.0, last.3.as_str()), (3 * CHUNK as u32, "f12287"));
+    }
+
+    #[test]
+    fn diffs_and_man_pages_list_their_own() {
+        assert!(!lists(Lang::Diff) && !lists(Lang::Manpage) && lists(Lang::Rust));
+    }
+}

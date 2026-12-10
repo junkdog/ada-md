@@ -177,7 +177,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `Enter` | follow the focused link |
 | `BS` `H` `C-o`, `L` | back, forward |
 | `/`, `n` `N` | search with a regex; the next and previous match, or a diff's file |
-| `o` | the outline, or a diff's commits and files: type to filter, `Enter` to jump |
+| `o` | the outline: a note's headings, a diff's commits and files, or a source file's types, functions and fields; type to filter, `Enter` to jump |
 | `l` | the links: type to filter, `Enter` to focus one |
 | `t` | tables: auto, grid, records |
 | `s` | sort a table by a column; `C-←` `C-→` pick another table |

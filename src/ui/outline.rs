@@ -1,6 +1,7 @@
-//! The outline popup: the headings (`o`), indented by level, or a diff's commits and files, each
-//! with how it changed; the links (`l`), each with where it leads; the themes (`T`); or the
-//! columns to sort a table by (`s`). Filtered by what's typed.
+//! The outline popup: the headings (`o`), indented by level, a diff's commits and files, each
+//! with how it changed, or a source file's definitions, each with what it defines; the links
+//! (`l`), each with where it leads; the themes (`T`); or the columns to sort a table by (`s`).
+//! Filtered by what's typed.
 
 use crate::geom::{Rect, cells};
 use crate::grid::Grid;
@@ -42,8 +43,13 @@ pub fn draw(buf: &mut Grid, area: Rect, state: &State) {
         .doc
         .as_ref()
         .is_some_and(crate::app::Document::is_diff);
+    let source = state
+        .doc
+        .as_ref()
+        .is_some_and(crate::app::Document::is_source);
     let (max_width, what) = match outline.listing {
         Listing::Headings if diff => (MAX_LINKS_WIDTH, "files"),
+        Listing::Headings if source => (MAX_WIDTH, "definitions"),
         Listing::Headings => (MAX_WIDTH, "outline"),
         Listing::Links => (MAX_LINKS_WIDTH, "links"),
         Listing::Themes => (MAX_WIDTH, "themes"),
@@ -130,6 +136,7 @@ pub fn draw(buf: &mut Grid, area: Rect, state: &State) {
     if entries.is_empty() {
         let none = match (outline.filter.is_empty(), outline.listing) {
             (true, Listing::Headings) if diff => "   no files",
+            (true, Listing::Headings) if source => "   no definitions",
             (true, Listing::Headings) => "   no headings",
             (true, Listing::Links) => "   no links",
             (true, Listing::Themes) => "   no themes",

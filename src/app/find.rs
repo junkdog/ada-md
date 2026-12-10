@@ -80,14 +80,14 @@ pub const TITLE: u32 = u32::MAX;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutlineEntry<'a> {
     /// The heading's anchor, the link, the theme's index, how to sort a table (see
-    /// `sort::entry_id`), or a diff's file's index.
+    /// `sort::entry_id`), a diff's file's index, or a source file's definition's.
     pub id: u32,
     /// The heading level; 0 for links.
     pub level: u8,
     pub row: u32,
     pub text: Cow<'a, str>,
     /// Where a link leads, as written, unless the text already says so; how a diff's file
-    /// changed.
+    /// changed; what a source file's definition defines (`fn`, `struct`).
     pub dest: Option<String>,
     pub broken: bool,
 }
@@ -461,6 +461,25 @@ impl State {
                             row: row?,
                             text: Cow::Borrowed(&c.name),
                             dest: None,
+                            broken: false,
+                        })
+                    })
+                    .collect()
+            }
+            (Listing::Headings, Some(doc)) if doc.is_source() => {
+                let symbols = doc.symbols();
+                let rows = super::diffs::rows_of(&doc.layout, symbols.iter().map(|s| s.line));
+                symbols
+                    .iter()
+                    .zip(rows)
+                    .enumerate()
+                    .filter_map(|(i, (s, row))| {
+                        Some(OutlineEntry {
+                            id: i as u32,
+                            level: s.level,
+                            row: row?,
+                            text: Cow::Borrowed(&s.name),
+                            dest: Some(s.kind.label().to_owned()),
                             broken: false,
                         })
                     })

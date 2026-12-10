@@ -2513,10 +2513,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
         if id != 0 {
             let (group, leaf, after) = INFO[usize::from(id)];
-            if group <= G_SUPPORT {
-                if group == G_KEYWORD {
-                    return self.keyword(p, e, id, leaf, after, top);
-                }
+            if group == G_KEYWORD {
+                return self.keyword(p, e, id, leaf, after, top);
+            }
+            // a primitive's or a support type's word after `fn` is the function's name:
+            // `fn str(&self)`, `fn bool()` (bat's grammar reads it as the type)
+            if group <= G_SUPPORT && prev != P_FN {
                 self.prev = P_VALUE;
                 if next == b'<' {
                     // a support type's or a primitive's generic
@@ -4037,6 +4039,14 @@ mod tests {
         has(&l, "x", "variable.parameter.rust");
         has(&l, "u32", "storage.type.rust");
         has(&l, "self", "variable.parameter.rust");
+        // a primitive's or a support type's word as a function's name, not the type
+        let l2 = ["fn str(&self) -> &str { fn bool() {} fn String() {} }"];
+        has(&l2, "str", "entity.name.function.rust");
+        has(&l2, "bool", "entity.name.function.rust");
+        has(&l2, "String", "entity.name.function.rust");
+        let l2 = ["fn f(x: str) -> u32 {}"];
+        has(&l2, "str", "storage.type.rust");
+        has(&l2, "u32", "storage.type.rust");
         has(&l, "Option", "support.type.rust");
         has(&l, "where", "keyword.other.rust");
         let l = ["impl<'a> fmt::Display for Foo<'a> {"];
