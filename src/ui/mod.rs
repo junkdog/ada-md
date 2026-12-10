@@ -244,8 +244,8 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
             }
         }
     }
-    // a link in code's lines, a diff's path (FEAT-029), takes the link's look once it leads to
-    // a file, and is no link until then
+    // a link in code's lines, a diff's path or hunk (FEAT-029, FEAT-030), takes the link's look
+    // once it leads to a file, over git's colors too (FEAT-032), and is no link until then
     if !doc.doc.code_links.is_empty() {
         for &(y, r) in lines {
             let first = layout.hits.partition_point(|h| h.row < r);

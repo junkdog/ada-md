@@ -198,6 +198,36 @@ fn exact(dir: &Path, path: &str) -> Resolved {
     }
 }
 
+/// The paths of a diff on stdin that git pages from a folder of its worktree, `prefix` (its
+/// `$GIT_PREFIX`, FEAT-031), from that folder when the diff reads from there: under `git diff
+/// --relative` (or `diff.relative`) a diff's paths are from the folder, while git starts its
+/// pager at the worktree's top, `dir`. Git doesn't tell its pager the flag, so the paths say:
+/// when more of them name a file only from the folder than only from the top, they all are
+/// from the folder, each [`LocalTarget::Exact`] made `prefix/path`. A tie (a path that names a
+/// file from both, or from neither) reads them as written, from the top.
+pub fn from_git_prefix(targets: &mut [(PathBuf, LocalTarget)], dir: &Path, prefix: &Path) {
+    let on_stdin = |(source, target): &(PathBuf, LocalTarget)| {
+        source.as_os_str() == "-" && matches!(target, LocalTarget::Exact(_))
+    };
+    let (mut folder, mut top) = (0, 0);
+    for (_, target) in targets.iter().filter(|t| on_stdin(t)) {
+        let path = Path::new(target.name());
+        let (here, there) = (
+            dir.join(path).exists(),
+            dir.join(prefix).join(path).exists(),
+        );
+        folder += usize::from(there && !here);
+        top += usize::from(here && !there);
+    }
+    if folder <= top {
+        return;
+    }
+    for t in targets.iter_mut().filter(|t| on_stdin(t)) {
+        let path = prefix.join(t.1.name());
+        t.1 = LocalTarget::Exact(path.to_string_lossy().into_owned());
+    }
+}
+
 /// Clean up a path without touching the filesystem: `.` goes, `..` cancels the component
 /// before it. Symlinks are not followed, so `a/link/..` becomes `a`.
 pub fn normalize(path: &Path) -> PathBuf {
@@ -451,6 +481,52 @@ mod tests {
             panic!("found a missing note");
         };
         assert!(why.ends_with("gone.md"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// FEAT-031: a diff on stdin git pages from a folder reads its paths from there when more
+    /// of them name a file only there than only from the top; a tie reads them from the top.
+    #[test]
+    fn git_prefix_paths_by_what_they_name() {
+        let dir = std::env::temp_dir().join(format!("ada-git-prefix-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("crates/foo")).unwrap();
+        for file in [
+            "Cargo.toml",
+            "README.md",
+            "crates/foo/Cargo.toml",
+            "crates/foo/x.rs",
+        ] {
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        let read = |paths: &[(&str, LocalTarget)]| {
+            let mut targets: Vec<(PathBuf, LocalTarget)> =
+                (paths.iter()).map(|(s, t)| (s.into(), t.clone())).collect();
+            from_git_prefix(&mut targets, &dir, Path::new("crates/foo/"));
+            targets.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+        };
+        let exact = |p: &str| LocalTarget::Exact(p.into());
+        // `git diff --relative`: `x.rs` is only in the folder, `Cargo.toml` in both
+        let relative = [
+            ("-", exact("x.rs")),
+            ("-", exact("Cargo.toml")),
+            ("notes/a.md", exact("x.rs")),
+            ("-", LocalTarget::Path("x.rs".into())),
+        ];
+        assert_eq!(
+            read(&relative),
+            [
+                exact("crates/foo/x.rs"),
+                exact("crates/foo/Cargo.toml"),
+                exact("x.rs"),
+                LocalTarget::Path("x.rs".into()),
+            ]
+        );
+        // from the top: `crates/foo/x.rs` names nothing from the folder
+        let top = [("-", exact("crates/foo/x.rs")), ("-", exact("README.md"))];
+        assert_eq!(read(&top), [exact("crates/foo/x.rs"), exact("README.md")]);
+        // a tie: from both, or from neither
+        let tie = [("-", exact("Cargo.toml")), ("-", exact("gone.rs"))];
+        assert_eq!(read(&tie), [exact("Cargo.toml"), exact("gone.rs")]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

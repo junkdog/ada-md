@@ -196,7 +196,8 @@ impl State {
         for key in doc.promote(|k| highlights.get(k).is_some_and(|s| !s.partial)) {
             highlights.remove(key);
         }
-        // a diff's new paths (FEAT-029): the answer covers its links before them too
+        // a diff's new paths and hunks (FEAT-029, FEAT-030): the answer covers its links before
+        // them too
         let resolve = (doc.doc.links.len() > links)
             .then(|| super::nav::resolve_cmd(doc))
             .flatten();

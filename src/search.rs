@@ -82,7 +82,7 @@ impl SearchMap {
             let hidden = match link.kind {
                 LinkKind::Inline | LinkKind::Reference | LinkKind::Image => true,
                 LinkKind::Wiki { aliased } => aliased,
-                // a diff's path is the text it's on (FEAT-029)
+                // a diff's path or hunk is the text it's on (FEAT-029, FEAT-030)
                 LinkKind::Autolink | LinkKind::Email | LinkKind::Footnote(_) | LinkKind::Path => {
                     false
                 }

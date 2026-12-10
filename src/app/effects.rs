@@ -35,6 +35,9 @@ pub struct Effects {
     highlight: Option<Sender<Request>>,
     /// Shared with the loader, which resolves a note's embeds with it (OBS-007).
     resolver: Arc<dyn Resolver + Send + Sync>,
+    /// The folder of its worktree git pages from (`$GIT_PREFIX`), whose diff's paths on stdin
+    /// may be from there (FEAT-031).
+    git_prefix: Option<PathBuf>,
     /// Where git runs post their results; without it, git runs inline.
     git: Option<Sender<Msg>>,
     /// Where a document's links, resolved on a thread of their own, post; without it, they're
@@ -69,6 +72,7 @@ impl Effects {
             rest: None,
             highlight: None,
             resolver: Arc::new(BuiltinResolver),
+            git_prefix: None,
             git: None,
             links: None,
             encoder: None,
@@ -92,6 +96,12 @@ impl Effects {
     /// Resolve links with `resolver` in place of the built-in rules.
     pub fn set_resolver(&mut self, resolver: impl Resolver + Send + Sync + 'static) {
         self.resolver = Arc::new(resolver);
+    }
+
+    /// Git pages from `prefix`, a folder of its worktree, its `$GIT_PREFIX` (FEAT-031): a diff
+    /// on stdin may name its paths from there.
+    pub fn set_git_prefix(&mut self, prefix: PathBuf) {
+        self.git_prefix = Some(prefix);
     }
 
     /// Encode images with `encoder`: on a worker, once [`Effects::spawn_workers`] has run.
@@ -166,12 +176,18 @@ impl Effects {
                 None
             }
             Cmd::ResolveLinks { doc_gen, targets } => {
-                let resolver = Arc::clone(&self.resolver);
-                let resolve = move || Msg::LinksResolved {
-                    doc_gen,
-                    resolved: (targets.iter())
-                        .map(|(source, t)| resolver.resolve(source, t))
-                        .collect(),
+                let (resolver, prefix) = (Arc::clone(&self.resolver), self.git_prefix.clone());
+                let resolve = move || {
+                    let mut targets = targets;
+                    if let Some(prefix) = &prefix {
+                        crate::links::from_git_prefix(&mut targets, Path::new(""), prefix);
+                    }
+                    Msg::LinksResolved {
+                        doc_gen,
+                        resolved: (targets.iter())
+                            .map(|(source, t)| resolver.resolve(source, t))
+                            .collect(),
+                    }
                 };
                 match &self.links {
                     Some(tx) => {

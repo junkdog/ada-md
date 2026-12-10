@@ -97,7 +97,7 @@ pub(super) fn layout_from(
             .get(block as usize)
             .map_or(0, |i| usize::from(i.width)),
     };
-    // a whole file's links, by line: a diff's paths (FEAT-029)
+    // a whole file's links, by line: a diff's paths and hunks (FEAT-029, FEAT-030)
     let doc = b.doc;
     let all_links: &[CodeLink] = if code.whole_file {
         &doc.code_links

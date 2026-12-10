@@ -231,6 +231,10 @@ fn run() -> Result<(), String> {
         effects.read_rest(input, read);
     }
     effects.set_resolver(resolver);
+    // git's pager, run from a folder of the worktree: a diff's paths may be from there (FEAT-031)
+    if let Some(prefix) = std::env::var_os("GIT_PREFIX").filter(|p| !p.is_empty()) {
+        effects.set_git_prefix(prefix.into());
+    }
     app::run_tui(state, path, effects, recorder)
 }
 

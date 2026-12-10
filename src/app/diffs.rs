@@ -526,19 +526,25 @@ impl Hunk {
     }
 }
 
-/// A file's path in a diff, as a link to the file (FEAT-029): on its `diff --git` line, the
-/// new side's path; for a rename or a copy, on its `rename to`/`copy to` line; in a merge's
-/// combined diff, on its `diff --cc` line; in a diff without git's headers, on its `+++ ` line,
-/// or a context diff's `--- ` line. A quoted path (`core.quotePath`) has none, nor has a
-/// `/dev/null`.
+/// A diff's link to a file (FEAT-029, FEAT-030): its path, on the file's header, or the line one
+/// of its hunks starts on in the new file, on the hunk's header.
+///
+/// A file's path is on its `diff --git` line, the new side's path; for a rename or a copy, on
+/// its `rename to`/`copy to` line; in a merge's combined diff, on its `diff --cc` line; in a
+/// diff without git's headers, on its `+++ ` line, or a context diff's `--- ` line. A quoted
+/// path (`core.quotePath`) has none, nor has a `/dev/null`. A hunk's is its `@@ -a,b +c,d @@`
+/// line's `+c,d` (a combined hunk's `+e,f`), or a context hunk's `--- c,d ----` line's `c,d`, in
+/// a file with a path link; a deleted file's `+0,0` has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathLink {
-    /// The line, from 0, and the path's bytes in it.
+    /// The line, from 0, and the bytes it covers there.
     pub line: u32,
     pub start: u32,
     pub end: u32,
+    /// The file's path.
     pub path: String,
-    /// The line the file's first hunk starts on in the new file, when it has come.
+    /// The line it leads to in the new file: a hunk's own; for a path, its file's first hunk's,
+    /// when it has come.
     pub at: Option<u32>,
 }
 
@@ -550,9 +556,9 @@ pub struct Found {
     pub at: Vec<(usize, u32)>,
 }
 
-/// Reads a diff's paths as links (FEAT-029) a batch of whole lines at a time, as a growing
-/// input comes (FEAT-027): it keeps where it is, so links are only ever added, each on lines
-/// read in the batch that adds it, and an earlier one only learns its line.
+/// Reads a diff's paths and hunks as links (FEAT-029, FEAT-030) a batch of whole lines at a
+/// time, as a growing input comes (FEAT-027): it keeps where it is, so links are only ever
+/// added, each on lines read in the batch that adds it, and an earlier one only learns its line.
 #[derive(Debug, Default)]
 pub struct PathScan {
     /// The next line's number, from 0.
@@ -561,33 +567,36 @@ pub struct PathScan {
     count: usize,
     hunk: Hunk,
     file: Option<Scanned>,
-    /// The line before, when it may open a file of a diff without git's headers: a `--- `
-    /// line, or a context diff's `*** ` line and then its `--- ` line, with the path it names.
+    /// The line before, when it may open a file: a `--- ` line, or a context diff's `*** ` line
+    /// and then its `--- ` line, with the path it names.
     before: Before,
 }
 
 /// The file being read.
 #[derive(Debug, Default)]
 struct Scanned {
-    /// Whether it has a link, and the link's index, while its first hunk hasn't come.
-    linked: bool,
+    /// Its path, once it has a link, and the link's index, while its first hunk hasn't come.
+    path: Option<String>,
     waits: Option<usize>,
     /// What its `--- ` and `+++ ` paths start with.
     prefix: String,
-    /// Its `---` line has come: a `--- ` after it is a new file's.
+    /// Its `---` and `+++` lines have come: a pair after them is a new file's.
     minus: bool,
 }
 
+/// A line that opens a file only with the right line after it: a `--- ` line without its
+/// `+++ ` is a line of a word diff (FEAT-032), whose lines have no mark. Each says whether the
+/// file is a new one, or the one a `diff` line opened.
 #[derive(Debug, Default)]
 enum Before {
     #[default]
     Other,
-    /// A `--- ` line, and the path its `+++ ` line would link.
-    Minus,
+    /// A `--- ` line.
+    Minus(bool),
     /// A context diff's `*** old` line.
-    ContextOld,
+    ContextOld(bool),
     /// Then its `--- new` line, and the link the `***************` after it makes.
-    ContextNew(Option<PathLink>),
+    ContextNew(bool, Option<PathLink>),
 }
 
 impl PathScan {
@@ -599,23 +608,30 @@ impl PathScan {
             let line = self.line;
             self.line += 1;
             let before = std::mem::take(&mut self.before);
+            let context = matches!(self.hunk, Hunk::Context { .. });
             if self.hunk.takes(l, None) {
+                // a context hunk's new lines, past its old ones
+                if let Some(range) = context.then(|| context_new_range(l)).flatten() {
+                    self.hunk_link(line, range, first, &mut found);
+                }
                 continue;
             }
             if let Some(link) = self.read(line, l, before) {
-                found.links.push(link);
                 let file = self.file.get_or_insert_default();
-                file.linked = true;
+                file.path = Some(link.path.clone());
                 file.waits = Some(self.count);
+                found.links.push(link);
                 self.count += 1;
             }
             if l.starts_with("@@") {
                 self.hunk = Hunk::parse(l);
-                let waits = self.file.as_mut().and_then(|f| f.waits.take());
-                if let (Some(i), Some(at)) = (waits, new_start(l)) {
-                    match i.checked_sub(first) {
-                        Some(k) => found.links[k].at = Some(at),
-                        None => found.at.push((i, at)),
+                match new_range(l) {
+                    Some(range) => self.hunk_link(line, range, first, &mut found),
+                    // a deleted file's: no line to land on
+                    None => {
+                        if let Some(f) = &mut self.file {
+                            f.waits = None;
+                        }
                     }
                 }
             } else if l == CONTEXT_HUNK {
@@ -623,6 +639,48 @@ impl PathScan {
             }
         }
         found
+    }
+
+    /// A hunk's link (FEAT-030): bytes `start..end` of line `line`, which say it starts on line
+    /// `at` of the new file, in a file with a path link. The file's first hunk gives its path's
+    /// link that line, among this scan's links from `first` on or in [`Found::at`].
+    fn hunk_link(
+        &mut self,
+        line: u32,
+        (start, end, at): (u32, u32, u32),
+        first: usize,
+        found: &mut Found,
+    ) {
+        let Some(f) = &mut self.file else {
+            return;
+        };
+        if let Some(i) = f.waits.take() {
+            match i.checked_sub(first) {
+                Some(k) => found.links[k].at = Some(at),
+                None => found.at.push((i, at)),
+            }
+        }
+        if let Some(path) = &f.path {
+            found.links.push(PathLink {
+                line,
+                start,
+                end,
+                path: path.clone(),
+                at: Some(at),
+            });
+            self.count += 1;
+        }
+    }
+
+    /// A file's `--- ` and `+++ ` lines, or a context diff's `*** ` and `--- `, have come: a
+    /// `new` file's, or those of the one a `diff` line opened.
+    fn open(&mut self, new: bool) -> &Scanned {
+        if new {
+            self.file = None;
+        }
+        let file = self.file.get_or_insert_default();
+        file.minus = true;
+        file
     }
 
     /// The link `l`, line `line` and outside a hunk, makes, given the line `before` it: on it, or
@@ -635,7 +693,8 @@ impl PathScan {
             path,
             at: None,
         };
-        let linked = self.file.as_ref().is_some_and(|f| f.linked);
+        // a file opened by a pair of lines is new unless a `diff` line opened it
+        let new = self.file.as_ref().is_none_or(|f| f.minus);
         if let Some(rest) = l.strip_prefix("diff ") {
             let (prefix, link) = match rest.strip_prefix("--git ") {
                 Some(paths) => match one_path(paths) {
@@ -664,52 +723,43 @@ impl PathScan {
             return link.and_then(|(s, e, p)| unquoted(s, e, p)).map(on);
         }
         if let Some(rest) = l.strip_prefix("--- ") {
-            if let Before::ContextOld = before {
-                let prefix = self.file.as_ref().map_or("", |f| &f.prefix);
-                self.before = Before::ContextNew(side_path(rest, prefix).map(on));
-                return None;
-            }
-            // a new file, but where a `diff` line opened this one
-            match &mut self.file {
-                Some(f) if !f.minus => f.minus = true,
-                _ => {
-                    self.file = Some(Scanned {
-                        minus: true,
-                        ..Scanned::default()
-                    });
+            self.before = match before {
+                Before::ContextOld(new) => {
+                    let prefix = self
+                        .file
+                        .as_ref()
+                        .filter(|_| !new)
+                        .map_or("", |f| &f.prefix);
+                    Before::ContextNew(new, side_path(rest, prefix).map(on))
                 }
-            }
-            self.before = Before::Minus;
+                _ => Before::Minus(new),
+            };
             return None;
         }
         if let Some(rest) = l.strip_prefix("+++ ") {
-            let prefix = self.file.as_ref().map_or("", |f| &f.prefix);
-            return match before {
-                Before::Minus if !linked => side_path(rest, prefix).map(on),
-                _ => None,
+            let Before::Minus(new) = before else {
+                return None;
+            };
+            let file = self.open(new);
+            return match file.path {
+                None => side_path(rest, &file.prefix).map(on),
+                Some(_) => None,
             };
         }
         if l.starts_with("*** ") && !l.ends_with(" ****") {
-            // a context diff's file, but where a `diff` line opened this one
-            if self.file.as_ref().is_none_or(|f| f.minus) {
-                self.file = Some(Scanned::default());
-            }
-            if let Some(f) = &mut self.file {
-                f.minus = true;
-            }
-            self.before = Before::ContextOld;
+            self.before = Before::ContextOld(new);
             return None;
         }
         if l == CONTEXT_HUNK
-            && let Before::ContextNew(link) = before
+            && let Before::ContextNew(new, link) = before
         {
-            return link.filter(|_| !linked);
+            return link.filter(|_| self.open(new).path.is_none());
         }
         let to = l
             .strip_prefix("rename to ")
             .or_else(|| l.strip_prefix("copy to "));
         match to {
-            Some(path) if !linked => {
+            Some(path) if self.file.as_ref().is_none_or(|f| f.path.is_none()) => {
                 unquoted(l.len() - path.len(), l.len(), path.to_owned()).map(on)
             }
             _ => None,
@@ -771,15 +821,32 @@ fn unquoted<N: TryInto<u32>>(start: N, end: N, path: String) -> Option<(u32, u32
     (!path.is_empty() && !path.starts_with('"')).then_some((start, end, path))
 }
 
-/// The line a hunk starts on in the new file: `@@ -a,b +c,d @@`'s `c`, a combined hunk's last
-/// range's; none for a deleted file's `+0,0`.
-fn new_start(l: &str) -> Option<u32> {
+/// A hunk's new range, `@@ -a,b +c,d @@`'s `+c,d` (a combined hunk's `+e,f`, its last): its
+/// bytes in the line, and `c`, the line the hunk starts on in the new file; none for a deleted
+/// file's `+0,0`.
+fn new_range(l: &str) -> Option<(u32, u32, u32)> {
     let ats = l.bytes().take_while(|&b| b == b'@').count();
     let ranges = l[ats..].split('@').next()?;
-    let new = ranges
-        .split_whitespace()
-        .find_map(|r| r.strip_prefix('+'))?;
-    let n: u32 = new.split(',').next()?.parse().ok()?;
+    let mut at = ats;
+    for range in ranges.split(' ') {
+        if let Some(new) = range.strip_prefix('+') {
+            let end = at + range.len();
+            return first_line(new).map(|n| (at as u32, end as u32, n));
+        }
+        at += range.len() + 1;
+    }
+    None
+}
+
+/// A context hunk's new range, its `--- c,d ----` line's `c,d`: its bytes, and `c`.
+fn context_new_range(l: &str) -> Option<(u32, u32, u32)> {
+    let range = l.strip_prefix("--- ")?.strip_suffix(" ----")?;
+    first_line(range).map(|n| (4, 4 + range.len() as u32, n))
+}
+
+/// A range's first line, `c` of `c,d`, unless it is 0: a side with no lines.
+fn first_line(range: &str) -> Option<u32> {
+    let n: u32 = range.split(',').next()?.parse().ok()?;
     (n > 0).then_some(n)
 }
 
@@ -787,15 +854,21 @@ fn new_start(l: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
-    /// Each link as its line, the text it covers and the line its file's first hunk starts on.
+    /// Each link as its line, the text it covers and the line it leads to: a path's, where its
+    /// file's first hunk starts; a hunk's, where it starts, in the file of the path before it.
     fn linked(text: &str) -> Vec<(u32, &str, Option<u32>)> {
         let lines: Vec<&str> = code_lines(text).collect();
         let found = PathScan::default().scan(text);
         assert!(found.at.is_empty());
+        let mut file = None;
         (found.links.iter())
             .map(|l| {
                 let shown = &lines[l.line as usize][l.start as usize..l.end as usize];
-                assert_eq!(shown, l.path);
+                if shown == l.path {
+                    file = Some(&l.path);
+                } else {
+                    assert_eq!(Some(&l.path), file, "a hunk's link to {shown}");
+                }
                 (l.line, shown, l.at)
             })
             .collect()
@@ -847,10 +920,14 @@ diff --git \"a/t\\303\\244st\" \"b/t\\303\\244st\"
             linked(diff),
             [
                 (0, "src/x.rs", Some(12)),
+                (4, "+12,4", Some(12)),
+                (10, "+42", Some(42)),
                 (13, "new.md", Some(1)),
-                // a file deleted: no link shows unless it's there
+                (17, "+1,2", Some(1)),
+                // a file deleted: no link shows unless it's there, and its hunk has no line
                 (20, "gone.md", None),
                 (29, "new name.rs", Some(1)),
+                (32, "+1", Some(1)),
                 (35, "pic.png", None),
             ]
         );
@@ -859,12 +936,19 @@ diff --git \"a/t\\303\\244st\" \"b/t\\303\\244st\"
     #[test]
     fn prefixes_as_the_diff_line_has_them() {
         let noprefix = "diff --git x.rs x.rs\n--- x.rs\n+++ x.rs\n@@ -1 +3 @@\n-a\n+b\n";
-        assert_eq!(linked(noprefix), [(0, "x.rs", Some(3))]);
+        assert_eq!(linked(noprefix), [(0, "x.rs", Some(3)), (3, "+3", Some(3))]);
         let mnemonic = "diff --git i/x.rs w/x.rs\n--- i/x.rs\n+++ w/x.rs\n";
         assert_eq!(linked(mnemonic), [(0, "x.rs", None)]);
         let combined = "diff --cc src/m.rs\nindex 1,2..3\n--- a/src/m.rs\n+++ b/src/m.rs\n\
                         @@@ -1,1 -1,1 +5,2 @@@\n- a\n -b\n++c\n";
-        assert_eq!(linked(combined), [(0, "src/m.rs", Some(5))]);
+        assert_eq!(
+            linked(combined),
+            [(0, "src/m.rs", Some(5)), (4, "+5,2", Some(5))]
+        );
+        // a quoted path is no link, nor are its hunks
+        let quoted = "diff --git \"a/\\303\" \"b/\\303\"\n--- \"a/\\303\"\n+++ \"b/\\303\"\n\
+                      @@ -1 +1 @@\n-a\n+b\n";
+        assert_eq!(linked(quoted), []);
     }
 
     #[test]
@@ -884,10 +968,18 @@ diff --git \"a/t\\303\\244st\" \"b/t\\303\\244st\"
 ";
         assert_eq!(
             linked(plain),
-            [(1, "b/x.c", Some(1)), (7, "new/y.c", Some(8))]
+            [
+                (1, "b/x.c", Some(1)),
+                (2, "+1,2", Some(1)),
+                (7, "new/y.c", Some(8)),
+                (8, "+8", Some(8))
+            ]
         );
         let recursive = "diff -ru old/y.c new/y.c\n--- old/y.c\n+++ new/y.c\n@@ -1 +1 @@\n-a\n+b\n";
-        assert_eq!(linked(recursive), [(2, "new/y.c", Some(1))]);
+        assert_eq!(
+            linked(recursive),
+            [(2, "new/y.c", Some(1)), (3, "+1", Some(1))]
+        );
         assert_eq!(linked("--- a\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"), []);
     }
 
@@ -910,7 +1002,70 @@ diff --git \"a/t\\303\\244st\" \"b/t\\303\\244st\"
 - x
 --- 2 ----
 ";
-        assert_eq!(linked(context), [(1, "b/x.c", None), (10, "y.c", None)]);
+        assert_eq!(
+            linked(context),
+            [
+                (1, "b/x.c", Some(1)),
+                (6, "1,2", Some(1)),
+                (10, "y.c", Some(2)),
+                (14, "2", Some(2))
+            ]
+        );
+    }
+
+    /// FEAT-032: a word diff's lines have no mark, so a hunk's end isn't known from them, and a
+    /// line of it may read as a header: a `--- ` line opens no file without its `+++ `.
+    #[test]
+    fn a_word_diffs_lines_open_no_file() {
+        let words = "\
+diff --git a/f.rs b/f.rs
+index 1..2 100644
+--- a/f.rs
++++ b/f.rs
+@@ -1,6 +1,6 @@
+fn [-a()-]{+b()+} {
+--- [-c-]{+d+}
+keep
+*** [-e-]{+f+}
+--- g
+keep
+@@ -20 +20 @@
+x
+";
+        assert_eq!(
+            linked(words),
+            [
+                (0, "f.rs", Some(1)),
+                (4, "+1,6", Some(1)),
+                (11, "+20", Some(20))
+            ]
+        );
+    }
+
+    /// The scan's and the links' time over a diff, `ADA_DIFF` (`git log -p > big.diff`), the
+    /// best of 5: `ADA_DIFF=big.diff cargo test --release --lib scan_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn scan_speed() {
+        let path = std::env::var("ADA_DIFF").expect("ADA_DIFF names a diff");
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut best = (f64::MAX, f64::MAX, 0);
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let found = PathScan::default().scan(&text);
+            let scanned = start.elapsed().as_secs_f64();
+            let mut doc = Doc::default();
+            add_links(&mut doc, found);
+            let all = start.elapsed().as_secs_f64();
+            best = (best.0.min(scanned), best.1.min(all), doc.links.len());
+        }
+        println!(
+            "{} MB: scan {:.1} ms, with the links {:.1} ms, {} links",
+            text.len() / 1_000_000,
+            best.0 * 1e3,
+            best.1 * 1e3,
+            best.2
+        );
     }
 
     /// Fed a line at a time, as a growing input comes, it finds what it finds in the whole.
@@ -929,7 +1084,7 @@ diff --git \"a/t\\303\\244st\" \"b/t\\303\\244st\"
             links.extend(found.links);
         }
         assert_eq!(links, whole);
-        assert_eq!(whole.len(), 3);
+        assert_eq!(whole.len(), 5);
     }
 
     fn lines(text: &str) -> Vec<u32> {

@@ -600,7 +600,8 @@ pub struct Document {
     chapters: std::sync::OnceLock<Vec<manpage::Chapter>>,
     /// A source file's definitions, read on the first `o` (FEAT-034).
     symbols: std::sync::OnceLock<Vec<symbols::Symbol>>,
-    /// A diff's reading of its paths as links (FEAT-029), which goes on as it grows.
+    /// A diff's reading of its paths and hunks as links (FEAT-029, FEAT-030), which goes on as
+    /// it grows: one ada colors, or one in git's colors (FEAT-032).
     paths: Option<diffs::PathScan>,
     /// The keys a whole file's block had as it grew (FEAT-027), oldest first, with the bytes of
     /// its highlighting's text then: those since the one it shows meanwhile
@@ -632,7 +633,10 @@ impl Document {
     ) -> Self {
         let filetype = forced.unwrap_or_else(|| FileType::of(&path, &text));
         let mut doc = filetype.parse_shared(&path, &text, dialect, &embeds);
-        let paths = (filetype == FileType::DIFF).then(|| {
+        // a diff kept in git's colors (a word diff, FEAT-032) too, its block's text the input
+        // without its escapes: any colored input is read, as a growing one may become a diff
+        // and the scan makes links of a diff's shapes only
+        let paths = matches!(filetype, FileType::DIFF | FileType::ANSI).then(|| {
             let mut scan = diffs::PathScan::default();
             if let Some(BlockKind::Code(code)) = doc.blocks.first().map(|b| &b.kind) {
                 let found = scan.scan(&code.text);
@@ -749,8 +753,8 @@ impl Document {
         self.images.resize(n, None);
     }
 
-    /// Whether `link` shows as a link: a diff's path does only once it leads to a file
-    /// (FEAT-029), every other link always.
+    /// Whether `link` shows as a link: a diff's path or hunk does only once it leads to a file
+    /// (FEAT-029, FEAT-030), every other link always.
     pub fn shows(&self, link: LinkId) -> bool {
         match self.doc.links.get(link as usize).map(|l| l.kind) {
             Some(LinkKind::Path) => matches!(
@@ -2998,10 +3002,11 @@ mod tests {
     }
 
     /// A diff on stdin, as git pages it: `src/x.rs`, which is there, and `gone.rs`, which isn't.
+    /// Its links: 0 `src/x.rs`, its hunks 1 `+12,2` and 2 `+31`, 3 `gone.rs` and its hunk 4.
     fn paged_diff() -> String {
         "diff --git a/src/x.rs b/src/x.rs\n--- a/src/x.rs\n+++ b/src/x.rs\n@@ -10,2 +12,2 @@\n\
-         -a\n+b\n c\ndiff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n+++ b/gone.rs\n\
-         @@ -1 +1 @@\n-x\n+y\n"
+         -a\n+b\n c\n@@ -30 +31 @@\n-p\n+q\ndiff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n\
+         +++ b/gone.rs\n@@ -1 +1 @@\n-x\n+y\n"
             .to_owned()
     }
 
@@ -3089,18 +3094,22 @@ mod tests {
         state.code_x = 0;
         doc.relayout(&glyphs, params);
         assert!(
-            doc.layout.hits.iter().any(|h| h.link == 1),
+            doc.layout.hits.iter().any(|h| h.link == 3),
             "laid out, not shown"
         );
-        assert!(doc.shows(0) && !doc.shows(1));
+        assert!((0..3).all(|l| doc.shows(l)) && !doc.shows(3) && !doc.shows(4));
 
-        // the one link is the only stop, and the only entry `l` lists
-        update(&mut state, Msg::FocusLink { dir: Dir::Next });
-        assert_eq!(focused_dest(&state).as_deref(), Some("src/x.rs#L12"));
-        update(&mut state, Msg::FocusLink { dir: Dir::Next });
-        assert_eq!(focused_dest(&state).as_deref(), Some("src/x.rs#L12"));
+        // the file's path and its hunks (FEAT-030) are the stops and the entries `l` lists; the
+        // missing file's are none
+        let mut stops = Vec::new();
+        for _ in 0..4 {
+            update(&mut state, Msg::FocusLink { dir: Dir::Next });
+            stops.extend(state.focus);
+        }
+        assert_eq!(stops, [0, 1, 2, 0]);
         let entries = super::find::link_entries(state.doc.as_ref().unwrap());
-        assert_eq!(entries.len(), 1);
+        let listed: Vec<&str> = entries.iter().map(|e| &*e.text).collect();
+        assert_eq!(listed, ["src/x.rs#L12", "src/x.rs#L12", "src/x.rs#L31"]);
 
         let cmds = update(&mut state, Msg::Follow);
         assert_eq!(only_load(&cmds), Some("src/x.rs"));
@@ -3128,11 +3137,15 @@ mod tests {
         let doc = state.doc.as_mut().unwrap();
         let more = "diff --git a/src/y.rs b/src/y.rs\n--- a/src/y.rs\n+++ b/src/y.rs\n";
         assert!(doc.append(more, None, &glyphs));
-        assert_eq!(doc.doc.links.len(), 3);
-        assert_eq!(doc.links[2], LinkState::Pending);
-        assert!(doc.layout.hits.iter().any(|h| h.link == 2 && h.row == 13));
+        assert_eq!(doc.doc.links.len(), 6);
+        assert_eq!(doc.links[5], LinkState::Pending);
+        assert!(doc.layout.hits.iter().any(|h| h.link == 5 && h.row == 16));
         assert!(doc.append("@@ -1 +5 @@\n-a\n+b\n", None, &glyphs));
-        assert_eq!(&*doc.doc.links[2].dest, "src/y.rs#L5");
+        assert_eq!(&*doc.doc.links[5].dest, "src/y.rs#L5");
+        // its hunk (FEAT-030), with the line it starts on
+        assert_eq!(doc.doc.links.len(), 7);
+        assert_eq!(&*doc.doc.links[6].dest, "src/y.rs#L5");
+        assert!(doc.layout.hits.iter().any(|h| h.link == 6 && h.row == 19));
 
         // a document that only grows keeps its targets in order: an answer for fewer is for
         // the links it had, and leaves the new one waiting
@@ -3153,7 +3166,7 @@ mod tests {
             },
         );
         let doc = state.doc.as_ref().unwrap();
-        assert_eq!(doc.links[2], LinkState::Pending);
+        assert_eq!(doc.links[5..], [LinkState::Pending, LinkState::Pending]);
         update(
             &mut state,
             Msg::LinksResolved {
@@ -3166,13 +3179,59 @@ mod tests {
             },
         );
         let doc = state.doc.as_ref().unwrap();
+        let y = LinkState::Doc {
+            path: "src/y.rs".into(),
+            frag: Some("L5".into()),
+        };
+        assert_eq!(doc.links[5..], [y.clone(), y]);
+    }
+
+    /// FEAT-032: a word diff, kept in git's colors, has its paths and hunks as links too, read
+    /// in its text without the escapes.
+    #[test]
+    fn a_word_diff_in_gits_colors_has_links() {
+        let mut state = loaded("", 80, 20);
+        let words = "\x1b[1mdiff --git a/src/x.rs b/src/x.rs\x1b[m\n\x1b[1m--- a/src/x.rs\x1b[m\n\
+                     \x1b[1m+++ b/src/x.rs\x1b[m\n\x1b[36m@@ -10,2 +12,2 @@\x1b[m\n\
+                     fn \x1b[31m[-a-]\x1b[m\x1b[32m{+b+}\x1b[m()\n";
+        let cmds = load_at(&mut state, "-", words);
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!(doc.filetype, FileType::ANSI);
+        let targets = cmds.iter().find_map(|c| match c {
+            Cmd::ResolveLinks { targets, .. } => Some(targets.clone()),
+            _ => None,
+        });
         assert_eq!(
-            doc.links[2],
-            LinkState::Doc {
-                path: "src/y.rs".into(),
-                frag: Some("L5".into())
-            }
+            targets,
+            Some(vec![("-".into(), LocalTarget::Exact("src/x.rs".into()))])
         );
+        let Some(BlockKind::Code(code)) = doc.doc.blocks.first().map(|b| &b.kind) else {
+            panic!("no code block");
+        };
+        let lines: Vec<&str> = crate::doc::code_lines(&code.text).collect();
+        let linked: Vec<&str> = (doc.doc.code_links.iter())
+            .map(|l| &lines[l.line as usize][l.start as usize..l.end as usize])
+            .collect();
+        assert_eq!(linked, ["src/x.rs", "+12,2"]);
+    }
+
+    /// FEAT-030: a diff's hunk is a link to its file at the line it starts on, the nearest
+    /// stop from inside it; `Back` returns to it.
+    #[test]
+    fn a_diffs_hunks_open_their_files_at_their_lines() {
+        let mut state = paged();
+        // from inside the second hunk, its first line at the top, `S-Tab` goes back to its header
+        state.scroll = 8;
+        update(&mut state, Msg::FocusLink { dir: Dir::Prev });
+        assert_eq!(state.focus, Some(2));
+        let cmds = update(&mut state, Msg::Follow);
+        assert_eq!(only_load(&cmds), Some("src/x.rs"));
+        let rust: String = (1..=40).map(|n| format!("let x{n} = {n};\n")).collect();
+        load_at(&mut state, "src/x.rs", &rust);
+        assert_eq!(state.landed, Some(LineRange::line(31)));
+        assert_eq!(only_load(&update(&mut state, Msg::Back)), Some("-"));
+        load_at(&mut state, "-", &paged_diff());
+        assert_eq!(state.focus, Some(2));
     }
 
     #[test]

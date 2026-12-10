@@ -253,6 +253,8 @@ fn reference(
             (String::new(), vec![p.clone()])
         }
         LocalTarget::Path(p) => return from_root(roots, markers, source, p),
+        // a diff's path is never looked up under a root (FEAT-029)
+        LocalTarget::Exact(_) => return None,
     };
     if names.iter().any(String::is_empty) {
         return None;

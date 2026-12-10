@@ -103,7 +103,7 @@ pub struct Doc {
     /// The notes transcluded into it (OBS-007), indexed by [`Embed::note`]: their links and
     /// anchors are ranges of the document's.
     pub embedded: Vec<Embedded>,
-    /// The links in a whole file's lines, by line: a diff's paths (FEAT-029).
+    /// The links in a whole file's lines, by line: a diff's paths and hunks (FEAT-029, FEAT-030).
     pub code_links: Vec<CodeLink>,
 }
 
@@ -656,10 +656,12 @@ pub enum LinkKind {
     },
     Image,
     Footnote(FootnoteId),
-    /// A path in a diff's file header (FEAT-029): the file named exactly, from the directory the
-    /// diff is read in or the top of its git worktree, opened as a link to it is; no link at all
-    /// where there's no such file. Its destination is written as [`file::dest`] writes a name,
-    /// with a `#L<n>` after it for the line its first hunk starts on.
+    /// A path in a diff's file header (FEAT-029), or a hunk header's new range, which names the
+    /// file's path before it (FEAT-030): the file named exactly, from the directory the diff is
+    /// read in (or git's `$GIT_PREFIX` there, FEAT-031) or the top of its git worktree, opened
+    /// as a link to it is; no link at all where there's no such file. Its destination is written
+    /// as [`file::dest`] writes a name, with a `#L<n>` after it for the line its hunk starts on
+    /// (a path's, its file's first hunk).
     Path,
 }
 

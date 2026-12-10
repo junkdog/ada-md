@@ -493,7 +493,8 @@ fn answer(
                 // the probes and decodes, an exhausted input (`int_in_range` gives its start)
                 // picks what the real world answers: `settle` delivers after the script ends
                 let named = match target {
-                    LocalTarget::Path(path) => world
+                    // a diff's path (FEAT-029) names a file as a path does
+                    LocalTarget::Path(path) | LocalTarget::Exact(path) => world
                         .files
                         .iter()
                         .find(|f| f.file_name() == Path::new(path).file_name()),
