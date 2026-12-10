@@ -50,13 +50,17 @@ pub(crate) fn init_terminal() -> io::Result<Term> {
     }));
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen)?;
+    key_protocol(true)?;
     new_screen()
 }
 
-/// Give the terminal back as it was: raw mode off first (it does more than the screen), the
-/// main screen, the mouse, and the cursor every frame hid.
+/// Give the terminal back as it was: raw mode off first (it does more than the screen), the keys
+/// as the alternate screen had them before ada, the main screen, the mouse, and the cursor every
+/// frame hid.
 pub(crate) fn restore_terminal() {
-    let restored = disable_raw_mode().and_then(|()| execute!(io::stdout(), LeaveAlternateScreen));
+    let restored = disable_raw_mode()
+        .and_then(|()| key_protocol(false))
+        .and_then(|()| execute!(io::stdout(), LeaveAlternateScreen));
     if let Err(e) = restored {
         eprintln!("Failed to restore terminal: {e}");
     }
@@ -76,6 +80,23 @@ fn capture_mouse(on: bool) -> io::Result<()> {
     };
     let mut out = io::stdout();
     out.write_all(seq.as_bytes()).and_then(|()| out.flush())
+}
+
+/// Ask for kitty's keyboard protocol, or give it up: its first level, which tells keys apart
+/// that the legacy encoding sends alike, `Shift-Backspace` from `Backspace` among them. Kitty,
+/// WezTerm, foot, Ghostty and others keep a stack of these per screen, so it's pushed on the
+/// alternate screen and popped before leaving it; a terminal without the protocol ignores both.
+#[cfg(unix)]
+fn key_protocol(on: bool) -> io::Result<()> {
+    let seq = if on { "\x1b[>1u" } else { "\x1b[<u" };
+    let mut out = io::stdout();
+    out.write_all(seq.as_bytes()).and_then(|()| out.flush())
+}
+
+/// Windows' console reads keys by its own input records, which tell Shift apart already.
+#[cfg(not(unix))]
+fn key_protocol(_: bool) -> io::Result<()> {
+    Ok(())
 }
 
 /// Windows' console takes the mouse by its input mode, which crossterm sets.
@@ -432,6 +453,7 @@ fn edit(terminal: &mut Term, file: &Path, line: u32, mouse: bool) -> Result<Opti
 fn take_back(mouse: bool) -> io::Result<Term> {
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, Clear(ClearType::All))?;
+    key_protocol(true)?;
     if mouse {
         capture_mouse(true)?;
     }

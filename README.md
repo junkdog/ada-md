@@ -140,7 +140,8 @@ git config --global interactive.diffFilter 'ada --color-only'
 
 Diffs and `git blame` are highlighted in each file's language, changed words marked. `n` `N` step
 between files and commits, and `o` lists them. A file's path is a link when the file is there:
-`Tab` and `Enter` open it at its first change, and `BS` goes back to the diff. Each hunk's `+12,4`
+`Tab` and `Enter` open it at its first change, and `BS` goes back to the diff (`S-BS` from wherever
+you went in the file). Each hunk's `+12,4`
 is a link to its own first line.
 
 ![git log -p paged by ada, its outline open: four commits and their files with the lines added and removed, the second commit's Rust picked](site/media/git-outline.png)
@@ -177,6 +178,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `Tab` `S-Tab` | focus the next, previous link |
 | `Enter` | follow the focused link |
 | `BS` `H` `C-o`, `L` | back, forward |
+| `S-BS` | back to the previous file, past the places in this one (in terminals with kitty's keyboard protocol) |
 | `/`, `n` `N` | search with a regex; the next and previous match, or a diff's file |
 | `o` | the outline: a note's headings, a diff's commits and files, or a source file's types, functions and fields; type to filter, `Enter` to jump |
 | `l` | the links: type to filter, `Enter` to focus one |

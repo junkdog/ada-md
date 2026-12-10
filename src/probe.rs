@@ -6,8 +6,9 @@
 //! The probe reads the tty itself, not through crossterm: crossterm's parser turns a reply it
 //! doesn't know into keys (kitty's `ESC _ G…` becomes Alt+`_`, then `G`, …). Keys typed while the
 //! probe is out arrive mixed with the replies. Those of one byte go on as the key events crossterm
-//! would have made of them (printable ASCII, Enter, Tab, Backspace, Ctrl-letters); escape
-//! sequences, the arrows and function keys among them, are dropped with the replies.
+//! would have made of them (printable ASCII, Enter, Tab, Backspace, Ctrl-letters), and so do the
+//! same keys sent in kitty's keyboard protocol, which ada asks for (`CSI 99;5u` for Ctrl-C); other
+//! escape sequences, the arrows and function keys among them, are dropped with the replies.
 
 use std::time::{Duration, Instant};
 
@@ -176,6 +177,8 @@ impl Replies {
             }
             // 0: ready; 3: a malfunction, but an answer
             (None, b'n', &[0 | 3]) => Item::End,
+            (None, b'u', &[code]) => kitty_key(code, 1).map_or(Item::Sequence, Item::Key),
+            (None, b'u', &[code, mods]) => kitty_key(code, mods).map_or(Item::Sequence, Item::Key),
             _ => Item::Sequence,
         };
         Some((i + 1, Some(item)))
@@ -407,6 +410,33 @@ fn key(b: u8) -> Option<KeyEvent> {
     Some(KeyEvent::new(code, mods))
 }
 
+/// A key kitty's keyboard protocol sends as `CSI code ; mods u`, as crossterm reads it, if it's
+/// one of those [`key`] passes on: Enter, Tab, Backspace, Esc or printable ASCII, with Shift, Alt
+/// and Ctrl. `mods` is one more than the modifiers' bits; the others' (Super, the locks) are left
+/// out.
+fn kitty_key(code: u16, mods: u16) -> Option<KeyEvent> {
+    let bits = mods.checked_sub(1)?;
+    let mut modifiers = KeyModifiers::NONE;
+    for (bit, m) in [
+        (1, KeyModifiers::SHIFT),
+        (2, KeyModifiers::ALT),
+        (4, KeyModifiers::CONTROL),
+    ] {
+        if bits & bit != 0 {
+            modifiers |= m;
+        }
+    }
+    let code = match code {
+        13 => KeyCode::Enter,
+        9 => KeyCode::Tab,
+        127 => KeyCode::Backspace,
+        27 => KeyCode::Esc,
+        32..=126 => KeyCode::Char(char::from(code as u8)),
+        _ => return None,
+    };
+    Some(KeyEvent::new(code, modifiers))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,6 +531,24 @@ mod tests {
                 KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
                 KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT),
+            ]
+        );
+    }
+
+    /// Keys in kitty's keyboard protocol, which ada asks for: Ctrl-C, Esc, Shift-Backspace and
+    /// `q` go on; an arrow, F5 and a key with an event type (which ada doesn't ask for) don't.
+    #[test]
+    fn kitty_protocol_keys_go_on() {
+        let typed = b"\x1b[99;5u\x1b[27u\x1b[1;2A\x1b[127;2u\x1b[15~\x1b[97;5:1uq";
+        let (_, done, keys) = read(&[typed, b"\x1b[0n"]);
+        assert!(done);
+        assert_eq!(
+            keys,
+            [
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                KeyEvent::new(KeyCode::Backspace, KeyModifiers::SHIFT),
+                char('q'),
             ]
         );
     }

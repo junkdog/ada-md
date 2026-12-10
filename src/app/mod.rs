@@ -168,6 +168,8 @@ pub enum Msg {
     /// `Esc`: clear the selection, or quit when there is none.
     Cancel,
     Back,
+    /// `Shift-Backspace`: back past the places in this file, to the last one in another.
+    BackFile,
     Forward,
     OpenOutline,
     /// `l`: the outline, listing the links.
@@ -388,6 +390,7 @@ impl Msg {
             Msg::Open { .. }
                 | Msg::Follow
                 | Msg::Back
+                | Msg::BackFile
                 | Msg::Forward
                 | Msg::Reload
                 | Msg::FileChanged { .. }
@@ -1675,7 +1678,7 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
     // goes ahead, so the keymap's idea of the mode stays right.
     if state.view.is_some() {
         match &msg {
-            Msg::Quit | Msg::Cancel | Msg::Back => {
+            Msg::Quit | Msg::Cancel | Msg::Back | Msg::BackFile => {
                 state.view = None;
                 state.status = None;
                 return state.visible_jobs();
@@ -1867,6 +1870,12 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Back => {
             state.status = None;
             let mut cmds = state.go_back();
+            cmds.extend(state.visible_jobs());
+            cmds
+        }
+        Msg::BackFile => {
+            state.status = None;
+            let mut cmds = state.go_back_file();
             cmds.extend(state.visible_jobs());
             cmds
         }
@@ -2999,6 +3008,60 @@ mod tests {
         assert!(top_line(&state) >= 120);
         update(&mut state, Msg::Forward);
         assert_eq!(state.status.as_deref(), Some("nothing to go forward to"));
+    }
+
+    /// `Shift-Backspace` goes back past the places in the file on screen, to the last place in
+    /// another; `L` walks through the places passed again, as single steps back would have left
+    /// them.
+    #[test]
+    fn back_file_passes_the_places_in_this_file() {
+        let mut state = walker();
+        update(
+            &mut state,
+            Msg::Scroll {
+                by: ScrollBy::Rows(1),
+            },
+        );
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        assert_eq!(only_load(&update(&mut state, Msg::Follow)), Some("b.md"));
+        load_at(&mut state, "b.md", &b_doc());
+        let landed = state.scroll;
+        state.jump_local(5);
+        state.jump_local(9);
+        assert_eq!(state.back.len(), 3);
+
+        assert_eq!(only_load(&update(&mut state, Msg::BackFile)), Some("a.md"));
+        assert_eq!(path(&state), "b.md", "nothing changes until a.md arrives");
+        assert_eq!(state.back.len(), 3);
+        load_at(&mut state, "a.md", &linked());
+        assert_eq!(state.scroll, 1);
+        assert_eq!(focused_dest(&state).as_deref(), Some("b.md#part-two"));
+        assert!(state.back.is_empty());
+
+        assert_eq!(only_load(&update(&mut state, Msg::Forward)), Some("b.md"));
+        load_at(&mut state, "b.md", &b_doc());
+        assert_eq!(state.scroll, landed);
+        update(&mut state, Msg::Forward);
+        assert_eq!(state.scroll, 5);
+        update(&mut state, Msg::Forward);
+        assert_eq!(state.scroll, 9);
+        update(&mut state, Msg::Forward);
+        assert_eq!(state.status.as_deref(), Some("nothing to go forward to"));
+    }
+
+    #[test]
+    fn back_file_with_no_other_file_behind() {
+        let mut state = walker();
+        update(&mut state, Msg::BackFile);
+        assert_eq!(state.status.as_deref(), Some("nothing to go back to"));
+        state.jump_local(5);
+        assert!(update(&mut state, Msg::BackFile).is_empty());
+        assert_eq!(state.status.as_deref(), Some("no other file to go back to"));
+        assert_eq!(
+            (state.scroll, state.back.len()),
+            (5, 1),
+            "the place is kept"
+        );
     }
 
     /// A diff on stdin, as git pages it: `src/x.rs`, which is there, and `gone.rs`, which isn't.

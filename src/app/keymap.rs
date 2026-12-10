@@ -89,6 +89,7 @@ actions! {
         PrevLink => "prev_link", "focus the previous link", ["shift-tab"],
         Follow => "follow", "follow the focused link", ["enter"],
         Back => "back", "go back", ["backspace", "H", "ctrl-o"],
+        BackFile => "back_file", "go back to the previous file", ["shift-backspace"],
         Forward => "forward", "go forward", ["L"],
     }
     "Search and outline" {
@@ -146,6 +147,7 @@ impl Action {
             Action::PrevLink => Msg::FocusLink { dir: Dir::Prev },
             Action::Follow => Msg::Follow,
             Action::Back => Msg::Back,
+            Action::BackFile => Msg::BackFile,
             Action::Forward => Msg::Forward,
             Action::Search => Msg::SearchOpen,
             Action::SearchNext => Msg::SearchNext { dir: Dir::Next },
@@ -226,6 +228,18 @@ impl Key {
 
     fn of(event: &KeyEvent) -> Self {
         Self::new(event.code, event.modifiers)
+    }
+
+    /// The key without Shift, if it has it. With kitty's keyboard protocol, the terminal tells
+    /// `Shift` on `Enter` or `Backspace`, which others send as the key alone: a key bound without
+    /// Shift answers to it with Shift too, unless Shift with it is bound to something else.
+    fn unshifted(self) -> Option<Self> {
+        let mut mods = self.mods;
+        mods.remove(KeyModifiers::SHIFT);
+        (mods != self.mods).then_some(Self {
+            code: self.code,
+            mods,
+        })
     }
 
     fn is_ctrl_c(self) -> bool {
@@ -903,7 +917,10 @@ impl Keymap {
                 self.pending = Some(key);
                 return None;
             }
-            None => self.bindings.find(&[key])?,
+            None => self
+                .bindings
+                .find(&[key])
+                .or_else(|| self.bindings.find(&[key.unshifted()?]))?,
         };
         match action {
             Action::Outline | Action::Links => {
@@ -1066,6 +1083,21 @@ mod tests {
         assert_eq!(press(&mut km, KeyCode::Enter), Some(Msg::Follow));
         assert_eq!(press(&mut km, KeyCode::Backspace), Some(Msg::Back));
         assert_eq!(press(&mut km, KeyCode::Char('L')), Some(Msg::Forward));
+        let shifted = |code| KeyEvent::new(code, KeyModifiers::SHIFT);
+        assert_eq!(km.map(shifted(KeyCode::Backspace)), Some(Msg::BackFile));
+        // kitty's keyboard protocol tells Shift on Enter, which others send as Enter alone
+        assert_eq!(km.map(shifted(KeyCode::Enter)), Some(Msg::Follow));
+    }
+
+    /// With `back_file` unbound, `Shift-Backspace` goes back as `Backspace` does, as it did
+    /// before terminals told the two apart.
+    #[test]
+    fn shift_falls_back_to_the_key_alone() {
+        let mut bindings = Bindings::default();
+        bindings.rebind(vec![(Action::BackFile, Vec::new())]);
+        let mut km = Keymap::new(bindings);
+        let shift_bs = KeyEvent::new(KeyCode::Backspace, KeyModifiers::SHIFT);
+        assert_eq!(km.map(shift_bs), Some(Msg::Back));
     }
 
     #[test]

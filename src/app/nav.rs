@@ -49,7 +49,8 @@ pub const READING: &str = "reading stdin…";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NavOp {
     Follow,
-    Back,
+    /// Back this many places: one, or with `Shift-Backspace`, to the last place in another file.
+    Back(usize),
     Forward,
     /// The same document again: no history.
     Reload,
@@ -532,7 +533,25 @@ impl State {
     }
 
     pub(super) fn go_back(&mut self) -> Vec<Cmd> {
-        self.go(NavOp::Back)
+        self.go(NavOp::Back(1))
+    }
+
+    /// `Shift-Backspace`: back past the places in the file on screen, a heading or a hunk it
+    /// jumped to, to the last place in another file. The places passed join the forward stack as
+    /// `Backspace` would have left them, so `L` walks through them again.
+    pub(super) fn go_back_file(&mut self) -> Vec<Cmd> {
+        if self.nav.is_some() {
+            return Vec::new();
+        }
+        let here = self.doc.as_ref().map(|d| &d.path);
+        match self.back.iter().rposition(|e| Some(&e.path) != here) {
+            Some(i) => self.go(NavOp::Back(self.back.len() - i)),
+            None if self.back.is_empty() => self.go(NavOp::Back(1)),
+            None => {
+                self.status = Some("no other file to go back to".into());
+                Vec::new()
+            }
+        }
     }
 
     pub(super) fn go_forward(&mut self) -> Vec<Cmd> {
@@ -543,14 +562,13 @@ impl State {
         if self.nav.is_some() {
             return Vec::new();
         }
-        let stack = if op == NavOp::Back {
-            &self.back
-        } else {
-            &self.forward
+        let entry = match op {
+            NavOp::Back(steps) => self.back.len().checked_sub(steps).map(|i| &self.back[i]),
+            _ => self.forward.last(),
         };
-        let Some(entry) = stack.last().cloned() else {
+        let Some(entry) = entry.cloned() else {
             self.status = Some(match op {
-                NavOp::Back => "nothing to go back to".into(),
+                NavOp::Back(_) => "nothing to go back to".into(),
                 _ => "nothing to go forward to".into(),
             });
             return Vec::new();
@@ -568,7 +586,8 @@ impl State {
         vec![self.load_cmd(entry.path)]
     }
 
-    /// Move the current place onto the stack opposite the one `op` takes from.
+    /// Move the current place onto the stack opposite the one `op` takes from, and with it the
+    /// places a `Back` of more than one step passes.
     fn shift_history(&mut self, op: NavOp) {
         let current = self.entry();
         match op {
@@ -576,9 +595,14 @@ impl State {
                 self.back.extend(current);
                 self.forward.clear();
             }
-            NavOp::Back => {
-                self.back.pop();
+            NavOp::Back(steps) => {
+                // the places passed over go to the forward stack nearest first, as single steps
+                // back would have put them
                 self.forward.extend(current);
+                for _ in 1..steps {
+                    self.forward.extend(self.back.pop());
+                }
+                self.back.pop();
             }
             NavOp::Forward => {
                 self.forward.pop();
