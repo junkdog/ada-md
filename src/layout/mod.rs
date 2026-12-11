@@ -231,7 +231,7 @@ const NO_LINK: u32 = u32::MAX;
 
 // MEM-010: XL's layout holds 212k spans and 39k rows, so a field added here is a regression to
 // measure first.
-const _: () = assert!(size_of::<Span>() == 12 && size_of::<Row>() == 32);
+const _: () = assert!(size_of::<Span>() == 12 && size_of::<Row>() == 28);
 
 impl Span {
     pub fn link(&self) -> Option<LinkId> {
@@ -273,8 +273,9 @@ pub enum RowKind {
 
 #[derive(Clone, Debug)]
 pub struct Row {
-    /// Indices into [`Layout::spans`].
-    pub spans: Range<u32>,
+    /// Its first span in [`Layout::spans`]: a row's spans run to the next row's first, the last
+    /// row's to the end, so it doesn't keep its end (MEM-019). Read them with [`Layout::spans`].
+    pub first_span: u32,
     /// The source lines this row renders; `LineRange::NONE` for decoration.
     pub src: LineRange,
     pub kind: RowKind,
@@ -305,17 +306,20 @@ pub struct Hit {
     pub window: Option<u16>,
 }
 
-/// Where a stretch of a search unit's text renders: bytes `start..end` of the unit, on `row`,
-/// starting at column `col` (ADR-12). In no-wrap code, `col` is where the code's window starts,
-/// and paint shifts by the horizontal offset.
+/// Where a stretch of a search unit's text renders: bytes `start..end` of the unit, starting at
+/// column `col` of its row (ADR-12). In no-wrap code, `col` is where the code's window starts,
+/// and paint shifts by the horizontal offset. Its row isn't kept here but in
+/// [`Layout::row_segs`] (MEM-019: 20 bytes to 16, XL's layout holds 79k of them): read it with
+/// [`Layout::seg_row`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchSeg {
     pub unit: UnitId,
     pub start: u32,
     pub end: u32,
-    pub row: u32,
     pub col: u16,
 }
+
+const _: () = assert!(size_of::<SearchSeg>() == 16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeadingRow {
@@ -484,6 +488,9 @@ pub struct Layout {
     pub hits: Vec<Hit>,
     /// Search units → rows and columns, in screen order: by row, then column.
     pub search: Vec<SearchSeg>,
+    /// Row `r`'s segments in [`Layout::search`] start at `row_segs[r]`, and run to the next
+    /// row's start: one past the last row, the segments' end. Empty where `search` is (print).
+    row_segs: Vec<u32>,
     /// Grid tables with body rows, in row order.
     pub grids: Vec<GridRows>,
     /// Every table, in row order.
@@ -510,6 +517,7 @@ impl Layout {
             headings: Vec::new(),
             hits: Vec::new(),
             search: Vec::new(),
+            row_segs: Vec::new(),
             grids: Vec::new(),
             tables: Vec::new(),
             code: Vec::new(),
@@ -536,9 +544,20 @@ impl Layout {
         shift(hit.cols.start)..shift(hit.cols.end)
     }
 
-    pub fn spans<'a>(&'a self, row: &Row) -> impl Iterator<Item = (&'a str, &'a Span)> + 'a {
-        let (first, last) = (row.spans.start as usize, row.spans.end as usize);
-        self.spans[first..last]
+    /// Row `r`'s spans, as indices into [`Layout::spans`].
+    pub fn row_spans(&self, r: usize) -> Range<usize> {
+        let first = self.rows[r].first_span as usize;
+        let end = self
+            .rows
+            .get(r + 1)
+            .map_or(self.spans.len(), |n| n.first_span as usize);
+        first..end
+    }
+
+    /// Row `r`'s spans with their text.
+    pub fn spans<'a>(&'a self, r: usize) -> impl Iterator<Item = (&'a str, &'a Span)> + 'a {
+        let Range { start: first, end } = self.row_spans(r);
+        self.spans[first..end]
             .iter()
             .enumerate()
             .map(move |(k, s)| {
@@ -552,7 +571,7 @@ impl Layout {
 
     /// A row's text, without styles.
     pub fn row_text(&self, row: usize) -> String {
-        self.spans(&self.rows[row]).map(|(t, _)| t).collect()
+        self.spans(row).map(|(t, _)| t).collect()
     }
 
     /// The first row that renders `line`, or failing that the first row after it.
@@ -569,10 +588,67 @@ impl Layout {
     /// later unit. Sought when a link to it is followed, not at every layout: from
     /// [`Layout::search`], so on screen only.
     pub fn block_row(&self, unit: UnitId) -> Option<u32> {
-        let exact = self.search.iter().find(|s| s.unit == unit);
+        let exact = self.search.iter().position(|s| s.unit == unit);
         exact
-            .or_else(|| self.search.iter().find(|s| s.unit > unit))
-            .map(|s| s.row)
+            .or_else(|| self.search.iter().position(|s| s.unit > unit))
+            .map(|i| self.seg_row(i))
+    }
+
+    /// The row segment `i` of [`Layout::search`] is on.
+    pub fn seg_row(&self, i: usize) -> u32 {
+        // the last row starting at or before it: rows without segments start where the next does
+        (self.row_segs.partition_point(|&first| first as usize <= i) as u32).saturating_sub(1)
+    }
+
+    /// [`Layout::seg_row`], looked for from row `from` on when segment `i` is on it or after it:
+    /// rows 1, 2, 4… past `from` until one starts past it, then halving the last such step. A
+    /// search's matches come in order, so their segments' rows mostly do too, a few rows apart:
+    /// halving the whole map for each, projecting 18k matches on XL took 18% longer (MEM-019).
+    pub fn seg_row_from(&self, i: usize, from: u32) -> u32 {
+        let from = from as usize;
+        let Some(ahead) = (self.row_segs.get(from))
+            .filter(|&&first| first as usize <= i)
+            .map(|_| &self.row_segs[from + 1..])
+        else {
+            return self.seg_row(i);
+        };
+        // the last row starting at or before it: `from` and the rows after it that do
+        let (mut lo, mut step) = (0, 1);
+        while lo + step <= ahead.len() && ahead[lo + step - 1] as usize <= i {
+            lo += step;
+            step *= 2;
+        }
+        let window = &ahead[lo..ahead.len().min(lo + step)];
+        (from + lo + window.partition_point(|&first| first as usize <= i)) as u32
+    }
+
+    /// The segments of [`Layout::search`] on `rows`.
+    pub fn row_segs(&self, rows: Range<u32>) -> Range<usize> {
+        let at = |r: u32| {
+            (self.row_segs.get(r as usize)).map_or(self.search.len(), |&first| first as usize)
+        };
+        let start = at(rows.start);
+        start..at(rows.end).max(start)
+    }
+
+    /// Note that the next segment, `self.search.len()`, goes on `row`: the rows up to it that
+    /// have no start yet start there. Segments come in screen order.
+    fn seg_on(&mut self, row: u32) {
+        debug_assert!(
+            self.row_segs.len() <= row as usize + 1,
+            "a segment on row {row}, above the last segment's row"
+        );
+        let next = self.search.len() as u32;
+        let to = row as usize + 1;
+        if self.row_segs.len() < to {
+            self.row_segs.resize(to, next);
+        }
+    }
+
+    /// End [`Layout::row_segs`] past the last row, once laid out with its search segments.
+    fn end_segs(&mut self) {
+        let end = self.search.len() as u32;
+        self.row_segs.resize(self.rows.len() + 1, end);
     }
 
     /// The line number `row` shows: the first source line it renders, unless the row before
@@ -669,6 +745,7 @@ fn relayout_lines(
         mut headings,
         mut hits,
         mut search,
+        mut row_segs,
         mut grids,
         mut tables,
         mut code,
@@ -719,8 +796,10 @@ fn relayout_lines(
     };
     spans.reserve(span_room);
     rows.reserve(row_room);
+    row_segs.clear();
     if screen {
         search.reserve(seg_room);
+        row_segs.reserve(row_room + 1);
     }
     block_rows.clear();
     block_rows.reserve(doc.blocks.len());
@@ -746,6 +825,7 @@ fn relayout_lines(
         headings,
         hits,
         search,
+        row_segs,
         grids,
         tables,
         code,
@@ -774,6 +854,9 @@ fn relayout_lines(
         b.out.text.len(),
         "text past the last span"
     );
+    if screen {
+        b.out.end_segs();
+    }
     b.out
 }
 
@@ -810,6 +893,7 @@ pub fn append_lines(
     let mut b = Builder::new(doc, measure, glyphs, out, true);
     code::layout_from(&mut b, code, *src, (from, at));
     b.out.block_rows[0].end = b.out.row_count();
+    b.out.end_segs();
     *layout = b.out;
     true
 }
@@ -825,6 +909,7 @@ impl<'a> Builder<'a> {
         screen: bool,
     ) -> Self {
         let (params, margin) = (out.params, out.margin);
+        let out_spans = out.spans.len() as u32;
         // the rows lay out beside the numbers; `out.params` keeps the width asked for, which is
         // what relayouts compare
         let inner = LayoutParams {
@@ -846,6 +931,7 @@ impl<'a> Builder<'a> {
             list_depth: 0,
             pin: None,
             row_start: 0,
+            rows_end: out_spans,
             col: 0,
             search_col: 0,
             stripe: None,
@@ -932,6 +1018,9 @@ struct Builder<'a> {
     pin: Option<LineRange>,
     /// Where the row being built starts in `out.spans`.
     row_start: u32,
+    /// Where the last row's spans end, checked and kept up in debug builds only: a row's spans
+    /// run to the next row's first ([`Row::first_span`]), so none may come between two rows.
+    rows_end: u32,
     /// The column the next span lands in.
     col: u16,
     /// The column where the last search segment ends.
@@ -1113,6 +1202,7 @@ impl Builder<'_> {
 
     fn begin_row(&mut self) {
         self.row_start = self.out.spans.len() as u32;
+        debug_assert_eq!(self.row_start, self.rows_end, "spans outside a row");
         self.col = 0;
         let Builder {
             prefixes,
@@ -1140,14 +1230,18 @@ impl Builder<'_> {
             }
         };
         self.out.rows.push(Row {
-            spans: self.row_start..self.out.spans.len() as u32,
+            first_span: self.row_start,
             src: self.pin.unwrap_or(src),
             kind,
         });
+        if cfg!(debug_assertions) {
+            self.rows_end = self.out.spans.len() as u32;
+        }
     }
 
     fn blank_row(&mut self) {
         self.row_start = self.out.spans.len() as u32;
+        debug_assert_eq!(self.row_start, self.rows_end, "spans outside a row");
         self.col = 0;
         let Builder {
             prefixes,
@@ -1363,17 +1457,22 @@ impl Builder<'_> {
             return;
         }
         let row = self.out.row_count();
-        if let Some(last) = self.out.search.last_mut()
-            && (last.unit, last.row, last.end) == (unit, row, range.start)
+        // the last segment is on this row when the row has a start, and segments from it
+        let on_row = (self.out.row_segs.len() == row as usize + 1)
+            .then(|| self.out.row_segs[row as usize] as usize)
+            .is_some_and(|first| first < self.out.search.len());
+        if on_row
+            && let Some(last) = self.out.search.last_mut()
+            && (last.unit, last.end) == (unit, range.start)
             && self.search_col == cols.start
         {
             last.end = range.end;
         } else {
+            self.out.seg_on(row);
             self.out.search.push(SearchSeg {
                 unit,
                 start: range.start,
                 end: range.end,
-                row,
                 col: cols.start,
             });
         }
@@ -1593,7 +1692,7 @@ impl Builder<'_> {
         self.list_depth += 1;
         let last = list
             .start
-            .map(|s| s.saturating_add(list.items.len().saturating_sub(1) as u64));
+            .map(|s| u64::from(s).saturating_add(list.items.len().saturating_sub(1) as u64));
         let num_width = last.map_or(0, |n| n.to_string().len());
         for (i, item) in list.items.iter().enumerate() {
             if i > 0 && !list.tight {
@@ -1605,7 +1704,10 @@ impl Builder<'_> {
                     (glyph.to_owned(), key)
                 }
                 (None, Some(start)) => (
-                    format!("{:>num_width$}. ", start.saturating_add(i as u64)),
+                    format!(
+                        "{:>num_width$}. ",
+                        u64::from(start).saturating_add(i as u64)
+                    ),
                     StyleKey::ListNumber,
                 ),
                 (None, None) => (

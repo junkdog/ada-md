@@ -172,7 +172,7 @@ fn collect(blocks: &[Block], doc: &Doc, glyphs: &Glyphs, texts: &mut Texts) {
     // runs' text, and where their math is
     fn put_runs(texts: &mut Texts, inlines: &Inlines, doc: &Doc, glyphs: &Glyphs) {
         let runs = doc.runs(inlines);
-        if !runs.iter().any(|r| matches!(r.kind, RunKind::Math(_))) {
+        if !runs.iter().any(|r| matches!(r.kind(), RunKind::Math(_))) {
             return put(texts, inlines.unit, wrap::unit_text(runs, doc, glyphs));
         }
         let (text, math) = wrap::unit_text_math(runs, doc, glyphs);
@@ -379,6 +379,8 @@ impl Projection {
         let mut cells = Vec::new();
         // (segment, byte, columns from the segment's start to the byte)
         let mut measured = (u32::MAX, 0, 0);
+        // the row of the last segment a match was on, where the next one's row is looked for from
+        let mut near = 0;
         for (at, m) in matches.iter().enumerate() {
             let at = at as u32;
             match map.units.get(m.unit as usize).map(|u| u.kind) {
@@ -417,14 +419,16 @@ impl Projection {
                             measured = (i, to, cols);
                             geom::cells(cols)
                         };
-                        let window = match layout.rows[seg.row as usize].kind {
+                        let row = layout.seg_row_from(i as usize, near);
+                        near = row;
+                        let window = match layout.rows[row as usize].kind {
                             RowKind::Code { .. } if nowrap => Some(seg.col),
                             // a diagram scrolls sideways whether code wraps or not
                             RowKind::Diagram { x, .. } => Some(x),
                             _ => None,
                         };
                         cells.push(Cells {
-                            row: seg.row,
+                            row,
                             cols: seg.col.saturating_add(width(a))
                                 ..seg.col.saturating_add(width(b)),
                             at,
@@ -629,9 +633,9 @@ mod tests {
                         if map.units[m.unit as usize].kind != UnitKind::Visible {
                             continue;
                         }
-                        for seg in layout.search.iter().filter(|s| s.unit == m.unit) {
-                            if m.start.max(seg.start) < m.end.min(seg.end) {
-                                scanned.push((at as u32, seg.row));
+                        for (i, seg) in layout.search.iter().enumerate() {
+                            if seg.unit == m.unit && m.start.max(seg.start) < m.end.min(seg.end) {
+                                scanned.push((at as u32, layout.seg_row(i)));
                             }
                         }
                     }

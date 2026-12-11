@@ -64,14 +64,14 @@ pub fn view(state: &State, buf: &mut Grid) {
         };
         // the grid is blank, and the text style is already over it
         for &(y, r) in &lines {
-            if let Some(row) = layout.rows.get(r as usize) {
+            if r < layout.row_count() {
                 if numbers > 0 {
                     let mut x = doc_area.x;
                     painter.number(r, &mut |text, style| {
                         (x, _) = buf.set_stringn(x, y, text, usize::from(numbers), style);
                     });
                 }
-                painter.row_into(buf, rows_area.x, y, rows_area.right(), row);
+                painter.row_into(buf, rows_area.x, y, rows_area.right(), r);
             }
         }
         overlays(buf, rows_area, state, doc, &lines);
@@ -301,7 +301,7 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
     {
         for &(y, r) in lines.iter().filter(|(_, r)| table.rows.contains(r)) {
             let mut x = 0;
-            for (_, span) in layout.spans(&layout.rows[r as usize]) {
+            for (_, span) in layout.spans(r as usize) {
                 let cols = x..x + span.width;
                 x = cols.end;
                 if matches!(span.key, StyleKey::TableBorder | StyleKey::TableHeader) {

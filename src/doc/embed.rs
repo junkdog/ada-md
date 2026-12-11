@@ -267,21 +267,19 @@ pub(super) struct Offsets {
 
 impl Offsets {
     pub fn run(self, run: &Run) -> Run {
-        Run {
-            text: TextRange {
-                start: run.text.start + self.text,
-                end: run.text.end + self.text,
-            },
-            link: run.link.map(|l| l + self.links),
-            kind: match run.kind {
-                RunKind::Math(id) => RunKind::Math(id + self.math),
-                RunKind::InlineImage(l) => RunKind::InlineImage(l + self.links),
-                RunKind::Embed(l) => RunKind::Embed(l + self.links),
-                RunKind::FootnoteRef(f) => RunKind::FootnoteRef(f + self.footnotes),
-                kind => kind,
-            },
-            ..*run
-        }
+        let text = TextRange {
+            start: run.text.start + self.text,
+            end: run.text.end + self.text,
+        };
+        let kind = match run.kind() {
+            RunKind::Math(id) => RunKind::Math(id + self.math),
+            RunKind::InlineImage(l) => RunKind::InlineImage(l + self.links),
+            RunKind::Embed(l) => RunKind::Embed(l + self.links),
+            RunKind::FootnoteRef(f) => RunKind::FootnoteRef(f + self.footnotes),
+            kind => kind,
+        };
+        let link = run.link().map(|l| l + self.links);
+        Run::new(text, run.style, link, run.src_line, kind)
     }
 
     pub fn link(self, mut link: LinkRef) -> LinkRef {

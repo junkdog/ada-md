@@ -95,7 +95,9 @@ fn print_layout_is_the_screen_layout_without_search_and_hits() {
             let mut screen = layout_measured(&doc, &measure, &theme.glyphs, params(width));
             let print = layout_print(&doc, &measure, &theme.glyphs, params(width));
             assert!(print.search.is_empty() && print.hits.is_empty(), "{name}");
+            assert!(print.row_segs.is_empty(), "{name}");
             screen.search.clear();
+            screen.row_segs.clear();
             screen.hits.clear();
             assert_eq!(
                 format!("{screen:?}"),
@@ -173,7 +175,7 @@ fn code_rows_know_their_byte_offsets() {
         assert_eq!(line, 0);
         assert_eq!(from as usize, joined.len());
         let code: String = l
-            .spans(&l.rows[i])
+            .spans(i)
             .filter(|(_, s)| s.key == crate::theme::StyleKey::CodeText)
             .map(|(t, _)| t)
             .collect();
@@ -257,8 +259,26 @@ fn mapping_and_width_invariants() {
 
 /// Every search segment shows exactly its stretch of the unit's text, where it says it does.
 pub(crate) fn check_search_segs(l: &Layout, map: &crate::search::SearchMap, what: &str) {
-    for seg in &l.search {
-        let row = &l.rows[seg.row as usize];
+    let mut last = 0;
+    for (i, seg) in l.search.iter().enumerate() {
+        let r = l.seg_row(i);
+        assert!(
+            r >= last,
+            "{what}: segment {i} on row {r}, after row {last}'s"
+        );
+        assert!(
+            l.row_segs(r..r + 1).contains(&i),
+            "{what}: row {r} without segment {i}"
+        );
+        for from in [0, last, r, r + 1] {
+            assert_eq!(
+                l.seg_row_from(i, from),
+                r,
+                "{what}: segment {i} from row {from}"
+            );
+        }
+        last = r;
+        let row = &l.rows[r as usize];
         if !l.params.code_wrap && matches!(row.kind, RowKind::Code { .. }) {
             continue;
         }
@@ -269,7 +289,7 @@ pub(crate) fn check_search_segs(l: &Layout, map: &crate::search::SearchMap, what
         let expected = expected.replace(super::wrap::NBSP, " ");
         let width = unicode_width::UnicodeWidthStr::width(expected.as_str());
         // Columns as layout counts them: string widths, which treat emoji sequences as one.
-        let text = l.row_text(seg.row as usize);
+        let text = l.row_text(r as usize);
         let col = |i: usize| unicode_width::UnicodeWidthStr::width(&text[..i]);
         let mut bounds = (0..=text.len()).filter(|&i| text.is_char_boundary(i));
         let start = usize::from(seg.col);
@@ -288,7 +308,7 @@ pub(crate) fn check_invariants(l: &Layout, footnote_block: Option<usize>, what: 
     let mut last = 0;
     for (i, row) in l.rows.iter().enumerate() {
         let text = l.row_text(i);
-        let width: u16 = l.spans(row).map(|(_, s)| s.width).sum();
+        let width: u16 = l.spans(i).map(|(_, s)| s.width).sum();
         // A no-wrap code span is a window onto its whole line, so only its width is fixed.
         let window = !l.params.code_wrap && matches!(row.kind, RowKind::Code { .. });
         if !window {
@@ -569,9 +589,7 @@ fn cells_keep_links_and_styles_when_wrapped() {
         .collect::<Vec<_>>()
         .join(" ");
     assert_eq!(linked, "the long link text");
-    let bold: Vec<_> = l
-        .rows
-        .iter()
+    let bold: Vec<_> = (0..l.rows.len())
         .flat_map(|r| l.spans(r))
         .filter(|(_, s)| s.inline.contains(crate::doc::InlineStyle::STRONG))
         .map(|(t, _)| t.trim())
@@ -892,8 +910,8 @@ fn line_numbers_take_columns_and_number_first_rows() {
     assert_eq!((l.numbers, plain.numbers), (3, 0), "two digits and a space");
     assert_eq!(l.params.width, 40, "relayouts compare the width asked for");
     assert!(l.rows.len() > plain.rows.len(), "the rows have less room");
-    for (i, row) in l.rows.iter().enumerate() {
-        let width: u16 = l.spans(row).map(|(_, s)| s.width).sum();
+    for i in 0..l.rows.len() {
+        let width: u16 = l.spans(i).map(|(_, s)| s.width).sum();
         assert!(width <= 40 - 3, "row {i} is {width} wide");
     }
     let shown: Vec<u32> = (0..l.row_count())
@@ -932,14 +950,9 @@ fn pads_and_nbsps_show_as_spaces() {
         ]
     );
     assert!(!l.text.contains(super::wrap::PAD), "{:?}", l.text);
-    for (i, row) in l.rows.iter().enumerate() {
-        let width: u16 = l.spans(row).map(|(_, s)| s.width).sum();
-        assert_eq!(
-            usize::from(width),
-            super::wrap::text_width(&rows[i]),
-            "{:?}",
-            rows[i]
-        );
+    for (i, row) in rows.iter().enumerate() {
+        let width: u16 = l.spans(i).map(|(_, s)| s.width).sum();
+        assert_eq!(usize::from(width), super::wrap::text_width(row), "{row:?}");
     }
 }
 
@@ -1078,9 +1091,8 @@ fn appended_lines_lay_out_as_the_whole_file() {
         assert_eq!(grown.search, whole.search, "{case}");
         assert_eq!(grown.block_rows, whole.block_rows, "{case}");
         let kinds = |l: &Layout| {
-            l.rows
-                .iter()
-                .map(|r| (r.kind, r.spans.clone()))
+            (0..l.rows.len())
+                .map(|r| (l.rows[r].kind, l.row_spans(r)))
                 .collect::<Vec<_>>()
         };
         assert_eq!(kinds(&grown), kinds(&whole), "{case}");

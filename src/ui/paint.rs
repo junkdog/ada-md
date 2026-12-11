@@ -10,7 +10,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::LinkState;
 use crate::doc::CodeId;
 use crate::highlight::{self, Highlights, Run, Words};
-use crate::layout::{Layout, Row, RowKind, Span};
+use crate::layout::{Layout, RowKind, Span};
 use crate::theme::{StyleKey, Theme};
 
 /// A laid-out span's style.
@@ -35,15 +35,15 @@ pub struct Painter<'a> {
 impl Painter<'_> {
     /// Paint rows starting at `scroll` into `area`.
     pub fn rows(&self, buf: &mut Grid, area: Rect, scroll: u32) {
-        let rows = self.layout.rows.iter().skip(scroll as usize);
-        for (y, row) in (area.y..area.bottom()).zip(rows) {
-            self.row_into(buf, area.x, y, area.right(), row);
+        let rows = scroll..self.layout.row_count();
+        for (y, r) in (area.y..area.bottom()).zip(rows) {
+            self.row_into(buf, area.x, y, area.right(), r);
         }
     }
 
-    /// Paint row `row` on line `y`, from `x` up to `right`.
-    pub fn row_into(&self, buf: &mut Grid, mut x: u16, y: u16, right: u16, row: &Row) {
-        self.row(row, &mut |text, style| {
+    /// Paint row `r` on line `y`, from `x` up to `right`.
+    pub fn row_into(&self, buf: &mut Grid, mut x: u16, y: u16, right: u16, r: u32) {
+        self.row(r, &mut |text, style| {
             if x < right {
                 (x, _) = buf.set_stringn(x, y, text, usize::from(right - x), style);
             }
@@ -65,14 +65,15 @@ impl Painter<'_> {
     }
 
     /// A row's styled pieces, left to right. Their widths add up to the row's.
-    pub fn row(&self, row: &Row, emit: &mut impl FnMut(&str, Style)) {
+    pub fn row(&self, r: u32, emit: &mut impl FnMut(&str, Style)) {
+        let (row, r) = (&self.layout.rows[r as usize], r as usize);
         if let RowKind::Diagram { block, x } = row.kind {
-            self.diagram_row(row, block, x, emit);
+            self.diagram_row(r, block, x, emit);
             return;
         }
         let RowKind::Code { block, line, from } = row.kind else {
             let Some(stripe) = &row.stripe() else {
-                for (text, span) in self.layout.spans(row) {
+                for (text, span) in self.layout.spans(r) {
                     emit(text, self.style(span));
                 }
                 return;
@@ -80,7 +81,7 @@ impl Painter<'_> {
             let bg = self.theme.styles[StyleKey::TableRowAlt as usize];
             let plain = self.theme.styles[StyleKey::Text as usize].bg;
             let mut col = 0;
-            for (text, span) in self.layout.spans(row) {
+            for (text, span) in self.layout.spans(r) {
                 let style = self.style(span);
                 let width = span.width;
                 // Spans with a background of their own, like inline code, keep it.
@@ -121,7 +122,7 @@ impl Painter<'_> {
                 StyleKey::CodeBlock | StyleKey::CodeText | StyleKey::CodeWrapMark
             )
         };
-        let spans: Vec<_> = self.layout.spans(row).collect();
+        let spans: Vec<_> = self.layout.spans(r).collect();
         let code = spans.iter().position(|(_, s)| s.key == StyleKey::CodeText);
 
         let wrap = self.layout.params.code_wrap;
@@ -172,13 +173,7 @@ impl Painter<'_> {
 
     /// A diagram row (ADR-35): what's left of column `start` as it is, the diagram through its
     /// block's window at the shared offset, with the clip marks on a clipped edge's column.
-    fn diagram_row(
-        &self,
-        row: &Row,
-        block: CodeId,
-        start: u16,
-        emit: &mut impl FnMut(&str, Style),
-    ) {
+    fn diagram_row(&self, r: usize, block: CodeId, start: u16, emit: &mut impl FnMut(&str, Style)) {
         let info = self
             .layout
             .code
@@ -189,7 +184,7 @@ impl Painter<'_> {
         let window = usize::from(info.window);
         let mut col = 0;
         let mut shown: Vec<(String, Style)> = Vec::new();
-        for (text, span) in self.layout.spans(row) {
+        for (text, span) in self.layout.spans(r) {
             let style = self.style(span);
             let at = usize::from(col);
             col += span.width;
@@ -605,9 +600,8 @@ mod tests {
                 code_x,
                 links: &[],
             };
-            l.rows
-                .iter()
-                .filter(|r| matches!(r.kind, RowKind::Diagram { .. }))
+            (0..l.row_count())
+                .filter(|&r| matches!(l.rows[r as usize].kind, RowKind::Diagram { .. }))
                 .map(|r| {
                     let mut s = String::new();
                     p.row(r, &mut |t: &str, _| s.push_str(t));

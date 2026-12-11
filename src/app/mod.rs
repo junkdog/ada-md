@@ -3122,7 +3122,7 @@ mod tests {
             let hit = layout.hits.iter().find(|h| h.link == 0).unwrap();
             // the row's cells, ascii: a span's text cut or padded to its width
             let mut row = String::new();
-            for (t, span) in layout.spans(&layout.rows[hit.row as usize]) {
+            for (t, span) in layout.spans(hit.row as usize) {
                 let w = usize::from(span.width);
                 row.push_str(&format!("{t:w$}"));
             }
@@ -4683,7 +4683,7 @@ mod tests {
                 .map(|(_, s)| u32::from(s.width))
                 .sum::<u32>()
         };
-        let widest = doc.layout.rows.iter().map(width).max();
+        let widest = (0..doc.layout.rows.len()).map(width).max();
         assert!(widest.unwrap() > 60, "{widest:?}");
         let langs: Vec<&str> = cmds
             .iter()

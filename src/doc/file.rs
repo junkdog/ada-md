@@ -23,7 +23,7 @@ pub fn code_of(text: Text, lang: Option<&str>) -> Doc {
     let starts = line_starts(&text);
     Doc {
         blocks: vec![Block {
-            kind: BlockKind::Code(CodeBlock {
+            kind: BlockKind::Code(Box::new(CodeBlock {
                 id: 0,
                 lang: lang.map(Into::into),
                 hash: content_hash(&text),
@@ -34,7 +34,7 @@ pub fn code_of(text: Text, lang: Option<&str>) -> Doc {
                 diagram: super::diagram(lang, &text),
                 colors: None,
                 text,
-            }),
+            })),
             src: LineRange::new(1, lines),
         }],
         line_starts: starts,
@@ -130,7 +130,7 @@ pub fn code_piece(text: Arc<str>, lang: Option<&str>, first_line: u32, hash: u64
     let lines = code_line_count(&text) as UnitId;
     Doc {
         blocks: vec![Block {
-            kind: BlockKind::Code(CodeBlock {
+            kind: BlockKind::Code(Box::new(CodeBlock {
                 id: 0,
                 lang: lang.map(Into::into),
                 text: text.into(),
@@ -141,7 +141,7 @@ pub fn code_piece(text: Arc<str>, lang: Option<&str>, first_line: u32, hash: u64
                 first_unit: 0,
                 diagram: None,
                 colors: None,
-            }),
+            })),
             src: LineRange::new(first_line, first_line + lines.max(1) - 1),
         }],
         code_count: 1,

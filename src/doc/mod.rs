@@ -150,8 +150,9 @@ pub struct Block {
     pub src: LineRange,
 }
 
-// a variant held in place grows every block, and the parse with it (OBS-010's properties)
-const _: () = assert!(size_of::<Block>() == 104);
+// a variant held in place grows every block, and the parse with it (OBS-010's properties; MEM-019:
+// tables and code boxed, 104 bytes to 56, as XL's 9.4k blocks hold 578 of them)
+const _: () = assert!(size_of::<Block>() == 56);
 
 #[derive(Debug)]
 pub enum BlockKind {
@@ -166,8 +167,8 @@ pub enum BlockKind {
         callout: Option<Callout>,
         blocks: Vec<Block>,
     },
-    Code(CodeBlock),
-    Table(Table),
+    Code(Box<CodeBlock>),
+    Table(Box<Table>),
     /// A paragraph that consists of a single image.
     Image {
         link: LinkId,
@@ -217,7 +218,9 @@ pub struct Property {
 #[derive(Debug)]
 pub struct List {
     /// The first number of an ordered list; `None` for bullets.
-    pub start: Option<u64>,
+    /// An ordered list's first number: CommonMark's are 9 digits at most, and a `u64` here
+    /// grew every block by 8 bytes (MEM-019).
+    pub start: Option<u32>,
     pub tight: bool,
     pub items: Vec<ListItem>,
 }
@@ -488,7 +491,7 @@ impl Slots {
 pub fn plain_text(runs: &[Run], text: &str) -> String {
     let mut out = String::new();
     for run in runs {
-        match run.kind {
+        match run.kind() {
             RunKind::Text | RunKind::Math(_) | RunKind::InlineImage(_) | RunKind::Embed(_) => {
                 out.push_str(run.text.of(text));
             }
@@ -499,16 +502,104 @@ pub fn plain_text(runs: &[Run], text: &str) -> String {
     out
 }
 
-#[derive(Clone, Copy, Debug)]
+/// A run of inline text. Its link and kind are packed (MEM-019: 32 bytes to 24, XL's document
+/// holds 86k of them): read them with [`Run::link`] and [`Run::kind`].
+#[derive(Clone, Copy)]
 pub struct Run {
     /// Unescaped text: what is rendered and searched, a range of [`Doc::text`] (read it with
     /// [`Doc::run_text`]).
     pub text: TextRange,
-    pub style: InlineStyle,
-    pub link: Option<LinkId>,
+    /// The [`LinkId`], or [`NO_LINK`]: an `Option<LinkId>` took 8 bytes.
+    link_id: u32,
     /// The source line this run starts on.
     pub src_line: u32,
-    pub kind: RunKind,
+    /// The id [`RunKind`]'s variant carries, 0 for one without.
+    id: u32,
+    pub style: InlineStyle,
+    /// [`RunKind`]'s variant: beside the style byte, where a `RunKind` field took 8 bytes of
+    /// its own (a tag and its padding).
+    tag: KindTag,
+}
+
+/// [`Run`]'s link for none.
+const NO_LINK: u32 = u32::MAX;
+
+// MEM-019: XL's document holds 86k runs, so a field added here is a regression to measure first.
+const _: () = assert!(size_of::<Run>() == 24);
+
+/// [`RunKind`]'s variants, without their ids: [`Run::tag`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum KindTag {
+    Text,
+    SoftBreak,
+    HardBreak,
+    Math,
+    InlineImage,
+    Embed,
+    FootnoteRef,
+}
+
+impl Run {
+    pub fn new(
+        text: TextRange,
+        style: InlineStyle,
+        link: Option<LinkId>,
+        src_line: u32,
+        kind: RunKind,
+    ) -> Self {
+        let (tag, id) = match kind {
+            RunKind::Text => (KindTag::Text, 0),
+            RunKind::SoftBreak => (KindTag::SoftBreak, 0),
+            RunKind::HardBreak => (KindTag::HardBreak, 0),
+            RunKind::Math(id) => (KindTag::Math, id),
+            RunKind::InlineImage(id) => (KindTag::InlineImage, id),
+            RunKind::Embed(id) => (KindTag::Embed, id),
+            RunKind::FootnoteRef(id) => (KindTag::FootnoteRef, id),
+        };
+        debug_assert!(link != Some(NO_LINK), "link id {NO_LINK} is the sentinel");
+        Self {
+            text,
+            link_id: link.unwrap_or(NO_LINK),
+            src_line,
+            id,
+            style,
+            tag,
+        }
+    }
+
+    pub fn link(&self) -> Option<LinkId> {
+        (self.link_id != NO_LINK).then_some(self.link_id)
+    }
+
+    pub fn kind(&self) -> RunKind {
+        match self.tag {
+            KindTag::Text => RunKind::Text,
+            KindTag::SoftBreak => RunKind::SoftBreak,
+            KindTag::HardBreak => RunKind::HardBreak,
+            KindTag::Math => RunKind::Math(self.id),
+            KindTag::InlineImage => RunKind::InlineImage(self.id),
+            KindTag::Embed => RunKind::Embed(self.id),
+            KindTag::FootnoteRef => RunKind::FootnoteRef(self.id),
+        }
+    }
+
+    /// A run of [`RunKind::Text`], the common kind, told without building its [`RunKind`].
+    pub fn is_text(&self) -> bool {
+        self.tag == KindTag::Text
+    }
+}
+
+impl std::fmt::Debug for Run {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Run")
+            .field("text", &self.text)
+            .field("style", &self.style)
+            .field("link", &self.link())
+            .field("src_line", &self.src_line)
+            .field("kind", &self.kind())
+            .finish()
+    }
 }
 
 /// A run's text: bytes `start..end` of its document's [`Doc::text`].
@@ -762,7 +853,7 @@ impl Doc {
             .map(|p| p.source.id);
         let mut out = Vec::new();
         self.each_block(&mut |block| match &block.kind {
-            BlockKind::Code(code) => out.push(code),
+            BlockKind::Code(code) => out.push(&**code),
             BlockKind::Properties(p) if Some(p.source.id) == own => out.push(&p.source),
             _ => {}
         });
@@ -776,7 +867,7 @@ impl Doc {
             if let BlockKind::Table(t) = &block.kind
                 && let Some(slot) = out.get_mut(t.id as usize)
             {
-                *slot = Some(t);
+                *slot = Some(&**t);
             }
         });
         out.into_iter().flatten().collect()

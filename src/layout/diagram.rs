@@ -153,11 +153,11 @@ fn found_labels(b: &mut Builder<'_>, lines: &Lines<'_>, canvas: &Canvas, first: 
         if let Some(col) = col
             && canvas.holds(f.row as usize, f.col as usize, text)
         {
+            b.out.seg_on(first + f.row);
             b.out.search.push(SearchSeg {
                 unit,
                 start: at,
                 end: at + f.len,
-                row: first + f.row,
                 col,
             });
         }

@@ -110,12 +110,19 @@ impl<'a> View<'a> {
         text.get(s.start as usize..s.end as usize).unwrap_or("")
     }
 
-    /// For a segment in no-wrap code or a diagram: the screen column its block's window starts
+    /// The row segment `i` is on.
+    fn row(&self, i: usize) -> u32 {
+        self.layout.seg_row(i)
+    }
+
+    /// For segment `i` in no-wrap code or a diagram: the screen column its block's window starts
     /// at, and how far the shared offset shifts the content left.
-    fn window(&self, s: &SearchSeg) -> Option<(u16, u16)> {
-        let row = self.layout.rows.get(s.row as usize)?;
+    fn window(&self, i: usize) -> Option<(u16, u16)> {
+        let row = self.layout.rows.get(self.row(i) as usize)?;
         let (start, block) = match row.kind {
-            RowKind::Code { block, .. } if !self.layout.params.code_wrap => (s.col, block),
+            RowKind::Code { block, .. } if !self.layout.params.code_wrap => {
+                (self.segs()[i].col, block)
+            }
             RowKind::Diagram { block, x } => (x, block),
             _ => return None,
         };
@@ -149,7 +156,7 @@ impl<'a> View<'a> {
             return Some(at);
         }
         let segs = self.segs();
-        let i = segs.partition_point(|s| s.row < row);
+        let i = self.layout.row_segs(row..row).start;
         let last = |j: usize| At {
             seg: j,
             off: segs[j].end,
@@ -173,14 +180,13 @@ impl<'a> View<'a> {
     /// one before it, or at the start of the one after.
     fn at_cell(&self, row: u32, col: u16, after: bool) -> Option<At> {
         let segs = self.segs();
-        let first = segs.partition_point(|s| s.row < row);
-        let end = first + segs[first..].partition_point(|s| s.row <= row);
+        let Range { start: first, end } = self.layout.row_segs(row..row + 1);
         if first == end {
             return None;
         }
         for i in first..end {
             let s = &segs[i];
-            let c = match self.window(s) {
+            let c = match self.window(i) {
                 Some((start, x)) if col >= start => col.saturating_add(x),
                 _ => col,
             };
@@ -372,8 +378,8 @@ impl<'a> View<'a> {
         let nonempty = |(_, r): &(usize, Range<u32>)| !r.is_empty();
         let unit = segs[lo.seg].unit;
         let (tl, th) = (
-            self.table_at(segs[lo.seg].row),
-            self.table_at(segs[hi.seg].row),
+            self.table_at(self.row(lo.seg)),
+            self.table_at(self.row(hi.seg)),
         );
         // one unit: on its own, or a cell that wraps, among its neighbors' rows (a record card's
         // key shows on every card, so both ends must be on one)
@@ -382,9 +388,7 @@ impl<'a> View<'a> {
                 || tl
                     .filter(|_| tl == th)
                     .and_then(|t| Shown::of(self, t))
-                    .is_some_and(|sh| {
-                        sh.cell(self, &segs[lo.seg]).0 == sh.cell(self, &segs[hi.seg]).0
-                    }));
+                    .is_some_and(|sh| sh.cell(self, lo.seg).0 == sh.cell(self, hi.seg).0));
         if within {
             return Picked {
                 segs: (lo.seg..=hi.seg)
@@ -399,8 +403,8 @@ impl<'a> View<'a> {
         if let Some(t) = tl.filter(|_| tl == th)
             && let Some(shown) = Shown::of(self, t)
         {
-            let (ra, ca) = shown.cell(self, &segs[lo.seg]);
-            let (rb, cb) = shown.cell(self, &segs[hi.seg]);
+            let (ra, ca) = shown.cell(self, lo.seg);
+            let (rb, cb) = shown.cell(self, hi.seg);
             let pick = TablePick {
                 at: t,
                 rows: ra.min(rb)..ra.max(rb) + 1,
@@ -416,16 +420,16 @@ impl<'a> View<'a> {
         let mut tables = Vec::new();
         let mut i = lo.seg;
         while i <= hi.seg {
-            let shown = self.table_at(segs[i].row).and_then(|t| Shown::of(self, t));
+            let shown = self.table_at(self.row(i)).and_then(|t| Shown::of(self, t));
             let Some(shown) = shown else {
                 out.push(clip(i));
                 i += 1;
                 continue;
             };
             let end = self.layout.tables[shown.at].rows.end;
-            let last = i + segs[i..=hi.seg].partition_point(|s| s.row < end) - 1;
-            let (ra, _) = shown.cell(self, &segs[i]);
-            let (rb, _) = shown.cell(self, &segs[last]);
+            let last = self.layout.row_segs(end..end).start.min(hi.seg + 1) - 1;
+            let (ra, _) = shown.cell(self, i);
+            let (rb, _) = shown.cell(self, last);
             let pick = TablePick {
                 at: shown.at,
                 rows: ra.min(rb)..ra.max(rb) + 1,
@@ -449,11 +453,11 @@ impl<'a> View<'a> {
         let segs = self.segs();
         let first = picked
             .segs
-            .partition_point(|(i, _)| segs[*i].row < rows.start);
+            .partition_point(|(i, _)| self.row(*i) < rows.start);
         let mut out: Vec<(u32, Range<u16>, UnitId)> = Vec::new();
         for (i, r) in &picked.segs[first..] {
-            let s = &segs[*i];
-            if s.row >= rows.end {
+            let (s, row) = (&segs[*i], self.row(*i));
+            if row >= rows.end {
                 break;
             }
             let text = self.map.unit_text(s.unit);
@@ -463,8 +467,8 @@ impl<'a> View<'a> {
                 })
             };
             let mut cols = s.col.saturating_add(width(r.start))..s.col.saturating_add(width(r.end));
-            if let Some((start, x)) = self.window(s) {
-                let info = match self.layout.rows[s.row as usize].kind {
+            if let Some((start, x)) = self.window(*i) {
+                let info = match self.layout.rows[row as usize].kind {
                     RowKind::Code { block, .. } | RowKind::Diagram { block, .. } => {
                         self.layout.code.get(block as usize).copied()
                     }
@@ -480,10 +484,10 @@ impl<'a> View<'a> {
             // what lies between two stretches of one unit on a row, such as inline code's
             // padding, is in too
             match out.last_mut() {
-                Some((row, prev, unit)) if *row == s.row && *unit == s.unit => {
+                Some((last, prev, unit)) if *last == row && *unit == s.unit => {
                     prev.end = prev.end.max(cols.end);
                 }
-                _ => out.push((s.row, cols, s.unit)),
+                _ => out.push((row, cols, s.unit)),
             }
         }
         out.into_iter().map(|(row, cols, _)| (row, cols)).collect()
@@ -495,8 +499,7 @@ impl<'a> View<'a> {
         let table = match (&picked.tables[..], picked.segs.first(), picked.segs.last()) {
             ([t], Some((a, _)), Some((b, _))) => {
                 let rows = &self.layout.tables[t.at].rows;
-                let only =
-                    rows.contains(&self.segs()[*a].row) && rows.contains(&self.segs()[*b].row);
+                let only = rows.contains(&self.row(*a)) && rows.contains(&self.row(*b));
                 only.then(|| Shown::of(self, t.at))
                     .flatten()
                     .map(|s| (t.rows.len(), t.cols.len(), s.format(t)))
@@ -521,10 +524,10 @@ impl<'a> View<'a> {
                 *d = true;
             }
         }
-        let diagram_of = |s: &SearchSeg| match self.layout.rows[s.row as usize].kind {
+        let diagram_of = |i: usize| match self.layout.rows[self.row(i) as usize].kind {
             RowKind::Diagram { block, .. } => Some(block),
             _ => roles
-                .code(s.unit)
+                .code(segs[i].unit)
                 .map(|(block, _)| block)
                 .filter(|&b| drawn.get(b as usize).copied().unwrap_or(false)),
         };
@@ -534,22 +537,22 @@ impl<'a> View<'a> {
         let mut k = 0;
         while k < picked.segs.len() {
             let (i, r) = &picked.segs[k];
-            let s = &segs[*i];
+            let (s, row) = (&segs[*i], self.row(*i));
             let (item, text) = if let Some(t) =
-                (picked.tables.iter()).find(|t| self.layout.tables[t.at].rows.contains(&s.row))
+                (picked.tables.iter()).find(|t| self.layout.tables[t.at].rows.contains(&row))
             {
                 // a table, whole, as its cells are picked
                 let rows = self.layout.tables[t.at].rows.clone();
-                while k < picked.segs.len() && rows.contains(&segs[picked.segs[k].0].row) {
+                while k < picked.segs.len() && rows.contains(&self.row(picked.segs[k].0)) {
                     k += 1;
                 }
                 let text = Shown::of(self, t.at).map_or_else(String::new, |sh| sh.text(self, t));
                 (Item::block(rows.start, rows.end - 1), text)
-            } else if let Some(block) = diagram_of(s).filter(|_| !picked.within) {
+            } else if let Some(block) = diagram_of(*i).filter(|_| !picked.within) {
                 // a drawn diagram, as its source: the labels and the notes under it alike
-                let (first, mut last) = (s.row, s.row);
-                while k < picked.segs.len() && diagram_of(&segs[picked.segs[k].0]) == Some(block) {
-                    last = segs[picked.segs[k].0].row;
+                let (first, mut last) = (row, row);
+                while k < picked.segs.len() && diagram_of(picked.segs[k].0) == Some(block) {
+                    last = self.row(picked.segs[k].0);
                     k += 1;
                 }
                 let source = codes.get(block as usize).map_or("", |c| &c.text[..]);
@@ -558,15 +561,15 @@ impl<'a> View<'a> {
                 (Item::block(first, last), text)
             } else {
                 // a stretch of one unit, over the rows it wraps across
-                let (unit, first) = (s.unit, s.row);
-                let (mut range, mut last) = (r.clone(), s.row);
+                let (unit, first) = (s.unit, row);
+                let (mut range, mut last) = (r.clone(), row);
                 k += 1;
                 while let Some((j, r)) = picked.segs.get(k)
                     && segs[*j].unit == unit
                 {
                     range.start = range.start.min(r.start);
                     range.end = range.end.max(r.end);
-                    last = segs[*j].row;
+                    last = self.row(*j);
                     k += 1;
                 }
                 let text = self.unit_text(&roles, &codes, unit, range, !picked.within);
@@ -761,7 +764,9 @@ impl Roles {
                             (Some(Task::Done), _) => "- [x] ".to_owned(),
                             (Some(Task::Open), _) => "- [ ] ".to_owned(),
                             (Some(Task::Status(c)), _) => format!("- [{c}] "),
-                            (None, Some(n)) => format!("{}. ", n.saturating_add(i as u64)),
+                            (None, Some(n)) => {
+                                format!("{}. ", u64::from(n).saturating_add(i as u64))
+                            }
                             (None, None) => "- ".to_owned(),
                         };
                         // a task's text lines up after its bullet, as markdown nests it
@@ -877,9 +882,10 @@ impl<'a> Shown<'a> {
         })
     }
 
-    /// The position in the order shown of the row a segment is in, and its column.
-    fn cell(&self, view: &View<'_>, s: &SearchSeg) -> (usize, u16) {
-        let line = view.layout.rows[s.row as usize].src.start;
+    /// The position in the order shown of the row segment `i` is in, and its column.
+    fn cell(&self, view: &View<'_>, i: usize) -> (usize, u16) {
+        let s = &view.segs()[i];
+        let line = view.layout.rows[view.row(i) as usize].src.start;
         let row = (self.lines.binary_search_by_key(&line, |l| l.0)).map_or(0, |i| self.lines[i].1);
         let col =
             (self.cells.binary_search_by_key(&s.unit, |c| c.0)).map_or(0, |i| self.cells[i].2);
@@ -890,11 +896,9 @@ impl<'a> Shown<'a> {
     fn segs(&self, view: &View<'_>, pick: &TablePick) -> Vec<(usize, Range<u32>)> {
         let segs = view.segs();
         let rows = &view.layout.tables[self.at].rows;
-        let first = segs.partition_point(|s| s.row < rows.start);
-        let end = first + segs[first..].partition_point(|s| s.row < rows.end);
-        (first..end)
+        (view.layout.row_segs(rows.clone()))
             .filter(|&i| {
-                let (row, col) = self.cell(view, &segs[i]);
+                let (row, col) = self.cell(view, i);
                 pick.rows.contains(&row) && pick.cols.contains(&col)
             })
             .map(|i| (i, segs[i].start..segs[i].end))
@@ -1403,7 +1407,9 @@ mod tests {
                         ..params(width)
                     };
                     let layout = crate::layout::layout(&doc, &theme.glyphs, p);
-                    let keys: Vec<_> = layout.search.iter().map(|s| (s.row, s.col)).collect();
+                    let keys: Vec<_> = (layout.search.iter().enumerate())
+                        .map(|(i, s)| (layout.seg_row(i), s.col))
+                        .collect();
                     assert!(
                         keys.is_sorted(),
                         "{} at {width}, wrap {code_wrap}",

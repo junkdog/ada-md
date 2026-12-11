@@ -460,7 +460,7 @@ pub fn unit_text_math(
             glyphs,
             (&mut w, &mut src),
         );
-        if let RunKind::Math(id) = run.kind {
+        if let RunKind::Math(id) = run.kind() {
             match math.last_mut() {
                 Some((last, range)) if *last == id => range.end = w.unit_len,
                 _ => math.push((id, at..w.unit_len)),
@@ -820,9 +820,9 @@ fn flatten(
     let mut code_pad: Option<String> = None;
     for run in runs {
         let line = run.src_line;
-        let look = (key, run.style, run.link);
+        let look = (key, run.style, run.link());
         let text = doc.run_text(run);
-        match run.kind {
+        match run.kind() {
             RunKind::Text if run.style.contains(InlineStyle::CODE) => {
                 let pad = code_pad.get_or_insert_with(|| {
                     std::iter::repeat_n(PAD, glyphs.code_pad as usize).collect()
@@ -833,7 +833,7 @@ fn flatten(
             RunKind::SoftBreak => push_soft((w, src), look, line),
             RunKind::HardBreak => push_parts((w, src), ["", "\n", ""], look, line, false),
             RunKind::InlineImage(link) | RunKind::Embed(link) => {
-                let (glyph, key) = match run.kind {
+                let (glyph, key) = match run.kind() {
                     RunKind::Embed(_) => (&glyphs.embed, key),
                     _ => (&glyphs.image, StyleKey::Image),
                 };
@@ -851,7 +851,7 @@ fn flatten(
             }
             RunKind::FootnoteRef(id) => {
                 let n = doc.footnotes.get(id as usize).map_or(0, |f| f.number);
-                let look = (StyleKey::FootnoteRef, InlineStyle::NONE, run.link);
+                let look = (StyleKey::FootnoteRef, InlineStyle::NONE, run.link());
                 push_parts((w, src), [&format!("[{n}]"), "", ""], look, line, false);
             }
         }

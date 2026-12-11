@@ -355,7 +355,7 @@ impl<'a> Overlay<'a> {
             .filter(|(glyph, _)| !glyph.is_empty())
             .map(|(glyph, key)| (glyph.as_str(), theme.style(key)));
         if tint.is_none() && patches.is_empty() && glyph.is_none() {
-            return painter.row(row, emit);
+            return painter.row(r, emit);
         }
         // each character's style, patched, in runs of the same
         let mut x = 0u16;
@@ -367,7 +367,7 @@ impl<'a> Overlay<'a> {
                 run.clear();
             }
         };
-        painter.row(row, &mut |text, style| {
+        painter.row(r, &mut |text, style| {
             for c in text.chars() {
                 let w = c.width().unwrap_or(0) as u16;
                 // a zero-width character joins the one before it

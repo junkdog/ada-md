@@ -2589,19 +2589,15 @@ impl<'s> Builder<'s> {
                     if !img.embed {
                         self.image_size(&img);
                     }
-                    self.push_run(Run {
-                        text: TextRange {
-                            start: img.start,
-                            end: self.text_end(),
-                        },
-                        style: self.style,
-                        link: Some(img.link),
-                        src_line: img.line,
-                        kind: match img.embed {
-                            true => RunKind::Embed(img.link),
-                            false => RunKind::InlineImage(img.link),
-                        },
-                    });
+                    let text = TextRange {
+                        start: img.start,
+                        end: self.text_end(),
+                    };
+                    let kind = match img.embed {
+                        true => RunKind::Embed(img.link),
+                        false => RunKind::InlineImage(img.link),
+                    };
+                    self.push_run(Run::new(text, self.style, Some(img.link), img.line, kind));
                 }
             }
             TagEnd::TableHead => {
@@ -2760,13 +2756,7 @@ impl<'s> Builder<'s> {
             self.text_after_math(line);
         }
         let text = self.add_text(text);
-        self.push_run(Run {
-            text,
-            style,
-            link: self.link,
-            src_line: line,
-            kind,
-        });
+        self.push_run(Run::new(text, style, self.link, line, kind));
     }
 
     /// The rest of a paragraph split by display math starts where its text does, on `line`.
@@ -2807,13 +2797,7 @@ impl<'s> Builder<'s> {
             return;
         }
         let text = self.add_text("");
-        self.push_run(Run {
-            text,
-            style: self.style,
-            link: self.link,
-            src_line: line,
-            kind,
-        });
+        self.push_run(Run::new(text, self.style, self.link, line, kind));
     }
 
     fn inline_html(&mut self, html: &str, line: u32) {
@@ -2832,13 +2816,8 @@ impl<'s> Builder<'s> {
         self.ref_order.push(id);
         let link = self.add_link(label, "", LinkKind::Footnote(id), line);
         let text = self.add_text("");
-        self.push_run(Run {
-            text,
-            style: self.style,
-            link: Some(link),
-            src_line: line,
-            kind: RunKind::FootnoteRef(id),
-        });
+        let kind = RunKind::FootnoteRef(id);
+        self.push_run(Run::new(text, self.style, Some(link), line, kind));
     }
 
     /// Push `run`, whose text is the end of [`Builder::text`]; where no run can go, its text
@@ -3011,7 +2990,7 @@ impl<'s> Builder<'s> {
         let text = &self.text[..];
         let mut delims: Vec<Delim> = Vec::new();
         for (i, run) in runs.iter().enumerate() {
-            if run.kind != RunKind::Text || run.style.contains(InlineStyle::CODE) {
+            if run.kind() != RunKind::Text || run.style.contains(InlineStyle::CODE) {
                 continue;
             }
             let s = run.text.of(text);
@@ -3094,7 +3073,7 @@ impl<'s> Builder<'s> {
     #[inline(never)]
     fn tags(&mut self, start: usize) {
         let taggable = |r: &Run| {
-            r.kind == RunKind::Text && r.link.is_none() && !r.style.contains(InlineStyle::CODE)
+            r.kind() == RunKind::Text && r.link().is_none() && !r.style.contains(InlineStyle::CODE)
         };
         let runs = &self.runs[start..];
         let text = &self.text[..];
@@ -3399,11 +3378,15 @@ impl<'s> Builder<'s> {
             },
             Frame::Blocks {
                 kind,
-                blocks,
+                mut blocks,
                 src,
                 task,
             } => match kind {
+                // a container's blocks grow by push from 4 slots, most items holding one
+                // paragraph: sized to them as it closes (MEM-019: XL's slack was 1.4 MiB a
+                // document)
                 Container::Item => {
+                    blocks.shrink_to_fit();
                     if let Some(Frame::List { items, .. }) = self.stack.last_mut() {
                         items.push(ListItem { task, blocks, src });
                     }
@@ -3419,12 +3402,14 @@ impl<'s> Builder<'s> {
                     });
                     let note = &mut self.footnotes[id as usize];
                     note.anchor = Some(self.anchors.len() as u32 - 1);
+                    blocks.shrink_to_fit();
                     note.blocks = blocks;
                     note.src = src;
                     return;
                 }
                 Container::Quote(callout) => {
                     self.nesting -= 1;
+                    blocks.shrink_to_fit();
                     Block {
                         kind: BlockKind::Quote { callout, blocks },
                         src,
@@ -3441,13 +3426,14 @@ impl<'s> Builder<'s> {
             Frame::List {
                 start,
                 loose,
-                items,
+                mut items,
                 src,
             } => {
                 self.nesting -= 1;
+                items.shrink_to_fit();
                 Block {
                     kind: BlockKind::List(List {
-                        start,
+                        start: start.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
                         tight: !loose,
                         items,
                     }),
@@ -3473,21 +3459,22 @@ impl<'s> Builder<'s> {
             Frame::Table {
                 aligns,
                 header,
-                rows,
+                mut rows,
                 mut cells,
                 src,
                 ..
             } => {
                 self.tables += 1;
                 cells.shrink_to_fit();
+                rows.shrink_to_fit();
                 Block {
-                    kind: BlockKind::Table(Table {
+                    kind: BlockKind::Table(Box::new(Table {
                         id: self.tables - 1,
                         aligns,
                         header,
                         rows,
                         cells,
-                    }),
+                    })),
                     src,
                 }
             }
@@ -3507,7 +3494,7 @@ impl<'s> Builder<'s> {
         fenced: bool,
     ) -> Block {
         Block {
-            kind: BlockKind::Code(self.code(lang, text, first_line, fenced)),
+            kind: BlockKind::Code(Box::new(self.code(lang, text, first_line, fenced))),
             src,
         }
     }
@@ -3721,13 +3708,8 @@ impl<'s> Builder<'s> {
             return;
         }
         let text = self.add_text(text);
-        self.runs.push(Run {
-            text,
-            style,
-            link,
-            src_line: line,
-            kind: RunKind::Text,
-        });
+        self.runs
+            .push(Run::new(text, style, link, line, RunKind::Text));
     }
 
     /// `$$…$$` (OBS-003): typeset as Unicode, a block of its rows set centered; else the TeX as
@@ -3804,13 +3786,9 @@ impl<'s> Builder<'s> {
             let line = src.start + lines as u32;
             if self.runs.len() > start as usize {
                 let text = self.add_text("");
-                self.runs.push(Run {
-                    text,
-                    style: InlineStyle::NONE,
-                    link: None,
-                    src_line: line,
-                    kind: RunKind::HardBreak,
-                });
+                let kind = RunKind::HardBreak;
+                self.runs
+                    .push(Run::new(text, InlineStyle::NONE, None, line, kind));
             }
             if last != Some(&row.tex) {
                 let range = self.add_text(tex.get(row.tex.clone()).unwrap_or(tex));
@@ -3819,13 +3797,9 @@ impl<'s> Builder<'s> {
             }
             let id = self.math.len() as MathId - 1;
             let text = self.add_text(&row.text);
-            self.runs.push(Run {
-                text,
-                style: InlineStyle::NONE,
-                link: None,
-                src_line: line,
-                kind: RunKind::Math(id),
-            });
+            let kind = RunKind::Math(id);
+            self.runs
+                .push(Run::new(text, InlineStyle::NONE, None, line, kind));
         }
         let runs = Slots {
             start,
@@ -3922,16 +3896,12 @@ impl<'s> Builder<'s> {
                 self.text.extend(chars.flat_map(char::to_lowercase));
             }
         }
-        self.runs.push(Run {
-            text: TextRange {
-                start: text,
-                end: self.text_end(),
-            },
-            style: InlineStyle::NONE,
-            link: None,
-            src_line: line,
-            kind: RunKind::Text,
-        });
+        let text = TextRange {
+            start: text,
+            end: self.text_end(),
+        };
+        self.runs
+            .push(Run::new(text, InlineStyle::NONE, None, line, RunKind::Text));
         Inlines {
             runs: self.close_runs(start),
             unit: self.next_unit(),
@@ -4100,8 +4070,8 @@ impl<'s> Builder<'s> {
     fn block_id_at(&self, start: u32, caret: usize, end: usize) -> Option<BlockId> {
         let runs = &self.runs[start as usize..];
         let last = runs.last()?;
-        if last.kind != RunKind::Text
-            || last.link.is_some()
+        if last.kind() != RunKind::Text
+            || last.link().is_some()
             || last.style.contains(InlineStyle::CODE)
         {
             return None;
@@ -4137,7 +4107,7 @@ impl<'s> Builder<'s> {
             // doesn't, or is a break
             let blank = |r: &Run| {
                 is_blank(r, &self.text)
-                    || (r.kind == RunKind::Text && r.text.of(&self.text).ends_with([' ', '\t']))
+                    || (r.kind() == RunKind::Text && r.text.of(&self.text).ends_with([' ', '\t']))
             };
             if caret.is_empty() && keep > 0 && !blank(&runs[keep - 1]) {
                 return None;
@@ -4146,7 +4116,7 @@ impl<'s> Builder<'s> {
                 keep -= 1;
             }
             if let Some(prev) = keep.checked_sub(1).map(|k| &runs[k])
-                && prev.kind == RunKind::Text
+                && prev.kind() == RunKind::Text
             {
                 let text = prev.text.of(&self.text);
                 let trimmed = text.trim_end_matches([' ', '\t']).len();
@@ -4210,7 +4180,7 @@ impl<'s> Builder<'s> {
     #[inline(always)]
     fn may_be_image(&self, start: u32) -> bool {
         match self.runs.get(start as usize) {
-            Some(r) if r.kind == RunKind::Text => !matches!(
+            Some(r) if r.kind() == RunKind::Text => !matches!(
                 self.text.as_bytes().get(r.text.start as usize),
                 Some(b'!'..=b'~')
             ),
@@ -4229,7 +4199,7 @@ impl<'s> Builder<'s> {
         let (Some(run), None) = (shown.next(), shown.next()) else {
             return None;
         };
-        let RunKind::InlineImage(link) = run.kind else {
+        let RunKind::InlineImage(link) = run.kind() else {
             return None;
         };
         let alt = run.text.of(&self.text).into();
@@ -4255,7 +4225,7 @@ impl<'s> Builder<'s> {
         let (Some(run), None) = (shown.next(), shown.next()) else {
             return None;
         };
-        let RunKind::Embed(link) = run.kind else {
+        let RunKind::Embed(link) = run.kind() else {
             return None;
         };
         let Target::Local { target, frag } = Target::of(&self.links[link as usize]) else {
@@ -4418,6 +4388,7 @@ impl<'s> Builder<'s> {
 
         self.text.shrink_to_fit();
         self.runs.shrink_to_fit();
+        blocks.shrink_to_fit();
         Doc {
             blocks,
             text: self.text,
@@ -4472,7 +4443,7 @@ fn first_unit(block: &Block) -> Option<UnitId> {
 }
 
 fn is_blank(run: &Run, text: &str) -> bool {
-    match run.kind {
+    match run.kind() {
         RunKind::Text => run.text.of(text).trim().is_empty(),
         RunKind::SoftBreak | RunKind::HardBreak => true,
         RunKind::Math(_)
@@ -4502,7 +4473,7 @@ fn is_tag_char(c: char) -> bool {
 }
 
 fn is_break(run: &Run) -> bool {
-    matches!(run.kind, RunKind::SoftBreak | RunKind::HardBreak)
+    matches!(run.kind(), RunKind::SoftBreak | RunKind::HardBreak)
 }
 
 /// The part of the note `text`, parsed as `doc`, that `frag` names, as Obsidian embeds it: a
@@ -4740,7 +4711,7 @@ enum Side {
 /// space, as the frame's edge (`None`) is; code, an image, an embed or a footnote reference as
 /// the punctuation around it in the source.
 fn edge(run: Option<&Run>, text: &str, last: bool) -> char {
-    match run.map(|r| (r, r.kind)) {
+    match run.map(|r| (r, r.kind())) {
         Some((r, RunKind::Text)) if !r.style.contains(InlineStyle::CODE) => {
             let t = r.text.of(text);
             match last {
@@ -4928,7 +4899,7 @@ mod tests {
         let runs: Vec<_> = doc
             .runs(inl)
             .iter()
-            .map(|r| (doc.run_text(r), r.kind))
+            .map(|r| (doc.run_text(r), r.kind()))
             .collect();
         assert_eq!(
             runs,
@@ -5340,7 +5311,7 @@ mod tests {
             .filter_map(|b| match &b.kind {
                 BlockKind::Paragraph(inl) => Some(
                     (doc.runs(inl).iter())
-                        .map(|r| (doc.run_text(r), r.kind))
+                        .map(|r| (doc.run_text(r), r.kind()))
                         .collect(),
                 ),
                 _ => None,
@@ -5368,7 +5339,7 @@ mod tests {
         let BlockKind::Paragraph(item) = &list.items[0].blocks[0].kind else {
             panic!()
         };
-        let kinds: Vec<_> = doc.runs(item).iter().map(|r| r.kind).collect();
+        let kinds: Vec<_> = doc.runs(item).iter().map(Run::kind).collect();
         assert_eq!(kinds, [RunKind::Text, RunKind::HardBreak, RunKind::Text]);
         for dialect in [Dialect::CommonMark, strict] {
             let doc = parse_as(text, dialect);
@@ -5571,7 +5542,7 @@ mod tests {
             panic!()
         };
         assert_eq!(typeset(&doc), ["a² + b₁"]);
-        let RunKind::Math(id) = doc.runs(inl)[1].kind else {
+        let RunKind::Math(id) = doc.runs(inl)[1].kind() else {
             panic!()
         };
         // its TeX is kept, for search
@@ -5590,7 +5561,7 @@ mod tests {
                 _ => None,
             })
             .flat_map(|inl| doc.runs(inl).iter())
-            .filter(|r| matches!(r.kind, RunKind::Math(_)))
+            .filter(|r| matches!(r.kind(), RunKind::Math(_)))
             .map(|r| doc.run_text(r))
             .collect()
     }
@@ -5692,7 +5663,7 @@ mod tests {
         };
         assert_eq!(
             (doc.runs(inl).iter())
-                .filter(|r| matches!(r.kind, RunKind::FootnoteRef(_)))
+                .filter(|r| matches!(r.kind(), RunKind::FootnoteRef(_)))
                 .count(),
             2
         );
@@ -5917,9 +5888,9 @@ mod tests {
         for (i, r) in doc.runs.iter().enumerate() {
             let goes_on = runs.last().is_some_and(|p| {
                 !bounds.contains(&(i as u32))
-                    && matches!((p.kind, r.kind), (RunKind::Text, RunKind::Text))
-                    && (p.style, p.link, p.src_line, p.text.end)
-                        == (r.style, r.link, r.src_line, r.text.start)
+                    && matches!((p.kind(), r.kind()), (RunKind::Text, RunKind::Text))
+                    && (p.style, p.link(), p.src_line, p.text.end)
+                        == (r.style, r.link(), r.src_line, r.text.start)
             });
             match runs.last_mut() {
                 Some(p) if goes_on => p.text.end = r.text.end,
@@ -6131,7 +6102,7 @@ mod tests {
         };
         assert_eq!(
             (doc.runs(inl).iter())
-                .filter(|r| matches!(r.kind, RunKind::FootnoteRef(_)))
+                .filter(|r| matches!(r.kind(), RunKind::FootnoteRef(_)))
                 .count(),
             1
         );
@@ -6432,7 +6403,7 @@ mod tests {
             panic!("not typeset math: {:?}", b.kind);
         };
         (doc.runs(inl).iter())
-            .filter(|r| matches!(r.kind, RunKind::Math(_)))
+            .filter(|r| matches!(r.kind(), RunKind::Math(_)))
             .map(|r| (doc.run_text(r), r.src_line))
             .collect()
     }
@@ -6684,8 +6655,8 @@ mod tests {
             .map(|f| (&*f.label, f.number))
             .collect();
         assert_eq!(numbers, [("h", 1), ("n", 2)]);
-        let ref_run = (doc.runs.iter()).find_map(|r| match r.kind {
-            RunKind::FootnoteRef(1) => Some(r.link),
+        let ref_run = (doc.runs.iter()).find_map(|r| match r.kind() {
+            RunKind::FootnoteRef(1) => Some(r.link()),
             _ => None,
         });
         assert_eq!(
@@ -7093,7 +7064,7 @@ mod tests {
             runs.iter()
                 .all(|r| doc.run_text(r) == " " || r.style == InlineStyle::TAG)
         );
-        let link = |row: usize| doc.runs(&p.rows[row].value).iter().find_map(|r| r.link);
+        let link = |row: usize| doc.runs(&p.rows[row].value).iter().find_map(Run::link);
         let wiki = &doc.links[link(3).unwrap() as usize];
         assert_eq!(
             (&*wiki.dest, wiki.kind),
@@ -7214,7 +7185,7 @@ mod tests {
         let BlockKind::Paragraph(p) = &doc.blocks[3].kind else {
             panic!()
         };
-        let kinds: Vec<_> = doc.runs(p).iter().map(|r| r.kind).collect();
+        let kinds: Vec<_> = doc.runs(p).iter().map(Run::kind).collect();
         assert_eq!(kinds, [RunKind::Text, RunKind::HardBreak, RunKind::Text]);
     }
 

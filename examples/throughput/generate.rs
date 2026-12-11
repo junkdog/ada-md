@@ -457,7 +457,7 @@ pub fn census(doc: &Doc) -> BTreeMap<&'static str, usize> {
     // every paragraph's, heading's and cell's runs, wherever they are nested
     fn runs(runs: &[Run], n: &mut Counts) {
         for run in runs {
-            match run.kind {
+            match run.kind() {
                 RunKind::Text => {
                     for (style, key) in STYLES {
                         if run.style.contains(style) {

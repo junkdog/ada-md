@@ -140,15 +140,15 @@ pub(super) fn link_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
             }
         };
         *slot = Some((at, hit.row));
-        let Some(row) = layout.rows.get(hit.row as usize) else {
+        if hit.row >= layout.row_count() {
             continue;
-        };
+        }
         let text = entries[at].text.to_mut();
         if !hit.joined {
             text.push(' ');
         }
         for (t, _) in layout
-            .spans(row)
+            .spans(hit.row as usize)
             .filter(|(_, s)| s.link() == Some(hit.link))
         {
             text.push_str(t);
