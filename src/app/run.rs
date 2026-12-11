@@ -234,6 +234,36 @@ pub fn arenas(n: usize) {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn arenas(_: usize) {}
 
+/// A document from this many bytes gets [`roomy_heap`].
+const ROOMY_FROM: usize = 1 << 20;
+
+/// 2 MiB of room past the heap's top (glibc), once the TUI loads a document of
+/// [`ROOMY_FROM`] bytes or more (O-035): each time the heap grows, it reaches 2 MiB past what
+/// malloc hands out, so every page touched lies in a whole 2 MiB of the heap, which a kernel with
+/// transparent huge pages backs with one huge page. Without it the heap's end grew a page at a
+/// time and its newest 2 MiB faulted in 4 KiB pages, half the XL session's heap: with it, XL's
+/// first paint −10%, a reload −3 to −5%, its session's peak level (as glibc's
+/// `glibc.malloc.hugetlb=1`, by growing the heap to a 2 MiB boundary). Not for smaller
+/// documents, nor print: a huge page counts whole however little of it is used, and a short
+/// process faults each one in once (L's session +1.7 MiB; print S–XL +4 to +12 MiB, S +13%
+/// wall). Setting it freezes glibc's mmap and trim thresholds, whose own rise with the blocks
+/// freed: they're held where they end up, 32 and 64 MiB.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn roomy_heap() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: `mallopt` only changes a setting of glibc's malloc, under its arena's lock.
+        unsafe {
+            libc::mallopt(libc::M_TOP_PAD, 2 << 20);
+            libc::mallopt(libc::M_MMAP_THRESHOLD, 32 << 20);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, 64 << 20);
+        }
+    });
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn roomy_heap() {}
+
 fn event_loop(
     terminal: &mut Term,
     state: &mut State,
@@ -277,6 +307,11 @@ fn event_loop(
             if let Msg::Graphics { proto, cell, wire } = msg {
                 let cell = Cells::new(cell.w, cell.h);
                 effects.set_encoder(images::Encoder::new(proto, cell).wire(wire));
+            }
+            if let Msg::DocLoaded { text, .. } = &msg
+                && text.len() >= ROOMY_FROM
+            {
+                roomy_heap();
             }
             let handed = msg.hands_over_terminal();
             let listing = msg.may_list_themes();

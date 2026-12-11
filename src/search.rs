@@ -63,7 +63,20 @@ impl SearchMap {
         for blocks in std::iter::once(&doc.blocks[..]).chain(footnotes) {
             collect(blocks, doc, glyphs, &mut texts);
         }
-        let mut map = SearchMap::default();
+        // sized up front, for at most every unit below: grown by doubling, each step left the last
+        // copy in glibc's heap as a hole (O-035)
+        let math = |(_, id, _): &(UnitId, u32, Range<u32>)| {
+            doc.math
+                .get(*id as usize)
+                .map_or(0, |t| t.of(&doc.text).len() + 1)
+        };
+        let len = (texts.units.iter().map(|t| t.len() + 1).sum::<usize>())
+            + texts.math.iter().map(math).sum::<usize>()
+            + doc.links.iter().map(|l| l.dest.len() + 1).sum::<usize>();
+        let mut map = SearchMap {
+            text: String::with_capacity(len),
+            units: Vec::with_capacity(texts.units.len() + texts.math.len() + doc.links.len()),
+        };
         for text in &texts.units {
             map.push(text, UnitKind::Visible);
         }

@@ -1956,7 +1956,8 @@ impl<'s> Builder<'s> {
     fn with_lines(text: &'s str, line_starts: Vec<u32>, marks: Vec<u32>) -> Self {
         // the source's length, which inline text rarely passes: grown by doubling instead, a
         // long run's text was copied at each step (long lines' parse +5–10%, experiment 71);
-        // the room left over is never touched, and `finish` gives it back
+        // the room left over is never touched, and `finish` gives it back. The runs get room
+        // by the same length (`with_room`)
         Self::with_room(text, line_starts, marks, text.len())
     }
 
@@ -1969,13 +1970,16 @@ impl<'s> Builder<'s> {
         b
     }
 
-    /// [`Builder::with_lines`], its inline text's room `room`.
+    /// [`Builder::with_lines`], its inline text's room `room`, and room for a run every 16
+    /// bytes of it: 0.042 a byte over the vault's notes past 20 KB, 0.052 at the 90th
+    /// percentile. Grown by doubling, each step left the last copy in glibc's heap as a hole,
+    /// a reload's XL parse 10.6 MiB of them, and the session's peak rose by them (O-035).
     fn with_room(text: &'s str, line_starts: Vec<u32>, marks: Vec<u32>, room: usize) -> Self {
         let mut b = Self {
             source: text,
             line_starts,
             text: String::with_capacity(room),
-            runs: Vec::new(),
+            runs: Vec::with_capacity(room / 16),
             inlines_open: 0,
             line: 1,
             stack: vec![Frame::Blocks {

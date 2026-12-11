@@ -684,22 +684,50 @@ fn relayout_lines(
     // a whole file's code when that's longer: a one-line file's last line starts at 0, and its
     // text grew by doubling from a row's 100 bytes, each copy left resident (huge.json's print
     // +3.6 MiB, MEM-014).
-    let source = doc.line_starts.last().map_or(0, |&s| s as usize).max(
-        match doc.blocks.first().map(|b| &b.kind) {
-            Some(BlockKind::Code(code)) if code.whole_file => code.text.len(),
-            _ => 0,
-        },
-    );
+    let whole = match doc.blocks.first().map(|b| &b.kind) {
+        Some(BlockKind::Code(code)) if code.whole_file => Some(code.text.len()),
+        _ => None,
+    };
+    let source = doc
+        .line_starts
+        .last()
+        .map_or(0, |&s| s as usize)
+        .max(whole.unwrap_or(0));
     text.reserve(2 * source);
     spans.clear();
     rows.clear();
+    search.clear();
+    // The spans, rows and search segments get room up front too (O-035): grown by doubling, each
+    // step left the last copy in glibc's heap as a hole, XL's layout 15 MiB of them, and the
+    // TUI's peak rose by them. A note's by its source, past the 90th percentile over the vault's
+    // notes past 20 KB (per byte: spans 0.084, 0.123 at the 90th; rows 0.015, 0.020; segments
+    // 0.036, 0.047). A whole file's, as a printed piece of a log, whose rows run far longer than
+    // a note's (by the note's ratios, the 80 MB log's print +0.8–1.0 MiB): a row a line, and
+    // when long lines wrap, one more each row's width of its bytes, and an eighth over (a
+    // one-line JSON file is all wrapped rows). A relayout's spare has its room already.
+    let doc_lines = doc.line_count() as usize;
+    let (span_room, row_room, seg_room) = match whole {
+        Some(_) => {
+            let row = usize::from(inner.width)
+                .saturating_sub(2 * usize::from(margin))
+                .max(16);
+            let wraps = if params.code_wrap { source / row } else { 0 };
+            let rows = doc_lines + wraps + wraps / 8;
+            (rows, rows, rows)
+        }
+        None => (source / 8, (source / 48).max(doc_lines), source / 20),
+    };
+    spans.reserve(span_room);
+    rows.reserve(row_room);
+    if screen {
+        search.reserve(seg_room);
+    }
     block_rows.clear();
     block_rows.reserve(doc.blocks.len());
     anchor_rows.clear();
     anchor_rows.resize(doc.anchors.len(), u32::MAX);
     headings.clear();
     hits.clear();
-    search.clear();
     grids.clear();
     tables.clear();
     code.clear();
