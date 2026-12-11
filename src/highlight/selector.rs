@@ -52,7 +52,17 @@ impl Scope {
 
     /// The score of a match on the stack's scope `depth`.
     fn score(&self, depth: usize) -> f64 {
-        f64::from(self.atoms) * f64::from(ATOM_LEN_BITS * depth as u16).exp2()
+        f64::from(self.atoms) * pow2(ATOM_LEN_BITS * depth as u16)
+    }
+}
+
+/// 2 to the power `n`, as syntect's `f64::exp2` of it: infinity past 2¹⁰²³. Built from the
+/// exponent's bits, since LLVM makes `exp2` of a whole number a call to libm's `ldexp` (MEM-13).
+fn pow2(n: u16) -> f64 {
+    if n <= 1023 {
+        f64::from_bits((u64::from(n) + 1023) << 52)
+    } else {
+        f64::INFINITY
     }
 }
 
@@ -198,6 +208,13 @@ mod tests {
     fn rule(rules: &[&str], stack: &str) -> u16 {
         let stack: Vec<&str> = stack.split_whitespace().collect();
         Selectors::new(rules.iter().copied()).rule(&stack).0
+    }
+
+    #[test]
+    fn pow2_is_exp2() {
+        for n in 0..=u16::MAX {
+            assert_eq!(pow2(n).to_bits(), f64::from(n).exp2().to_bits(), "2^{n}");
+        }
     }
 
     #[test]
