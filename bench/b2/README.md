@@ -88,7 +88,8 @@ are bounded by `b2` itself: 20 s to paint (90 on XL), 2–5 s for each scenario'
 ### When the screen showed it
 
 `b2` replays each run's chunks through vt100 and records three times for first paint, end, search and reload
-(BEN-003, 2026-11-03): where the pty went quiet for 2 ms after the sentinel showed (`first_ms`, `*_shown`; what the
+(BEN-003, 2026-11-03), and for the `nav` scenario's follows and backs (no lane runs it: ada's own A/Bs of what
+navigation keeps, MEM-018; `src/main.rs`'s header says how a job sets it up): where the pty went quiet for 2 ms after the sentinel showed (`first_ms`, `*_shown`; what the
 tables rank on), the first finished synchronized update (DEC 2026) that shows it (`first_chunk_ms`,
 `*_shown_chunk`), and when the screen's text, colors aside, stays as the span ends (`first_frame_ms`, `*_frame`).
 `B2_RANK=frame` ranks `doctables.py`, `rank.py` and `report.py` on the last, when every record has it.

@@ -994,7 +994,8 @@ pub struct State {
     follow_file: Option<PathBuf>,
     back: Vec<Entry>,
     forward: Vec<Entry>,
-    /// Recently visited documents, most recent last, without the current one.
+    /// Recently visited documents, most recent last, without the current one; one big one at
+    /// most (`nav::stash`).
     cache: Vec<Document>,
     /// A navigation waiting for its document to load.
     nav: Option<Nav>,
@@ -4336,6 +4337,71 @@ mod tests {
         let edited = format!("# New title\n\nNew intro.\n\n{}", sample());
         update(&mut state, loader_answer(&cmds, &edited));
         assert_eq!(state.search.as_ref().unwrap().matches.len(), 11);
+    }
+
+    /// MEM-018: the documents left behind keep neither their spare layout nor, with no search on,
+    /// their searchable text, and of the big ones only the most recent stays.
+    #[test]
+    fn the_cache_keeps_one_big_document() {
+        let mut state = loaded("", 80, 20);
+        let resize = |state: &mut State| {
+            for w in [60, 80] {
+                update(
+                    state,
+                    Msg::Resize {
+                        size: Size { w, h: 20 },
+                    },
+                );
+            }
+        };
+        let cached = |state: &State, path: &str| -> (bool, bool) {
+            let d = state
+                .cache
+                .iter()
+                .find(|d| d.path == Path::new(path))
+                .unwrap();
+            (d.prev.is_some(), d.search_map.is_some())
+        };
+        let big = format!("# Big\n\n{}\n", "word ".repeat(220_000));
+        // the searchable text a selection built, with no search on
+        load_at(&mut state, "small.md", &sample());
+        resize(&mut state);
+        let theme = state.theme.clone();
+        state.doc.as_mut().unwrap().search_view(&theme);
+        load_at(&mut state, "a.md", &big);
+        assert_eq!(cached(&state, "small.md"), (false, false));
+
+        // a search goes on: the next document's matches show, and this one's come back with it
+        search(&mut state, "word");
+        update(&mut state, Msg::SearchSubmit);
+        resize(&mut state);
+        assert!(state.doc.as_ref().unwrap().prev.is_some());
+        load_at(&mut state, "b.md", &big);
+        assert_eq!(cached(&state, "a.md"), (false, true));
+
+        // b.md, big too, drops a.md when it's left; stdin stays, however big
+        update(
+            &mut state,
+            Msg::DocLoaded {
+                path: "-".into(),
+                mtime: None,
+                text: big.as_str().into(),
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            },
+        );
+        load_at(&mut state, "c.md", &big);
+        let paths = |state: &State| -> Vec<_> {
+            state
+                .cache
+                .iter()
+                .map(|d| d.path.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(paths(&state), ["t.md", "small.md", "b.md", "-"]);
+        load_at(&mut state, "d.md", "# D\n");
+        assert_eq!(paths(&state), ["t.md", "small.md", "-", "c.md"]);
     }
 
     #[test]

@@ -17,6 +17,13 @@
 //!             "search": ["/", "TERM", "\r"], "search_reset": []},
 //!    "end_sentinel": "word", "search_term": "word", "search_sentinel": "word", "reload_from": "word"}
 //!
+//! The `nav` scenario follows the file's links in turn and comes back from each, then visits them once more in
+//! reverse: `nav` names a word on the first screen of each linked document, in the links' order, and `extra` the
+//! files beside `file` that the job's copy needs (the linked documents). Its keys are `next_link`, `prev_link`,
+//! `follow` and `back` (defaults Tab, Shift-Tab, Enter, `H`); the latencies are `follow_*`, `back_*` and
+//! `refollow_*`, and `hwm_nav1_kib` the peak after the first pass. With `nav_busy`, each document is searched for
+//! its word and resized to 90 columns and back before the first pass leaves it.
+//!
 //! A reader thread owns the pty master's read side: it timestamps every chunk (CLOCK_MONOTONIC) and answers
 //! terminal queries the way a non-kitty truecolor terminal would. The main thread only writes input and records
 //! when. Afterwards every chunk is replayed through vt100 to find when the screen first showed each sentinel,
@@ -51,6 +58,27 @@ struct Keys {
     search: Option<Vec<String>>,
     #[serde(default)]
     search_reset: Vec<String>,
+    #[serde(default = "tab")]
+    next_link: String,
+    #[serde(default = "backtab")]
+    prev_link: String,
+    #[serde(default = "enter")]
+    follow: String,
+    #[serde(default = "back")]
+    back: String,
+}
+
+fn tab() -> String {
+    "\t".into()
+}
+fn backtab() -> String {
+    "\x1b[Z".into()
+}
+fn enter() -> String {
+    "\r".into()
+}
+fn back() -> String {
+    "H".into()
 }
 
 fn quit() -> String {
@@ -89,6 +117,16 @@ struct Job {
     /// For `busy`: how long after the write the key goes, while the viewer reloads.
     #[serde(default = "two")]
     busy_after_ms: f64,
+    /// For `nav`: a word on the first screen of each linked document, in the links' order.
+    #[serde(default)]
+    nav: Vec<String>,
+    /// For `nav`: in each linked document, before coming back, a search for its word and a resize to 90 columns
+    /// and back, as a reader who looked around (the searchable text and a spare layout built).
+    #[serde(default)]
+    nav_busy: bool,
+    /// Files beside `file` the job's copy needs, copied with it.
+    #[serde(default)]
+    extra: Vec<String>,
 }
 
 fn two() -> f64 {
@@ -191,6 +229,9 @@ fn run_job(job: &Job, out: &mut File) -> io::Result<()> {
     let path = cwd.join(&job.file);
     let original = fs::read(src.join(&job.file))?;
     fs::write(&path, &original)?;
+    for f in &job.extra {
+        fs::copy(src.join(f), cwd.join(f))?;
+    }
     let cwd = cwd.to_string_lossy().into_owned();
     for run in 0..job.runs {
         let mut rec = Map::new();
@@ -346,6 +387,44 @@ fn script(
         s.mark("restore");
         s.wait_stable(0.3, 8.0, Some(&job.first));
     }
+    if job.has("nav") {
+        let first = &job.first;
+        for (i, word) in job.nav.iter().enumerate() {
+            s.send(&keys.next_link, format!("focus:{i}"));
+            s.wait_stable(0.15, 2.0, None);
+            s.send(&keys.follow, format!("follow:{i}:{word}"));
+            s.wait_stable(0.3, 8.0, Some(word));
+            if let (true, Some([opener, rest @ ..])) = (job.nav_busy, keys.search.as_deref()) {
+                s.send(opener, "type");
+                s.wait_stable(0.15, 2.0, None);
+                s.send(
+                    &rest.concat().replace("TERM", word),
+                    format!("navsearch:{i}"),
+                );
+                s.wait_stable(0.3, 5.0, None);
+                s.resize(ROWS, 90, format!("navresize:narrow:{i}"));
+                s.wait_stable(0.3, 5.0, None);
+                s.resize(ROWS, COLS, format!("navresize:wide:{i}"));
+                s.wait_stable(0.3, 5.0, None);
+            }
+            s.send(&keys.back, format!("back:{i}:{first}"));
+            s.wait_stable(0.3, 8.0, Some(first));
+        }
+        if let Ok(kib) = s.hwm_kib() {
+            rec.insert("hwm_nav1_kib".into(), json!(kib));
+        }
+        // the focus came back to the last link: the documents again, the most recent first
+        for (i, word) in job.nav.iter().enumerate().rev() {
+            if i + 1 < job.nav.len() {
+                s.send(&keys.prev_link, format!("focus:{i}"));
+                s.wait_stable(0.15, 2.0, None);
+            }
+            s.send(&keys.follow, format!("refollow:{i}:{word}"));
+            s.wait_stable(0.3, 8.0, Some(word));
+            s.send(&keys.back, format!("back:{i}:{first}"));
+            s.wait_stable(0.3, 8.0, Some(first));
+        }
+    }
     if job.has("resize") {
         for i in 0..5 {
             s.resize(ROWS, 90, format!("resize:narrow:{i}"));
@@ -404,7 +483,7 @@ fn analyze(job: &Job, s: &Session, rec: &mut Map<String, Value>) {
     for (idx, (t, label)) in marks.iter().enumerate() {
         let (t, t_next) = (*t, pre[idx + 1]);
         let kind = label.split(':').next().unwrap_or("");
-        if label.starts_with("resize:") {
+        if label.starts_with("resize:") || label.starts_with("navresize:") {
             rp.advance_to(ch, t);
             rp.resize(ROWS, if label.contains(":narrow:") { 90 } else { COLS });
         }
@@ -412,11 +491,12 @@ fn analyze(job: &Job, s: &Session, rec: &mut Map<String, Value>) {
             "end" => Some(job.end_sentinel.as_str()),
             "search" => Some(job.search_sentinel.as_str()),
             "endhome" => Some(job.first.as_str()),
-            "reload" => label.rsplit(':').next(),
+            "reload" | "follow" | "refollow" | "back" => label.rsplit(':').next(),
             _ => None,
         };
         if [
-            "line", "page", "resize", "end", "search", "reload", "endhome", "busy",
+            "line", "page", "resize", "end", "search", "reload", "endhome", "busy", "follow",
+            "refollow", "back",
         ]
         .contains(&kind)
         {

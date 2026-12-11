@@ -15,6 +15,16 @@ use crate::text::Text;
 /// Recently visited documents kept parsed and laid out, besides the current one.
 const CACHE: usize = 15;
 
+/// A document of this many bytes or more is big: the cache keeps one, the most recent (MEM-018).
+/// A 2 MB note parsed and laid out holds ~20 MiB; one coming back after it was dropped is read
+/// and parsed again, off the screen's thread, as when it's first opened.
+const BIG: usize = 1 << 20;
+
+/// Whether `doc` is [`BIG`]. Stdin never is: it can't be read again.
+fn big(doc: &Document) -> bool {
+    doc.text.len() >= BIG && doc.path.as_os_str() != "-"
+}
+
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkState {
@@ -710,9 +720,21 @@ impl State {
         cmds
     }
 
-    /// Keep a document we navigated away from, dropping the least recent beyond the cap.
-    pub(super) fn stash(&mut self, doc: Document) {
-        self.cache.retain(|d| d.path != doc.path);
+    /// Keep a document we navigated away from, dropping the least recent beyond the cap, and any
+    /// other [`big`] one (MEM-018). It keeps neither its spare layout, which only a resize back to
+    /// the width it had before swaps in, nor its searchable text, which a search there builds
+    /// again; while a search goes on the text stays, since coming back matches it at once (a 2 MB
+    /// note's 8 ms). Four 2 MB notes visited, each searched and resized: the session's peak
+    /// 150 → 71 MiB (94 → 66 just visited); the most recent comes back as fast as before, the
+    /// others are parsed again, ~1 → 32–40 ms.
+    pub(super) fn stash(&mut self, mut doc: Document) {
+        doc.prev = None;
+        if self.search.is_none() {
+            doc.search_map = None;
+        }
+        let one_big = big(&doc);
+        self.cache
+            .retain(|d| d.path != doc.path && !(one_big && big(d)));
         self.cache.push(doc);
         if self.cache.len() > CACHE {
             self.cache.remove(0);
