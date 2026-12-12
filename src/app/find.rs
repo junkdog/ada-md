@@ -74,6 +74,15 @@ pub struct Outline {
     pub light: bool,
 }
 
+/// A source file's definition picked from the outline, and the view it led to: several lead to
+/// the file's top, or to its end, so the view alone doesn't say which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Picked {
+    doc_gen: u64,
+    scroll: u32,
+    id: u32,
+}
+
 /// The [`OutlineEntry::id`] of a note's title from its properties, which has no anchor.
 pub const TITLE: u32 = u32::MAX;
 
@@ -521,6 +530,36 @@ impl State {
         entries
     }
 
+    /// The row each of a source file's definitions is jumped to at, by its id, its comment above
+    /// it (FEAT-036).
+    fn definition_tops(&self, doc: &Document) -> Vec<Option<u32>> {
+        let symbols = doc.symbols();
+        let rows = super::diffs::rows_of(&doc.layout, symbols.iter().map(|s| s.line));
+        let docs = super::diffs::rows_of(&doc.layout, symbols.iter().map(|s| s.doc));
+        rows.into_iter()
+            .zip(docs)
+            .map(|(row, above)| row.map(|row| self.context_top(row, above.unwrap_or(row))))
+            .collect()
+    }
+
+    /// Where the outline of a source file's definitions opens: at the one picked last, if the
+    /// view hasn't moved since; or else at the last one whose jump leads to the view or above.
+    fn definition_open(&self, doc: &Document, entries: &[OutlineEntry<'_>]) -> Option<usize> {
+        let picked = self
+            .picked
+            .filter(|p| p.doc_gen == doc.generation && p.scroll == self.scroll)
+            .and_then(|p| entries.iter().position(|e| e.id == p.id));
+        // many lead to the top of the file: there, the first
+        if picked.is_some() || self.scroll == 0 {
+            return picked;
+        }
+        let tops = self.definition_tops(doc);
+        entries.iter().rposition(|e| {
+            let top = tops.get(e.id as usize).copied().flatten();
+            top.is_some_and(|top| top <= self.scroll)
+        })
+    }
+
     /// Open the outline at the heading the view is in, at the focused link or the first one on
     /// screen, at the current theme, or at the other way round from how the table is sorted.
     pub(super) fn open_outline(&mut self, listing: Listing) -> Vec<Cmd> {
@@ -535,7 +574,10 @@ impl State {
         let (scroll, focus) = (self.scroll, self.visible_focus());
         let entries = self.outline_all();
         let selected = match listing {
-            Listing::Headings => entries.iter().rposition(|e| e.row <= scroll),
+            Listing::Headings => match self.doc.as_ref().filter(|d| d.is_source()) {
+                Some(doc) => self.definition_open(doc, &entries),
+                None => entries.iter().rposition(|e| e.row <= scroll),
+            },
             Listing::Links => entries
                 .iter()
                 .position(|e| Some(e.id) == focus)
@@ -651,8 +693,9 @@ impl State {
         }
     }
 
-    /// Jump to the heading; bring the link on screen, a third of the way down, and focus it, so
-    /// `Enter` follows it; keep the theme on show; or sort the table by the column.
+    /// Jump to the heading, or to the definition with its comment above it; bring the link on
+    /// screen, a third of the way down, and focus it, so `Enter` follows it; keep the theme on
+    /// show; or sort the table by the column.
     pub(super) fn outline_pick(&mut self) -> Vec<Cmd> {
         let picked = self
             .outline_entries()
@@ -663,8 +706,19 @@ impl State {
         };
         match outline.listing {
             Listing::Headings => {
-                self.jump_local(row);
+                let source = self.doc.as_ref().filter(|d| d.is_source());
+                let top = source.and_then(|doc| {
+                    let above = doc.symbols().get(id as usize)?.doc;
+                    let above = doc.layout.row_for_line(above).unwrap_or(row);
+                    Some((doc.generation, self.context_top(row, above)))
+                });
+                self.jump_local(top.map_or(row, |(_, top)| top));
                 self.land(row);
+                self.picked = top.map(|(doc_gen, _)| Picked {
+                    doc_gen,
+                    scroll: self.scroll,
+                    id,
+                });
             }
             Listing::Links => {
                 if !self.visible(row) {

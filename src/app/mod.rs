@@ -1024,6 +1024,8 @@ pub struct State {
     /// The source lines of the heading, footnote or line a jump landed on, marked until the next
     /// key, click or scroll. Lines, not rows, so a relayout can't move the mark.
     pub landed: Option<LineRange>,
+    /// The definition last picked from `o` (FEAT-036), while the view stays where it led.
+    picked: Option<find::Picked>,
     /// Following the input (FEAT-027): the view stays on the end as lines arrive.
     pub following: bool,
     /// Lines that arrived below since the view left the end, which the status bar counts.
@@ -1097,6 +1099,7 @@ impl State {
             generation: 0,
             focus: None,
             landed: None,
+            picked: None,
             following,
             below: 0,
             stdin_ended: false,
@@ -4185,6 +4188,129 @@ mod tests {
         );
     }
 
+    /// A Rust file of `defs` functions, each with a doc comment of `docs(i)` lines and a body
+    /// that makes it 20 lines long, and each function's line.
+    fn documented(defs: u32, docs: impl Fn(u32) -> u32) -> (String, Vec<u32>) {
+        let (mut text, mut lines) = (String::new(), Vec::new());
+        for i in 0..defs {
+            let n = docs(i);
+            text.push_str(&format!("/// doc of f{i}\n").repeat(n as usize));
+            lines.push(i * 20 + n + 1);
+            text.push_str(&format!("fn f{i}() {{\n"));
+            text.push_str(&"    ();\n".repeat(20 - n as usize - 3));
+            text.push_str("}\n\n");
+        }
+        (text, lines)
+    }
+
+    fn pick_definition(state: &mut State, name: &str) {
+        update(state, Msg::OpenOutline);
+        let at = state.outline_entries().iter().position(|e| e.text == name);
+        let by = at.unwrap() as i32 - state.outline.as_ref().unwrap().selected as i32;
+        update(state, Msg::OutlineMove { by });
+        update(state, Msg::OutlinePick);
+    }
+
+    /// The definition `o` opens on.
+    fn opens_on(state: &mut State) -> String {
+        update(state, Msg::OpenOutline);
+        let at = state.outline.as_ref().unwrap().selected;
+        let name = state.outline_entries()[at].text.to_string();
+        update(state, Msg::OutlineClose);
+        name
+    }
+
+    /// FEAT-036: a definition picked has 7 rows above it, or its whole doc comment, at most
+    /// half the screen; it's the one marked, and `o` opens on it again.
+    #[test]
+    fn a_picked_definition_has_context_above() {
+        // the viewport's 24 rows; f1 without a comment, f2's 3 lines, f3's 10, f4's 15
+        let (text, lines) = documented(8, |i| [2, 0, 3, 10, 15, 0, 1, 0][i as usize]);
+        let mut state = loaded("", 80, 25);
+        load_at(&mut state, "x.rs", &format!("{text}fn last() {{}}\n"));
+        for (i, above) in [(1, 7), (2, 7), (3, 10), (4, 11), (5, 7), (6, 7)] {
+            let name = format!("f{i}");
+            let line = lines[i];
+            let layout = &state.doc.as_ref().unwrap().layout;
+            let row = layout.row_for_line(line).unwrap();
+            pick_definition(&mut state, &name);
+            assert_eq!(row - state.scroll, above, "{name}");
+            assert_eq!(state.landed, Some(LineRange::line(line)), "{name}");
+            assert_eq!(opens_on(&mut state), name);
+            // the view moved and back by other means: from where it is
+            update(
+                &mut state,
+                Msg::Scroll {
+                    by: ScrollBy::Rows(1),
+                },
+            );
+            assert_eq!(opens_on(&mut state), name, "a row on");
+        }
+
+        // at the ends of the file, where the view stops short
+        pick_definition(&mut state, "last");
+        assert_eq!(state.scroll, state.max_scroll());
+        assert_eq!(opens_on(&mut state), "last");
+        pick_definition(&mut state, "f0");
+        assert_eq!(state.scroll, 0);
+        assert_eq!(opens_on(&mut state), "f0");
+
+        // a short screen: no lower than its middle
+        update(
+            &mut state,
+            Msg::Resize {
+                size: Size { w: 80, h: 8 },
+            },
+        );
+        for i in [2, 3, 4] {
+            let layout = &state.doc.as_ref().unwrap().layout;
+            let row = layout.row_for_line(lines[i]).unwrap();
+            pick_definition(&mut state, &format!("f{i}"));
+            assert_eq!(row - state.scroll, 3, "f{i}");
+            assert_eq!(opens_on(&mut state), format!("f{i}"));
+        }
+    }
+
+    /// Definitions close together lead to the file's top alike: `o` opens on the one picked, and
+    /// before a pick on the first.
+    #[test]
+    fn the_definition_picked_near_the_top_is_the_one_o_opens_on() {
+        let mut state = loaded("", 80, 20);
+        let text = format!("struct A {{\n    x: i32,\n    y: i32,\n}}\n{}", rust_file());
+        load_at(&mut state, "x.rs", &text);
+        assert_eq!(opens_on(&mut state), "A");
+        pick_definition(&mut state, "y");
+        assert_eq!(state.scroll, 0);
+        assert_eq!(opens_on(&mut state), "y");
+        // another document's picks aren't this one's
+        load_at(&mut state, "y.rs", &text);
+        assert_eq!(opens_on(&mut state), "A");
+    }
+
+    /// A link to a line within the file it's in has the context too; one in a note, or to a
+    /// line of text that isn't a source file's, leads to the top row.
+    #[test]
+    fn only_a_source_files_lines_have_context() {
+        let mut state = loaded("", 80, 20);
+        for (path, above) in [("b.rs", 7), ("b.txt", 0), ("b.md", 0)] {
+            load_at(&mut state, "a.md", &format!("[x]({path}#L60)\n"));
+            let doc_gen = state.generation;
+            let resolved = vec![Resolved::Found(path.into())];
+            update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+            update(&mut state, Msg::FocusLink { dir: Dir::Next });
+            update(&mut state, Msg::Follow);
+            let text = match path {
+                "b.rs" => rust_file(),
+                _ => (1..=99).map(|i| format!("line {i}\n\n")).collect(),
+            };
+            load_at(&mut state, path, &text);
+            let layout = &state.doc.as_ref().unwrap().layout;
+            let row = layout.row_for_line(60).unwrap();
+            assert_eq!(row - state.scroll, above, "{path}");
+            assert_eq!(state.landed, Some(layout.rows[row as usize].src), "{path}");
+        }
+    }
+
     #[test]
     fn change_jumps() {
         let mut state = loaded(&sample(), 80, 20);
@@ -4868,7 +4994,10 @@ mod tests {
         );
         load_at(&mut state, "src/lib.rs", &rust_file());
         assert_eq!(path(&state), "src/lib.rs");
-        assert_eq!(top_line(&state), 40);
+        // the line it's to, 7 rows down (FEAT-036)
+        let layout = &state.doc.as_ref().unwrap().layout;
+        assert_eq!(layout.row_for_line(40), Some(state.scroll + 7));
+        assert_eq!(state.landed, Some(LineRange::line(40)));
         assert_eq!(state.status, None);
     }
 

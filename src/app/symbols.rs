@@ -2,11 +2,12 @@
 //! place of headings, as a man page's sections are listed ([`super::manpage`]). They are the
 //! names ada-parse's lexers already mark as a definition's (`entity.name.*`, and the field
 //! declarations a few mark), read by an allowlist of scope families: calls and member accesses
-//! carry none of them.
+//! carry none of them. Each has the line the comment above it starts on, for the jump to show
+//! (FEAT-036).
 //!
-//! The file is lexed again, on the run API with rules of its own (a rule a definition's kind,
-//! none for the rest): [`ada_parse::lex`] would link every scanner's span copy into ada beside
-//! the run copy the highlighter uses (X-072).
+//! The file is lexed again, on the run API with rules of its own (a rule a definition's kind, one
+//! for comments, none for the rest): [`ada_parse::lex`] would link every scanner's span copy
+//! into ada beside the run copy the highlighter uses (X-072).
 
 use ada_parse::{Lang, Rule, Rules, Run, State};
 
@@ -81,6 +82,9 @@ impl Kind {
 pub struct Symbol {
     /// The line (from 1) its name is on.
     pub line: u32,
+    /// The line the comment right above it starts on, its attributes or annotations between
+    /// them; its own line without one.
+    pub doc: u32,
     /// 1 at the top level, one more for each definition it is nested in.
     pub level: u8,
     pub kind: Kind,
@@ -160,8 +164,18 @@ fn in_family(scope: &str, family: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
+/// The rule of a comment's lexemes, after the [`Kind`]s'.
+const COMMENT: u16 = Kind::ALL.len() as u16;
+
+/// Whether `scopes` are a comment's. A Python docstring's aren't one here: it's below what it
+/// documents, so a class's would be taken for its first attribute's.
+fn is_comment(lang: Lang, scopes: &[&str]) -> bool {
+    let within = |family| scopes.iter().any(|s| in_family(s, family));
+    within("comment") && !(lang == Lang::Python && within("comment.block.documentation"))
+}
+
 /// A highlighter's rules that give each definition kind's lexemes the [`Kind`]'s number as
-/// their rule, and every other lexeme none.
+/// their rule, a comment's [`COMMENT`], and every other lexeme none.
 struct Definitions {
     lang: Lang,
     table: Vec<Rule>,
@@ -175,7 +189,11 @@ impl Rules for Definitions {
     fn resolve(&mut self, kind: u16) -> Rule {
         let scopes = self.lang.scopes(kind);
         let defines = scopes.iter().rev().find_map(|s| classify(self.lang, s));
-        let rule = Rule(defines.map_or(Rule::NONE, |k| k as u16));
+        let rule = Rule(match defines {
+            Some(kind) => kind as u16,
+            None if is_comment(self.lang, &scopes) => COMMENT,
+            None => Rule::NONE,
+        });
         let k = usize::from(kind);
         if k >= self.table.len() {
             self.table.resize(k + 1, Rule(Rule::UNSET));
@@ -198,6 +216,7 @@ pub fn symbols(lang: Lang, text: &str) -> Vec<Symbol> {
     let (mut runs, mut ends) = (Vec::new(), Vec::new());
     let mut state = State::default();
     let mut nest = Nesting::default();
+    let mut above = Above::default();
     let mut out = Vec::new();
     let (mut rest, mut line_no) = (text, 0u32);
     loop {
@@ -221,7 +240,13 @@ pub fn symbols(lang: Lang, text: &str) -> Vec<Symbol> {
             let line = line.strip_suffix('\r').unwrap_or(line);
             line_no = line_no.saturating_add(1);
             let end = end as usize;
-            nest.line(line, line_no, &runs[from..end], &mut out);
+            let runs = &mut runs[from..end];
+            if matches!(lang, Lang::TypeScript | Lang::TypeScriptReact) {
+                drop_decorators(line, runs);
+            }
+            let doc = above.start.unwrap_or(line_no);
+            nest.line(line, (line_no, doc), runs, &mut out);
+            above.line(lang, line, line_no, runs);
             from = end;
         }
         match next {
@@ -230,6 +255,157 @@ pub fn symbols(lang: Lang, text: &str) -> Vec<Symbol> {
         }
     }
     out
+}
+
+/// The comment right above the next line, as the lines go by: one starting on the line after a
+/// blank line, or after code, is another.
+#[derive(Default)]
+struct Above {
+    /// The line it starts on.
+    start: Option<u32>,
+    /// What ends the block comment the lines are in: until then blank lines are its own.
+    until: Option<&'static str>,
+    /// The brackets the annotation under it has open, over the lines it spans.
+    depth: usize,
+}
+
+impl Above {
+    fn line(&mut self, lang: Lang, line: &str, line_no: u32, runs: &[Run]) {
+        let text = line.trim();
+        if runs.iter().any(|r| r.rule.0 < COMMENT) {
+            *self = Above::default();
+        } else if only_comment(line, runs) {
+            if self.depth > 0 {
+                return;
+            }
+            self.start.get_or_insert(line_no);
+            self.until = match self.until {
+                Some(end) => (!text.contains(end)).then_some(end),
+                None => block_end(text),
+            };
+        } else if self.until.is_some() && text.is_empty() {
+            // a blank line in a block comment
+        } else if self.start.is_some() && (self.depth > 0 || heads(lang, text)) {
+            self.until = None;
+            self.depth = open_brackets(self.depth, line, runs);
+        } else {
+            *self = Above::default();
+        }
+    }
+}
+
+/// Give a decorator's name no rule: TypeScript's lexer marks the one in `@Component(…)` as a
+/// function's, as a definition's is.
+fn drop_decorators(line: &str, runs: &mut [Run]) {
+    let mut start = 0;
+    for run in runs {
+        if run.rule.0 == Kind::Function as u16 {
+            let before = line.get(..start).unwrap_or_default();
+            let path = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+            if before.trim_end_matches(path).ends_with('@') {
+                run.rule = Rule(Rule::NONE);
+            }
+        }
+        start = run.end as usize;
+    }
+}
+
+/// Each run's text and whether it's a comment's, then the rest of the line.
+fn pieces<'a>(line: &'a str, runs: &'a [Run]) -> impl Iterator<Item = (&'a [u8], bool)> {
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    let rest = Run {
+        end: u32::MAX,
+        rule: Rule(Rule::NONE),
+    };
+    runs.iter().copied().chain([rest]).map(move |run| {
+        let end = (run.end as usize).clamp(start, bytes.len());
+        let piece = &bytes[start..end];
+        start = end;
+        (piece, run.rule.0 == COMMENT)
+    })
+}
+
+/// Whether the line holds a comment and nothing else.
+fn only_comment(line: &str, runs: &[Run]) -> bool {
+    runs.iter().any(|r| r.rule.0 == COMMENT)
+        && pieces(line, runs).all(|(piece, comment)| comment || piece.trim_ascii().is_empty())
+}
+
+/// What ends the block comment a comment's line starts and leaves open.
+fn block_end(text: &str) -> Option<&'static str> {
+    const BLOCKS: &[(&str, &str)] = &[
+        ("/*", "*/"),
+        ("{-", "-}"),
+        ("<#", "#>"),
+        ("<!--", "-->"),
+        ("#|", "|#"),
+        ("--[[", "]]"),
+        ("#[[", "]]"),
+        ("=begin", "=end"),
+    ];
+    // Elixir's `@doc """`
+    if text.starts_with('@') && text.ends_with("\"\"\"") {
+        return Some("\"\"\"");
+    }
+    BLOCKS.iter().find_map(|&(open, end)| {
+        let rest = text.strip_prefix(open)?;
+        (!rest.contains(end)).then_some(end)
+    })
+}
+
+/// Whether `text`, a line under a comment, belongs to the definition under it: an attribute or
+/// annotation, or what else a language writes on lines of its own there. Read from the text:
+/// Kotlin's lexer marks no annotation, and TypeScript's only its `@`.
+fn heads(lang: Lang, text: &str) -> bool {
+    match lang {
+        Lang::Rust | Lang::Php => text.starts_with("#["),
+        Lang::CSharp | Lang::PowerShell => text.starts_with('['),
+        Lang::Java
+        | Lang::Kotlin
+        | Lang::Scala
+        | Lang::Groovy
+        | Lang::Python
+        | Lang::TypeScript
+        | Lang::TypeScriptReact
+        | Lang::JavaScript
+        | Lang::Dart
+        | Lang::Swift
+        | Lang::Elixir => text.starts_with('@'),
+        // `template<…>`, `[[nodiscard]]`, `__attribute__`, a return type in GNU's style
+        Lang::C | Lang::Cpp | Lang::ObjC | Lang::ObjCpp => {
+            !text.is_empty()
+                && !text.starts_with('#')
+                && !text.ends_with(':')
+                && !text.contains([';', '{', '}'])
+        }
+        // a function's type
+        Lang::Haskell | Lang::LiterateHaskell => text.contains("::") || text.starts_with("->"),
+        _ => false,
+    }
+}
+
+/// How many brackets are open after the line, `depth` before it, those in comments and in
+/// quotes aside.
+fn open_brackets(mut depth: usize, line: &str, runs: &[Run]) -> usize {
+    let mut quote = None;
+    let mut escaped = false;
+    for &b in pieces(line, runs).filter(|p| !p.1).flat_map(|p| p.0) {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (b, quote) {
+            (b'\\', _) => escaped = true,
+            (_, Some(q)) if b == q => quote = None,
+            (_, Some(_)) => {}
+            (b'"' | b'\'' | b'`', None) => quote = Some(b),
+            (b'(' | b'[' | b'{', None) => depth += 1,
+            (b')' | b']' | b'}', None) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth
 }
 
 /// The definitions a line's runs mark, each with how deep it is nested.
@@ -243,7 +419,8 @@ struct Nesting {
 }
 
 impl Nesting {
-    fn line(&mut self, line: &str, line_no: u32, runs: &[Run], out: &mut Vec<Symbol>) {
+    /// `at` is the line's number and its definitions' [`Symbol::doc`].
+    fn line(&mut self, line: &str, at: (u32, u32), runs: &[Run], out: &mut Vec<Symbol>) {
         let mut names: Vec<(Kind, usize, usize)> = Vec::new();
         let mut start = 0;
         for run in runs {
@@ -310,7 +487,8 @@ impl Nesting {
                 }
             };
             out.push(Symbol {
-                line: line_no,
+                line: at.0,
+                doc: at.1,
                 level,
                 kind,
                 name: name.to_owned(),
@@ -586,6 +764,93 @@ mod tests {
                 (2, "field", "value"),
                 (2, "fn", "render"),
             ])
+        );
+    }
+
+    /// Each definition's name and the line its comment starts on, its own line without one.
+    fn docs(token: &str, text: &str) -> Vec<(String, u32, u32)> {
+        symbols(Lang::from_token(token).unwrap(), text)
+            .into_iter()
+            .map(|s| (s.name, s.line, s.doc))
+            .collect()
+    }
+
+    fn doc(v: &[(&str, u32, u32)]) -> Vec<(String, u32, u32)> {
+        v.iter().map(|&(n, l, d)| (n.to_owned(), l, d)).collect()
+    }
+
+    /// FEAT-036: the comment right above, past the attributes; not one a blank line or code
+    /// separates, nor a trailing one.
+    #[test]
+    fn a_comment_above_a_definition_is_its_own() {
+        let text = "// license\n\n/// Doc.\n/// More.\n#[derive(Debug)]\n#[cfg(feature = \"(\",\n    \
+                    b)] // why\n// plain\nstruct A {\n    /// x's\n    #[serde(default)] // why\n    \
+                    x: i32,\n    y: i32, // trailing\n    z: i32,\n}\n// gone\n\nfn f() {}\n\
+                    // gone\nuse a;\nfn g() {}\n";
+        assert_eq!(
+            docs("rs", text),
+            doc(&[
+                ("A", 9, 3),
+                ("x", 12, 10),
+                ("y", 13, 13),
+                ("z", 14, 14),
+                ("f", 18, 18),
+                ("g", 21, 21),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_block_comment_keeps_its_blank_lines() {
+        let text = "/* license */\n\n/**\n * Doc.\n\n   # more\n */\n@Override\n@Names({\"a\",\n\n    \
+                    \"b\"})\npublic class Foo {\n    /** x's */ int x;\n    int y;\n}\n";
+        assert_eq!(
+            docs("java", text),
+            doc(&[("Foo", 12, 3), ("x", 13, 13), ("y", 14, 14)])
+        );
+        let text =
+            "@doc \"\"\"\nHello\n\nx\n\"\"\"\n@spec f(integer) :: integer\ndef f(x), do: x\n";
+        assert_eq!(docs("ex", text), doc(&[("f", 7, 1)]));
+    }
+
+    /// An annotation's lines, whatever its lexer marks of them.
+    #[test]
+    fn annotations_are_passed_over() {
+        let ts = "/** Doc */\n@Component({\n  selector: 'x',\n})\nexport class Foo {\n}\n";
+        assert_eq!(docs("ts", ts), doc(&[("Foo", 5, 1)]));
+        let kt = "/** Doc */\n@Foo(\n  1)\nfun f() {}\n";
+        assert_eq!(docs("kt", kt), doc(&[("f", 4, 1)]));
+        let cs = "/// <summary>\n/// x\n[Serializable]\npublic class A {}\n";
+        assert_eq!(docs("cs", cs), doc(&[("A", 4, 1)]));
+        let php = "<?php\n/** d */\n#[Route(\"/x\")]\nfunction f() {}\n";
+        assert_eq!(docs("php", php), doc(&[("f", 4, 2)]));
+        let c = "/* doc\n\n   x */\nstatic int\nadd (int a)\n{\n}\n";
+        assert_eq!(docs("c", c), doc(&[("add", 5, 1)]));
+        let cpp = "// doc\ntemplate<typename T,\n         typename U>\nvoid f(T t) { }\n";
+        assert_eq!(docs("cpp", cpp), doc(&[("f", 4, 1)]));
+        let go = "// Doc\n//\n//go:noinline\nfunc f() {}\n";
+        assert_eq!(docs("go", go), doc(&[("f", 4, 1)]));
+    }
+
+    /// TypeScript's decorators aren't definitions, and the member after one on its line is.
+    #[test]
+    fn typescript_leaves_decorators_out() {
+        let text = "@core.Component({})\nclass Foo {\n  @Input() name: string;\n  /** d */\n  \
+                    @HostListener('click')\n  run() {}\n}\n";
+        assert_eq!(
+            docs("ts", text),
+            doc(&[("Foo", 2, 2), ("name", 3, 3), ("run", 6, 4)])
+        );
+    }
+
+    /// A docstring is below what it documents: not the comment of what follows it.
+    #[test]
+    fn a_docstring_is_no_comment_above() {
+        let text = "# Doc\n@app.route(\"/x\",\n    methods=[])\nclass A:\n    \"\"\"Doc.\n    \"\"\"\n    \
+                    x: int = 0\n    # y's\n    y: int = 0\n";
+        assert_eq!(
+            docs("py", text),
+            doc(&[("A", 4, 1), ("x", 7, 7), ("y", 9, 8)])
         );
     }
 

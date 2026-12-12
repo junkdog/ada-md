@@ -20,6 +20,9 @@ const CACHE: usize = 15;
 /// and parsed again, off the screen's thread, as when it's first opened.
 const BIG: usize = 1 << 20;
 
+/// The rows a jump into a source file leaves above the line it's to (FEAT-036).
+const CONTEXT: u32 = 7;
+
 /// Whether `doc` is [`BIG`]. Stdin never is: it can't be read again.
 fn big(doc: &Document) -> bool {
     doc.text.len() >= BIG && doc.path.as_os_str() != "-"
@@ -387,6 +390,23 @@ impl State {
             .filter(|&src| src != LineRange::NONE);
     }
 
+    /// The row at the top after a jump to `row` in a source file, `above` the row its comment
+    /// starts on (or `row`): [`CONTEXT`] rows above it, or more to show the comment, but `row`
+    /// no lower than the middle of the screen (FEAT-036).
+    pub(super) fn context_top(&self, row: u32, above: u32) -> u32 {
+        let most = self.viewport_height().saturating_sub(1) / 2;
+        row.saturating_sub(row.saturating_sub(above).max(CONTEXT).min(most))
+    }
+
+    /// The row at the top after a link's jump to `row`: `row`, or in a source file the context
+    /// above it. Its comment isn't sought, which would lex the whole file.
+    fn link_top(&self, row: u32) -> u32 {
+        match &self.doc {
+            Some(doc) if doc.is_source() => self.context_top(row, row),
+            _ => row,
+        }
+    }
+
     /// The row a link's `#frag` leads to: a heading, or a line as GitHub numbers them in code
     /// (`#L42`, `#L42-L50`). A heading that isn't shown leads to the top.
     fn frag_row(&self, frag: &str) -> Result<u32, String> {
@@ -499,7 +519,7 @@ impl State {
                     None => self.jump_local(0),
                     Some(frag) => match self.frag_row(&frag) {
                         Ok(row) => {
-                            self.jump_local(row);
+                            self.jump_local(self.link_top(row));
                             self.land(row);
                         }
                         Err(why) => self.status = Some(why),
@@ -711,7 +731,7 @@ impl State {
             Landing::Frag(None) => {}
             Landing::Frag(Some(frag)) => match self.frag_row(&frag) {
                 Ok(row) => {
-                    self.scroll = row.min(self.max_scroll());
+                    self.scroll = self.link_top(row).min(self.max_scroll());
                     self.land(row);
                 }
                 Err(why) => self.status = Some(why),
