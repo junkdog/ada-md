@@ -10,12 +10,16 @@
 //! A block is told by its address, so the region can be turned on at any time, and a block goes
 //! back to where it came from. Print and small documents never turn it on, and pay one load and
 //! compare a call.
+//!
+//! The region is behind one lock, which taken for every block cost ~74 cycles each (MEM-026). So the
+//! two threads that make and drop documents, the screen's and the loader's, have lists of their own
+//! (`Own`), and take the lock only to trade a whole chain of blocks.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::UnsafeCell;
+use std::cell::Cell;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::{hint, thread};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// The largest block kept in the region. Up to 4 KiB the peak was within the runs' spread, with
 /// reloads 2% slower.
@@ -24,6 +28,11 @@ const MAX: usize = 1024;
 /// Blocks are a multiple of this long, a free list for each length, and aligned to it, as
 /// malloc's are.
 const STEP: usize = 16;
+
+/// A whole chain is 4 KiB of blocks, in steps, or [`CHAIN`] blocks when that is less. A thread
+/// keeps at most two chains of each length to itself.
+const CHAIN_STEPS: usize = 4096 / STEP;
+const CHAIN: usize = 64;
 
 /// The addresses reserved, of which only what blocks were handed out from is ever touched: small
 /// blocks are under a byte a byte of markdown, and past this they come from malloc again.
@@ -34,10 +43,26 @@ const OFF: usize = usize::MAX - REGION;
 
 static SMALL: Region = Region::new();
 
-/// Keep small blocks apart from now on. Once is enough; later calls do nothing, nor does any
-/// when the addresses can't be reserved.
+thread_local! {
+    /// This thread's own lists, or null. No destructor, so it can be read whenever a block is
+    /// freed, a thread's end included.
+    static OWN: Cell<*mut Own> = const { Cell::new(null_mut()) };
+}
+
+/// Keep small blocks apart from now on, this thread's in lists of its own ([`own_lists`]). Once is
+/// enough; later calls do nothing, nor does any when the addresses can't be reserved.
 pub fn apart() {
     SMALL.open();
+    own_lists();
+}
+
+/// Give this thread lists of its own, once small blocks are kept apart; before that, and when it
+/// has them, nothing. For a thread that lives as long as the session: what is in its lists when it
+/// ends is lost.
+pub fn own_lists() {
+    if SMALL.is_on() {
+        SMALL.own_lists();
+    }
 }
 
 /// Whether small blocks are kept apart: a session that loaded a large document, never a print.
@@ -80,54 +105,137 @@ unsafe impl GlobalAlloc for SmallApart {
 struct Region {
     /// The region's first address, or [`OFF`]. Set once, under the lock.
     base: AtomicUsize,
-    /// Held by the thread at `lists`, for a few instructions. A lock of its own rather than a
-    /// `Mutex`, whose unlock is an atomic exchange too: every small block takes it twice.
-    locked: AtomicBool,
-    lists: UnsafeCell<Lists>,
+    lists: Mutex<Lists>,
 }
 
-// SAFETY: `lists` is only reached in `with`, by the one thread that holds `locked`, and its
-// pointers are to the region's free room, which is no thread's own
-unsafe impl Sync for Region {}
+/// A free block. A step holds one.
+struct Free {
+    /// The next block of its chain.
+    next: *mut Free,
+    /// In a chain's first block, while the region has it: the next chain of the same length.
+    chain: *mut Free,
+}
 
 /// What the region hands out: freed blocks first, then what it never handed out.
 struct Lists {
-    /// The last block freed of each length, in steps; a free block's first bytes point to the
-    /// one freed before it.
-    free: [*mut u8; MAX / STEP + 1],
+    /// The last chain given back of each length, in steps. A block given back alone is a chain of
+    /// one.
+    chains: [*mut Free; MAX / STEP + 1],
     /// What no block was handed out from yet, and how many bytes of it there are.
     rest: *mut u8,
     left: usize,
 }
 
+// SAFETY: its pointers are to the region's free room, which is no thread's own
+unsafe impl Send for Lists {}
+
+// SAFETY of the reads and writes of `Free`: a free block is nobody's but the list's it is on, and
+// is aligned for a `Free` and holds one, as blocks are a multiple of a step long and aligned to it.
 impl Lists {
     /// A block of `steps` steps, or null when the region is used up.
-    fn take(&mut self, steps: usize) -> *mut u8 {
-        let head = self.free[steps];
-        if !head.is_null() {
-            // SAFETY: a block on a free list holds the next one's address in its first bytes
-            // (`give`), is aligned for it, and is nobody's but the list's
-            self.free[steps] = unsafe { head.cast::<*mut u8>().read() };
-            return head;
+    fn take(&mut self, steps: usize) -> *mut Free {
+        let first = self.chains[steps];
+        if first.is_null() {
+            return self.cut(steps * STEP).cast();
         }
-        let size = steps * STEP;
-        if size > self.left {
-            return null_mut();
+        // SAFETY: as above
+        unsafe {
+            let Free { next, chain } = first.read();
+            self.chains[steps] = chain;
+            if !next.is_null() {
+                self.give_chain(next, steps);
+            }
         }
-        let block = self.rest;
-        self.left -= size;
-        // SAFETY: `left` bytes lie past `rest` in the mapping, `size` at least
-        self.rest = unsafe { block.add(size) };
-        block
+        first
     }
 
     /// Take back `block`, of `steps` steps.
     ///
-    /// SAFETY: `take(steps)` gave it, and nobody uses it any more.
-    unsafe fn give(&mut self, block: *mut u8, steps: usize) {
-        // SAFETY: the caller's; a step holds a pointer, and blocks are aligned to a step
-        unsafe { block.cast::<*mut u8>().write(self.free[steps]) };
-        self.free[steps] = block;
+    /// SAFETY: it was handed out with as many, and nobody uses it any more.
+    unsafe fn give(&mut self, block: *mut Free, steps: usize) {
+        // SAFETY: the caller's
+        unsafe {
+            (*block).next = null_mut();
+            self.give_chain(block, steps);
+        }
+    }
+
+    /// A chain of blocks of `steps` steps, a whole one's length at most: one given back, else cut
+    /// from what was never handed out. Null when the region is used up.
+    fn take_chain(&mut self, steps: usize) -> *mut Free {
+        let first = self.chains[steps];
+        if !first.is_null() {
+            // SAFETY: as above
+            self.chains[steps] = unsafe { (*first).chain };
+            return first;
+        }
+        let first = self.cut(steps * STEP).cast::<Free>();
+        let mut last = first;
+        for _ in 1..whole(steps) {
+            if last.is_null() {
+                break;
+            }
+            let next = self.cut(steps * STEP).cast();
+            // SAFETY: as above, for a block just cut
+            unsafe { (*last).next = next };
+            last = next;
+        }
+        if !last.is_null() {
+            // SAFETY: as above
+            unsafe { (*last).next = null_mut() };
+        }
+        first
+    }
+
+    /// Take back the chain `first` begins, of blocks of `steps` steps.
+    ///
+    /// SAFETY: as [`Lists::give`]'s, for each of its blocks.
+    unsafe fn give_chain(&mut self, first: *mut Free, steps: usize) {
+        // SAFETY: the caller's
+        unsafe { (*first).chain = self.chains[steps] };
+        self.chains[steps] = first;
+    }
+
+    /// `size` bytes never handed out, a multiple of a step, or null when fewer are left.
+    fn cut(&mut self, size: usize) -> *mut u8 {
+        if size > self.left {
+            return null_mut();
+        }
+        let start = self.rest;
+        self.left -= size;
+        // SAFETY: `left` bytes lie past `rest` in the mapping, `size` at least
+        self.rest = unsafe { start.add(size) };
+        start
+    }
+}
+
+/// The blocks in a whole chain of blocks of `steps` steps.
+fn whole(steps: usize) -> usize {
+    (CHAIN_STEPS / steps.max(1)).min(CHAIN)
+}
+
+/// A thread's own free blocks of one length: a chain it takes from and gives to, and a spare one,
+/// so that a thread at a chain's end doesn't go to the region on every other call.
+#[derive(Clone, Copy)]
+struct Chains {
+    first: *mut Free,
+    /// A whole chain, or null.
+    spare: *mut Free,
+    /// How many blocks `first` takes until it counts as whole. A chain can be shorter than it
+    /// counts (cut as the region ran out, or begun by a thread without lists), never longer.
+    room: usize,
+}
+
+/// A thread's own free blocks, of each length in steps.
+struct Own([Chains; MAX / STEP + 1]);
+
+impl Own {
+    fn new() -> Self {
+        Own(std::array::from_fn(|steps| Chains {
+            first: null_mut(),
+            spare: null_mut(),
+            room: whole(steps),
+        }))
     }
 }
 
@@ -144,9 +252,8 @@ impl Region {
     const fn new() -> Self {
         Region {
             base: AtomicUsize::new(OFF),
-            locked: AtomicBool::new(false),
-            lists: UnsafeCell::new(Lists {
-                free: [null_mut(); MAX / STEP + 1],
+            lists: Mutex::new(Lists {
+                chains: [null_mut(); MAX / STEP + 1],
                 rest: null_mut(),
                 left: 0,
             }),
@@ -187,31 +294,7 @@ impl Region {
     /// Run `f` on the lists, once no other thread is at them. `f` must not allocate.
     #[inline]
     fn with<R>(&self, f: impl FnOnce(&mut Lists) -> R) -> R {
-        while (self.locked)
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            self.wait();
-        }
-        // SAFETY: `locked` was false and is this thread's now, and `f` doesn't come back here
-        let result = f(unsafe { &mut *self.lists.get() });
-        self.locked.store(false, Ordering::Release);
-        result
-    }
-
-    /// Wait for the lock to look free: the thread that holds it is a few instructions from done,
-    /// unless it was preempted, when this one gives up its time.
-    #[cold]
-    fn wait(&self) {
-        let mut spins = 0;
-        while self.locked.load(Ordering::Relaxed) {
-            if spins < 100 {
-                spins += 1;
-                hint::spin_loop();
-            } else {
-                thread::yield_now();
-            }
-        }
+        f(&mut self.lists.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     // `base` is read relaxed here and below: who reads it on takes the lock it was set under
@@ -226,18 +309,72 @@ impl Region {
         ptr.addr().wrapping_sub(self.base.load(Ordering::Relaxed)) < REGION
     }
 
+    /// [`own_lists`], on a region that is on. The lists are in the region itself.
+    fn own_lists(&self) {
+        if !OWN.get().is_null() {
+            return;
+        }
+        let size = size_of::<Own>().next_multiple_of(STEP);
+        let own = self.with(|lists| lists.cut(size)).cast::<Own>();
+        if !own.is_null() {
+            // SAFETY: the bytes are nobody else's, as many as an `Own` and aligned to a step
+            unsafe { own.write(Own::new()) };
+            OWN.set(own);
+        }
+    }
+
     /// A block of `steps` steps, or null when the region is used up. While another thread is at
     /// the region it waits: a block from malloc instead would sit between the big ones.
     #[inline(never)]
     fn take(&self, steps: usize) -> *mut u8 {
-        self.with(|lists| lists.take(steps))
+        let own = OWN.get();
+        if own.is_null() {
+            return self.with(|lists| lists.take(steps)).cast();
+        }
+        // SAFETY: this thread's lists, which only `take` and `give` reach, neither from within
+        // the other
+        let own = unsafe { &mut (*own).0[steps] };
+        if own.first.is_null() {
+            own.first = std::mem::replace(&mut own.spare, null_mut());
+            if own.first.is_null() {
+                own.first = self.with(|lists| lists.take_chain(steps));
+            }
+            own.room = 0;
+            if own.first.is_null() {
+                own.room = whole(steps);
+                return null_mut();
+            }
+        }
+        let block = own.first;
+        // SAFETY: as for `Lists`
+        own.first = unsafe { (*block).next };
+        own.room += 1;
+        block.cast()
     }
 
     /// SAFETY: as [`Lists::give`]'s.
     #[inline(never)]
     unsafe fn give(&self, block: *mut u8, steps: usize) {
-        // SAFETY: the caller's
-        self.with(|lists| unsafe { lists.give(block, steps) });
+        let (own, block) = (OWN.get(), block.cast::<Free>());
+        if own.is_null() {
+            // SAFETY: the caller's
+            return self.with(|lists| unsafe { lists.give(block, steps) });
+        }
+        // SAFETY: as in `take`
+        let own = unsafe { &mut (*own).0[steps] };
+        // SAFETY: as for `Lists`
+        unsafe { (*block).next = own.first };
+        own.first = block;
+        own.room -= 1;
+        if own.room == 0 {
+            let spare = std::mem::replace(&mut own.spare, own.first);
+            own.first = null_mut();
+            own.room = whole(steps);
+            if !spare.is_null() {
+                // SAFETY: the caller's, for each block given since
+                self.with(|lists| unsafe { lists.give_chain(spare, steps) });
+            }
+        }
     }
 
     #[inline]
@@ -312,17 +449,23 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     fn layout(size: usize) -> Layout {
         Layout::from_size_align(size, 8).unwrap()
+    }
+
+    /// A region of the test's own, on a thread without lists: those of another test's region, left
+    /// on the thread when the tests share one, would serve this one's blocks.
+    fn region() -> Region {
+        OWN.set(null_mut());
+        Region::new()
     }
 
     /// Off, every block is malloc's; on, the small ones are the region's, and blocks from before
     /// go back to malloc.
     #[test]
     fn small_blocks_come_from_the_region_once_it_is_on() {
-        let region = Region::new();
+        let region = region();
         // SAFETY: each block is freed once, with the layout it was asked for or resized to
         unsafe {
             let before = region.alloc(layout(48));
@@ -356,7 +499,7 @@ mod tests {
     /// A block keeps its bytes as it grows out of the region and shrinks back into it.
     #[test]
     fn a_resized_block_moves_between_the_region_and_malloc() {
-        let region = Region::new();
+        let region = region();
         region.open();
         // SAFETY: the block is resized and freed with the layout it has
         unsafe {
@@ -389,7 +532,7 @@ mod tests {
     /// Used up, the region leaves small blocks to malloc.
     #[test]
     fn a_full_region_leaves_the_rest_to_malloc() {
-        let region = Region::new();
+        let region = region();
         region.open();
         region.with(|lists| lists.left = 3 * STEP);
         // SAFETY: each block is freed once, with its layout
@@ -405,15 +548,68 @@ mod tests {
         }
     }
 
-    /// Threads allocating, resizing and freeing each other's blocks never share one.
+    /// A thread's own lists trade whole chains with the region, and give back every block: what
+    /// one thread frees serves the next, and the region hands out nothing new.
+    #[test]
+    fn own_lists_trade_chains_with_the_region() {
+        for size in [STEP, 3 * STEP, MAX] {
+            let region = region();
+            region.open();
+            region.own_lists();
+            let own = OWN.get();
+            region.own_lists();
+            assert_eq!(OWN.get(), own, "given once");
+            let (steps, left) = (size / STEP, || region.with(|lists| lists.left));
+            let count = 5 * whole(steps);
+            // SAFETY: each block is freed once, with its layout
+            unsafe {
+                let before = left();
+                let blocks: Vec<_> = (0..count).map(|_| region.alloc(layout(size))).collect();
+                assert_eq!(before - left(), count * size, "cut a whole chain at a time");
+                let mut apart: Vec<_> = blocks.iter().map(|b| b.addr()).collect();
+                apart.sort_unstable();
+                assert!(apart.windows(2).all(|w| w[1] - w[0] >= size));
+                for &block in &blocks {
+                    region.dealloc(block, layout(size));
+                }
+                // all but the two chains this thread keeps
+                let cut = left();
+                OWN.set(null_mut());
+                let others: Vec<_> = (0..count - 2 * whole(steps))
+                    .map(|_| region.alloc(layout(size)))
+                    .collect();
+                assert_eq!(left(), cut, "another thread's blocks are the freed ones");
+                assert!(others.iter().all(|b| blocks.contains(b)));
+                OWN.set(own);
+                let kept: Vec<_> = (0..2 * whole(steps))
+                    .map(|_| region.alloc(layout(size)))
+                    .collect();
+                assert_eq!(left(), cut);
+                assert!(
+                    kept.iter()
+                        .all(|b| blocks.contains(b) && !others.contains(b))
+                );
+            }
+            OWN.set(null_mut());
+            let base = region.base.load(Ordering::Relaxed);
+            // SAFETY: the region's mapping, of which nothing is used any more
+            unsafe { libc::munmap(std::ptr::with_exposed_provenance_mut(base), REGION) };
+        }
+    }
+
+    /// Threads allocating, resizing and freeing each other's blocks never share one, with lists of
+    /// their own or without.
     #[test]
     fn threads_never_share_a_block() {
-        let region = Region::new();
+        let region = region();
         region.open();
         let (region, shared) = (&region, &Mutex::new(Vec::<(usize, usize, u8)>::new()));
         std::thread::scope(|s| {
             for t in 0..4_u8 {
                 s.spawn(move || {
+                    if t < 2 {
+                        region.own_lists();
+                    }
                     let mut seed = u32::from(t) + 1;
                     for _ in 0..20_000 {
                         seed ^= seed << 13;
