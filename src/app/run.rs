@@ -248,6 +248,10 @@ const ROOMY_FROM: usize = 1 << 20;
 /// process faults each one in once (L's session +1.7 MiB; print S–XL +4 to +12 MiB, S +13%
 /// wall). Setting it freezes glibc's mmap and trim thresholds, whose own rise with the blocks
 /// freed: they're held where they end up, 32 and 64 MiB.
+///
+/// Small blocks are kept out of that heap from here on ([`crate::small::apart`], MEM-024), so the
+/// holes a document's big blocks leave serve the next one's. The first document is parsed after
+/// this, so its small blocks are apart too.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn roomy_heap() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -258,6 +262,7 @@ fn roomy_heap() {
             libc::mallopt(libc::M_MMAP_THRESHOLD, 32 << 20);
             libc::mallopt(libc::M_TRIM_THRESHOLD, 64 << 20);
         }
+        crate::small::apart();
     });
 }
 

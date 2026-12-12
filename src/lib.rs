@@ -26,6 +26,8 @@ pub mod record;
 pub mod search;
 pub mod select;
 pub mod sixel;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub mod small;
 pub mod sniff;
 pub mod stdin;
 pub mod style;

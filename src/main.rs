@@ -41,6 +41,11 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[allow(non_upper_case_globals)]
 static malloc_conf: &[u8; 10] = b"narenas:1\0";
 
+// glibc's malloc, with a large document's small blocks kept out of its big ones' heap (MEM-024)
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static ALLOC: ada::small::SmallApart = ada::small::SmallApart;
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
