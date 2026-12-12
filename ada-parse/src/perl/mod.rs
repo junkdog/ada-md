@@ -43,7 +43,7 @@ mod tests;
 mod text;
 mod vars;
 
-use crate::emit::{Rules, Run, Runs, Side, Sink, Spans};
+use crate::emit::{Rules, Run, Runs, Sink, Spans};
 use crate::heredoc::{Label, Queue};
 use crate::prim::{WORD, char_len};
 use crate::words::{Words, text_len};
@@ -1186,21 +1186,6 @@ const G_POD: u64 = 1 << 63;
 const GL_LANG: u8 = 7;
 const GL_POD: u8 = 8;
 const GL_FOR: u8 = 16;
-
-/// The scratch a guest's line is lexed with ([`Scan::glang`]), a thread's, taken by the line, so
-/// the scan, made at every line, holds no field to drop or allocate.
-#[derive(Default)]
-struct Guest {
-    side: Side,
-    /// The line as the guest reads it: what isn't its text blanked.
-    buf: Vec<u8>,
-    /// The line's escapes and interpolated variables, Perl's.
-    isl: Vec<(u32, u32)>,
-}
-
-std::thread_local! {
-    static GUEST: std::cell::RefCell<Guest> = std::cell::RefCell::new(Guest::default());
-}
 
 /// Lex `b`, a line of Perl without its `\n`, from `state`.
 #[inline(never)]

@@ -434,6 +434,15 @@ fn openers_at_a_lines_end() {
         "sql(\"",
         "sql(r\"(",
         "sql('\\",
+        "HTML(\"",
+        "HTML(\"<a b=\\",
+        "HTML(\"<a b=\\\"",
+        "JS(r\"-(",
+        "cppFunction('",
+        "cppFunction('#define \\\\",
+        "tags$",
+        "tags$style(",
+        "tags$style(\"a{",
         "f <-",
         "f <- \\",
         "\"f\" =",
@@ -446,7 +455,7 @@ fn openers_at_a_lines_end() {
 }
 
 /// Every kind of frame, deeper than the state keeps, then closed.
-const OPEN: [&str; 12] = [
+const OPEN: [&str; 14] = [
     "f(",
     "(",
     "x[",
@@ -459,6 +468,8 @@ const OPEN: [&str; 12] = [
     "str_detect(x, ",
     "dbGetQuery(a, ",
     "sql(paste0(",
+    "tags$style(HTML(",
+    "onRender(x, ",
 ];
 
 /// A block lexes as its lines do one at a time, past every field's cap: frames deeper than the
@@ -467,6 +478,13 @@ const OPEN: [&str; 12] = [
 #[test]
 fn a_block_lexes_as_its_lines() {
     let mut text = String::new();
+    // guests' strings (X-197): their state saved beside R's, raw and cooked, and lost,
+    // before the frames left open below
+    text.push_str(
+        "{ f(cppFunction('int a; /* b\n c \\' */ \\\\\n#if 1\n'), HTML(\"<a b='\n\\\"\n'>\")) }\n",
+    );
+    text.push_str("JS(r\"---(`a\n)--\" ${\n)---\")\ntags$style('a{\n/*\n*/}', \"b\")\nJS('");
+    text.push_str(&format!("{}\na\n')\n", "[".repeat(25)));
     for i in 0..60 {
         text.push_str(OPEN[i % OPEN.len()]);
         text.push('\n');
@@ -494,6 +512,10 @@ fn a_block_lexes_as_its_lines() {
     assert!(one.iter().any(|(_, s)| s.depth > LEVELS));
     assert!(one.iter().any(|(_, s)| s.arg == u16::from(M_STR)));
     assert!(one.iter().any(|(_, s)| s.withs[5] == PIPE));
+    assert!(
+        one.iter().any(|(_, s)| s.withs[G_TOP] & G_ON != 0),
+        "a guest's string"
+    );
     assert!(one.iter().any(|(_, s)| s.withs[5] == P_MEMBER));
 }
 
@@ -524,6 +546,13 @@ fn long_lines_are_linear() {
         "gsub('a', ",
         "sql('SELECT ",
         "sql('a' ",
+        "HTML('<a>', ",
+        "HTML('<a ",
+        "HTML('<!--",
+        "JS('(', \"\\\";\", ",
+        "cppFunction('\\\\(",
+        "tags$style('a{', ",
+        "tags$",
         "paste0('a', ",
         "#",
         "# a -",
@@ -536,4 +565,191 @@ fn long_lines_are_linear() {
         let (short, long) = (unit.repeat(2_000), unit.repeat(8_000));
         assert_linear(unit, || drop(lines(&short)), || drop(lines(&long)));
     }
+}
+
+/// `lines` on the run path with a theme that keeps guests (X-197): each colored run's text, its
+/// language and its scopes' last; the span path beside it leaves the same state.
+fn guests(lines: &[&str]) -> Vec<(String, Lang, String)> {
+    crate::tests::guest_runs(Lang::R, lines)
+}
+
+/// Whether `text` is a run of `lang`'s in `lines`.
+#[track_caller]
+fn run_in(lines: &[&str], text: &str, lang: Lang) {
+    let got = guests(lines);
+    assert!(
+        got.iter().any(|(t, l, _)| t == text && *l == lang),
+        "{text:?} in {lang:?}: {got:#?}"
+    );
+}
+
+/// Every run of `lines` is R's own.
+#[track_caller]
+fn no_guest(lines: &[&str]) {
+    let got = guests(lines);
+    assert!(got.iter().all(|(_, l, _)| *l == Lang::R), "{got:#?}");
+}
+
+/// Strings in C++, HTML, JavaScript, CSS and SCSS on their own scanners, by the call and the
+/// argument that takes them (X-197).
+#[test]
+fn guests_by_call() {
+    let (cpp, html, js, css) = (Lang::Cpp, Lang::Html, Lang::JavaScript, Lang::Css);
+    for (l, text, lang) in [
+        ("cppFunction(\"int f() { return 1; }\")", "return", cpp),
+        ("Rcpp::cppFunction('int f() { return 1; }')", "return", cpp),
+        ("cppFunction(code = 'int f() { return 1; }')", "return", cpp),
+        ("sourceCpp(code = 'int f() { return 1; }')", "return", cpp),
+        (
+            "cxxfunction(signature(x = 'a'), 'return x;')",
+            "return",
+            cpp,
+        ),
+        (
+            "cxxfunction(s, b, includes = '#include <set>')",
+            "#include",
+            cpp,
+        ),
+        ("HTML(\"<b>a</b>\")", "b", html),
+        ("HTML('a', '<b>')", "b", html),
+        ("HTML(paste0('<b>', x, '<i>'))", "i", html),
+        ("read_html('<b>a')", "b", html),
+        ("read_html(x = '<b>a')", "b", html),
+        ("xml2::read_html(r\"(<b c=\"d\">)\")", "b", html),
+        ("JS(\"var a = 1;\")", "var", js),
+        ("onRender(w, 'function(el) { return 1; }')", "return", js),
+        (
+            "onRender(w, jsCode = 'function(el) { return 1; }')",
+            "return",
+            js,
+        ),
+        ("w |> onRender('function(el) { return 1; }')", "return", js),
+        (
+            "w %>% htmlwidgets::onRender(JS('return (1)'))",
+            "return",
+            js,
+        ),
+        ("tags$script('var a = 1;')", "var", js),
+        ("tags$script(type = 'a', HTML('var a = 1;'))", "var", js),
+        ("shiny::tags$style('b { color: red }')", "color", css),
+        ("tags$style(HTML('b { color: red }'))", "color", css),
+        (
+            "tags$style(type = 'a', paste('b {', 'color: red }'))",
+            "b",
+            css,
+        ),
+        ("sass::sass('$a: 1; b { color: $a }')", "color", Lang::Scss),
+    ] {
+        run_in(&[l], text, lang);
+        // on the span path, and where a theme keeps no guest's, R's string
+        none(&[l], ".js");
+    }
+    for l in [
+        // a path, a URL, a name, text: R's strings
+        "sourceCpp('a.cpp')",
+        "read_html('https://a.b/c?d=e;f')",
+        "HTML('a (b); c')",
+        "JS('empirical')",
+        // another argument's
+        "cxxfunction('int a;', b)",
+        "cppFunction(x, 'int a;')",
+        "onRender('f(x)', b)",
+        "tags$style(type = '{;}', x)",
+        "cppFunction(f('int a;'))",
+        // not the call
+        "style('b { color: red }')",
+        "x$style('b { color: red }')",
+        "tags$div('b { color: red }')",
+        "mytags$style('b { color: red }')",
+        "x$script('f(x)')",
+        "tags$style <- 'b { color: red }'",
+        "x$HTML('<b>')",
+        "HTML <- '<b>'",
+    ] {
+        no_guest(&[l]);
+    }
+}
+
+/// A guest's code over lines: its state carried, R's escapes R's and read blanked by the guest,
+/// R again past the string's end with its frames back (X-197).
+#[test]
+fn guests_over_lines() {
+    let l = [
+        "ui <- f(tags$style(HTML(\"",
+        "  /* a",
+        "  color */ b::after { content: \\\"x\\\"; }\\n",
+        "\"), type = 'a'), c = 1)",
+        "g(d = 2)",
+    ];
+    run_in(&l, "content", Lang::Css);
+    run_in(&l, "\\\"", Lang::R);
+    run_in(&l, "\\n", Lang::R);
+    run_in(&l, "type", Lang::R);
+    run_in(&l, "c", Lang::R);
+    let got = guests(&l);
+    let gone = |t: &str| !got.iter().any(|(x, l, _)| x == t && *l == Lang::Css);
+    assert!(gone("color"), "a comment's word: {got:#?}");
+    has(&l, "type", NAMED);
+    assert_eq!(lines(&l.join("\n")).last().unwrap().1.depth, 0);
+    // raw, with dashes: no escape, its closer alone ends it
+    let l = [
+        "JS(r\"--(",
+        "var a = \"\\n)-\"; /* )\"",
+        "b */ var c;",
+        ")--\"); d(e = 1)",
+    ];
+    run_in(&l, "var", Lang::JavaScript);
+    run_in(&l, ")--\"", Lang::R);
+    run_in(&l, "e", Lang::R);
+    // C++'s state in bytes that Perl's word takes (`withs[10..14]`), kept beside R's
+    let l = [
+        "cppFunction('",
+        "/* a",
+        "int b; */ int c() {",
+        "  return 1; }', d = 1)",
+    ];
+    run_in(&l, "return", Lang::Cpp);
+    run_in(&l, "d", Lang::R);
+    let got = guests(&l);
+    assert_eq!(
+        got.iter().filter(|(t, ..)| t == "int").count(),
+        1,
+        "{got:#?}"
+    );
+    // in a markdown fence the state is kept too
+    let md = [
+        "```{r}",
+        "HTML(\"",
+        "<!-- a",
+        "<b> --> <i>",
+        "\"); f(x = 1)",
+        "```",
+    ];
+    let got = crate::tests::guest_runs(Lang::Markdown, &md);
+    assert!(
+        got.iter().any(|(t, l, _)| t == "x" && *l == Lang::R),
+        "{got:#?}"
+    );
+}
+
+/// Where R's fields don't fit beside a guest's state the string is R's; a guest's line that sets
+/// their bytes loses the guest's state, not R's (X-197).
+#[test]
+fn guests_that_do_not_fit() {
+    let seven = ["{ { { { { { HTML('", "<b>', c = 1", ") } } } } } }"];
+    run_in(&seven, "b", Lang::Html);
+    run_in(&seven, "c", Lang::R);
+    assert_eq!(lines(&seven.join("\n")).last().unwrap().1.depth, 0);
+    let eight = ["{ { { { { { { HTML('", "<b>\\n', c = 1", ") } } } } } } }"];
+    no_guest(&eight);
+    has(&eight, "\\n", &format!("{SQ} constant.character.escape.r"));
+    no_guest(&["HTML(r'----(", "<b>)----')"]);
+    run_in(&["HTML(r'---(", "<b>)---')"], "b", Lang::Html);
+    let nested = "[".repeat(25);
+    let lost = ["{ JS('", nested.as_str(), "var a;", "', b = 1) }"];
+    run_in(&lost, "var", Lang::JavaScript);
+    run_in(&lost, "b", Lang::R);
+    let st = lines(&lost.join("\n"));
+    assert_ne!(st[1].1.withs[G_TOP] & (G_LOST >> 48) as u8, 0, "lost");
+    assert_eq!(st[3].1, State::default());
 }

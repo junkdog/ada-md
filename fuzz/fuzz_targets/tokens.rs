@@ -135,7 +135,8 @@ impl Rules for Lazy {
 
 /// [`Lazy`] with every guest language's kinds on a table of its own (X-189: a markdown fence's
 /// code on its language's scanner, written on the host's runs; X-191: Perl's here-documents and
-/// POD regions in HTML, CSS, JavaScript, JSON or XML, written among Perl's own lexemes).
+/// POD regions in HTML, CSS, JavaScript, JSON or XML, written among Perl's own lexemes; X-197:
+/// R's strings in C++, HTML, JavaScript, CSS or SCSS, the same).
 struct Guests(Lazy, Vec<(Lang, Lazy)>);
 
 impl Rules for Guests {
@@ -230,7 +231,7 @@ fuzz_target!(|data: &[u8]| {
     let mut guested: Vec<_> = on
         .iter()
         .copied()
-        .filter(|&l| matches!(l, Lang::Markdown | Lang::Perl))
+        .filter(|&l| matches!(l, Lang::Markdown | Lang::Perl | Lang::R))
         .map(|l| {
             (
                 l,

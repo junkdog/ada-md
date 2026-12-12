@@ -196,13 +196,14 @@ pub(crate) trait Sink: Copy {
 
     /// The run sink's [`Sink::side_lex`] for a language whose kinds don't fit in the host's
     /// (X-191: Perl's here-documents in HTML, CSS, JavaScript, JSON or XML): `lex` handed
-    /// `lang`'s own rules ([`Rules::guest`]) and `side`'s runs, to push the line's runs from its
-    /// start as for a line of its own, which [`Sink::side_write`] (its gap
+    /// `lang`'s own rules ([`Rules::guest`]) and `side`'s runs, to push the text's runs (the
+    /// line's from `at` on) as for a line of its own, which [`Sink::side_write`] (its gap
     /// [`Side::NO_GAP`]) then writes range by range among the host's lexemes; `true`. `false`,
     /// `lex` not called, where the rules keep none for it, or on a span sink.
     fn side_guest(
         &mut self,
         _side: &mut Side,
+        _at: usize,
         _lang: crate::Lang,
         _lex: &mut dyn FnMut(&mut dyn Rules, &mut Vec<Run>),
     ) -> bool {
@@ -1031,6 +1032,7 @@ impl Sink for Runs<'_> {
     fn side_guest(
         &mut self,
         side: &mut Side,
+        at: usize,
         lang: crate::Lang,
         lex: &mut dyn FnMut(&mut dyn Rules, &mut Vec<Run>),
     ) -> bool {
@@ -1038,7 +1040,10 @@ impl Sink for Runs<'_> {
         // SAFETY: the rules outlive the sink, and nothing else holds them while the guest lexes
         let kept = unsafe { (*self.t.rules).guest(lang, &mut |own| lex(own, &mut side.runs)) };
         self.t.reload();
-        (side.next, side.start) = (0, 0);
+        for r in &mut side.runs {
+            r.end += at as u32;
+        }
+        (side.next, side.start) = (0, at as u32);
         kept
     }
 }

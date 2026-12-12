@@ -639,7 +639,8 @@ fn perl() {
 /// `=`, a lambda), parameters and arguments' names (in brackets too), numbers, names that start
 /// with a keyword, members, operators of any name, pipes and `=>`, a call of a call, packages' functions,
 /// strings with escapes and over lines, raw strings on each bracket, regexes in base's calls
-/// (TRE's, Perl's, none with `fixed`) and stringr's after a pipe, SQL in DBI's over lines. The
+/// (TRE's, Perl's, none with `fixed`) and stringr's after a pipe, SQL in DBI's over lines, a
+/// guest's code as R's string (X-197: the spans' reading; its runs are in the unit tests). The
 /// departures from bat's grammar are pinned in ada-parse's `r` tests.
 #[test]
 fn r() {
@@ -685,6 +686,8 @@ fn r() {
         "  ORDER BY name\", params = list(\"SELECT\"))\n",
         "DBI::dbExecute(conn = con, r\"(DELETE FROM t WHERE a = \"b\")\")\n",
         "tbl |> mutate(n = sql(\"count(*)\"))\n",
+        "tags$style(HTML(\"a { color: \\\"red\\\";\n",
+        "}\"), type = \"text/css\")\n",
         "?help\n",
     );
     readings("r", Lang::R, text);

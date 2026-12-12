@@ -2,13 +2,14 @@
 //! roxygen's), numbers.
 
 use super::{
-    ALL, BEGIN, COMMENT, COMMENT_MARK, DECIMAL, E_ICU, E_PCRE, E_SQL, E_TRE, END, ESCAPE, F_EMBED,
-    FLOAT, FLOAT_HEX, HEX_MARK, IMAG, IMAG_HEX, IMAG_SUFFIX, INT, INT_HEX, INT_HEX_MARK,
-    INT_HEX_SUFFIX, INT_SUFFIX, M_CODE, M_STR, ON, P_NONE, RE_BASE, ROXY, ROXY_MARK, ROXY_PARAM,
-    ROXY_TAG, SECTION, SOL, SQL_BASE, STR_DEF, Scan, defines, embed_of, is_name_byte, name_run,
-    skip_blanks, str_leaf,
+    ALL, BEGIN, COMMENT, COMMENT_MARK, DECIMAL, E_CPP, E_CSS, E_GUEST, E_HTML, E_ICU, E_JS, E_PCRE,
+    E_SQL, E_TRE, END, ESCAPE, F_EMBED, FLOAT, FLOAT_HEX, GUEST, HEX_MARK, IMAG, IMAG_HEX,
+    IMAG_SUFFIX, INT, INT_HEX, INT_HEX_MARK, INT_HEX_SUFFIX, INT_SUFFIX, M_CODE, M_STR, NO_GUEST,
+    ON, P_NONE, RE_BASE, ROXY, ROXY_MARK, ROXY_PARAM, ROXY_TAG, SECTION, SOL, SQL_BASE, STR_DEF,
+    Scan, defines, embed_of, is_name_byte, name_run, skip_blanks, str_leaf,
 };
-use crate::emit::Sink;
+use crate::State;
+use crate::emit::{Side, Sink};
 use crate::prim::{char_len, find_in, stops};
 use crate::regex;
 use crate::sql;
@@ -23,6 +24,8 @@ const K_RAW: u8 = 2;
 const K_BRACKET: u32 = 2;
 /// `super::E_*`, from this bit.
 const K_EMBED: u32 = 4;
+/// The bits below it: R's own.
+const K_HOST: u8 = (1 << K_EMBED) - 1;
 
 /// What closes a raw string opened by `(`, `[`, `{` or `|` (R's tokenizer takes the bar too).
 const CLOSERS: [u8; 4] = *b")]}|";
@@ -37,6 +40,28 @@ const fn quote_of(sk: u8) -> u8 {
 #[inline(always)]
 const fn leaf_of(sk: u8) -> u16 {
     str_leaf(sk & K_DQ != 0)
+}
+
+/// The kind of a guest's string as [`Scan::save_guest`] keeps it, 7 bits: its quote, raw or not,
+/// its bracket, and which guest's.
+pub(super) const fn guest_kind_bits(sk: u8) -> u8 {
+    sk & K_HOST | ((sk >> K_EMBED) - E_GUEST) << K_EMBED
+}
+
+/// [`guest_kind_bits`]' string's kind, of the word's bits from there.
+pub(super) const fn guest_kind(bits: u8) -> u8 {
+    (bits & 0x7f) + (E_GUEST << K_EMBED)
+}
+
+/// The language of a guest's code `e`.
+fn guest_lang(e: u8) -> crate::Lang {
+    match e {
+        E_CPP => crate::Lang::Cpp,
+        E_HTML => crate::Lang::Html,
+        E_JS => crate::Lang::JavaScript,
+        E_CSS => crate::Lang::Css,
+        _ => crate::Lang::Scss,
+    }
 }
 
 /// How many of at most `most` bytes from `p` are `ok`.
@@ -276,6 +301,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             }
             q += 1;
         };
+        let sk = self.guest_kept(sk, p, end, end < n);
         self.embedded_text(sk, p, end);
         if end >= n {
             return self.line_end(sk);
@@ -283,31 +309,109 @@ impl<K: Sink> Scan<'_, '_, K> {
         let e = end + 2 + dashes;
         self.put(end, e, text + END);
         self.ctx = 0;
+        self.guest = NO_GUEST;
         self.dashes = 0;
         e
     }
 
-    /// A cooked SQL or regex string's text from `p`, to its quote.
+    /// A cooked SQL, regex or guest's string's text from `p`, to its quote.
     #[cold]
     #[inline(never)]
     fn embedded_body(&mut self, sk: u8, p: usize) -> usize {
         let (end, closed) = string_end(self.b, p, quote_of(sk));
+        let sk = self.guest_kept(sk, p, end, closed);
         self.embedded_text(sk, p, end);
         if !closed {
             return self.line_end(sk);
         }
         self.put(end, end + 1, leaf_of(sk) + END);
         self.ctx = 0;
+        self.guest = NO_GUEST;
         end + 1
     }
 
     /// A string's text `b[p..end]`, as what it holds.
     fn embedded_text(&mut self, sk: u8, p: usize, end: usize) {
         match sk >> K_EMBED {
-            0 => self.put(p, end, leaf_of(sk)),
+            0 if sk & K_RAW != 0 => self.put(p, end, leaf_of(sk)),
             E_SQL => self.sql_text(sk, p, end),
+            0 | E_GUEST.. => self.guest_text(sk, p, end),
             e => self.regex_text(sk, e, p, end),
         }
+    }
+
+    /// The kind of the string of kind `sk` whose text on the line is `b[p..end]`, `closed` there
+    /// or not: where a call takes a guest's code and the string opens here, the guest's if it
+    /// goes on over lines (and R's fields fit beside the guest's state) or looks like code, else
+    /// R's own: a path, a URL, a class's name.
+    fn guest_kept(&mut self, sk: u8, p: usize, end: usize, closed: bool) -> u8 {
+        let e = sk >> K_EMBED;
+        if e < E_GUEST || self.guest != NO_GUEST {
+            return sk;
+        }
+        let its = if closed {
+            self.b[p..end]
+                .iter()
+                .any(|&c| c == b'<' || (e != E_HTML && matches!(c, b'(' | b'{' | b';')))
+        } else {
+            self.guest_fits()
+        };
+        if !its {
+            return sk & K_HOST;
+        }
+        self.guest = GUEST;
+        self.gst = State::default();
+        sk
+    }
+
+    /// A cooked string's text `b[p..end]`, its escapes found, or where a guest's string is open
+    /// ([`Scan::guest`], X-197), raw or not, the guest's: on the run sink its runs by its own
+    /// rules ([`crate::guest`]), R's escapes written among them; on the span sink, or where the
+    /// rules keep no guest's, R's reading, the guest lexed for its state alone.
+    #[cold]
+    #[inline(never)]
+    fn guest_text(&mut self, sk: u8, p: usize, end: usize) {
+        let b = &self.b[..end];
+        let text = leaf_of(sk);
+        let mut g = crate::guest::take();
+        let m = self.k.mark(self.out);
+        let mut at = p;
+        loop {
+            // a raw string has none
+            let q = if sk & K_RAW == 0 {
+                find_in(b, at, end, *b"\\")
+            } else {
+                end
+            };
+            if q >= end {
+                break;
+            }
+            let e = escape_end(b, q);
+            self.put(at, q, text);
+            self.put(q, e, text + ESCAPE);
+            g.isl.push((q as u32, e as u32));
+            at = e;
+        }
+        self.put(at, end, text);
+        if self.guest != NO_GUEST {
+            let mut st = self.gst;
+            let lang = guest_lang(sk >> K_EMBED);
+            if g.lex(&mut self.k, self.out.0, lang, (b, p), &mut st) {
+                self.k.undo(self.out, m);
+                let mut at = p;
+                for i in 0..g.isl.len() {
+                    let (q, e) = (g.isl[i].0 as usize, g.isl[i].1 as usize);
+                    self.k
+                        .side_write(&mut self.out, &mut g.side, at, q, 0, Side::NO_GAP);
+                    self.put(q, e, text + ESCAPE);
+                    at = e;
+                }
+                self.k
+                    .side_write(&mut self.out, &mut g.side, at, end, 0, Side::NO_GAP);
+            }
+            self.guest_after(st);
+        }
+        g.put_back();
     }
 
     /// The line's end in a raw or an embedded string of kind `sk`: it goes on, a SQL line

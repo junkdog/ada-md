@@ -1379,15 +1379,47 @@ greeting <- function(users, times = 1L, ...) {
 }
 
 find_users <- function(con, age) {
+  # SQL in a raw string, then stringr's regexes (ICU's) and base's with `perl = TRUE`
   DBI::dbGetQuery(con, r"(
     SELECT name, email FROM users
     WHERE age > ? -- adults
     ORDER BY name)", params = list(age)) |>
     filter(stringr::str_detect(email, "^\\w+@\\w+\\.com$")) |>
+    mutate(host = sub("(?<user>.*?)@(?=\\w)", "", email, perl = TRUE)) |>
     mutate(first = purrr::map_chr(name, \(x) toupper(x)), n = row_number())
 }
 
 fit <- lm(mpg ~ wt + factor(cyl), data = mtcars, subset = hp < 1.5e2)
+
+# C++ ----
+Rcpp::cppFunction("
+  // the sum of the squares
+  double sum_sq(NumericVector x) {
+    double total = 0;
+    for (auto v : x) total += v * v;
+    return total;
+  }")
+
+# HTML, CSS, SCSS and JavaScript ----
+ui <- fluidPage(
+  tags$head(
+    tags$style(HTML("
+      .greeting > b { color: #3498db; margin: 0 auto; }
+      @media (max-width: 600px) { .greeting { display: none; } }
+    ")),
+    tags$script("console.log('ready');")
+  ),
+  HTML("<p class=\"greeting\">Hello, <b>World</b>!</p>"),
+  theme = sass::sass("$accent: #3498db; a { &:hover { color: darken($accent, 10%); } }")
+)
+
+plot_users(fit) |> htmlwidgets::onRender(r"(
+  function(el, x) {
+    el.on('plotly_click', (d) => {
+      const name = d.points[0].text ?? "nobody"; // the first
+      alert(`Hello, ${name}!`);
+    });
+  })")
 ```
 
 ## Racket

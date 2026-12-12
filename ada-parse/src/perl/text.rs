@@ -3,6 +3,7 @@
 //! pictures.
 
 use super::*;
+use crate::emit::Side;
 use crate::heredoc::{Lead, Tail};
 use crate::prim::find_in;
 use crate::regex;
@@ -413,23 +414,6 @@ fn guest_lang(glang: u8) -> crate::Lang {
         4 => crate::Lang::JavaScript,
         5 => crate::Lang::Json,
         _ => crate::Lang::Xml,
-    }
-}
-
-/// `b` as a guest reads it (X-191), into `buf`: the bytes before `from` blank, and each of
-/// `isl`'s, Perl's: an escape of a punctuation byte the byte it makes (`\"` a blank and `"`,
-/// `\\` a blank and `\`), the rest blank, so the guest's contexts run across them.
-fn mask(b: &[u8], from: usize, isl: &[(u32, u32)], buf: &mut Vec<u8>) {
-    buf.clear();
-    buf.extend_from_slice(b);
-    buf[..from].fill(b' ');
-    for &(q, e) in isl {
-        let (q, e) = (q as usize, e as usize);
-        if b[q] == b'\\' && e == q + 2 && b[q + 1].is_ascii_punctuation() {
-            buf[q] = b' ';
-        } else {
-            buf[q..e].fill(b' ');
-        }
     }
 }
 
@@ -1432,9 +1416,9 @@ impl<K: Sink> Scan<'_, '_, K> {
     }
 
     /// A line of a guest's body from `from` ([`Scan::glang`], X-191; Perl's own lexemes before
-    /// it written): on the run sink the guest's runs by its own rules, from the line with what
-    /// isn't its text blanked ([`mask`]: the line before `from`, an interpolating body's escapes
-    /// and interpolated variables), those written Perl's among them; on the span sink, or where
+    /// it written): on the run sink the guest's runs by its own rules ([`crate::guest`]), from the
+    /// text with an interpolating body's escapes and interpolated variables blanked, those
+    /// written Perl's among them; on the span sink, or where
     /// the rules keep no guest's, Perl's reading (`text`, those escapes and variables), the guest
     /// lexed for its state alone. A guest's line that sets a byte of Perl's word in the state
     /// loses its state: the body's lines lexed each from a fresh one to its end.
@@ -1444,8 +1428,7 @@ impl<K: Sink> Scan<'_, '_, K> {
         let b = self.b;
         let n = b.len();
         let lang = guest_lang(self.glang);
-        let mut g = GUEST.with(|c| std::mem::take(&mut *c.borrow_mut()));
-        g.isl.clear();
+        let mut g = crate::guest::take();
         // Perl's reading, its escapes and variables found
         let m = self.k.mark(self.out);
         if interp {
@@ -1453,27 +1436,12 @@ impl<K: Sink> Scan<'_, '_, K> {
         } else {
             self.put(from, n, text);
         }
-        let line: &[u8] = if from == 0 && g.isl.is_empty() {
-            b
-        } else {
-            mask(b, from, &g.isl, &mut g.buf);
-            &g.buf
-        };
-        // SAFETY: the line came from a `&str`, and only whole characters are blanked
-        let line = unsafe { std::str::from_utf8_unchecked(line) };
         let mut st = if self.glost {
             State::default()
         } else {
             self.gst
         };
-        let mut kept = false;
-        if K::RUNS {
-            let spans = &mut *self.out.0;
-            kept = self.k.side_guest(&mut g.side, lang, &mut |rules, runs| {
-                crate::lex_runs(lang, line, &mut st, spans, rules, runs);
-            });
-        }
-        if kept {
+        if g.lex(&mut self.k, self.out.0, lang, (b, from), &mut st) {
             // the guest's runs, Perl's escapes and variables written again among them
             self.k.undo(self.out, m);
             let mut at = from;
@@ -1490,14 +1458,12 @@ impl<K: Sink> Scan<'_, '_, K> {
             }
             self.k
                 .side_write(&mut self.out, &mut g.side, at, n, 0, Side::NO_GAP);
-        } else {
-            crate::lex_state(lang, line, &mut st);
         }
         if st.withs[6..14].iter().any(|&c| c != 0) {
             self.glost = true;
         }
         self.gst = if self.glost { State::default() } else { st };
-        GUEST.with(|c| *c.borrow_mut() = g);
+        g.put_back();
     }
 
     /// An interpolating body's text `b[p..end]` as Perl reads it under a guest (X-191): its

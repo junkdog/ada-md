@@ -59,6 +59,7 @@ mod cmake;
 mod cmake_cache;
 mod elixir;
 mod groovy;
+mod guest;
 mod haskell;
 mod line_format;
 mod lisp;

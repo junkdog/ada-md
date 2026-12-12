@@ -530,5 +530,28 @@
        ")" string.quoted.double.r
        "\"" string.quoted.double.r punctuation.definition.string.end.r
        "))" punctuation.section.arguments.end.r
-  42 | ?help
+  42 | tags$style(HTML("a { color: \"red\";
+       "$" keyword.accessor.dollar.r
+       "style" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "HTML" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "a { color: " string.quoted.double.r
+       "\\\"" string.quoted.double.r constant.character.escape.r
+       "red" string.quoted.double.r
+       "\\\"" string.quoted.double.r constant.character.escape.r
+       ";" string.quoted.double.r
+  43 | }"), type = "text/css")
+       "}" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       ")" punctuation.section.arguments.end.r
+       "," punctuation.separator.arguments.r
+       "type" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "text/css" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       ")" punctuation.section.arguments.end.r
+  44 | ?help
        "?" keyword.other.r

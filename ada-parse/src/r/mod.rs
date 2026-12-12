@@ -2,9 +2,9 @@
 //! `ADA_PARSE_X172_SOL`): one loop over a line's bytes, a byte's action one load from a table
 //! ([`ACT`]), a name (`.` and any character past ASCII among its letters) read sixteen bytes a
 //! step and looked up once in one table of every word ([`WORDS`]), and frames only for what nests
-//! ([`Scan::frames`], five bits a level): braces, parentheses, `[` and `[[`, a call's arguments,
-//! a function's parameters and the value of one, and the arguments of a call that takes a regex
-//! or SQL. What a name is hangs on the byte after it (`(` a call, `=` in arguments a
+//! ([`Scan::frames`], six bits a level): braces, parentheses, `[` and `[[`, a call's arguments,
+//! a function's parameters and the value of one, and the arguments of a call that takes a regex,
+//! SQL or a guest's code. What a name is hangs on the byte after it (`(` a call, `=` in arguments a
 //! parameter, `<- function` a definition) and on the token before it only for a member (`$`,
 //! `@`), a namespace's (`::`) and a pipe's call ([`Scan::prev`]). A string open at a line's end
 //! goes on ([`Scan::mode`]), raw or not, as R's do. Kinds are bat's leaves.
@@ -19,6 +19,16 @@
 //! a `####` rule no section. Regexes in base's calls ([`crate::regex`], TRE's dialect, Perl's
 //! with `perl = TRUE`, none with `fixed = TRUE`) and stringr's and stringi's (ICU's), SQL in
 //! DBI's, sqldf's and dbplyr's ([`crate::sql`]).
+//!
+//! Guests (X-197): C++ in Rcpp's and inline's calls, HTML in shiny's, rvest's and xml2's,
+//! JavaScript in htmlwidgets' and shinyjs' and `tags$script(`, CSS in `tags$style(` and SCSS in
+//! `sass(`, each on its own scanner, on the run sink by its own rules ([`crate::guest`]), R's
+//! escapes written among its lexemes; on the span sink, or where the rules keep no guest's, R's
+//! string, the guest lexed for its state alone. While a guest's string is open at a line's end
+//! the state is the guest's, R's own fields one word in bytes no guest's lines set
+//! ([`Scan::save_guest`]): a string deeper than seven frames stays R's, and a guest's line that
+//! does set one of them loses the guest's state (each line then lexed from a fresh one to the
+//! string's end).
 
 #[cfg(test)]
 mod tests;
@@ -275,7 +285,7 @@ static ACT: [u8; 256] = {
     t
 };
 
-// The frames, five bits a level in [`Scan::frames`]; 0 is none (the top level, or a level lost
+// The frames, six bits a level in [`Scan::frames`]; 0 is none (the top level, or a level lost
 // past [`LEVELS`]).
 /// `{` … `}`.
 const F_BRACE: u8 = 1;
@@ -291,8 +301,8 @@ const F_BRACKET: u8 = 5;
 const F_DBRACKET: u8 = 6;
 /// A call's arguments.
 const F_CALL: u8 = 7;
-/// From here the arguments of a call that takes a regex or SQL: what its strings are (`E_*`
-/// less one), times [`ARGS`], and which of the arguments hold it.
+/// From here the arguments of a call that takes a regex, SQL or a guest's code: what its
+/// strings are (`E_*` less one), times [`ARGS`], and which of the arguments hold it.
 const F_EMBED: u8 = 8;
 const ARGS: u8 = 5;
 /// This argument holds it.
@@ -307,10 +317,10 @@ const ALL: u8 = 3;
 /// (`c("pattern" = "replacement")`).
 const ALL_BUT: u8 = 4;
 /// The bits of a level.
-const FW: u32 = 5;
+const FW: u32 = 6;
 const FMASK: u128 = (1 << FW) - 1;
 /// The levels [`Scan::frames`] holds.
-const LEVELS: u8 = 25;
+const LEVELS: u8 = 21;
 
 // What a string's text is, [`text`]'s kinds' bits 4 to 6; 0 for text.
 const E_SQL: u8 = 1;
@@ -320,12 +330,19 @@ const E_TRE: u8 = 2;
 const E_PCRE: u8 = 3;
 /// ICU's, stringr's and stringi's.
 const E_ICU: u8 = 4;
+/// From here a guest's code (X-197), [`text`]'s `guest_lang`.
+const E_GUEST: u8 = E_CPP;
+const E_CPP: u8 = 5;
+const E_HTML: u8 = 6;
+const E_JS: u8 = 7;
+const E_CSS: u8 = 8;
+const E_SCSS: u8 = 9;
 
 /// The frame of a call whose strings are `e`, the arguments that hold it `args`.
 const fn embed_frame(e: u8, args: u8) -> u8 {
     F_EMBED + (e - 1) * ARGS + args
 }
-const _: () = assert!((embed_frame(E_ICU, ALL_BUT) as u128) < 1 << FW);
+const _: () = assert!((embed_frame(E_SCSS, ALL_BUT) as u128) < 1 << FW);
 
 /// What an embed's frame `f` makes of its strings ([`E_SQL`]…), and which arguments hold it.
 #[inline(always)]
@@ -484,6 +501,25 @@ const SPECIAL: &[(&[u8], u16)] = &[
     (b"glue_sql", SQL_ALL),
     (b"sql", SQL_ALL),
     (b"SQL", SQL_ALL),
+    // Rcpp's and inline's
+    (b"cppFunction", takes(E_CPP, ON)),
+    (b"evalCpp", takes(E_CPP, ON)),
+    (b"sourceCpp", takes(E_CPP, OFF)),
+    (b"cfunction", takes(E_CPP, AFTER)),
+    (b"cxxfunction", takes(E_CPP, AFTER)),
+    // shiny's, rvest's and xml2's
+    (b"HTML", takes(E_HTML, ALL)),
+    (b"minimal_html", takes(E_HTML, ON)),
+    (b"read_html", takes(E_HTML, ON)),
+    // htmlwidgets' and shinyjs'
+    (b"JS", takes(E_JS, ALL)),
+    (b"onRender", takes(E_JS, AFTER)),
+    (b"runjs", takes(E_JS, ON)),
+    (b"extendShinyjs", takes(E_JS, OFF)),
+    (b"inlineCSS", takes(E_CSS, ON)),
+    // sass's and bslib's
+    (b"sass", takes(E_SCSS, ON)),
+    (b"bs_add_rules", takes(E_SCSS, AFTER)),
 ];
 
 const N: usize = SPECIAL.len() + words::BUILTINS.len();
@@ -531,6 +567,34 @@ const M_CODE: u8 = 0;
 /// A string ([`Scan::sk`] its kind).
 const M_STR: u8 = 1;
 
+// A guest's string open at a line's end (X-197): the state is the guest's, R's own fields one
+// word of 56 bits (little-endian) in `levels[8..14]` and `withs[7]`, which neither the guests'
+// lines set (X-189's footprint census, `x189/foot.txt`: C++'s take `withs[10..14]`, where Perl's
+// word is; JavaScript's the levels past eight, 4% of whole files' lines) nor markdown keeps of a
+// fence's state.
+/// The word's first six bytes, in `levels` from here.
+const G_FROM: usize = 8;
+/// Its last, in `withs`.
+const G_TOP: usize = 7;
+/// The layout's mark, the last byte's top bit, which R's own never sets.
+const G_ON: u8 = 0x80;
+/// The frames a guest's string keeps, from bit 0.
+const G_LEVELS: u8 = 7;
+const G_DEPTH: u32 = FW * G_LEVELS as u32;
+/// A raw string's dashes, up to three.
+const G_DASHES: u32 = G_DEPTH + 3;
+/// The string's kind, 7 bits ([`text::guest_kind_bits`]).
+const G_KIND: u32 = G_DASHES + 2;
+/// [`LOST`].
+const G_LOST: u64 = 1 << (G_KIND + 7);
+const _: () = assert!(G_KIND + 8 == 55);
+
+// [`Scan::guest`].
+const NO_GUEST: u8 = 0;
+const GUEST: u8 = 1;
+/// The guest's state lost: its lines each lexed from a fresh one to the string's end.
+const LOST: u8 = 2;
+
 /// Lex `b`, a line of R without its `\n`, from `state`.
 #[inline(never)]
 pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
@@ -557,7 +621,7 @@ fn line_on<K: Sink, const SHARED: bool>(b: &[u8], state: &mut State, out: &mut O
     s.k.open(s.out, b.len() / 4 + 16);
     s.lex_line::<SHARED>();
     s.k.close(s.out);
-    *state = s.state();
+    s.save(state);
     s.k
 }
 
@@ -573,7 +637,7 @@ pub fn block(
     s.out.0.clear();
     s.k.open(s.out, 64);
     let rest = pass(&mut s);
-    *state = s.state();
+    s.save(state);
     rest
 }
 
@@ -591,7 +655,7 @@ pub fn block_runs(
     s.out.0.clear();
     s.k.open(s.out, 64);
     let rest = lines.pass(&mut s);
-    *state = s.state();
+    s.save(state);
     rest
 }
 
@@ -613,7 +677,7 @@ impl crate::CarryRuns for Scan<'_, '_, Runs<'_>> {
 
 struct Scan<'b, 'c, K: Sink> {
     b: &'b [u8],
-    /// What each open frame is ([`F_BRACE`]…), five bits a level, the innermost lowest; past
+    /// What each open frame is ([`F_BRACE`]…), six bits a level, the innermost lowest; past
     /// [`LEVELS`] the outer ones are lost.
     frames: u128,
     /// How many frames are open, up to 255.
@@ -629,6 +693,11 @@ struct Scan<'b, 'c, K: Sink> {
     /// The previous significant token ([`P_NONE`]…); over a line's end only a member's `$` and
     /// a pipe.
     prev: u8,
+    /// Whether the open string is a guest's code (its kind's `E_*` which one's): [`NO_GUEST`],
+    /// [`GUEST`] or [`LOST`].
+    guest: u8,
+    /// The guest's state at the line's start, where one is open.
+    gst: State,
     // The line's own, reset at its start:
     /// The frame the `(` after the last name opens, 0 for none.
     call: u8,
@@ -749,6 +818,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             dashes: 0,
             ctx: 0,
             prev: P_NONE,
+            guest: NO_GUEST,
+            gst: State::default(),
             call: 0,
             sql: sql::Embedded {
                 is_end: usize::MAX,
@@ -763,6 +834,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// rest a byte each in the next four, the mode in [`State::arg`].
     #[inline(always)]
     fn load(&mut self, state: &State) {
+        if state.withs[G_TOP] & G_ON != 0 {
+            return self.load_guest(state);
+        }
         let mut w = [0u8; 16];
         w[..14].copy_from_slice(&state.levels);
         w[14] = state.withs[0];
@@ -776,12 +850,15 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.mode = (state.arg & 1) as u8;
     }
 
-    /// The state the scan's last line left: every field as it is, so a block lexes as its
-    /// lines do one at a time.
+    /// The state the scan's last line left, written to `s`: every field as it is, so a block
+    /// lexes as its lines do one at a time.
     #[inline(always)]
-    fn state(&self) -> State {
+    fn save(&self, s: &mut State) {
+        if self.guest != NO_GUEST {
+            return self.save_guest(s);
+        }
         let w = self.frames.to_le_bytes();
-        let mut s = State::default();
+        *s = State::default();
         s.levels.copy_from_slice(&w[..14]);
         s.withs[0] = w[14];
         s.withs[1] = w[15];
@@ -791,7 +868,59 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         s.withs[5] = self.prev;
         s.depth = self.depth;
         s.arg = u16::from(self.mode);
-        s
+    }
+
+    /// A line in a guest's string from `state` ([`G_ON`]): R's fields from its word, the guest's
+    /// state the rest.
+    #[cold]
+    #[inline(never)]
+    fn load_guest(&mut self, state: &State) {
+        let mut w = [0u8; 8];
+        w[..6].copy_from_slice(&state.levels[G_FROM..]);
+        w[6] = state.withs[G_TOP];
+        let v = u64::from_le_bytes(w);
+        self.frames = u128::from(v & ((1 << G_DEPTH) - 1));
+        self.depth = (v >> G_DEPTH & 7) as u8;
+        self.dashes = (v >> G_DASHES & 3) as u8;
+        self.sk = text::guest_kind((v >> G_KIND) as u8);
+        self.mode = M_STR;
+        self.guest = if v & G_LOST != 0 { LOST } else { GUEST };
+        self.gst = *state;
+        self.gst.levels[G_FROM..].fill(0);
+        self.gst.withs[G_TOP] = 0;
+    }
+
+    /// The state a line that ends in a guest's string leaves: the guest's, R's fields in its
+    /// word.
+    #[cold]
+    #[inline(never)]
+    fn save_guest(&self, s: &mut State) {
+        *s = self.gst;
+        let v = self.frames as u64
+            | u64::from(self.depth) << G_DEPTH
+            | u64::from(self.dashes) << G_DASHES
+            | u64::from(text::guest_kind_bits(self.sk)) << G_KIND
+            | if self.guest == LOST { G_LOST } else { 0 };
+        let w = v.to_le_bytes();
+        s.levels[G_FROM..].copy_from_slice(&w[..6]);
+        s.withs[G_TOP] = w[6] | G_ON;
+    }
+
+    /// Whether R's fields fit beside a guest's state.
+    fn guest_fits(&self) -> bool {
+        self.depth <= G_LEVELS && self.dashes <= 3
+    }
+
+    /// The guest's state after a line of its string, lost where the line set a byte of R's word.
+    fn guest_after(&mut self, st: State) {
+        if st.levels[G_FROM..].iter().any(|&c| c != 0) || st.withs[G_TOP] != 0 {
+            self.guest = LOST;
+        }
+        self.gst = if self.guest == LOST {
+            State::default()
+        } else {
+            st
+        };
     }
 
     /// `b`, a block's next line, lexed on this scan, its sink closed; the scan's line an empty
@@ -926,6 +1055,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     p + 1
                 }
                 A_MEMBER => {
+                    if b.get(p + 1) == Some(&b's')
+                        && let Some(e) = self.tag(p)
+                    {
+                        p = e;
+                        continue;
+                    }
                     self.put_hot(p, p + 1, if c == b'$' { DOLLAR } else { OTHER });
                     self.prev = P_MEMBER;
                     p + 1
@@ -1273,7 +1408,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// The frame that the `(` at `q` of a word with an action opens: a parenthesis after
-    /// `return`, a regex's or SQL's arguments.
+    /// `return`, a regex's, SQL's or a guest's arguments.
     #[inline(never)]
     fn call_frame(&self, q: usize, action: u16, prev: u8) -> u8 {
         match action {
@@ -1301,10 +1436,45 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 if prev & PIPE != 0 && args == AFTER {
                     args = ON;
                 }
+                let f = self.top();
+                if e >= E_GUEST && args == ALL && f >= F_EMBED {
+                    // `HTML(` and `JS(` in a guest's argument (`tags$style(HTML("…"))`): its code
+                    let (its, held) = embed_of(f);
+                    if its >= E_GUEST && matches!(held, ON | ALL) {
+                        e = its;
+                    }
+                }
                 embed_frame(e, args)
             }
             _ => F_CALL,
         }
+    }
+
+    /// htmltools' `tags$style(` and `tags$script(`, their `$` at `p` and an `s` after it, which
+    /// take CSS and JavaScript: written to their `(`; `None` for any other member.
+    #[cold]
+    #[inline(never)]
+    fn tag(&mut self, p: usize) -> Option<usize> {
+        let b = self.b;
+        let e = name_run(b, p + 1);
+        let lang = match &b[p + 1..e] {
+            b"style" => E_CSS,
+            b"script" => E_JS,
+            _ => return None,
+        };
+        let from = p.checked_sub(4)?;
+        if SOL
+            || &b[from..p] != b"tags"
+            || (from > 0 && is_name_byte(b[from - 1]))
+            || b.get(skip_blanks(b, e)) != Some(&b'(')
+        {
+            return None;
+        }
+        self.put(p, p + 1, DOLLAR);
+        self.put(p + 1, e, CALL);
+        self.prev = P_NONE;
+        self.call = embed_frame(lang, ALL);
+        Some(e)
     }
 
     /// An argument's name `b[p..e]` in frame `f`.
@@ -1316,8 +1486,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
     }
 
-    /// The argument named `b[p..e]` of a call that takes a regex or SQL: it, where it's named for
-    /// that, or another, which leaves the arguments by place as they were.
+    /// The argument named `b[p..e]` of a call that takes a regex, SQL or a guest's code: it, where
+    /// it's named for that, or another, which leaves the arguments by place as they were.
     #[cold]
     #[inline(never)]
     fn named_argument(&mut self, p: usize, e: usize, f: u8) {
@@ -1325,6 +1495,19 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let name = &self.b[p..e];
         let its = match kind {
             E_SQL => matches!(name, b"statement" | b"sql" | b"query"),
+            E_GUEST.. => {
+                matches!(
+                    name,
+                    b"code"
+                        | b"body"
+                        | b"includes"
+                        | b"html"
+                        | b"jsCode"
+                        | b"text"
+                        | b"input"
+                        | b"rules"
+                ) || (kind == E_HTML && name == b"x")
+            }
             _ => matches!(name, b"pattern" | b"split" | b"regexp" | b"regex"),
         };
         let args = match args {
