@@ -1789,16 +1789,18 @@ enum MarkerState {
 }
 
 enum Frame {
+    /// Its blocks are [`Builder::blocks`] from `start` on.
     Blocks {
         kind: Container,
-        blocks: Vec<Block>,
+        start: u32,
         src: LineRange,
         task: Option<Task>,
     },
+    /// Its items are [`Builder::items`] from `first` on.
     List {
         start: Option<u64>,
         loose: bool,
-        items: Vec<ListItem>,
+        first: u32,
         src: LineRange,
     },
     /// Its runs are [`Builder::runs`] from `start` on.
@@ -1853,6 +1855,13 @@ struct Builder<'s> {
     /// The inline frames on the stack, so closing one needn't look for others under it: the
     /// look ran at every paragraph and cell, 0.4–1.5% of parse's instructions (experiment 76).
     inlines_open: u32,
+    /// The top-level blocks, then each open container's, outermost first: a block goes to the
+    /// innermost one, at the end, and a container takes its own off as it closes, into a `Vec`
+    /// of their number ([`take_from`]). A `Vec` a container, grown by push and cut to size as it
+    /// closed, cost lists 9% of their parse and quotes 5% (PAR-009).
+    blocks: Vec<Block>,
+    /// The open lists' items, outermost first, as [`Builder::blocks`].
+    items: Vec<ListItem>,
     /// The line the last event started on, from 1.
     line: u32,
     stack: Vec<Frame>,
@@ -1994,9 +2003,11 @@ impl<'s> Builder<'s> {
             runs: Vec::with_capacity(room / 16),
             inlines_open: 0,
             line: 1,
+            blocks: Vec::new(),
+            items: Vec::new(),
             stack: vec![Frame::Blocks {
                 kind: Container::Root,
-                blocks: Vec::new(),
+                start: 0,
                 src: LineRange::NONE,
                 task: None,
             }],
@@ -2485,7 +2496,7 @@ impl<'s> Builder<'s> {
                 self.stack.push(Frame::List {
                     start,
                     loose: false,
-                    items: Vec::new(),
+                    first: self.items.len() as u32,
                     src,
                 });
             }
@@ -3201,7 +3212,7 @@ impl<'s> Builder<'s> {
         self.close_implicit();
         self.stack.push(Frame::Blocks {
             kind,
-            blocks: Vec::new(),
+            start: self.blocks.len() as u32,
             src,
             task: None,
         });
@@ -3373,15 +3384,12 @@ impl<'s> Builder<'s> {
                         {
                             block
                         } else {
-                            // the frame under a paragraph's is the container it goes in, its
-                            // block made in place there: through `push_block`'s look down the
-                            // stack, a paragraph's close cost ~145 instructions more than
-                            // v1.1.0's, its block moved between calls (PAR-010)
+                            // pushed here, not through `push_block` below: a paragraph's close
+                            // cost ~145 instructions more than v1.1.0's with its block moved
+                            // between calls (PAR-010)
                             let block = self.paragraph(start, src);
-                            match self.stack.last_mut() {
-                                Some(Frame::Blocks { blocks, .. }) => blocks.push(block),
-                                _ => self.push_block(block),
-                            }
+                            self.close_implicit();
+                            self.blocks.push(block);
                             return;
                         }
                     }
@@ -3390,17 +3398,14 @@ impl<'s> Builder<'s> {
             },
             Frame::Blocks {
                 kind,
-                mut blocks,
+                start,
                 src,
                 task,
             } => match kind {
-                // a container's blocks grow by push from 4 slots, most items holding one
-                // paragraph: sized to them as it closes (MEM-019: XL's slack was 1.4 MiB a
-                // document)
                 Container::Item => {
-                    blocks.shrink_to_fit();
-                    if let Some(Frame::List { items, .. }) = self.stack.last_mut() {
-                        items.push(ListItem { task, blocks, src });
+                    let blocks = take_from(&mut self.blocks, start);
+                    if let Some(Frame::List { .. }) = self.stack.last() {
+                        self.items.push(ListItem { task, blocks, src });
                     }
                     return;
                 }
@@ -3414,35 +3419,29 @@ impl<'s> Builder<'s> {
                     });
                     let note = &mut self.footnotes[id as usize];
                     note.anchor = Some(self.anchors.len() as u32 - 1);
-                    blocks.shrink_to_fit();
-                    note.blocks = blocks;
+                    note.blocks = take_from(&mut self.blocks, start);
                     note.src = src;
                     return;
                 }
                 Container::Quote(callout) => {
                     self.nesting -= 1;
-                    blocks.shrink_to_fit();
+                    let blocks = take_from(&mut self.blocks, start);
                     Block {
                         kind: BlockKind::Quote { callout, blocks },
                         src,
                     }
                 }
-                Container::Other => {
-                    for b in blocks {
-                        self.push_block(b);
-                    }
-                    return;
-                }
-                Container::Root => return,
+                // folded into its parent, whose blocks end where its own began
+                Container::Other | Container::Root => return,
             },
             Frame::List {
                 start,
                 loose,
-                mut items,
+                first,
                 src,
             } => {
                 self.nesting -= 1;
-                items.shrink_to_fit();
+                let items = take_from(&mut self.items, first);
                 Block {
                     kind: BlockKind::List(List {
                         start: start.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
@@ -4146,10 +4145,11 @@ impl<'s> Builder<'s> {
 
     /// The last block of the innermost container, the one a block id alone names.
     fn last_block(&self) -> Option<&Block> {
-        self.stack.iter().rev().find_map(|f| match f {
-            Frame::Blocks { blocks, .. } => Some(blocks.last()),
+        let start = self.stack.iter().rev().find_map(|f| match f {
+            Frame::Blocks { start, .. } => Some(*start as usize),
             _ => None,
-        })?
+        })?;
+        self.blocks[start..].last()
     }
 
     /// The lines of the item whose first block is the one about to be pushed: a block id at the
@@ -4158,10 +4158,10 @@ impl<'s> Builder<'s> {
         match self.stack.last()? {
             Frame::Blocks {
                 kind: Container::Item,
-                blocks,
+                start,
                 src,
                 ..
-            } if blocks.is_empty() => Some(*src),
+            } if self.blocks.len() == *start as usize => Some(*src),
             _ => None,
         }
     }
@@ -4354,13 +4354,7 @@ impl<'s> Builder<'s> {
     #[inline]
     fn push_block(&mut self, block: Block) {
         self.close_implicit();
-        let target = self.stack.iter_mut().rev().find_map(|f| match f {
-            Frame::Blocks { blocks, .. } => Some(blocks),
-            _ => None,
-        });
-        if let Some(blocks) = target {
-            blocks.push(block);
-        }
+        self.blocks.push(block);
     }
 
     fn finish(mut self) -> Doc {
@@ -4368,10 +4362,7 @@ impl<'s> Builder<'s> {
             self.close_implicit();
             self.pop_block();
         }
-        let mut blocks = match self.stack.pop() {
-            Some(Frame::Blocks { blocks, .. }) => blocks,
-            _ => Vec::new(),
-        };
+        let mut blocks = self.blocks;
 
         // Number footnotes in order of first reference, then any that are never referenced.
         let mut next = 0;
@@ -4427,6 +4418,12 @@ impl<'s> Builder<'s> {
             code_links: Vec::new(),
         }
     }
+}
+
+/// What `open` holds from `start` on, taken off it into a `Vec` of its size. Not `split_off`,
+/// which at 0 may give `open`'s own buffer.
+fn take_from<T>(open: &mut Vec<T>, start: u32) -> Vec<T> {
+    open.drain(start as usize..).collect()
 }
 
 /// A block id at the end of a paragraph's runs (OBS-009), and the runs left without it.
