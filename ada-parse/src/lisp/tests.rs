@@ -125,8 +125,7 @@ fn deep_nesting_keeps_its_bodies() {
     );
 }
 
-/// Long lines of shapes that make a scan read ahead stay linear: each shape's line at four times
-/// the length takes well under sixteen times as long (the best of three).
+/// Long lines of shapes that make a scan read ahead stay linear.
 #[test]
 #[cfg_attr(miri, ignore)]
 fn long_lines_stay_linear() {
@@ -171,24 +170,17 @@ fn long_lines_stay_linear() {
         (Lang::Clojure, "(["),
         (Lang::Clojure, "(def"),
     ];
-    let time = |lang: Lang, line: &str| {
-        (0..3)
-            .map(|_| {
-                let (mut spans, mut state) = (Vec::new(), State::default());
-                let t = std::time::Instant::now();
-                lex(lang, line, &mut state, &mut spans);
-                t.elapsed()
-            })
-            .min()
-            .unwrap()
+    let run = |lang: Lang, line: &str| {
+        let (mut spans, mut state) = (Vec::new(), State::default());
+        lex(lang, line, &mut state, &mut spans);
     };
     for &(lang, shape) in shapes {
         let short = shape.repeat(8192 / shape.len());
         let long = shape.repeat(32768 / shape.len());
-        let (a, b) = (time(lang, &short), time(lang, &long));
-        assert!(
-            b.as_secs_f64() < 10.0 * a.as_secs_f64().max(20e-6),
-            "{lang:?} {shape:?}: {a:?} for 8 KB, {b:?} for 32 KB"
+        crate::tests::assert_linear(
+            &format!("{lang:?} {shape:?}"),
+            || run(lang, &short),
+            || run(lang, &long),
         );
     }
 }

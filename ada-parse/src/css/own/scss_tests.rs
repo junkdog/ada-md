@@ -412,17 +412,11 @@ fn long_lines_lex_in_linear_time() {
         "a:b ",
         "%a",
     ] {
-        let small: String = unit.repeat(1000);
-        let big: String = unit.repeat(8000);
-        let t = std::time::Instant::now();
-        let _ = of(&[small.as_str()]);
-        let one = t.elapsed();
-        let t = std::time::Instant::now();
-        let _ = of(&[big.as_str()]);
-        let eight = t.elapsed();
-        assert!(
-            eight < one * 40 + std::time::Duration::from_millis(20),
-            "{unit:?}: {one:?} then {eight:?}"
+        let (short, long) = (unit.repeat(2000), unit.repeat(8000));
+        crate::tests::assert_linear(
+            unit,
+            || drop(of(&[short.as_str()])),
+            || drop(of(&[long.as_str()])),
         );
     }
 }

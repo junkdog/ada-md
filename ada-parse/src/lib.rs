@@ -1160,6 +1160,48 @@ mod tests {
 
     use super::*;
 
+    /// Holds a lexer to linear time by a ratio: `long`, four times `short`'s text, takes under
+    /// eight times as long (linear is four, quadratic sixteen). The two are timed in turn, the
+    /// least of each kept, and timed again while the ratio is over: a busy machine only ever adds
+    /// to a sample (a preemption is ~3 ms), so a linear scan gets under in a few rounds and a
+    /// quadratic one never does.
+    pub fn assert_linear(what: &str, mut short: impl FnMut(), mut long: impl FnMut()) {
+        use std::time::{Duration, Instant};
+        // the rounds before a ratio is believed, so that one slow `short` can't hide a slow `long`
+        const LEAST: u32 = 3;
+        const MOST: u32 = 100;
+        // a `short` under this is a call's fixed cost and the clock's
+        const FLOOR: Duration = Duration::from_micros(20);
+        let time = |run: &mut dyn FnMut()| {
+            let start = Instant::now();
+            run();
+            start.elapsed()
+        };
+        let (mut a, mut b) = (Duration::MAX, Duration::MAX);
+        for round in 1..=MOST {
+            a = a.min(time(&mut short));
+            b = b.min(time(&mut long));
+            if round >= LEAST && b < 8 * a.max(FLOOR) {
+                return;
+            }
+        }
+        panic!("{what}: {a:?}, then {b:?} for four times the text (the least of {MOST})");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    #[should_panic(expected = "four times the text")]
+    fn a_quadratic_scan_is_not_linear() {
+        let scan = |n: u64| {
+            for i in 0..n {
+                for j in 0..i {
+                    std::hint::black_box(j);
+                }
+            }
+        };
+        assert_linear("a scan", || scan(500), || scan(2000));
+    }
+
     /// A theme that keeps every language's kinds apart, its guests' too: each kind its own rule,
     /// named by its language and kind.
     pub struct Rec {

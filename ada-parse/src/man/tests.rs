@@ -296,21 +296,14 @@ fn c() {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn long_lines_stay_linear() {
-    use std::time::Instant;
-    let time = |unit: &str, n: usize| {
+    let page = |unit: &str, n: usize| {
         let line = format!("     {}", unit.repeat(n));
         let leaked: &'static str = Box::leak(line.into_boxed_str());
-        let l = ["DESCRIPTION", leaked];
-        let start = Instant::now();
-        for _ in 0..3 {
-            let _ = man(&l);
-        }
-        start.elapsed().as_secs_f64()
+        ["DESCRIPTION", leaked]
     };
     for unit in ["a(", "a-", "a(b", "-a ", "$a", "x(1) ", "[-a "] {
-        let small = time(unit, 2000).max(20e-6);
-        let large = time(unit, 8000);
-        assert!(large < 10.0 * small, "{unit:?}: {small} s, then {large} s");
+        let (short, long) = (page(unit, 2000), page(unit, 8000));
+        crate::tests::assert_linear(unit, || drop(man(&short)), || drop(man(&long)));
     }
 }
 
