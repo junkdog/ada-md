@@ -770,7 +770,12 @@ fn relayout_lines(
         .last()
         .map_or(0, |&s| s as usize)
         .max(whole.unwrap_or(0));
-    text.reserve(2 * source);
+    let text_room = 2 * source;
+    if text.capacity() < text_room - text_room / 8 {
+        // as `room` does
+        text = String::new();
+        text.reserve(text_room);
+    }
     spans.clear();
     rows.clear();
     search.clear();
@@ -781,7 +786,8 @@ fn relayout_lines(
     // 0.036, 0.047). A whole file's, as a printed piece of a log, whose rows run far longer than
     // a note's (by the note's ratios, the 80 MB log's print +0.8–1.0 MiB): a row a line, and
     // when long lines wrap, one more each row's width of its bytes, and an eighth over (a
-    // one-line JSON file is all wrapped rows). A relayout's spare has its room already.
+    // one-line JSON file is all wrapped rows). A spare's buffers keep their room when it's near
+    // enough ([`room`]).
     let doc_lines = doc.line_count() as usize;
     let (span_room, row_room, seg_room) = match whole {
         Some(_) => {
@@ -794,15 +800,15 @@ fn relayout_lines(
         }
         None => (source / 8, (source / 48).max(doc_lines), source / 20),
     };
-    spans.reserve(span_room);
-    rows.reserve(row_room);
+    room(&mut spans, span_room);
+    room(&mut rows, row_room);
     row_segs.clear();
     if screen {
-        search.reserve(seg_room);
-        row_segs.reserve(row_room + 1);
+        room(&mut search, seg_room);
+        room(&mut row_segs, row_room + 1);
     }
     block_rows.clear();
-    block_rows.reserve(doc.blocks.len());
+    room(&mut block_rows, doc.blocks.len());
     anchor_rows.clear();
     anchor_rows.resize(doc.anchors.len(), u32::MAX);
     headings.clear();
@@ -945,6 +951,19 @@ impl<'a> Builder<'a> {
             b.push_prefix(&" ".repeat(margin as usize), StyleKey::Text);
         }
         b
+    }
+}
+
+/// Room for `n` items in `v`, emptied, which may be a spare layout's buffer: kept when it holds
+/// 7/8 of that already, else freed first and `n` taken as a fresh layout takes it. `reserve` on a
+/// buffer that holds less grows it by doubling, so a reload a few bytes longer than the text laid
+/// out in its spare doubled XL's text and spans, 3.85 → 7.70 and 2.89 → 5.78 MiB (MEM-020); the
+/// room is an estimate with slack, and a layout that runs past it grows as a fresh one does.
+fn room<T>(v: &mut Vec<T>, n: usize) {
+    debug_assert!(v.is_empty());
+    if v.capacity() < n - n / 8 {
+        *v = Vec::new();
+        v.reserve(n);
     }
 }
 

@@ -427,7 +427,8 @@ impl Msg {
 pub enum Cmd {
     /// Read a document. A navigation's goes to the effect runner's loader, which also parses it
     /// and lays it out for `prepare`, off the UI thread, while the document on screen answers
-    /// (O-32). The first, with nothing on screen to answer, is read at once: the UI thread `wait`s.
+    /// (O-32); a reload's it parses only, laid out as installed (MEM-020). The first, with nothing
+    /// on screen to answer, is read at once: the UI thread `wait`s.
     LoadDoc {
         path: PathBuf,
         prepare: Box<Prepare>,
@@ -568,7 +569,8 @@ impl Default for Config {
 }
 
 /// One loaded document with its layouts: the current one and the previous one, so toggling back
-/// and forth during a resize drag stays cheap.
+/// and forth during a resize drag stays cheap. A reload's document comes from the loader parsed
+/// only, and is laid out as it's installed (MEM-020).
 pub struct Document {
     pub path: PathBuf,
     /// Markdown, an image, or code: what the file holds decides how it's parsed and laid out.
@@ -585,6 +587,9 @@ pub struct Document {
     measure: Measure,
     pub layout: Layout,
     prev: Option<Layout>,
+    /// False while `layout` is an empty one: the loader parsed a reload's document only, which
+    /// `install` lays out in the buffers of the layout it replaces (MEM-020).
+    laid_out: bool,
     pub generation: u64,
     /// Where each link leads, indexed by [`LinkId`].
     pub links: Vec<LinkState>,
@@ -630,6 +635,21 @@ impl Document {
         glyphs: &Glyphs,
         params: LayoutParams,
         generation: u64,
+        read: (Option<FileType>, Dialect, Embeds),
+    ) -> Self {
+        let mut doc = Self::parsed(path, mtime, text, glyphs, params, generation, read);
+        doc.lay_out_parsed(glyphs, params, None);
+        doc
+    }
+
+    /// [`Document::new`] without its layout, which [`Document::lay_out_parsed`] makes.
+    fn parsed(
+        path: PathBuf,
+        mtime: Option<u64>,
+        text: Text,
+        glyphs: &Glyphs,
+        params: LayoutParams,
+        generation: u64,
         // how it's read: the type `-l` forces, the markdown's dialect (ADR-45), and the notes its
         // embeds name (OBS-007)
         (forced, dialect, embeds): (Option<FileType>, Dialect, Embeds),
@@ -648,8 +668,7 @@ impl Document {
             scan
         });
         let measure = Measure::new(&doc, glyphs);
-        let params = filetype.params(params);
-        let layout = layout::layout_measured(&doc, &measure, glyphs, params);
+        let layout = Layout::empty(filetype.params(params));
         let links = nav::initial_links(&doc);
         let images = vec![None; doc.links.len()];
         Self {
@@ -663,6 +682,7 @@ impl Document {
             measure,
             layout,
             prev: None,
+            laid_out: false,
             generation,
             links,
             search_map: None,
@@ -922,6 +942,26 @@ impl Document {
         self.prev = Some(mem::replace(&mut self.layout, next));
     }
 
+    /// Lay out a document parsed without its layout ([`Document::parsed`]), in the buffers of
+    /// `spare`, a layout no longer needed, when there is one.
+    fn lay_out_parsed(&mut self, glyphs: &Glyphs, params: LayoutParams, spare: Option<Layout>) {
+        let params = self.filetype.params(params);
+        if self.measure.glyphs_gen != params.glyphs_gen {
+            self.measure.remeasure(&self.doc, glyphs);
+        }
+        self.prev = spare;
+        self.layout = self.lay_out(glyphs, params);
+        self.laid_out = true;
+    }
+
+    /// Give up the layout, for a reload's document to be laid out in its buffers (MEM-020); the
+    /// spare layout and the searchable text go first. Nothing may read the layout after this.
+    fn take_layout(&mut self) -> Layout {
+        self.release_caches();
+        let empty = Layout::empty(self.layout.params);
+        mem::replace(&mut self.layout, empty)
+    }
+
     /// Lay out again after the measurements changed, dropping the previous layout.
     fn relayout_now(&mut self, glyphs: &Glyphs, params: LayoutParams) {
         let params = self.filetype.params(params);
@@ -1156,9 +1196,21 @@ impl State {
                 let mut doc = match prepared.and_then(Prepared::take) {
                     // laid out for the screen as it was: the width or the glyphs may have
                     // changed since
-                    Some(mut doc) if doc.dialect == dialect => {
+                    Some(mut doc) if doc.dialect == dialect && doc.laid_out => {
                         doc.generation = self.generation;
                         doc.relayout(glyphs, params);
+                        doc
+                    }
+                    // a reload, parsed only: laid out here in the buffers of the layout it
+                    // replaces, so a reload never holds two (MEM-020), sorted first as that one
+                    Some(mut doc) if doc.dialect == dialect => {
+                        doc.generation = self.generation;
+                        let old = self.doc.as_mut().filter(|d| d.path == doc.path);
+                        let spare = old.map(|old| {
+                            doc.set_sorts(|t| old.measure.sort(t));
+                            old.take_layout()
+                        });
+                        doc.lay_out_parsed(glyphs, params, spare);
                         doc
                     }
                     _ => {
@@ -4299,6 +4351,56 @@ mod tests {
         update(&mut state, loader_answer(&cmds, &edited));
         assert_eq!(top_line(&state), line);
         assert_eq!(state.status.as_deref(), Some("reloaded"));
+    }
+
+    /// MEM-020: the loader parses a reload's document only, and it's laid out as it's installed,
+    /// in the buffers of the layout it replaces, as a layout made fresh would be. A text a few
+    /// bytes longer keeps their room: grown by `reserve`, it doubled.
+    #[test]
+    fn a_reload_is_laid_out_in_the_layout_it_replaces() {
+        let mut state = loaded("", 80, 20);
+        load_at(&mut state, "a.md", &sample());
+        let old = &state.doc.as_ref().unwrap().layout;
+        let at = old.text.as_ptr();
+        let room = (
+            old.text.capacity(),
+            old.spans.capacity(),
+            old.rows.capacity(),
+        );
+        let cmds = update(&mut state, Msg::Reload);
+        let [Cmd::LoadDoc { prepare: how, .. }] = &cmds[..] else {
+            panic!("no reload in {cmds:?}");
+        };
+        assert!(!how.lay_out);
+        let edited = sample().replacen("paragraph 1 ", "paragraph one ", 1);
+        update(&mut state, loader_answer(&cmds, &edited));
+
+        let doc = state.doc.as_ref().unwrap();
+        assert!(doc.laid_out && doc.prev.is_none());
+        assert_eq!(doc.layout.text.as_ptr(), at, "in the old layout's buffers");
+        let new = &doc.layout;
+        let kept = (
+            new.text.capacity(),
+            new.spans.capacity(),
+            new.rows.capacity(),
+        );
+        assert_eq!(kept, room);
+        let mut fresh = loaded("", 80, 20);
+        load_at(&mut fresh, "a.md", &edited);
+        let want = &fresh.doc.as_ref().unwrap().layout;
+        assert_eq!(format!("{:?}", doc.layout), format!("{want:?}"));
+
+        // a document of another file is laid out by the loader, as before
+        let cmds = update(
+            &mut state,
+            Msg::Open {
+                path: "b.md".into(),
+            },
+        );
+        let [Cmd::LoadDoc { prepare: how, .. }] = &cmds[..] else {
+            panic!("no load in {cmds:?}");
+        };
+        assert!(how.lay_out);
     }
 
     /// O-36: while a reload loads, the old document drops the caches the new one builds anyway,

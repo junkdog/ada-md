@@ -1,7 +1,10 @@
 //! Loading a document off the UI thread (O-32): the loader reads the file, parses it and lays it
 //! out at the width the screen had when the load began, then posts it with its text. Meanwhile
-//! the document on screen keeps answering keys and resizes. A recording keeps only the text, so
-//! a replayed load parses in `update`, as a load does without a loader (ADR-19).
+//! the document on screen keeps answering keys and resizes. A reload of the document on screen is
+//! parsed only: `update` lays it out as it installs it, in the buffers of the layout it replaces,
+//! so a reload holds one layout, not two (MEM-020); the screen waits for that layout, not for the
+//! parse. A recording keeps only the text, so a replayed load parses in `update`, as a load does
+//! without a loader (ADR-19).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -34,9 +37,13 @@ pub struct Prepare {
     pub forced: Option<FileType>,
     /// Which markdown a note is read as, with the vault the load finds (ADR-45).
     pub flavor: Flavor,
+    /// Whether the loader lays it out too: not when it reloads the document on screen, whose
+    /// layout's buffers it's laid out in when installed (MEM-020).
+    pub lay_out: bool,
 }
 
-/// A document the loader parsed and laid out, moved into the state when its `DocLoaded` arrives.
+/// A document the loader parsed, and laid out unless it's a reload, moved into the state when its
+/// `DocLoaded` arrives.
 #[derive(Clone)]
 pub struct Prepared(Arc<Document>);
 
@@ -79,6 +86,11 @@ pub fn prepare(msg: Msg, how: &Prepare) -> Msg {
         let (glyphs, params) = (&how.glyphs, how.params);
         let read = (how.forced, how.flavor.dialect(vault), embeds.clone());
         let (p, t) = (path.clone(), text.clone());
+        if !how.lay_out {
+            let mut doc = Document::parsed(p, mtime, t, glyphs, params, 0, read);
+            doc.set_sorts(|t| how.sorts.get(t as usize).copied().flatten());
+            return Prepared(Arc::new(doc));
+        }
         let mut doc = Document::new(p, mtime, t, glyphs, params, 0, read);
         if doc.set_sorts(|t| how.sorts.get(t as usize).copied().flatten()) {
             doc.relayout_now(glyphs, params);
@@ -98,8 +110,9 @@ pub fn prepare(msg: Msg, how: &Prepare) -> Msg {
 /// A document to load, and how.
 pub type Job = (PathBuf, Box<Prepare>);
 
-/// Start the loader: it reads, parses and lays out each document it's sent, in order, and posts
-/// its `DocLoaded` or `DocFailed` to `tx`. It finds the notes a note embeds with `resolver`.
+/// Start the loader: it reads, parses and lays out each document it's sent (a reload parsed
+/// only, [`Prepare::lay_out`]), in order, and posts its `DocLoaded` or `DocFailed` to `tx`. It
+/// finds the notes a note embeds with `resolver`.
 pub fn spawn_worker(
     stdin: Stdin,
     resolver: Arc<dyn Resolver + Send + Sync>,
@@ -126,12 +139,8 @@ impl State {
             .chain(&self.cache)
             .find(|d| d.path == path)
             .map(|d| (d.text.clone(), d.embeds.clone()));
-        let sorts = self
-            .doc
-            .as_ref()
-            .filter(|d| d.path == path)
-            .map(Document::sorts)
-            .unwrap_or_default();
+        let on_screen = self.doc.as_ref().filter(|d| d.path == path);
+        let sorts = on_screen.map(Document::sorts).unwrap_or_default();
         let prepare = Prepare {
             params: self.params(),
             glyphs: self.theme.glyphs.clone(),
@@ -139,6 +148,7 @@ impl State {
             known,
             forced: self.config.forced_type(&path),
             flavor: self.config.flavor,
+            lay_out: on_screen.is_none(),
         };
         Cmd::LoadDoc {
             path,
