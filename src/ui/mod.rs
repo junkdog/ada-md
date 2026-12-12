@@ -22,7 +22,7 @@ use crate::layout::{Layout, RowKind};
 use crate::theme::{StyleKey, Theme};
 
 pub use help::max_scroll as help_max_scroll;
-pub use paint::{Painter, span_style};
+pub use paint::{Cut, Emit, Painter, span_style};
 pub use settings::hit as settings_hit;
 
 /// Paint the frame on `buf`, which is blank, as [`Screen::draw`](crate::grid::Screen::draw) hands
@@ -67,7 +67,7 @@ pub fn view(state: &State, buf: &mut Grid) {
             if r < layout.row_count() {
                 if numbers > 0 {
                     let mut x = doc_area.x;
-                    painter.number(r, &mut |text, style| {
+                    painter.number(r, &mut |text: &str, style| {
                         (x, _) = buf.set_stringn(x, y, text, usize::from(numbers), style);
                     });
                 }

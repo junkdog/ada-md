@@ -16,15 +16,15 @@ use unicode_width::UnicodeWidthChar;
 use crate::app;
 use crate::doc::{Doc, LineRange, LinkId};
 use crate::git::LineMarks;
-use crate::highlight::{self, Highlights, SyntaxTheme, Words};
+use crate::highlight::{self, Highlights, Rule, SyntaxTheme, Words};
 use crate::images::{self, Probe, Proto};
 use crate::kitty;
-use crate::layout::{self, ImageSlot, Layout, LayoutParams, Measure, Row, RowKind};
+use crate::layout::{self, ImageSlot, Layout, LayoutParams, Measure, Row, RowKind, Span};
 use crate::links::{self, Resolved, Resolver, Target};
 use crate::pixels::{self, HalfBlock};
 use crate::search::{Projection, SearchMap};
 use crate::theme::{StyleKey, Theme};
-use crate::ui::Painter;
+use crate::ui::{Cut, Emit, Painter};
 
 pub mod follow;
 pub mod stream;
@@ -266,13 +266,43 @@ fn start_line(
     out: &mut Vec<u8>,
     sgr: &mut Sgr,
 ) -> Line {
+    debug_assert!(painter.links.is_empty(), "a print's links aren't resolved");
     let mut line = Line::default();
-    let mut emit = |text: &str, style| {
-        line.span(text, Pen::of(style), out, sgr);
+    let mut emit = Painted {
+        line: &mut line,
+        out,
+        sgr,
     };
     painter.number(r as u32, &mut emit);
     overlay.row(painter, r as u32, row, &mut emit);
     line
+}
+
+/// A row's pieces written to its line, each look's and each syntax rule's pen made once: a style
+/// looked up and made a pen again for every span was half of painting (PRN-009).
+struct Painted<'a> {
+    line: &'a mut Line,
+    out: &'a mut Vec<u8>,
+    sgr: &'a mut Sgr,
+}
+
+impl Emit for Painted<'_> {
+    #[inline]
+    fn text(&mut self, text: &str, style: Style) {
+        self.line.span(text, Pen::of(style), self.out, self.sgr);
+    }
+
+    #[inline]
+    fn span(&mut self, piece: Cut, span: &Span, striped: bool, style: impl FnOnce() -> Style) {
+        let pen = self.sgr.pen(look(span, striped), style);
+        (self.line).piece(piece.rest, piece.text.len(), pen, self.out, self.sgr);
+    }
+
+    #[inline]
+    fn run(&mut self, piece: Cut, rule: Rule, style: impl FnOnce() -> Style) {
+        let pen = self.sgr.pen(RUN | u32::from(rule.0), style);
+        (self.line).piece(piece.rest, piece.text.len(), pen, self.out, self.sgr);
+    }
 }
 
 /// What a print marks over the painted rows, as the viewer patches them over its grid
@@ -312,7 +342,10 @@ impl<'a> Overlay<'a> {
     /// Row `r`'s styled pieces from `painter`, with the marks on it patched over them: the
     /// landed tint on the page's background (and a code line's block's), out to the edge, then
     /// matches, then the gutter's glyph in place of the margin's first column.
-    fn row(&self, painter: &Painter, r: u32, row: &Row, emit: &mut impl FnMut(&str, Style)) {
+    fn row(&self, painter: &Painter, r: u32, row: &Row, emit: &mut impl Emit) {
+        if self.landed.is_none() && self.matches.cells.is_empty() && self.gutter.is_none() {
+            return painter.row(r, emit);
+        }
         let (theme, layout) = (painter.theme, painter.layout);
         let landed = self.landed.is_some_and(|src| row.src == src);
         let tint = landed.then(|| theme.style(StyleKey::Landed).bg).flatten();
@@ -361,13 +394,14 @@ impl<'a> Overlay<'a> {
         let mut x = 0u16;
         let mut run = String::new();
         let mut run_style = Style::default();
+        let mut emit = |text: &str, style| emit.text(text, style);
         let flush = |run: &mut String, style: Style, emit: &mut dyn FnMut(&str, Style)| {
             if !run.is_empty() {
                 emit(run, style);
                 run.clear();
             }
         };
-        painter.row(r, &mut |text, style| {
+        painter.row(r, &mut |text: &str, style: Style| {
             for c in text.chars() {
                 let w = c.width().unwrap_or(0) as u16;
                 // a zero-width character joins the one before it
@@ -384,20 +418,20 @@ impl<'a> Overlay<'a> {
                     }
                 }
                 if let (0, 1, Some((glyph, gs))) = (x, w, glyph) {
-                    flush(&mut run, run_style, emit);
+                    flush(&mut run, run_style, &mut emit);
                     emit(glyph, s.patch(gs));
                     x = 1;
                     continue;
                 }
                 if s != run_style {
-                    flush(&mut run, run_style, emit);
+                    flush(&mut run, run_style, &mut emit);
                     run_style = s;
                 }
                 run.push(c);
                 x += w;
             }
         });
-        flush(&mut run, run_style, emit);
+        flush(&mut run, run_style, &mut emit);
         // out to the edge, as the viewer tints the whole line; not beside an image, whose
         // cells follow
         let width = layout.params.width.saturating_sub(layout.numbers);
@@ -502,8 +536,13 @@ struct Line {
 
 impl Line {
     fn span(&mut self, text: &str, style: Pen, out: &mut Vec<u8>, sgr: &mut Sgr) {
-        let blank =
-            text.bytes().all(|b| b == b' ') && !style.modifier().intersects(VISIBLE_ON_BLANK);
+        self.piece(text.as_bytes(), text.len(), style, out, sgr);
+    }
+
+    /// The first `len` bytes of `from`, whose others let a short piece be copied at a fixed size.
+    fn piece(&mut self, from: &[u8], len: usize, style: Pen, out: &mut Vec<u8>, sgr: &mut Sgr) {
+        let text = &from[..len];
+        let blank = is_blank(text) && !style.modifier().intersects(VISIBLE_ON_BLANK);
         if blank && style.bg().is_none() {
             self.spaces += text.len();
             return;
@@ -512,7 +551,7 @@ impl Line {
             // with this span's style, if that draws them
             let fits = style.bg().is_none() && !style.modifier().intersects(VISIBLE_ON_BLANK);
             self.blank(if fits { style } else { Pen::default() }, out, sgr);
-            out.resize(out.len() + self.spaces, b' ');
+            put(&BLANKS, self.spaces, out);
             self.spaces = 0;
         }
         if blank {
@@ -520,7 +559,7 @@ impl Line {
         } else {
             self.set(style, out, sgr);
         }
-        out.extend_from_slice(text.as_bytes());
+        put(from, len, out);
     }
 
     /// For blanks, which show only their background: keep the pen if it draws them so.
@@ -539,6 +578,38 @@ impl Line {
     }
 }
 
+/// Blanks for [`put`].
+const BLANKS: [u8; 256] = [b' '; 256];
+
+/// Append the first `len` bytes of `from`. Most pieces are a word or less of a row: up to 32
+/// bytes are copied as 32 and cut to their length, with no call to `memcpy` (PRN-009).
+#[inline(always)]
+fn put(from: &[u8], len: usize, out: &mut Vec<u8>) {
+    match from.first_chunk::<32>() {
+        Some(chunk) if len <= 32 => {
+            let end = out.len() + len;
+            out.extend_from_slice(chunk);
+            out.truncate(end);
+        }
+        _ => match from.get(..len) {
+            Some(text) => out.extend_from_slice(text),
+            // blanks past [`BLANKS`]
+            None => out.resize(out.len() + len, b' '),
+        },
+    }
+}
+
+/// Whether `text` is all blanks.
+#[inline]
+fn is_blank(text: &[u8]) -> bool {
+    // most pieces aren't, and say so with their first byte
+    if text.first().is_some_and(|&b| b != b' ') {
+        return false;
+    }
+    let (words, rest) = text.as_chunks::<8>();
+    rest.iter().all(|&b| b == b' ') && words.iter().all(|w| *w == [b' '; 8])
+}
+
 /// Pen changes already written, keyed by the pens on either side (PRN-005): a theme has a few
 /// colors, and striped rows, borders and code spans switch between the same pens cell by cell,
 /// so most changes are a lookup and one fixed-size copy. Direct-mapped; a miss writes the change
@@ -547,6 +618,25 @@ struct Sgr {
     slots: Box<[Slot]>,
     /// The reset form of a change, beside the diff.
     scratch: Vec<u8>,
+    /// The pens of spans' looks, by [`look`], and of syntax rules, by [`RUN`] (PRN-009).
+    /// Direct-mapped, as `slots`; one theme's, as a print has one.
+    pens: Box<[(u32, Pen)]>,
+}
+
+/// [`Sgr`]'s pens, a power of two: a theme's keys, most of them plain, and a few links and marks.
+const PENS: usize = 128;
+
+/// A syntax rule's key in [`Sgr`]'s pens, the rule below it.
+const RUN: u32 = 1 << 30;
+
+/// A span's key in [`Sgr`]'s pens, never 0: what its pen depends on besides the theme, its
+/// [`StyleKey`], its inline markup, whether it's a link, and whether it's on a table's stripe.
+fn look(span: &Span, striped: bool) -> u32 {
+    1 << 31
+        | u32::from(striped) << 17
+        | u32::from(span.link().is_some()) << 16
+        | u32::from(span.inline.bits()) << 8
+        | span.key as u32
 }
 
 /// One change: the pens' bits, and the sequence from `ESC` to `m`. Two cache lines.
@@ -560,7 +650,7 @@ struct Slot {
 }
 
 /// [`Sgr`]'s slots, a power of two.
-const SLOTS: usize = 64;
+const SLOTS: usize = 128;
 
 /// Room for the longest pen change, nine modifiers and RGB foreground, background and underline
 /// color (71 bytes; a reset form is chosen only when shorter than the diff, and the diff turns
@@ -579,7 +669,19 @@ impl Sgr {
         Sgr {
             slots: vec![empty; SLOTS].into_boxed_slice(),
             scratch: Vec::new(),
+            pens: vec![(0, Pen::default()); PENS].into_boxed_slice(),
         }
+    }
+
+    /// The pen of `look`, which `style` comes to.
+    #[inline]
+    fn pen(&mut self, look: u32, style: impl FnOnce() -> Style) -> Pen {
+        let hash = look.wrapping_mul(0x9e37_79b1);
+        let slot = &mut self.pens[(hash >> (32 - PENS.trailing_zeros())) as usize];
+        if slot.0 != look {
+            *slot = (look, Pen::of(style()));
+        }
+        slot.1
     }
 
     /// The change from `from` to `to`, which differ.
@@ -1563,6 +1665,86 @@ mod tests {
         assert!(out[2].contains(&sgr_of(fg, 30)), "{:?}", out[2]);
         assert_eq!(plain(&out[0]), "  one");
         assert_eq!(plain(&out[4]), "  three");
+    }
+
+    /// A row with no marks on it prints as [`Painter::row`] paints it, though its pens are looked
+    /// up by its spans' looks (PRN-009): on every theme, at widths that cut tables too.
+    #[test]
+    fn plain_rows_print_as_the_painter_paints_them() {
+        let text = "# One *two* `three`\n\nSome *emph*, **strong `code`**, ~~gone~~, [a *link*](x.md), \
+            ![pic](p.png) and a note[^1].\n\n> [!tip] Tip\n> quoted `code`\n\n- [x] done\n- 日本語 ⚠️\n\n\
+            | a | b `c` | 日本 |\n|---|:-:|--:|\n| 1 | *two* | [l](y.md) |\n| `x` | ⚠️ | 日本語 |\n\
+            | e\u{301} | | **b** |\n| long words in a cell | `code` ~~s~~ | 3 |\n\n---\n\n\
+            ```rust\nfn main() { let s = \"é\"; } // say\n```\n\n\
+            ```diff\n-let a = 1;\n+let a = 2;\n same\n```\n\n[^1]: The note.\n";
+        let doc = crate::doc::parse(text);
+        let mut striped = 0;
+        for theme in Theme::builtins() {
+            let syntax = Arc::new(SyntaxTheme::new(&theme.syntax));
+            let highlights = Highlights::compute_all(&doc.code_blocks(), &syntax);
+            for width in [12, 25, 40, 100] {
+                let params = LayoutParams {
+                    width,
+                    max_width: None,
+                    table_mode: Default::default(),
+                    code_wrap: true,
+                    code_labels: true,
+                    bare: false,
+                    line_numbers: Default::default(),
+                    glyphs_gen: 0,
+                    properties: Default::default(),
+                    images: None,
+                };
+                let layout = layout::layout(&doc, &theme.glyphs, params);
+                let painter = Painter {
+                    theme: &theme,
+                    layout: &layout,
+                    highlights: &highlights,
+                    code_x: 0,
+                    links: &[],
+                };
+                let mut sgr = Sgr::new();
+                for (r, row) in layout.rows.iter().enumerate() {
+                    striped += usize::from(row.stripe().is_some());
+                    let (mut got, mut want) = (Vec::new(), Vec::new());
+                    let overlay = Overlay::default();
+                    let line = start_line(&painter, &overlay, r, row, &mut got, &mut sgr);
+                    end_line(&line, &mut got);
+                    let mut line = Line::default();
+                    painter.row(r as u32, &mut |text: &str, style| {
+                        line.span(text, Pen::of(style), &mut want, &mut sgr);
+                    });
+                    end_line(&line, &mut want);
+                    let text = String::from_utf8_lossy;
+                    assert_eq!(
+                        text(&got),
+                        text(&want),
+                        "{} at {width}, row {r}",
+                        theme.name
+                    );
+                }
+            }
+        }
+        assert!(striped > 0);
+    }
+
+    #[test]
+    fn short_and_long_pieces_are_copied_whole() {
+        let text: Vec<u8> = (0..100).map(|i| b'a' + i % 26).collect();
+        for at in [0, 60, 70, 99] {
+            for len in 0..=100 - at {
+                let mut out = b"x".to_vec();
+                put(&text[at..], len, &mut out);
+                assert_eq!(out, [b"x", &text[at..at + len]].concat());
+            }
+        }
+        for len in [0, 1, 32, 33, 256, 257, 1000] {
+            let mut out = Vec::new();
+            put(&BLANKS, len, &mut out);
+            assert!(out.len() == len && is_blank(&out), "{len}");
+            out.push(b'x');
+            assert!(!is_blank(&out));
+        }
     }
 
     /// A long note, with code, laid out and highlighted, ready to paint.

@@ -8,8 +8,8 @@ use crate::style::Style;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::LinkState;
-use crate::doc::CodeId;
-use crate::highlight::{self, Highlights, Run, Words};
+use crate::doc::{CodeId, InlineStyle};
+use crate::highlight::{self, Highlights, Rule, Run, Words};
 use crate::layout::{Layout, RowKind, Span};
 use crate::theme::{StyleKey, Theme};
 
@@ -19,6 +19,43 @@ pub fn span_style(theme: &Theme, span: &Span) -> Style {
     let link =
         span.link().is_some() && !matches!(span.key, StyleKey::Image | StyleKey::FootnoteRef);
     theme.span_style(span.key, span.inline, link)
+}
+
+/// A piece of a row's text, and the text after it as far as it goes (the layout's, a line's), so
+/// that a short piece can be copied at a fixed size.
+#[derive(Clone, Copy)]
+pub struct Cut<'a> {
+    pub text: &'a str,
+    /// From the piece's start on.
+    pub rest: &'a [u8],
+}
+
+/// What a row is painted into: any `FnMut(&str, Style)`, which gets every piece in its style.
+/// Print's own keeps the pen each look and each syntax rule comes to, so it asks for a style
+/// only the first time (PRN-009): `span` and `run` say what the style depends on.
+pub trait Emit {
+    fn text(&mut self, text: &str, style: Style);
+
+    /// A laid-out span, on a table's stripe or not: in a document whose links aren't known to be
+    /// broken, `style` is the same for every span of its key, markup, link or none, and stripe.
+    #[inline(always)]
+    fn span(&mut self, piece: Cut, _: &Span, _striped: bool, style: impl FnOnce() -> Style) {
+        self.text(piece.text, style());
+    }
+
+    /// A piece of code that takes `rule`, on the code's own style: with nothing under it, so that
+    /// `style` is the same for every run of the rule.
+    #[inline(always)]
+    fn run(&mut self, piece: Cut, _: Rule, style: impl FnOnce() -> Style) {
+        self.text(piece.text, style());
+    }
+}
+
+impl<F: FnMut(&str, Style)> Emit for F {
+    #[inline(always)]
+    fn text(&mut self, text: &str, style: Style) {
+        self(text, style);
+    }
 }
 
 /// Everything paint reads besides the rows themselves.
@@ -33,6 +70,14 @@ pub struct Painter<'a> {
 }
 
 impl Painter<'_> {
+    /// Row `r`'s spans, each with the layout's text from its own on.
+    fn cuts(&self, r: usize) -> impl Iterator<Item = (Cut<'_>, &Span)> {
+        self.layout.spans(r).map(|(text, span)| {
+            let rest = &self.layout.text.as_bytes()[span.start as usize..];
+            (Cut { text, rest }, span)
+        })
+    }
+
     /// Paint rows starting at `scroll` into `area`.
     pub fn rows(&self, buf: &mut Grid, area: Rect, scroll: u32) {
         let rows = scroll..self.layout.row_count();
@@ -43,7 +88,7 @@ impl Painter<'_> {
 
     /// Paint row `r` on line `y`, from `x` up to `right`.
     pub fn row_into(&self, buf: &mut Grid, mut x: u16, y: u16, right: u16, r: u32) {
-        self.row(r, &mut |text, style| {
+        self.row(r, &mut |text: &str, style| {
             if x < right {
                 (x, _) = buf.set_stringn(x, y, text, usize::from(right - x), style);
             }
@@ -52,20 +97,20 @@ impl Painter<'_> {
 
     /// Row `row`'s line number, right-aligned in the [`Layout::numbers`] columns with a space
     /// after it, or blanks.
-    pub fn number(&self, row: u32, emit: &mut impl FnMut(&str, Style)) {
+    pub fn number(&self, row: u32, emit: &mut impl Emit) {
         let width = usize::from(self.layout.numbers);
         match self.layout.line_number(row) {
             _ if width == 0 => {}
             Some(n) => {
                 let style = self.theme.style(StyleKey::LineNumber);
-                emit(&format!("{n:>w$} ", w = width - 1), style);
+                emit.text(&format!("{n:>w$} ", w = width - 1), style);
             }
             None => spaces(width, self.theme.style(StyleKey::Text), emit),
         }
     }
 
     /// A row's styled pieces, left to right. Their widths add up to the row's.
-    pub fn row(&self, r: u32, emit: &mut impl FnMut(&str, Style)) {
+    pub fn row(&self, r: u32, emit: &mut impl Emit) {
         let (row, r) = (&self.layout.rows[r as usize], r as usize);
         if let RowKind::Diagram { block, x } = row.kind {
             self.diagram_row(r, block, x, emit);
@@ -73,24 +118,26 @@ impl Painter<'_> {
         }
         let RowKind::Code { block, line, from } = row.kind else {
             let Some(stripe) = &row.stripe() else {
-                for (text, span) in self.layout.spans(r) {
-                    emit(text, self.style(span));
+                for (piece, span) in self.cuts(r) {
+                    emit.span(piece, span, false, || self.style(span));
                 }
                 return;
             };
-            let bg = self.theme.styles[StyleKey::TableRowAlt as usize];
-            let plain = self.theme.styles[StyleKey::Text as usize].bg;
             let mut col = 0;
-            for (text, span) in self.layout.spans(r) {
-                let style = self.style(span);
-                let width = span.width;
-                // Spans with a background of their own, like inline code, keep it.
-                if col >= stripe.end || col + width <= stripe.start || style.bg != plain {
-                    emit(text, style);
+            for (piece, span) in self.cuts(r) {
+                let end = col + span.width;
+                if col >= stripe.start && end <= stripe.end && col < end {
+                    emit.span(piece, span, true, || {
+                        on_stripe(self.theme, self.style(span))
+                    });
+                } else if col >= stripe.end || end <= stripe.start {
+                    emit.span(piece, span, false, || self.style(span));
                 } else {
-                    stripe_piece(text, col, stripe, style, bg, emit);
+                    let style = self.style(span);
+                    let striped = on_stripe(self.theme, style);
+                    stripe_piece(piece.text, col, stripe, style, striped, emit);
                 }
-                col += width;
+                col = end;
             }
             return;
         };
@@ -122,15 +169,27 @@ impl Painter<'_> {
                 StyleKey::CodeBlock | StyleKey::CodeText | StyleKey::CodeWrapMark
             )
         };
-        let spans: Vec<_> = self.layout.spans(r).collect();
+        let spans: Vec<_> = self.cuts(r).collect();
         let code = spans.iter().position(|(_, s)| s.key == StyleKey::CodeText);
+        let hl = LineHl {
+            runs,
+            words,
+            palette,
+            // its runs' styles are their rules' alone: no tint, no colors of the text's own
+            plain: tint == Style::new()
+                && palette.is_empty()
+                && code.is_some_and(|i| {
+                    let span = spans[i].1;
+                    span.inline == InlineStyle::NONE && span.link().is_none()
+                }),
+        };
 
         let wrap = self.layout.params.code_wrap;
         let mut x = 0;
         let mut clipped = [false; 2];
         if let (false, Some(i), Some(info)) = (wrap, code, info) {
             x = self.code_x.min(info.max_x());
-            let width = spans[i].0.width();
+            let width = spans[i].0.text.width();
             clipped = [
                 x > 0 && width > 0,
                 width > usize::from(x) + usize::from(info.window),
@@ -138,42 +197,42 @@ impl Painter<'_> {
         }
 
         let g = &self.theme.glyphs;
-        for (i, (text, span)) in spans.iter().enumerate() {
+        for (i, &(piece, span)) in spans.iter().enumerate() {
             let mut style = span_style(self.theme, span);
             if boxed(span.key) {
                 style = style.patch(tint);
             }
             if Some(i) == code {
                 if wrap {
-                    overlay(text, from, (runs, words, palette), style, self.theme, emit);
+                    overlay(piece, from, hl, style, self.theme, emit);
                 } else {
                     let window = Window {
                         x,
                         width: span.width,
                     };
-                    window.paint(text, (runs, words, palette), style, self.theme, emit);
+                    window.paint(piece.text, hl, style, self.theme, emit);
                 }
             } else if let Some(c) = code.filter(|&c| {
                 wrap && c + 1 == i && span.key == StyleKey::CodeBlock && span.width > 0
             }) && let Some((end, t)) = words.end()
-                && end == from + spans[c].0.len() as u32
+                && end == from + spans[c].0.text.len() as u32
             {
                 // a changed line end, on the cell after the text of its last row (PGR-005)
-                emit(" ", style.patch(self.theme.emph(t)));
+                emit.text(" ", style.patch(self.theme.emph(t)));
                 spaces(usize::from(span.width) - 1, style, emit);
             } else if clipped[0] && Some(i + 1) == code {
                 self.mark(&g.code_clip[0], span.width, style, tint, emit);
             } else if clipped[1] && code.is_some_and(|c| c + 1 == i) {
                 self.mark(&g.code_clip[1], span.width, style, tint, emit);
             } else {
-                emit(text, style);
+                emit.text(piece.text, style);
             }
         }
     }
 
     /// A diagram row (ADR-35): what's left of column `start` as it is, the diagram through its
     /// block's window at the shared offset, with the clip marks on a clipped edge's column.
-    fn diagram_row(&self, r: usize, block: CodeId, start: u16, emit: &mut impl FnMut(&str, Style)) {
+    fn diagram_row(&self, r: usize, block: CodeId, start: u16, emit: &mut impl Emit) {
         let info = self
             .layout
             .code
@@ -189,7 +248,7 @@ impl Painter<'_> {
             let at = usize::from(col);
             col += span.width;
             if at < usize::from(start) {
-                emit(text, style);
+                emit.text(text, style);
                 continue;
             }
             let local = at - usize::from(start);
@@ -210,7 +269,7 @@ impl Painter<'_> {
             shown.push((g.code_clip[1].clone(), mark));
         }
         for (text, style) in &shown {
-            emit(text, *style);
+            emit.text(text, *style);
         }
     }
 
@@ -230,27 +289,29 @@ impl Painter<'_> {
     }
 
     /// A clip mark, padded to the `width` of the span it replaces, on a changed line's `tint`.
-    fn mark(
-        &self,
-        glyph: &str,
-        width: u16,
-        pad: Style,
-        tint: Style,
-        emit: &mut impl FnMut(&str, Style),
-    ) {
-        emit(glyph, self.theme.style(StyleKey::CodeWrapMark).patch(tint));
+    fn mark(&self, glyph: &str, width: u16, pad: Style, tint: Style, emit: &mut impl Emit) {
+        emit.text(glyph, self.theme.style(StyleKey::CodeWrapMark).patch(tint));
         spaces(usize::from(width).saturating_sub(glyph.width()), pad, emit);
     }
 }
 
-/// Emit `text`, which starts at column `col`, with `bg` patched over the part in `stripe`.
+/// `style` on a table's stripe. One with a background of its own, like inline code's, keeps it.
+fn on_stripe(theme: &Theme, style: Style) -> Style {
+    if style.bg == theme.styles[StyleKey::Text as usize].bg {
+        style.patch(theme.styles[StyleKey::TableRowAlt as usize])
+    } else {
+        style
+    }
+}
+
+/// Emit `text`, which starts at column `col`, in `style`, the part in `stripe` in `striped`.
 fn stripe_piece(
     text: &str,
     col: u16,
     stripe: &std::ops::Range<u16>,
     style: Style,
-    bg: Style,
-    emit: &mut impl FnMut(&str, Style),
+    striped: Style,
+    emit: &mut impl Emit,
 ) {
     let mut start = 0;
     let mut inside = col >= stripe.start && col < stripe.end;
@@ -259,13 +320,13 @@ fn stripe_piece(
         let now = c >= stripe.start && c < stripe.end;
         if now != inside {
             let piece = &text[start..i];
-            emit(piece, if inside { style.patch(bg) } else { style });
+            emit.text(piece, if inside { striped } else { style });
             start = i;
             inside = now;
         }
         c = c.saturating_add(ch.width().unwrap_or(0) as u16);
     }
-    emit(&text[start..], if inside { style.patch(bg) } else { style });
+    emit.text(&text[start..], if inside { striped } else { style });
 }
 
 /// The part of `text`, which starts at column `at`, inside columns `from..to`: blanks for a wide
@@ -333,62 +394,71 @@ fn drop_column(pieces: &mut Vec<(String, Style)>, left: bool) -> bool {
     false
 }
 
-fn spaces(n: usize, style: Style, emit: &mut impl FnMut(&str, Style)) {
+fn spaces(n: usize, style: Style, emit: &mut impl Emit) {
     if n > 0 {
-        emit(&" ".repeat(n), style);
+        emit.text(&" ".repeat(n), style);
     }
 }
 
-/// A line's highlighting as painting reads it: its syntax runs, its changed words, and the styles
-/// of runs in its own colors (FEAT-022).
-type LineHl<'a> = (&'a [Run], Words<'a>, &'a [Style]);
+/// A line's highlighting as painting reads it.
+#[derive(Clone, Copy, Default)]
+struct LineHl<'a> {
+    /// Its syntax runs.
+    runs: &'a [Run],
+    /// Its changed words.
+    words: Words<'a>,
+    /// The styles of runs in its own colors (FEAT-022).
+    palette: &'a [Style],
+    /// Whether a run's style is its rule's on the code's own, as [`Emit::run`] wants it.
+    plain: bool,
+}
 
-/// Emit `text`, which starts at byte `from` of its line, with the line's syntax runs on top, and
+/// Emit `piece`, which starts at byte `from` of its line, with the line's syntax runs on top, and
 /// its changed words' background on those.
 fn overlay(
-    text: &str,
+    piece: Cut,
     from: u32,
-    (runs, words, palette): LineHl<'_>,
+    hl: LineHl<'_>,
     base: Style,
     theme: &Theme,
-    emit: &mut impl FnMut(&str, Style),
+    emit: &mut impl Emit,
 ) {
-    if words.is_empty() {
-        return over_runs(
-            text,
-            from,
-            (runs, palette),
-            base,
-            theme,
-            &mut |piece, _, style| {
-                emit(piece, style);
-            },
-        );
+    let style = |rule| {
+        highlight::run_style(rule, &theme.syntax, hl.palette).map_or(base, |s| base.patch(s))
+    };
+    if !hl.words.is_empty() {
+        let emph = |t| theme.emph(t);
+        over_runs(piece, from, hl.runs, &mut |piece, at, rule| {
+            let mut emit = |text: &str, style| emit.text(text, style);
+            (hl.words).paint(piece.text, at as u32, style(rule), emph, &mut emit);
+        });
+    } else if hl.plain {
+        over_runs(piece, from, hl.runs, &mut |piece, _, rule| {
+            emit.run(piece, rule, || style(rule));
+        });
+    } else {
+        over_runs(piece, from, hl.runs, &mut |piece, _, rule| {
+            emit.text(piece.text, style(rule));
+        });
     }
-    let emph = |t| theme.emph(t);
-    over_runs(
-        text,
-        from,
-        (runs, palette),
-        base,
-        theme,
-        &mut |piece, at, style| {
-            words.paint(piece, at as u32, style, emph, emit);
-        },
-    );
 }
 
-/// [`overlay`]'s syntax runs, each piece emitted with its byte in the line.
+/// [`overlay`]'s syntax runs, each piece emitted with its byte in the line and its rule,
+/// [`Rule::NONE`] between runs.
+#[inline(always)]
 fn over_runs(
-    text: &str,
+    Cut { text, rest }: Cut,
     from: u32,
-    (runs, palette): (&[Run], &[Style]),
-    base: Style,
-    theme: &Theme,
-    emit: &mut impl FnMut(&str, usize, Style),
+    runs: &[Run],
+    emit: &mut impl FnMut(Cut, usize, Rule),
 ) {
     let from = from as usize;
     let end = from + text.len();
+    let cut = |a: usize, b: usize| {
+        let text = text.get(a - from..b - from)?;
+        let rest = &rest[a - from..];
+        Some(Cut { text, rest })
+    };
     let mut pos = from;
     // a row of a long line starts deep in its runs (O-48)
     let first = runs.partition_point(|r| r.end as usize <= from);
@@ -402,21 +472,22 @@ fn over_runs(
             }
             continue;
         }
-        let (Some(gap), Some(piece)) =
-            (text.get(pos - from..a - from), text.get(a - from..b - from))
-        else {
+        let Some(piece) = cut(a, b) else {
             break;
         };
-        if !gap.is_empty() {
-            emit(gap, pos, base);
+        if pos < a {
+            let Some(gap) = cut(pos, a) else {
+                break;
+            };
+            emit(gap, pos, Rule(Rule::NONE));
         }
-        let style =
-            highlight::run_style(run.rule, &theme.syntax, palette).map_or(base, |s| base.patch(s));
-        emit(piece, a, style);
+        emit(piece, a, run.rule);
         pos = b;
     }
-    if pos < end {
-        emit(&text[pos - from..], pos, base);
+    if pos < end
+        && let Some(piece) = cut(pos, end)
+    {
+        emit(piece, pos, Rule(Rule::NONE));
     }
 }
 
@@ -429,14 +500,7 @@ struct Window {
 impl Window {
     /// Paint the visible part of `line`, padded to the window's width. A wide character cut by
     /// either edge shows as spaces.
-    fn paint(
-        &self,
-        line: &str,
-        runs: LineHl<'_>,
-        base: Style,
-        theme: &Theme,
-        emit: &mut impl FnMut(&str, Style),
-    ) {
+    fn paint(&self, line: &str, hl: LineHl<'_>, base: Style, theme: &Theme, emit: &mut impl Emit) {
         let (x, width) = (usize::from(self.x), usize::from(self.width));
         let mut col = 0;
         let mut start = None;
@@ -462,15 +526,19 @@ impl Window {
         let cut = cut.min(width);
         spaces(cut, base, emit);
         let shown = &line[start..end];
-        overlay(shown, start as u32, runs, base, theme, emit);
+        let piece = Cut {
+            text: shown,
+            rest: &line.as_bytes()[start..],
+        };
+        overlay(piece, start as u32, hl, base, theme, emit);
         let mut rest = width.saturating_sub(cut + shown.width());
         // a changed line end, on the cell after the text (PGR-005)
-        if let Some((_, t)) = runs.1.end()
+        if let Some((_, t)) = hl.words.end()
             && end == line.len()
             && col >= x
             && rest > 0
         {
-            emit(" ", base.patch(theme.emph(t)));
+            emit.text(" ", base.patch(theme.emph(t)));
             rest -= 1;
         }
         spaces(rest, base, emit);
@@ -485,16 +553,17 @@ mod tests {
     fn overlaid(text: &str, from: u32, runs: &[Run]) -> Vec<String> {
         let mut out = Vec::new();
         let theme = Theme::builtin();
-        overlay(
+        let piece = Cut {
             text,
-            from,
-            (runs, Words::default(), &[]),
-            Style::new(),
-            &theme,
-            &mut |t: &str, _| {
-                out.push(t.to_owned());
-            },
-        );
+            rest: text.as_bytes(),
+        };
+        let hl = LineHl {
+            runs,
+            ..LineHl::default()
+        };
+        overlay(piece, from, hl, Style::new(), &theme, &mut |t: &str, _| {
+            out.push(t.to_owned());
+        });
         out
     }
 
@@ -631,7 +700,7 @@ mod tests {
         let window = Window { x, width };
         window.paint(
             line,
-            (&[], Words::default(), &[]),
+            LineHl::default(),
             Style::new(),
             &theme,
             &mut |t: &str, _| {
