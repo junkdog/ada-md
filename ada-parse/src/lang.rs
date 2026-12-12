@@ -177,6 +177,8 @@ pub enum Lang {
     Dart,
     /// bat's `Perl` (X-170).
     Perl,
+    /// bat's `R` (X-172).
+    R,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).
@@ -509,6 +511,7 @@ static EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Groovy, &["groovy", "gvy", "gradle", "jenkinsfile"]),
     (Lang::Dart, &["dart"]),
     (Lang::Perl, &["pl", "pm", "pmc", "pod", "t"]),
+    (Lang::R, &["r", "rprofile"]),
     (Lang::Haskell, &["hs"]),
     (Lang::LiterateHaskell, &["lhs"]),
     (Lang::Elixir, &["ex", "exs"]),
@@ -624,6 +627,7 @@ impl Lang {
         Lang::Groovy,
         Lang::Dart,
         Lang::Perl,
+        Lang::R,
         Lang::Haskell,
         Lang::LiterateHaskell,
         Lang::Elixir,
@@ -703,6 +707,7 @@ impl Lang {
             Lang::Groovy => "Groovy",
             Lang::Dart => "Dart",
             Lang::Perl => "Perl",
+            Lang::R => "R",
             Lang::Haskell => "Haskell",
             Lang::LiterateHaskell => "Literate Haskell",
             Lang::Elixir => "Elixir",
@@ -792,6 +797,7 @@ impl Lang {
             Lang::Groovy => "source.groovy",
             Lang::Dart => "source.dart",
             Lang::Perl => "source.perl",
+            Lang::R => "source.r",
             Lang::Haskell => "source.haskell",
             Lang::LiterateHaskell => "text.tex.latex.haskell",
             Lang::Elixir => "source.elixir",
@@ -864,6 +870,7 @@ impl Lang {
             Lang::Groovy => crate::groovy::scopes(kind),
             Lang::Dart => crate::dart::scopes(kind),
             Lang::Perl => crate::perl::scopes(kind),
+            Lang::R => crate::r::scopes(kind),
             Lang::Haskell | Lang::LiterateHaskell => crate::haskell::scopes(kind),
             Lang::Elixir => crate::elixir::scopes(kind),
             Lang::Ruby => crate::ruby::scopes(kind),

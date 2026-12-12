@@ -82,6 +82,8 @@ LANGS=(
   # the 4,733 outside the other languages' modules (markdown.rs, the shared code, core), or its worker would be
   # markdown's alone, one lane of the runner's four
   markdown 4733 36
+  # X-172: R, from its cmin after the 300 s smoke and 900 s follow-up (2026-12-12)
+  r 2672 8
 )
 typeset -A weight pass
 for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done

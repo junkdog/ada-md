@@ -40,6 +40,8 @@ mod tests {
         );
         assert_eq!(language("{ kotlin }").as_deref(), Some("kotlin"));
         assert_eq!(language("c++").as_deref(), Some("c++"));
+        // R Markdown's and Quarto's
+        assert_eq!(language("{r setup, echo=FALSE}").as_deref(), Some("r"));
         assert_eq!(language(""), None);
         assert_eq!(language("   "), None);
     }

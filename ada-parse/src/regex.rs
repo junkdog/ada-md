@@ -121,6 +121,9 @@ pub(crate) enum Dialect {
     Ruby,
     /// POSIX's extended (ERE), as glibc reads it.
     Ere,
+    /// TRE's, base R's: POSIX's extended with Perl's groups (`(?:`, `(?i)`) and classes (`\d`),
+    /// a `\` in a bracket expression still a character.
+    Tre,
     /// POSIX's basic (BRE), as glibc reads it, GNU's `\|`, `\+` and `\?` with it.
     Bre,
     /// Python's `re`.
@@ -395,9 +398,16 @@ impl Scan<'_, '_, '_, '_> {
         matches!(self.host.dialect, Dialect::Ruby | Dialect::Perl)
     }
 
-    /// POSIX's, extended or basic.
+    /// POSIX's, extended (TRE's with it) or basic.
     fn posix(&self) -> bool {
-        matches!(self.host.dialect, Dialect::Ere | Dialect::Bre)
+        matches!(
+            self.host.dialect,
+            Dialect::Ere | Dialect::Tre | Dialect::Bre
+        )
+    }
+
+    fn tre(&self) -> bool {
+        self.host.dialect == Dialect::Tre
     }
 
     /// Java's or Swift's, whose escapes and class escapes Swift's takes.
@@ -559,7 +569,7 @@ impl Scan<'_, '_, '_, '_> {
             // POSIX has neither: ERE's `*?` is a quantifier repeated, alike to the eye; BRE's
             // `?` a character
             return match self.host.dialect {
-                Dialect::Ere => self.is(e, b'?').unwrap_or(e),
+                Dialect::Ere | Dialect::Tre => self.is(e, b'?').unwrap_or(e),
                 _ => e,
             };
         }
@@ -609,7 +619,7 @@ impl Scan<'_, '_, '_, '_> {
         {
             return r;
         }
-        if let Some(q) = self.is(e, b'?').filter(|_| !self.posix()) {
+        if let Some(q) = self.is(e, b'?').filter(|_| !self.posix() || self.tre()) {
             if self.perl()
                 && let Some(r) = self.perl_group(p, e, q)
             {
@@ -755,6 +765,7 @@ impl Scan<'_, '_, '_, '_> {
                         Dialect::Ruby => b"imxadu",
                         Dialect::Python => b"aiLmsux",
                         Dialect::Perl => b"adlupimnsx",
+                        Dialect::Tre => b"inrU",
                         _ => b"idmsuxU",
                     };
                     let flag = |c: u8| flags.contains(&c);
@@ -796,7 +807,7 @@ impl Scan<'_, '_, '_, '_> {
         type Class = fn(u8) -> bool;
         let (first, rest): (Class, Class) = match self.host.dialect {
             // POSIX has no named group: Java's, unused
-            Dialect::Java | Dialect::Ere | Dialect::Bre => {
+            Dialect::Java | Dialect::Ere | Dialect::Tre | Dialect::Bre => {
                 (|c| c.is_ascii_alphabetic(), |c| c.is_ascii_alphanumeric())
             }
             Dialect::Ecma => (
@@ -1357,6 +1368,7 @@ impl Scan<'_, '_, '_, '_> {
             b'b' | b'B' | b'<' | b'>' | b'`' | b'\'' => self.tok(p, n, L::Anchor),
             b'1'..=b'9' => self.tok(p, n, L::BackReference),
             b'w' | b'W' | b's' | b'S' => self.tok(p, n, L::ClassEscape),
+            b'd' | b'D' if self.tre() => self.tok(p, n, L::ClassEscape),
             _ => self.tok(p, n, L::Escape),
         }
     }

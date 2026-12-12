@@ -634,6 +634,62 @@ fn perl() {
     readings("perl", Lang::Perl, text);
 }
 
+/// R's readings (X-172, a scanner of ada's own): a hashbang, a section's comment and a rule,
+/// roxygen's tags and the names they document, definitions (under a backticked and a quoted name,
+/// `=`, a lambda), parameters and arguments' names (in brackets too), numbers, names that start
+/// with a keyword, members, operators of any name, pipes and `=>`, a call of a call, packages' functions,
+/// strings with escapes and over lines, raw strings on each bracket, regexes in base's calls
+/// (TRE's, Perl's, none with `fixed`) and stringr's after a pipe, SQL in DBI's over lines. The
+/// departures from bat's grammar are pinned in ada-parse's `r` tests.
+#[test]
+fn r() {
+    let text = concat!(
+        "#!/usr/bin/env Rscript\n",
+        "# Load data ----\n",
+        "## a comment, and a rule\n",
+        "##########\n",
+        "#' Title of a thing@host\n",
+        "#'\n",
+        "#' @param x,y The values, `@param` quoted.\n",
+        "#' @param ... Passed on to [foo()].\n",
+        "#' @return A list.\n",
+        "#' @export\n",
+        "area <- function(x, y = c(1, 2L), ..., `a b` = \"q\") {\n",
+        "  if (is.null(x) || !length(y)) return(NULL) else x[[\"w\"]] * x$h\n",
+        "}\n",
+        "`[.shape` <- function (x, i, drop = TRUE) NextMethod()\n",
+        "\"names<-.shape\" = function(x, value) x\n",
+        "sq = \\(n) n^2\n",
+        "half <<- 0.5; 1e-3 -> tiny; 0x1FL; 0x1.8p3; 2i; 1e5L; .5\n",
+        "next.new.TA <- in.chunk; x$next.one; obj@slot$list(1)\n",
+        "for (i in seq_len(10)) { if (i %% 2 == 0) next; break }\n",
+        "while (TRUE) repeat break\n",
+        "df |> dplyr::filter(a >= 1, b != \"x\") %>% stats::lag(k = 1)\n",
+        "x %||% NULL; a %in% b; m %*% n; a %my op% b; y ~ x + (1 | g) - 1\n",
+        "dt[order(a), .(total = sum(b)), by = id][[1]]\n",
+        "f(x)(y = 2); l[[i[1]]]; base:::c(1); été(NA_character_)\n",
+        "df |> x => f(x, z = x)\n",
+        "s <- \"tab\\t q\\\" \\x41 \\U{1F600} \\101 over\n",
+        "  lines\"; t <- 'it\\'s'\n",
+        "r <- r\"(C:\\dir \"quoted\")\"; r <- R'--[a ]-' b]--'; r <- r\"|bar|\"\n",
+        "r <- r\"---(over\n",
+        "lines )\" still)---\"\n",
+        "grepl(\"^(?:a|b)[[:alpha:]\\\\d]+\\\\.R$\", x)\n",
+        "gsub(\"(?<=a)\\\\s*\", \"\\\\1.\", x, perl = TRUE)\n",
+        "sub(\"a.b\", \"^\", x, fixed = TRUE); strsplit(x, split = \"[,;]\")\n",
+        "x %>%\n",
+        "  stringr::str_replace_all(c(\"^a+\" = \"b+\", \"\\\\d{2,}$\" = \"\"))\n",
+        "list.files(\"a.b\", pattern = paste0(\"^\", p, \"\\\\.csv$\"))\n",
+        "dbGetQuery(con, \"SELECT id, 'x' FROM users\n",
+        "  WHERE age > ? -- adults\n",
+        "  ORDER BY name\", params = list(\"SELECT\"))\n",
+        "DBI::dbExecute(conn = con, r\"(DELETE FROM t WHERE a = \"b\")\")\n",
+        "tbl |> mutate(n = sql(\"count(*)\"))\n",
+        "?help\n",
+    );
+    readings("r", Lang::R, text);
+}
+
 /// Elixir's readings (X-138, a scanner of ada's own): a hashbang, a module's head, `@moduledoc`
 /// and `@doc` (a heredoc, a `~S` one, a string, `false`), attributes, `use`/`import`/`alias`,
 /// function heads with guards, defaults and `do:`, a head across lines, a protocol's head without

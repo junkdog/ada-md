@@ -128,6 +128,7 @@ fn shebang(first: &str) -> Option<Lang> {
     Some(match prog {
         "groovy" => Lang::Groovy,
         "dart" => Lang::Dart,
+        "Rscript" | "littler" => Lang::R,
         "kotlin" | "kotlinc" | "kscript" => Lang::Kotlin,
         "scala" | "amm" | "scala-cli" => Lang::Scala,
         "elixir" => Lang::Elixir,

@@ -76,6 +76,7 @@ mod powershell;
 mod prim;
 mod properties;
 mod python;
+mod r;
 mod regex;
 mod ruby;
 mod rust;
@@ -659,6 +660,7 @@ fn carried_runs(lang: Lang) -> Option<(RunBlock, LineRuns)> {
         Lang::Groovy => (groovy::block_runs, groovy::line_runs),
         Lang::Dart => (dart::block_runs, dart::line_runs),
         Lang::Perl => (perl::block_runs, perl::line_runs),
+        Lang::R => (r::block_runs, r::line_runs),
         Lang::Haskell => (haskell::block_runs, haskell::line_runs),
         Lang::LiterateHaskell => (haskell::lhs::block_runs, haskell::lhs::line_runs),
         Lang::Elixir => (elixir::block_runs, elixir::line_runs),
@@ -713,6 +715,7 @@ fn carried<const SPANS: bool>(lang: Lang) -> Option<Block> {
         Lang::Groovy if SPANS => groovy::block,
         Lang::Dart if SPANS => dart::block,
         Lang::Perl if SPANS => perl::block,
+        Lang::R if SPANS => r::block,
         Lang::Haskell if SPANS => haskell::block,
         Lang::LiterateHaskell if SPANS => haskell::lhs::block,
         Lang::Elixir if SPANS => elixir::block,
@@ -1009,6 +1012,8 @@ fn scanner<const SPANS: bool>(lang: Lang) -> Scanner {
         Lang::Dart => out!(dart::line),
         Lang::Perl if !SPANS => |_, _, _| unreachable!("Perl's runs come from its own scan"),
         Lang::Perl => out!(perl::line),
+        Lang::R if !SPANS => |_, _, _| unreachable!("R's runs come from its own scan"),
+        Lang::R => out!(r::line),
         Lang::Haskell if !SPANS => |_, _, _| unreachable!("Haskell's runs come from its own scan"),
         Lang::Haskell => out!(haskell::line),
         Lang::LiterateHaskell if !SPANS => {

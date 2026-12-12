@@ -1362,6 +1362,34 @@ async def main(paths: list[str], *, limit: int = 0x10) -> None:
     lambda x: x ** 2  # comment
 ```
 
+## R
+
+```r
+library(dplyr)
+
+# Greetings ----
+
+#' Greet users by name
+#'
+#' @param users,times The names, and how often.
+#' @export
+greeting <- function(users, times = 1L, ...) {
+  name <- gsub("^\\s+|\\s+$", "", users %||% "World")
+  strrep(sprintf("Hello, %s! ", name), times)
+}
+
+find_users <- function(con, age) {
+  DBI::dbGetQuery(con, r"(
+    SELECT name, email FROM users
+    WHERE age > ? -- adults
+    ORDER BY name)", params = list(age)) |>
+    filter(stringr::str_detect(email, "^\\w+@\\w+\\.com$")) |>
+    mutate(first = purrr::map_chr(name, \(x) toupper(x)), n = row_number())
+}
+
+fit <- lm(mpg ~ wt + factor(cyl), data = mtcars, subset = hp < 1.5e2)
+```
+
 ## Racket
 
 ```rkt

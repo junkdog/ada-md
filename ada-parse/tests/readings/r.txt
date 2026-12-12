@@ -1,0 +1,534 @@
+# R: ada-parse/tests/readings.rs, r
+   1 | #!/usr/bin/env Rscript
+       "#" comment.line.number-sign.r punctuation.definition.comment.r
+       "!/usr/bin/env Rscript" comment.line.number-sign.r
+   2 | # Load data ----
+       "#" comment.line.number-sign.r punctuation.definition.comment.r
+       " " comment.line.number-sign.r
+       "Load data" comment.line.number-sign.r entity.name.section.r
+       " ----" comment.line.number-sign.r
+   3 | ## a comment, and a rule
+       "##" comment.line.number-sign.r punctuation.definition.comment.r
+       " a comment, and a rule" comment.line.number-sign.r
+   4 | ##########
+       "##########" comment.line.number-sign.r punctuation.definition.comment.r
+   5 | #' Title of a thing@host
+       "#'" comment.line.roxygen.r punctuation.definition.comment.r
+       " Title of a thing@host" comment.line.roxygen.r
+   6 | #'
+       "#'" comment.line.roxygen.r punctuation.definition.comment.r
+   7 | #' @param x,y The values, `@param` quoted.
+       "#'" comment.line.roxygen.r punctuation.definition.comment.r
+       " " comment.line.roxygen.r
+       "@param" comment.line.roxygen.r keyword.other.r
+       " " comment.line.roxygen.r
+       "x" comment.line.roxygen.r variable.parameter.r
+       "," comment.line.roxygen.r
+       "y" comment.line.roxygen.r variable.parameter.r
+       " The values, `@param` quoted." comment.line.roxygen.r
+   8 | #' @param ... Passed on to [foo()].
+       "#'" comment.line.roxygen.r punctuation.definition.comment.r
+       " " comment.line.roxygen.r
+       "@param" comment.line.roxygen.r keyword.other.r
+       " " comment.line.roxygen.r
+       "..." comment.line.roxygen.r variable.parameter.r
+       " Passed on to [foo()]." comment.line.roxygen.r
+   9 | #' @return A list.
+       "#'" comment.line.roxygen.r punctuation.definition.comment.r
+       " " comment.line.roxygen.r
+       "@return" comment.line.roxygen.r keyword.other.r
+       " A list." comment.line.roxygen.r
+  10 | #' @export
+       "#'" comment.line.roxygen.r punctuation.definition.comment.r
+       " " comment.line.roxygen.r
+       "@export" comment.line.roxygen.r keyword.other.r
+  11 | area <- function(x, y = c(1, 2L), ..., `a b` = "q") {
+       "area" entity.name.function.r
+       "<-" keyword.operator.assignment.r
+       "function" storage.type.function.r
+       "(" punctuation.section.parameters.begin.r
+       "x" variable.parameter.r
+       "," punctuation.separator.parameters.r
+       "y" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "c" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "1" constant.numeric.float.decimal.r
+       "," punctuation.separator.arguments.r
+       "2" constant.numeric.integer.decimal.r
+       "L" constant.numeric.integer.decimal.r storage.type.numeric.r
+       ")" punctuation.section.arguments.end.r
+       "," punctuation.separator.parameters.r
+       "..." variable.parameter.r
+       "," punctuation.separator.parameters.r
+       "`a b`" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "q" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       ")" punctuation.section.parameters.end.r
+       "{" punctuation.section.braces.begin.r
+  12 |   if (is.null(x) || !length(y)) return(NULL) else x[["w"]] * x$h
+       "if" keyword.control.conditional.if.r
+       "(" punctuation.section.parens.begin.r
+       "is.null" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       ")" punctuation.section.arguments.end.r
+       "||" keyword.operator.logical.r
+       "!" keyword.operator.logical.r
+       "length" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       ")" punctuation.section.arguments.end.r
+       ")" punctuation.section.parens.end.r
+       "return" keyword.control.flow.return.r
+       "(" punctuation.section.parens.begin.r
+       "NULL" constant.language.r
+       ")" punctuation.section.parens.end.r
+       "else" keyword.control.conditional.else.r
+       "[[" punctuation.section.brackets.double.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "w" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "]]" punctuation.section.brackets.double.end.r
+       "*" keyword.operator.arithmetic.r
+       "$" keyword.accessor.dollar.r
+  13 | }
+       "}" punctuation.section.braces.end.r
+  14 | `[.shape` <- function (x, i, drop = TRUE) NextMethod()
+       "`[.shape`" entity.name.function.r
+       "<-" keyword.operator.assignment.r
+       "function" storage.type.function.r
+       "(" punctuation.section.parameters.begin.r
+       "x" variable.parameter.r
+       "," punctuation.separator.parameters.r
+       "i" variable.parameter.r
+       "," punctuation.separator.parameters.r
+       "drop" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "TRUE" constant.language.r
+       ")" punctuation.section.parameters.end.r
+       "NextMethod" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       ")" punctuation.section.arguments.end.r
+  15 | "names<-.shape" = function(x, value) x
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "names<-.shape" string.quoted.double.r entity.name.function.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "=" keyword.operator.assignment.r
+       "function" storage.type.function.r
+       "(" punctuation.section.parameters.begin.r
+       "x" variable.parameter.r
+       "," punctuation.separator.parameters.r
+       "value" variable.parameter.r
+       ")" punctuation.section.parameters.end.r
+  16 | sq = \(n) n^2
+       "sq" entity.name.function.r
+       "=" keyword.operator.assignment.r
+       "\\" storage.type.function.r
+       "(" punctuation.section.parameters.begin.r
+       "n" variable.parameter.r
+       ")" punctuation.section.parameters.end.r
+       "^" keyword.operator.arithmetic.r
+       "2" constant.numeric.float.decimal.r
+  17 | half <<- 0.5; 1e-3 -> tiny; 0x1FL; 0x1.8p3; 2i; 1e5L; .5
+       "<<-" keyword.operator.assignment.r
+       "0" constant.numeric.float.decimal.r
+       "." constant.numeric.float.decimal.r punctuation.separator.decimal.r
+       "5" constant.numeric.float.decimal.r
+       ";" punctuation.terminator.semicolon.r
+       "1e-3" constant.numeric.float.decimal.r
+       "->" keyword.operator.assignment.r
+       ";" punctuation.terminator.semicolon.r
+       "0x" constant.numeric.integer.hexadecimal.r punctuation.definition.numeric.hexadecimal.r
+       "1F" constant.numeric.integer.hexadecimal.r
+       "L" constant.numeric.integer.hexadecimal.r storage.type.numeric.r
+       ";" punctuation.terminator.semicolon.r
+       "0x" constant.numeric.float.hexadecimal.r punctuation.definition.numeric.hexadecimal.r
+       "1.8p3" constant.numeric.float.hexadecimal.r
+       ";" punctuation.terminator.semicolon.r
+       "2" constant.numeric.imaginary.decimal.r
+       "i" constant.numeric.imaginary.decimal.r storage.type.numeric.r
+       ";" punctuation.terminator.semicolon.r
+       "1e5" constant.numeric.integer.decimal.r
+       "L" constant.numeric.integer.decimal.r storage.type.numeric.r
+       ";" punctuation.terminator.semicolon.r
+       "." constant.numeric.float.decimal.r punctuation.separator.decimal.r
+       "5" constant.numeric.float.decimal.r
+  18 | next.new.TA <- in.chunk; x$next.one; obj@slot$list(1)
+       "<-" keyword.operator.assignment.r
+       ";" punctuation.terminator.semicolon.r
+       "$" keyword.accessor.dollar.r
+       ";" punctuation.terminator.semicolon.r
+       "@" keyword.other.r
+       "$" keyword.accessor.dollar.r
+       "list" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "1" constant.numeric.float.decimal.r
+       ")" punctuation.section.arguments.end.r
+  19 | for (i in seq_len(10)) { if (i %% 2 == 0) next; break }
+       "for" keyword.control.loop.for.r
+       "(" punctuation.section.parens.begin.r
+       "in" keyword.operator.word.r
+       "seq_len" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "10" constant.numeric.float.decimal.r
+       ")" punctuation.section.arguments.end.r
+       ")" punctuation.section.parens.end.r
+       "{" punctuation.section.braces.begin.r
+       "if" keyword.control.conditional.if.r
+       "(" punctuation.section.parens.begin.r
+       "%%" keyword.operator.arithmetic.r
+       "2" constant.numeric.float.decimal.r
+       "==" keyword.operator.logical.r
+       "0" constant.numeric.float.decimal.r
+       ")" punctuation.section.parens.end.r
+       "next" keyword.control.flow.continue.r
+       ";" punctuation.terminator.semicolon.r
+       "break" keyword.control.flow.break.r
+       "}" punctuation.section.braces.end.r
+  20 | while (TRUE) repeat break
+       "while" keyword.control.loop.while.r
+       "(" punctuation.section.parens.begin.r
+       "TRUE" constant.language.r
+       ")" punctuation.section.parens.end.r
+       "repeat" keyword.control.loop.repeat.r
+       "break" keyword.control.flow.break.r
+  21 | df |> dplyr::filter(a >= 1, b != "x") %>% stats::lag(k = 1)
+       "|>" keyword.operator.other.r
+       "::" punctuation.accessor.colons.r
+       "filter" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       ">=" keyword.operator.logical.r
+       "1" constant.numeric.float.decimal.r
+       "," punctuation.separator.arguments.r
+       "!=" keyword.operator.logical.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "x" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       ")" punctuation.section.arguments.end.r
+       "%>%" keyword.operator.other.r
+       "::" punctuation.accessor.colons.r
+       "lag" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "k" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "1" constant.numeric.float.decimal.r
+       ")" punctuation.section.arguments.end.r
+  22 | x %||% NULL; a %in% b; m %*% n; a %my op% b; y ~ x + (1 | g) - 1
+       "%||%" keyword.operator.other.r
+       "NULL" constant.language.r
+       ";" punctuation.terminator.semicolon.r
+       "%in%" keyword.operator.other.r
+       ";" punctuation.terminator.semicolon.r
+       "%*%" keyword.operator.arithmetic.r
+       ";" punctuation.terminator.semicolon.r
+       "%my op%" keyword.operator.other.r
+       ";" punctuation.terminator.semicolon.r
+       "~" keyword.other.r
+       "+" keyword.operator.arithmetic.r
+       "(" punctuation.section.parens.begin.r
+       "1" constant.numeric.float.decimal.r
+       "|" keyword.operator.logical.r
+       ")" punctuation.section.parens.end.r
+       "-" keyword.operator.arithmetic.r
+       "1" constant.numeric.float.decimal.r
+  23 | dt[order(a), .(total = sum(b)), by = id][[1]]
+       "[" punctuation.section.brackets.single.begin.r
+       "order" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       ")" punctuation.section.arguments.end.r
+       "," punctuation.separator.parameters.r
+       "." variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "total" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "sum" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "))" punctuation.section.arguments.end.r
+       "," punctuation.separator.parameters.r
+       "by" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "]" punctuation.section.brackets.single.end.r
+       "[[" punctuation.section.brackets.double.begin.r
+       "1" constant.numeric.float.decimal.r
+       "]]" punctuation.section.brackets.double.end.r
+  24 | f(x)(y = 2); l[[i[1]]]; base:::c(1); été(NA_character_)
+       "f" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       ")" punctuation.section.arguments.end.r
+       "(" punctuation.section.arguments.begin.r
+       "y" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "2" constant.numeric.float.decimal.r
+       ")" punctuation.section.arguments.end.r
+       ";" punctuation.terminator.semicolon.r
+       "[[" punctuation.section.brackets.double.begin.r
+       "[" punctuation.section.brackets.single.begin.r
+       "1" constant.numeric.float.decimal.r
+       "]" punctuation.section.brackets.single.end.r
+       "]]" punctuation.section.brackets.double.end.r
+       ";" punctuation.terminator.semicolon.r
+       ":::" punctuation.accessor.colons.r
+       "c" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "1" constant.numeric.float.decimal.r
+       ")" punctuation.section.arguments.end.r
+       ";" punctuation.terminator.semicolon.r
+       "été" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "NA_character_" constant.language.r
+       ")" punctuation.section.arguments.end.r
+  25 | df |> x => f(x, z = x)
+       "|>" keyword.operator.other.r
+       "=>" keyword.operator.other.r
+       "f" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "," punctuation.separator.arguments.r
+       "z" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       ")" punctuation.section.arguments.end.r
+  26 | s <- "tab\t q\" \x41 \U{1F600} \101 over
+       "<-" keyword.operator.assignment.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "tab" string.quoted.double.r
+       "\\t" string.quoted.double.r constant.character.escape.r
+       " q" string.quoted.double.r
+       "\\\"" string.quoted.double.r constant.character.escape.r
+       " " string.quoted.double.r
+       "\\x41" string.quoted.double.r constant.character.escape.r
+       " " string.quoted.double.r
+       "\\U{1F600}" string.quoted.double.r constant.character.escape.r
+       " " string.quoted.double.r
+       "\\101" string.quoted.double.r constant.character.escape.r
+       " over" string.quoted.double.r
+  27 |   lines"; t <- 'it\'s'
+       "  lines" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       ";" punctuation.terminator.semicolon.r
+       "<-" keyword.operator.assignment.r
+       "'" string.quoted.single.r punctuation.definition.string.begin.r
+       "it" string.quoted.single.r
+       "\\'" string.quoted.single.r constant.character.escape.r
+       "s" string.quoted.single.r
+       "'" string.quoted.single.r punctuation.definition.string.end.r
+  28 | r <- r"(C:\dir "quoted")"; r <- R'--[a ]-' b]--'; r <- r"|bar|"
+       "<-" keyword.operator.assignment.r
+       "r\"(" string.quoted.double.r punctuation.definition.string.begin.r
+       "C:\\dir \"quoted\"" string.quoted.double.r
+       ")\"" string.quoted.double.r punctuation.definition.string.end.r
+       ";" punctuation.terminator.semicolon.r
+       "<-" keyword.operator.assignment.r
+       "R'--[" string.quoted.single.r punctuation.definition.string.begin.r
+       "a ]-' b" string.quoted.single.r
+       "]--'" string.quoted.single.r punctuation.definition.string.end.r
+       ";" punctuation.terminator.semicolon.r
+       "<-" keyword.operator.assignment.r
+       "r\"|" string.quoted.double.r punctuation.definition.string.begin.r
+       "bar" string.quoted.double.r
+       "|\"" string.quoted.double.r punctuation.definition.string.end.r
+  29 | r <- r"---(over
+       "<-" keyword.operator.assignment.r
+       "r\"---(" string.quoted.double.r punctuation.definition.string.begin.r
+       "over" string.quoted.double.r
+  30 | lines )" still)---"
+       "lines )\" still" string.quoted.double.r
+       ")---\"" string.quoted.double.r punctuation.definition.string.end.r
+  31 | grepl("^(?:a|b)[[:alpha:]\\d]+\\.R$", x)
+       "grepl" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "^" string.quoted.double.r keyword.control.anchor.regexp
+       "(" string.quoted.double.r punctuation.definition.group.begin.regexp
+       "?:" string.quoted.double.r punctuation.definition.group.no-capture.regexp
+       "a" string.quoted.double.r
+       "|" string.quoted.double.r keyword.operator.or.regexp
+       "b" string.quoted.double.r
+       ")" string.quoted.double.r punctuation.definition.group.end.regexp
+       "[" string.quoted.double.r constant.other.character-class.set.regexp punctuation.definition.character-class.begin.regexp
+       "[:alpha:]" string.quoted.double.r constant.other.character-class.set.regexp constant.other.character-class.posix.regexp
+       "\\\\d" string.quoted.double.r constant.other.character-class.set.regexp
+       "]" string.quoted.double.r constant.other.character-class.set.regexp punctuation.definition.character-class.end.regexp
+       "+" string.quoted.double.r keyword.operator.quantifier.regexp
+       "\\\\." string.quoted.double.r constant.character.escape.backslash.regexp
+       "R" string.quoted.double.r
+       "$" string.quoted.double.r keyword.control.anchor.regexp
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "," punctuation.separator.arguments.r
+       ")" punctuation.section.arguments.end.r
+  32 | gsub("(?<=a)\\s*", "\\1.", x, perl = TRUE)
+       "gsub" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "(" string.quoted.double.r punctuation.definition.group.begin.regexp
+       "?<=" string.quoted.double.r punctuation.definition.group.assertion.regexp meta.assertion.look-behind.regexp
+       "a" string.quoted.double.r
+       ")" string.quoted.double.r punctuation.definition.group.end.regexp
+       "\\\\s" string.quoted.double.r constant.other.character-class.escape.backslash.regexp
+       "*" string.quoted.double.r keyword.operator.quantifier.regexp
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "," punctuation.separator.arguments.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "\\\\" string.quoted.double.r constant.character.escape.r
+       "1." string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "," punctuation.separator.arguments.r
+       "," punctuation.separator.arguments.r
+       "perl" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "TRUE" constant.language.r
+       ")" punctuation.section.arguments.end.r
+  33 | sub("a.b", "^", x, fixed = TRUE); strsplit(x, split = "[,;]")
+       "sub" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "a.b" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "," punctuation.separator.arguments.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "^" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "," punctuation.separator.arguments.r
+       "," punctuation.separator.arguments.r
+       "fixed" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "TRUE" constant.language.r
+       ")" punctuation.section.arguments.end.r
+       ";" punctuation.terminator.semicolon.r
+       "strsplit" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "," punctuation.separator.arguments.r
+       "split" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "[" string.quoted.double.r constant.other.character-class.set.regexp punctuation.definition.character-class.begin.regexp
+       ",;" string.quoted.double.r constant.other.character-class.set.regexp
+       "]" string.quoted.double.r constant.other.character-class.set.regexp punctuation.definition.character-class.end.regexp
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       ")" punctuation.section.arguments.end.r
+  34 | x %>%
+       "%>%" keyword.operator.other.r
+  35 |   stringr::str_replace_all(c("^a+" = "b+", "\\d{2,}$" = ""))
+       "::" punctuation.accessor.colons.r
+       "str_replace_all" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "c" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "^" string.quoted.double.r keyword.control.anchor.regexp
+       "a" string.quoted.double.r
+       "+" string.quoted.double.r keyword.operator.quantifier.regexp
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "=" keyword.operator.assignment.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "b+" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "," punctuation.separator.arguments.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "\\\\d" string.quoted.double.r constant.other.character-class.escape.backslash.regexp
+       "{" string.quoted.double.r keyword.operator.quantifier.regexp
+       "2" string.quoted.double.r keyword.operator.quantifier.regexp constant.literal.numeric.regexp
+       "," string.quoted.double.r keyword.operator.quantifier.regexp punctuation.separator.comma.regexp
+       "}" string.quoted.double.r keyword.operator.quantifier.regexp
+       "$" string.quoted.double.r keyword.control.anchor.regexp
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "=" keyword.operator.assignment.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "))" punctuation.section.arguments.end.r
+  36 | list.files("a.b", pattern = paste0("^", p, "\\.csv$"))
+       "list.files" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "a.b" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "," punctuation.separator.arguments.r
+       "pattern" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "paste0" support.function.r
+       "(" punctuation.section.arguments.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "^" string.quoted.double.r keyword.control.anchor.regexp
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "," punctuation.separator.arguments.r
+       "," punctuation.separator.arguments.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "\\\\." string.quoted.double.r constant.character.escape.backslash.regexp
+       "csv" string.quoted.double.r
+       "$" string.quoted.double.r keyword.control.anchor.regexp
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "))" punctuation.section.arguments.end.r
+  37 | dbGetQuery(con, "SELECT id, 'x' FROM users
+       "dbGetQuery" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "," punctuation.separator.arguments.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "SELECT" string.quoted.double.r keyword.other.DML.sql
+       " id, " string.quoted.double.r
+       "'" string.quoted.double.r string.quoted.single.sql punctuation.definition.string.begin.sql
+       "x" string.quoted.double.r string.quoted.single.sql
+       "'" string.quoted.double.r string.quoted.single.sql punctuation.definition.string.end.sql
+       " " string.quoted.double.r
+       "FROM" string.quoted.double.r keyword.other.DML.sql
+       " users" string.quoted.double.r
+  38 |   WHERE age > ? -- adults
+       "  " string.quoted.double.r
+       "WHERE" string.quoted.double.r keyword.other.DML.sql
+       " age " string.quoted.double.r
+       ">" string.quoted.double.r keyword.operator.comparison.sql
+       " " string.quoted.double.r
+       "?" string.quoted.double.r constant.other.placeholder.sql
+       " " string.quoted.double.r
+       "--" string.quoted.double.r comment.line.double-dash.sql punctuation.definition.comment.sql
+       " adults" string.quoted.double.r comment.line.double-dash.sql
+  39 |   ORDER BY name", params = list("SELECT"))
+       "  " string.quoted.double.r
+       "ORDER BY" string.quoted.double.r keyword.other.DML.sql
+       " name" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "," punctuation.separator.arguments.r
+       "params" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "list" storage.type.r
+       "(" punctuation.section.arguments.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "SELECT" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "))" punctuation.section.arguments.end.r
+  40 | DBI::dbExecute(conn = con, r"(DELETE FROM t WHERE a = "b")")
+       "::" punctuation.accessor.colons.r
+       "dbExecute" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "conn" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "," punctuation.separator.arguments.r
+       "r\"(" string.quoted.double.r punctuation.definition.string.begin.r
+       "DELETE" string.quoted.double.r keyword.other.DML.sql
+       " " string.quoted.double.r
+       "FROM" string.quoted.double.r keyword.other.DML.sql
+       " t " string.quoted.double.r
+       "WHERE" string.quoted.double.r keyword.other.DML.sql
+       " a " string.quoted.double.r
+       "=" string.quoted.double.r keyword.operator.comparison.sql
+       " " string.quoted.double.r
+       "\"" string.quoted.double.r string.quoted.double.sql punctuation.definition.string.begin.sql
+       "b" string.quoted.double.r string.quoted.double.sql
+       "\"" string.quoted.double.r string.quoted.double.sql punctuation.definition.string.end.sql
+       ")\"" string.quoted.double.r punctuation.definition.string.end.r
+       ")" punctuation.section.arguments.end.r
+  41 | tbl |> mutate(n = sql("count(*)"))
+       "|>" keyword.operator.other.r
+       "mutate" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "n" variable.parameter.r
+       "=" keyword.operator.assignment.r
+       "sql" variable.function.r
+       "(" punctuation.section.arguments.begin.r
+       "\"" string.quoted.double.r punctuation.definition.string.begin.r
+       "count" string.quoted.double.r support.function.aggregate.sql
+       "(" string.quoted.double.r
+       "*" string.quoted.double.r variable.language.star.sql
+       ")" string.quoted.double.r
+       "\"" string.quoted.double.r punctuation.definition.string.end.r
+       "))" punctuation.section.arguments.end.r
+  42 | ?help
+       "?" keyword.other.r
