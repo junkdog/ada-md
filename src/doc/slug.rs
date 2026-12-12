@@ -48,11 +48,29 @@ impl Slugger {
 
 /// Wiki-style heading match: case-insensitive, whitespace collapsed.
 pub fn heading_key(text: &str) -> String {
-    text.split_whitespace()
-        .flat_map(|w| w.chars().flat_map(char::to_lowercase).chain([' ']))
-        .collect::<String>()
-        .trim_end()
-        .to_owned()
+    key_chars(text).collect()
+}
+
+/// Whether `text`'s [`heading_key`] is `key`, without building it: a link is matched against every
+/// heading of its note, and nearly all differ in their first characters (RLD-003).
+pub fn has_key(text: &str, key: &str) -> bool {
+    // a heading that begins with an ASCII letter or sign has it, lowercased, as its key's first byte
+    if let (Some(t), Some(k)) = (text.bytes().next(), key.bytes().next())
+        && t.is_ascii_graphic()
+        && t.to_ascii_lowercase() != k
+    {
+        return false;
+    }
+    key_chars(text).eq(key.chars())
+}
+
+fn key_chars(text: &str) -> impl Iterator<Item = char> {
+    (text.split_whitespace().enumerate()).flat_map(|(i, word)| {
+        let space = (i > 0).then_some(' ');
+        space
+            .into_iter()
+            .chain(word.chars().flat_map(char::to_lowercase))
+    })
 }
 
 #[cfg(test)]
@@ -92,5 +110,31 @@ mod tests {
             heading_key("  Known   Nondeterminism "),
             "known nondeterminism"
         );
+        assert_eq!(heading_key(" \u{a0}\t"), "");
+        assert_eq!(heading_key("İstanbul\u{3000}ΣΊΣΥΦΟΣ"), "i̇stanbul σίσυφοσ");
+    }
+
+    #[test]
+    fn a_heading_has_its_own_key_only() {
+        let texts = [
+            "",
+            " ",
+            "a",
+            "A ",
+            "ab",
+            "a b",
+            " A  B",
+            "a b c",
+            "İ",
+            "i̇",
+            "Σ x",
+            "σ\u{a0}X",
+        ];
+        for a in texts {
+            for b in texts {
+                let key = heading_key(b);
+                assert_eq!(has_key(a, &key), heading_key(a) == key, "{a:?} {b:?}");
+            }
+        }
     }
 }

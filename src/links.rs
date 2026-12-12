@@ -301,7 +301,7 @@ pub fn find_anchor_in(doc: &Doc, frag: &str, note: Option<usize>) -> Option<Anch
     if found.is_none() {
         let key = slug::heading_key(frag);
         found = anchors.clone().find(|(_, a)| {
-            matches!(a.kind, AnchorKind::Heading(_)) && slug::heading_key(&a.text) == key
+            matches!(a.kind, AnchorKind::Heading(_)) && slug::has_key(&a.text, &key)
         });
     }
     if found.is_none() {
@@ -326,7 +326,7 @@ fn nested<'a>(
         .collect();
     let (last, above) = path.split_last()?;
     // the headings the one being read falls under, by level
-    let mut open: Vec<(u8, String)> = Vec::new();
+    let mut open: Vec<(u8, &str)> = Vec::new();
     for (i, a) in anchors {
         let AnchorKind::Heading(level) = a.kind else {
             continue;
@@ -334,14 +334,16 @@ fn nested<'a>(
         while open.last().is_some_and(|&(l, _)| l >= level) {
             open.pop();
         }
-        let key = slug::heading_key(&a.text);
-        if key == *last {
-            let mut keys = open.iter().map(|(_, k)| k);
-            if above.iter().all(|want| keys.any(|k| k == want)) {
+        if slug::has_key(&a.text, last) {
+            let mut texts = open.iter().map(|&(_, t)| t);
+            if above
+                .iter()
+                .all(|want| texts.any(|t| slug::has_key(t, want)))
+            {
                 return Some((i, a));
             }
         }
-        open.push((level, key));
+        open.push((level, &a.text));
     }
     None
 }
