@@ -3,7 +3,7 @@
 The important changes in each release of ada, newest first. A release includes the changes of the pre-releases
 before it.
 
-## [1.3.0](https://github.com/junkdog/ada-md/compare/v1.2.0..v1.3.0) (unreleased)
+## [1.3.0](https://github.com/junkdog/ada-md/compare/v1.2.0..v1.3.0) (2026-12-13)
 
 ada 1.3 follows a growing input as `tail -f` does, lists a source file's definitions under `o`, and links a
 diff's paths to their files. R and Zig join, 75 languages in all, and large documents take less memory.

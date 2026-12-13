@@ -168,7 +168,6 @@ alloc::io::read::default_read_to_end::small_probe_read::<std::fs::File>
 std_detect::detect::cache::detect_and_initialize
 core::core_arch::x86::xsave::_xgetbv
 core::ptr::drop_glue::<serde_spanned::spanned::Spanned<toml::de::parser::devalue::DeValue>>
-core::ptr::drop_glue::<(serde_spanned::spanned::Spanned<alloc::borrow::Cow<str>>, serde_spanned::spanned::Spanned<toml::de::parser::devalue::DeValue>)>
 <alloc::collections::btree::map::IntoIter<serde_spanned::spanned::Spanned<alloc::borrow::Cow<str>>, serde_spanned::spanned::Spanned<toml::de::parser::devalue::DeValue>>>::dying_next
 <alloc::collections::btree::map::BTreeMap<serde_spanned::spanned::Spanned<alloc::borrow::Cow<str>>, serde_spanned::spanned::Spanned<toml::de::parser::devalue::DeValue>> as core::ops::drop::Drop>::drop
 <alloc::raw_vec::RawVec<serde_spanned::spanned::Spanned<toml::de::parser::devalue::DeValue>>>::grow_one
@@ -299,12 +298,9 @@ ada::highlight::find_syntax
 <ada::highlight::Highlighter>::step
 <alloc::sync::Arc<std::thread::scoped::ScopeData>>::drop_slow
 <alloc::sync::Arc<ada::highlight::SyntaxTheme>>::drop_slow
-std::sys::backtrace::__rust_begin_short_backtrace::<ada::git::run::{closure#1}::{closure#0}, core::option::Option<alloc::string::String>>
-ada::git::run::{closure#1}::{closure#0}
 std::sys::backtrace::__rust_begin_short_backtrace::<<ada::app::watch::inotify::Inotify>::spawn::{closure#0}, ()>
 ada::images::mtime_of
 <alloc::sync::Arc<std::os::fd::owned::OwnedFd>>::drop_slow
-core::slice::sort::shared::smallsort::insertion_sort_shift_left::<ada::sixel::Point, <[ada::sixel::Point]>::sort_unstable_by<ada::sixel::median_cut::{closure#2}>::{closure#0}>
 <alloc::string::String as core::fmt::Write>::write_str
 <core::iter::adapters::map::Map<core::str::iter::Split<char>, <ada::probe::Replies>::csi::{closure#0}> as core::iter::traits::iterator::Iterator>::next
 <ada::app::keymap::Bindings as core::default::Default>::default
@@ -487,7 +483,6 @@ ada::layout::wrap::hard_break
 core::slice::sort::shared::smallsort::sort4_stable::<usize, <[usize]>::sort_by_key<core::cmp::Reverse<u64>, ada::layout::table::share::{closure#2}>::{closure#0}>
 ada::layout::wrap::push_run
 <alloc::raw_vec::RawVec<[u64; 2]>>::grow_one
-<alloc::raw_vec::RawVec<ada::doc::Inlines>>::grow_one
 <str>::to_lowercase
 <alloc::raw_vec::RawVec<u8>>::grow_one
 <alloc::ffi::c_str::CString>::_from_vec_unchecked
@@ -661,7 +656,6 @@ core::ptr::drop_glue::<core::result::Result<&ada::diagram::sequence::draw::Piece
 <alloc::raw_vec::RawVec<ada::layout::wrap::Piece>>::grow_one
 <core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next
 <alloc::sync::Arc<ada::text::Buf>>::drop_slow
-core::ptr::drop_glue::<ada::diagram::graph::Node>
 core::ptr::drop_glue::<ada::text::Buf>
 core::ptr::drop_glue::<alloc::vec::Vec<(u64, alloc::boxed::Box<str>, ada::text::Text)>>
 <alloc::sync::Arc<alloc::vec::Vec<(u64, alloc::boxed::Box<str>, ada::text::Text)>>>::drop_slow
@@ -673,7 +667,6 @@ core::ptr::drop_glue::<alloc::vec::Vec<ada::app::diffs::PathLink>>
 <ada::text::Text as core::convert::From<alloc::string::String>>::from
 <core::str::iter::SplitInternal<char>>::next_back_inclusive
 core::ptr::drop_glue::<ada::highlight::selector::Selectors>
-<alloc::vec::Vec<&str>>::extend_desugared::<core::iter::adapters::filter::Filter<core::str::iter::Split<char>, ada_parse::python::scopes::{closure#0}::{closure#0}>>
 __rustc::__rust_realloc
 core::ptr::drop_glue::<std::sync::poison::mutex::Mutex<std::sync::mpmc::zero::Inner>>
 core::ptr::drop_glue::<std::sync::mpmc::waker::Waker>
@@ -694,8 +687,6 @@ core::ptr::drop_glue::<alloc::vec::drain::Drain<ada::doc::Block>>
 core::ptr::drop_glue::<<alloc::vec::drain::Drain<_, _> as core::ops::drop::Drop>::drop::DropGuard<ada::doc::Block, alloc::alloc::Global>>
 <std::sync::mpmc::context::Context>::with::<<std::sync::mpmc::zero::Channel<(usize, core::option::Option<alloc::vec::Vec<u8>>)>>::send::{closure#0}, core::result::Result<(), std::sync::mpmc::error::SendTimeoutError<(usize, core::option::Option<alloc::vec::Vec<u8>>)>>>::{closure#2}
 <ada::print::Sgr>::new
-core::ptr::drop_glue::<ada::print::Sgr>
-core::ptr::drop_glue::<ada::print::Overlay>
 <ada::print::Line>::piece
 ada::ui::paint::spaces::<ada::print::Painted>
 <ada::ui::paint::Painter>::row::<ada::print::Painted>
@@ -718,10 +709,13 @@ core::ptr::drop_glue::<std::thread::lifecycle::spawn_unchecked<ada::print::write
 <ada_parse::markdown::Scan<ada_parse::emit::Runs>>::item
 <ada_parse::lang::Lang>::from_extension
 ada_parse::cc::block_runs_on
-zune_jpeg::upsampler::avx2::upsample_hv_avx2
-<zune_jpeg::errors::DecodeErrors as core::fmt::Display>::fmt
-<&zune_jpeg::errors::DecodeErrors as core::fmt::Debug>::fmt
-<alloc::boxed::Box<dyn core::any::Any + core::marker::Send> as core::fmt::Debug>::fmt
+<unicode_segmentation::grapheme::GraphemeIncomplete as core::fmt::Debug>::fmt
+ada::probe::kitty_key
+<alloc::raw_vec::RawVec<crossterm::event::KeyEvent>>::grow_one
+core::ptr::drop_glue::<alloc::vec::Vec<ada::app::keymap::KeySeq>>
+core::ptr::drop_glue::<alloc::vec::Vec<(ada::app::keymap::Action, alloc::vec::Vec<ada::app::keymap::KeySeq>)>>
+zune_jpeg::upsampler::scalar::upsample_horizontal
+ada::git::run::{closure#1}::{closure#0}
 <aho_corasick::nfa::noncontiguous::Compiler>::build_trie::<&[alloc::vec::Vec<u8>], &alloc::vec::Vec<u8>>
 <alloc::raw_vec::RawVecInner>::shrink
 compiler_builtins::int::specialized_div_rem::u128_div_rem
@@ -1136,7 +1130,6 @@ regex_automata::hybrid::search::find_fwd
 <regex_automata::hybrid::dfa::Lazy>::set_transition
 <hashbrown::map::HashMap<regex_automata::util::determinize::state::State, regex_automata::hybrid::id::LazyStateID, std::hash::random::RandomState>>::insert
 <regex_automata::hybrid::dfa::Lazy>::init_cache
-regex_automata::util::empty::skip_splits_rev::<regex_automata::util::search::HalfMatch, <regex_automata::hybrid::dfa::DFA>::try_search_rev::{closure#0}>
 regex_automata::hybrid::search::find_rev
 core::ptr::drop_glue::<regex_automata::hybrid::dfa::Builder>
 <regex_automata::hybrid::dfa::Builder>::configure
@@ -1169,7 +1162,6 @@ rustix::backend::shm::syscalls::shm_open
 core::unicode::unicode_data::white_space::lookup
 <unicode_segmentation::grapheme::GraphemeCursor>::next_boundary
 <ada::layout::Builder>::text
-core::ptr::drop_glue::<ada::doc::embed::Embed>
 core::ptr::drop_glue::<std::sync::once_lock::OnceLock<alloc::vec::Vec<ada::app::manpage::Chapter>>>
 std::sys::backtrace::__rust_begin_short_backtrace::<<ada::app::effects::Effects>::run::{closure#5}, core::option::Option<core::result::Result<(), std::sync::mpsc::SendError<ada::app::Msg>>>>
 <ada::app::effects::Effects>::run::{closure#4}
@@ -1234,12 +1226,10 @@ core::ptr::drop_glue::<alloc::sync::Weak<dyn ada::links::Resolver + core::marker
 <ada::app::Document>::lay_out
 core::ptr::drop_glue::<core::cell::RefCell<alloc::vec::Vec<regex_syntax::ast::parse::ClassState>>>
 core::ptr::drop_glue::<core::cell::RefCell<alloc::vec::Vec<regex_syntax::ast::CaptureName>>>
-core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<regex_syntax::hir::Hir>>
 <regex_syntax::hir::Properties>::class
 <alloc::raw_vec::RawVec<char>>::grow_one
 core::ptr::drop_glue::<regex_syntax::ast::ClassUnicode>
 core::ptr::drop_glue::<regex_syntax::ast::Concat>
-core::ptr::drop_glue::<alloc::vec::Vec<(signal_hook_registry::ActionId, alloc::sync::Arc<dyn for<'a> core::ops::function::Fn<(&'a libc::new::glibc::sysdeps::unix::linux::bits::types::siginfo_t::siginfo_t,), Output = ()> + core::marker::Send + core::marker::Sync>)>>
 core::ptr::drop_glue::<alloc::vec::Vec<(i32, signal_hook_registry::Slot)>>
 <pulldown_cmark::tree::Tree<pulldown_cmark::parse::Item>>::create_node
 core::ptr::drop_glue::<regex_automata::hybrid::regex::Regex>
@@ -1249,7 +1239,6 @@ core::ptr::drop_glue::<aho_corasick::packed::api::Searcher>
 <alloc::sync::Arc<regex_automata::meta::regex::RegexI>>::drop_slow
 core::ptr::drop_glue::<regex_automata::util::pool::inner::CacheLine<std::sync::poison::mutex::Mutex<alloc::vec::Vec<alloc::boxed::Box<regex_automata::meta::regex::Cache>>>>>
 core::ptr::drop_glue::<<regex_automata::meta::regex::Builder>::build_many_from_hir<regex_syntax::hir::Hir>::{closure#1}>
-<ada::app::State>::reload
 core::ptr::drop_glue::<alloc::vec::Vec<regex_syntax::hir::Hir>>
 <alloc::sync::Arc<dyn regex_automata::meta::strategy::Strategy>>::drop_slow
 core::ptr::drop_glue::<std::thread::lifecycle::JoinInner<()>>
@@ -1268,15 +1257,16 @@ core::ptr::drop_glue::<[alloc::vec::Vec<aho_corasick::util::primitives::PatternI
 core::ptr::drop_glue::<alloc::sync::ArcInner<aho_corasick::packed::teddy::builder::x86_64::SlimAVX2<4>>>
 core::ptr::drop_glue::<aho_corasick::packed::teddy::builder::x86_64::SlimAVX2<4>>
 core::ptr::drop_glue::<regex_automata::util::prefilter::teddy::Teddy>
+core::slice::sort::shared::smallsort::sort4_stable::<regex_syntax::hir::literal::Literal, <regex_syntax::hir::literal::Literal as core::cmp::PartialOrd>::lt>
+<alloc::sync::Arc<dyn regex_automata::util::prefilter::PrefilterI>>::drop_slow
+core::ptr::drop_glue::<ada::app::nav::Nav>
+<std::thread::lifecycle::spawn_unchecked<ada::app::load::spawn_worker::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+<ada::app::State>::reload
 core::ptr::drop_glue::<ada::doc::Doc>
 core::ptr::drop_glue::<regex_automata::meta::regex::Cache>
 core::ptr::drop_glue::<toml::de::parser::dearray::DeArray>
 <alloc::sync::Arc<str>>::drop_slow
 <alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, serde_spanned::spanned::Spanned<alloc::borrow::Cow<str>>, serde_spanned::spanned::Spanned<toml::de::parser::devalue::DeValue>, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::KV>>::remove_leaf_kv::<<alloc::collections::btree::map::entry::OccupiedEntry<serde_spanned::spanned::Spanned<alloc::borrow::Cow<str>>, serde_spanned::spanned::Spanned<toml::de::parser::devalue::DeValue>>>::remove_kv::{closure#0}, alloc::alloc::Global>
-core::slice::sort::shared::smallsort::sort4_stable::<regex_syntax::hir::literal::Literal, <regex_syntax::hir::literal::Literal as core::cmp::PartialOrd>::lt>
-<alloc::sync::Arc<dyn regex_automata::util::prefilter::PrefilterI>>::drop_slow
-core::ptr::drop_glue::<ada::app::nav::Nav>
-<std::thread::lifecycle::spawn_unchecked<ada::app::load::spawn_worker::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
 <ada::app::State>::file_changed
 core::ptr::drop_glue::<alloc::vec::Vec<ada::app::nav::LinkState>>
 <std::sys::sync::mutex::futex::Mutex>::lock_contended
@@ -1306,7 +1296,6 @@ ada::layout::table::cells
 core::slice::sort::shared::smallsort::insertion_sort_shift_left::<usize, <[usize]>::sort_by_key<core::cmp::Reverse<u64>, ada::layout::table::share::{closure#2}>::{closure#0}>
 core::slice::sort::unstable::heapsort::heapsort::<(u64, u32), <(u64, u32) as core::cmp::PartialOrd>::lt>
 <ada::layout::Builder>::glyph
-core::slice::sort::shared::pivot::median3_rec::<usize, <[usize]>::sort_by_key<core::cmp::Reverse<u64>, ada::layout::table::share::{closure#2}>::{closure#0}>
 <core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::flatten::FlatMap<core::option::IntoIter<&str>, core::str::iter::Split<char>, ada::doc::code_lines::{closure#1}>, ada::doc::code_lines::{closure#2}>, <ada::layout::diagram::Lines>::of::{closure#0}> as core::iter::traits::iterator::Iterator>::next
 ada::layout::table::layout
 <ada::layout::table::distribute::{closure#3} as core::ops::function::FnOnce<(&ada::layout::table::ColMeasure,)>>::call_once
@@ -1337,7 +1326,6 @@ core::ptr::drop_glue::<std::thread::lifecycle::Packet<core::result::Result<(), s
 core::ptr::drop_glue::<std::thread::lifecycle::spawn_unchecked<<ada::app::effects::Effects>::run::{closure#2}, core::result::Result<(), std::sync::mpsc::SendError<ada::app::Msg>>>::{closure#1}>
 <alloc::sync::Arc<std::thread::lifecycle::Packet<core::result::Result<(), std::sync::mpsc::SendError<ada::app::Msg>>>>>::drop_slow
 <std::thread::lifecycle::spawn_unchecked<<ada::app::effects::Effects>::run::{closure#2}, core::result::Result<(), std::sync::mpsc::SendError<ada::app::Msg>>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
-<ada::app::State>::settings_cancel
 <ada::app::State>::links_resolved
 <ada::links::roots::RootedResolver as ada::links::Resolver>::resolve
 <ada::links::roots::RootedResolver>::root_of
@@ -1377,7 +1365,6 @@ core::ptr::drop_glue::<std::sync::poison::mutex::Mutex<[core::option::Option<ada
 core::ptr::drop_glue::<alloc::vec::Vec<ada::doc::Block>>
 <std::sync::mpmc::context::Context>::with::<<std::sync::mpmc::zero::Channel<(std::path::PathBuf, alloc::boxed::Box<ada::app::load::Prepare>)>>::recv::{closure#1}, core::result::Result<(std::path::PathBuf, alloc::boxed::Box<ada::app::load::Prepare>), std::sync::mpsc::RecvTimeoutError>>::{closure#2}
 ada::small::own_lists
-ada_parse::lang::any_eq
 ada_parse::java::word_end
 ada_parse::java::ident
 ada_parse::java::package_ahead
@@ -1401,7 +1388,6 @@ ada_parse::kotlin::is_constant
 <ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::annotation_argument
 ada_parse::kotlin::number_end
 <ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::sql_text
-<ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::marked_at
 ada_parse::kotlin::text::template_end
 <ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::template_close
 <ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::at_sign
@@ -1457,6 +1443,8 @@ ada::guard::catch::<alloc::vec::Vec<alloc::string::String>, ada::links::roots::r
 std::sys::backtrace::__rust_begin_short_backtrace::<ada::print::paint_on::{closure#0}::{closure#0}::{closure#0}, ()>
 core::ptr::drop_glue::<alloc::vec::Vec<std::sync::mpsc::Receiver<alloc::vec::Vec<u8>>>>
 <std::thread::lifecycle::spawn_unchecked<ada::print::paint_on::{closure#0}::{closure#0}::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+<alloc::vec::Vec<&str>>::extend_desugared::<core::iter::adapters::filter::Filter<core::str::iter::Split<char>, ada_parse::python::scopes::{closure#0}::{closure#0}>>
+core::slice::sort::shared::pivot::median3_rec::<usize, <[usize]>::sort_by_key<core::cmp::Reverse<u64>, ada::layout::table::share::{closure#2}>::{closure#0}>
 <ada::doc::parse::Builder>::footnote_ref
 core::ptr::drop_glue::<ada::diagram::graph::Edge>
 core::ptr::drop_glue::<alloc::sync::ArcInner<ada::diagram::Diagram>>
@@ -1502,7 +1490,6 @@ ada::layout::code::expand_block
 <ada::highlight::diff::Diff>::assembly
 <ada::highlight::diff::Ahead>::next_raw
 ada::highlight::diff::file_follows
-ada::highlight::diff::words::shown
 <std::sys::thread_local::abort_on_dtor_unwind::DtorUnwindGuard as core::ops::drop::Drop>::drop
 ada::layout::code::holds_control
 core::ptr::drop_glue::<ada::highlight::diff::Diff>
@@ -1572,7 +1559,6 @@ ada::diagram::wrap
 core::ptr::drop_glue::<ada::diagram::graph::topo::Level>
 core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<ada::diagram::graph::Class>>>
 <ada::highlight::diff::Diff>::new
-ada::highlight::ansi::lines_of
 ada::highlight::names::find
 ada::diagram::sequence::parse::<core::iter::adapters::take::Take<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::str::iter::Lines>, ada::diagram::statements::{closure#0}>, ada::diagram::statements::{closure#1}>, ada::diagram::statements::{closure#2}>>>
 ada::diagram::graph::parse::<core::iter::adapters::take::Take<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::str::iter::Lines>, ada::diagram::statements::{closure#0}>, ada::diagram::statements::{closure#1}>, ada::diagram::statements::{closure#2}>>>
@@ -1725,7 +1711,6 @@ ada_parse::typescript::types::fn_typed
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::context_word
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::line_end_params
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::unwind
-ada_parse::typescript::types::arrow_return
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::directive
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::block_comment
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::hash
@@ -1781,6 +1766,9 @@ core::ptr::drop_glue::<std::collections::hash::map::HashMap<alloc::string::Strin
 <alloc::raw_vec::RawVec<ada::diagram::graph::Node>>::grow_one
 <unicode_segmentation::grapheme::GraphemeCursor>::handle_regional
 core::ptr::drop_glue::<alloc::vec::Vec<ada::highlight::ParseRules>>
+core::ptr::drop_glue::<std::sync::mpmc::zero::Packet<ada::print::stream::Piece>>
+<std::sync::mpmc::waker::SyncWaker>::unregister
+ada_parse::lang::any_eq
 <ada::highlight::Resolving as ada_parse::emit::Rules>::guest
 core::ptr::drop_glue::<ada::diagram::graph::topo::Topo>
 <ada_parse::rust::Scan<ada_parse::emit::Runs>>::open_param_tuple
@@ -1792,7 +1780,6 @@ ada::highlight::file_language
 <ada_parse::rust::Scan<ada_parse::emit::Runs>>::compare
 ada_parse::asm::sniff::symbols
 <ada_parse::lang::Lang>::from_file_name
-ada_parse::powershell::block
 ada::doc::file::colored_of
 ada::doc::file::code_of
 ada::doc::lines::line_starts
@@ -1818,7 +1805,6 @@ ada_parse::logs::level_of
 ada_parse::logs::put
 <ada_parse::logs::Scan>::ipv4::{closure#0}
 <ada_parse::logs::Scan>::number
-<ada_parse::powershell::Scan>::reload
 ada_parse::lines_run::<ada_parse::cmake_cache::RunLine>
 ada_parse::lines_run::<ada_parse::bash::makefile::RunLine>
 <ada_parse::bash::makefile::Scan<ada_parse::emit::Runs>>::put
@@ -1849,7 +1835,6 @@ ada_parse::lines_run::<ada_parse::bash::makefile::RunLine>
 <ada_parse::bash::makefile::Scan<ada_parse::emit::Runs>>::value
 <ada_parse::bash::makefile::Scan<ada_parse::emit::Runs>>::find_str_to
 <ada_parse::bash::makefile::Scan<ada_parse::emit::Runs>>::char_before
-ada::print::write_color_only::<std::io::stdio::StdoutLock>::{closure#9}
 core::ptr::drop_glue::<std::thread::spawnhook::ChildSpawnHooks>
 <ada::print::Drawn>::new
 ada::layout::wrap::wrap_unit
@@ -1880,7 +1865,6 @@ core::ptr::drop_glue::<png::decoder::Reader<alloc::io::buffered::bufreader::BufR
 core::ptr::drop_glue::<ada::pixels::Shrink>
 <gif::reader::DecodeOptions>::read_info::<alloc::io::buffered::bufreader::BufReader<std::fs::File>>
 core::ptr::drop_glue::<gif::reader::Decoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>
-<core::iter::adapters::map::Map<core::iter::adapters::flatten::FlatMap<core::ops::range::Range<u32>, core::iter::adapters::map::Map<core::ops::range::Range<u32>, ada::images::encode::{closure#3}::{closure#0}>, ada::images::encode::{closure#3}>, ada::images::encode::{closure#4}> as core::iter::traits::iterator::Iterator>::next
 <ada::pixels::HalfBlock>::of::{closure#0}
 <gif::reader::ReadDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::decode_next
 core::ptr::drop_glue::<gif::reader::decoder::StreamingDecoder>
@@ -1923,14 +1907,12 @@ core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<ada::app::diffs::PathLink
 <alloc::string::String as core::iter::traits::collect::Extend<char>>::extend::<[char; 3]>
 png::encoder::write_chunk::<&mut &mut alloc::vec::Vec<u8>>
 core::ptr::drop_glue::<png::common::Info>
-core::ptr::drop_glue::<png::encoder::Writer<&mut alloc::vec::Vec<u8>>>
 <std::sync::once::Once>::call_once::<ada::guard::catch<core::result::Result<image::images::dynimage::DynamicImage, alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<ada::pixels::decode_to<ada::images::encode::{closure#2}>::{closure#0}>>::{closure#0}>::{closure#0}
 ada::pixels::decode::{closure#0}
 <<std::sync::once::Once>::call_once<ada::guard::catch<core::result::Result<image::images::dynimage::DynamicImage, alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<ada::pixels::decode_to<ada::pixels::decode::{closure#0}>::{closure#0}>>::{closure#0}>::{closure#0} as core::ops::function::FnOnce<(&std::sync::once::OnceState,)>>::call_once::{shim:vtable#0}
 <u16 as core::fmt::Display>::fmt
 <i32 as core::fmt::UpperHex>::fmt
 crc32fast::specialized::pclmulqdq::calculate
-crc32fast::specialized::pclmulqdq::calculate_avx512
 crc32fast::baseline::update_fast_16
 <image::images::dynimage::DynamicImage>::to_rgb8
 <image::images::dynimage::DynamicImage>::as_bytes
@@ -1957,7 +1939,6 @@ simd_adler32::imp::avx2::imp::update_imp
 simd_adler32::imp::ssse3::imp::update_imp
 <std::thread::local::AccessError as core::fmt::Debug>::fmt
 <alloc::io::buffered::bufwriter::BufWriter<std::io::stdio::StdoutRaw>>::write_all_cold
-core::ptr::drop_glue::<(std::ffi::os_str::OsString, core::option::Option<std::ffi::os_str::OsString>)>
 core::ptr::drop_glue::<core::option::Option<std::sync::mpsc::Sender<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>>
 core::ptr::drop_glue::<ada::kitty::Chunks<dyn core::io::write::Write>>
 <ada::kitty::Chunks<dyn core::io::write::Write> as core::io::write::Write>::write_all
@@ -1979,3 +1960,4 @@ core::ptr::drop_glue::<png::encoder::StreamWriter<&mut ada::kitty::Chunks<dyn co
 <fdeflate::compress::Compressor<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>>::write_run
 core::ptr::drop_glue::<std::thread::lifecycle::spawn_unchecked<ada::print::paint_on::{closure#0}::{closure#0}::{closure#0}, ()>::{closure#1}>
 <ada::kitty::Chunks<dyn core::io::write::Write>>::new
+<core::option::Option<alloc::sync::Arc<str>>>::filter::<ada::run::{closure#6}>
