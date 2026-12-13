@@ -232,17 +232,18 @@
       <div class="text">
         <h2>git's pager <a class="anchor" href="#git-pager" aria-label="link to this section">#</a></h2>
         <p>Diffs and <code>git blame</code> in <strong>their files' languages</strong>, the changed words picked
-          out. The outline lists the commits and their files, each with how it changed. As
+          out. The outline lists the commits and their files, each with how it changed, and
+          <strong>a file's path opens the file</strong> at its first change; <kbd>BS</kbd> comes back. As
           <code>interactive.diffFilter</code>, <code>git add -p</code> gets the same colors.</p>
         <pre><code>git config --global core.pager 'ada -F'
 git config --global interactive.diffFilter \
   'ada --color-only'</code></pre>
-        <p class="keys"><kbd>o</kbd> commits and files <kbd>n</kbd> <kbd>N</kbd> next, previous file</p>
+        <p class="keys"><kbd>o</kbd> commits and files <kbd>Enter</kbd> open a path <kbd>n</kbd> <kbd>N</kbd> next, previous file</p>
       </div>
       <figure>
         <a class="term" href="#zoom-git">
           <div class="term-bar"><i></i><i></i><i></i><span>git log -p</span></div>
-          <img src="media/git.webp" width="680" height="420" loading="lazy" alt="git log -p paged by ada: the outline lists four commits and their files with lines added and removed, then jumps to a Rust change and to a TOML change, highlighted in their languages">
+          <img src="media/git.webp" width="680" height="420" loading="lazy" alt="git log -p paged by ada: the outline lists four commits and their files with lines added and removed; a jump to a Rust change, whose path opens main.rs at the change and back, then to a TOML change, whose path opens feeder.toml and back">
         </a>
       </figure>
     </article>
@@ -260,6 +261,42 @@ git config --global interactive.diffFilter \
         <a class="term" href="#zoom-man">
           <div class="term-bar"><i></i><i></i><i></i><span>man feeder</span></div>
           <img src="media/man.webp" width="680" height="420" loading="lazy" alt="the cat feeder's man page in ada: the outline of its sections, a jump to OPTIONS, then a filter to BUGS">
+        </a>
+      </figure>
+    </article>
+  </div>
+
+  <div class="pair">
+    <article id="follow" class="card">
+      <div class="text">
+        <h2>Follows as it grows <a class="anchor" href="#follow" aria-label="link to this section">#</a></h2>
+        <p>A pipe shows its lines as they come, and <code>-f</code> or <kbd>F</kbd> keeps the view on the end
+          as a log grows, as <code>tail -f</code> does, <strong>highlighted as it arrives</strong>. Scroll up
+          and the status bar counts what comes in below; a file rotated under it is read again from its start.</p>
+        <pre><code>kubectl logs -f api | ada
+ada -f /var/log/app.log</code></pre>
+        <p class="keys"><kbd>F</kbd> follow <kbd>G</kbd> back to the end</p>
+      </div>
+      <figure>
+        <a class="term" href="#zoom-follow">
+          <div class="term-bar"><i></i><i></i><i></i><span>ada -f feeder.log</span></div>
+          <img src="media/follow.webp" width="680" height="420" loading="lazy" alt="the feeder's log growing line by line in ada while it follows the end; scrolled up a few lines, the status bar counts the lines arriving below, then F follows again">
+        </a>
+      </figure>
+    </article>
+
+    <article id="code-outline" class="card">
+      <div class="text">
+        <h2>An outline for code <a class="anchor" href="#code-outline" aria-label="link to this section">#</a></h2>
+        <p>In a source file, <kbd>o</kbd> lists its <strong>types, functions and fields</strong>, read from
+          what the highlighter already knows of them. Type to filter; <kbd>Enter</kbd> lands on one with its
+          doc comment above it.</p>
+        <p class="keys"><kbd>o</kbd> definitions <kbd>BS</kbd> back</p>
+      </div>
+      <figure>
+        <a class="term" href="#zoom-code-outline">
+          <div class="term-bar"><i></i><i></i><i></i><span>ada feeder/src/motor.rs</span></div>
+          <img src="media/code-outline.webp" width="680" height="420" loading="lazy" alt="the feeder's motor driver in ada: the outline lists its types, functions and fields; a jump to a method lands with its doc comment above, then a filter finds the stall fault">
         </a>
       </figure>
     </article>
@@ -312,7 +349,7 @@ rg -n . | fzf -d : --preview-window '+{2}-/2' \
   <div class="wrap">
     <h2 id="also" class="also-title">Also <a class="anchor" href="#also" aria-label="link to this section">#</a></h2>
     <ul class="also">
-      <li id="other-files"><h3>Not only markdown <a class="anchor" href="#other-files" aria-label="link to this section">#</a></h3><p>Code, config and other text files open whole, highlighted in 73 languages by
+      <li id="other-files"><h3>Not only markdown <a class="anchor" href="#other-files" aria-label="link to this section">#</a></h3><p>Code, config and other text files open whole, highlighted in 75 languages by
         lexers of ada's own, logs and JSON among them (colored however long their lines), and plain in the rest; <code>main.rs#L24</code> lands on line 24. <kbd>w</kbd>
         wraps code or scrolls it sideways, <kbd>#</kbd> shows line numbers.</p></li>
       <li id="callouts"><h3>Callouts, footnotes, task lists <a class="anchor" href="#callouts" aria-label="link to this section">#</a></h3><p>GitHub's and Obsidian's callouts, every kind with its
@@ -1428,6 +1465,8 @@ fzf --preview 'ada --print {}'</code></pre>
 <div class="zoom" id="zoom-preview"><a href="#preview" aria-label="close"></a><img src="media/preview.webp" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-git"><a href="#git-pager" aria-label="close"></a><img src="media/git.webp" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-man"><a href="#man-pager" aria-label="close"></a><img src="media/man.webp" loading="lazy" alt=""></div>
+<div class="zoom" id="zoom-follow"><a href="#follow" aria-label="close"></a><img src="media/follow.webp" loading="lazy" alt=""></div>
+<div class="zoom" id="zoom-code-outline"><a href="#code-outline" aria-label="close"></a><img src="media/code-outline.webp" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-theme-gruvbox-dark"><a href="#themes" aria-label="close"></a><img src="media/theme-gruvbox-dark.png" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-theme-catppuccin-mocha"><a href="#themes" aria-label="close"></a><img src="media/theme-catppuccin-mocha.png" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-theme-catppuccin-macchiato"><a href="#themes" aria-label="close"></a><img src="media/theme-catppuccin-macchiato.png" loading="lazy" alt=""></div>

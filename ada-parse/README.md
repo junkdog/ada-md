@@ -52,7 +52,7 @@ cargo run -p ada-parse --example incremental
 - **Code:** assembly (x86 and x86-64, ARM, RISC-V, MIPS, Z80, 6502, 68k), bash, C, C++, C#,
   Clojure, CSS, SCSS, Dart, Elixir, Go, Groovy, Haskell (and literate), HTML, Java, JavaScript,
   Kotlin, Lisp (Common Lisp, Emacs Lisp, Scheme, Racket), Lua, Nix, Objective-C, Objective-C++,
-  Perl, PHP, PowerShell, Python, R, Ruby, Rust, Scala, SQL, Swift, TypeScript, TSX, Zig.
+  Perl, PHP, PowerShell, Python, R, Ruby, Rust, Scala, SQL, Swift, TypeScript, TSX, Zig (and ZON).
 - **Config and data:** CMake (and its cache, and `configure_file` templates), crontab, diff,
   Dockerfile, `.env`, fstab, Git's own files (config, ignore, attributes, mailmap, link), INI, Java
   properties, JSON, logs, Makefile, nginx, OpenSSH's `ssh_config`, `sshd_config` and
@@ -64,8 +64,9 @@ cargo run -p ada-parse --example incremental
 
 Code inside code is lexed in its own language, its scopes inside the host's: SQL and regexes in
 other languages' strings (each regex in its engine's dialect, `keyword.other.DML.sql` inside a
-Python string's scopes), HTML's styles and scripts, PHP's HTML, a Dockerfile's `RUN` and Nix's
-build phases as shell, nginx's Lua blocks.
+Python string's scopes), HTML's styles and scripts, PHP's HTML, C++, HTML, JavaScript and CSS in
+R's strings by the call that takes them, a Dockerfile's `RUN` and Nix's build phases as shell,
+nginx's Lua blocks.
 
 ## Performance
 

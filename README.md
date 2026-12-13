@@ -35,14 +35,15 @@ More of it, one feature at a time, on [the site](https://junkdog.github.io/ada-m
 - **Wiki links that survive moves:** a `[[link]]` is found by name anywhere in the vault, as in
   Obsidian.
 - **Search that sees through markup:** a regex `foo bar` finds `**foo** _bar_`.
-- **A git pager:** diffs and `git blame` in each file's language, changed words marked, and the
-  outline to jump between commits and files.
+- **A git pager:** diffs and `git blame` in each file's language, changed words marked, the
+  outline to jump between commits and files, and paths that open their files at the change.
 - **One previewer for fzf:** notes, code, logs, JSON and images, in place of both `bat` and
   `kitten icat`.
 
-Also: inline images over kitty, sixel or iTerm2, a git gutter, live reload, callouts and
-footnotes, fourteen themes and your own, remappable keys, and `--record` and `--replay` to turn
-a session into a bug report.
+Also: inline images over kitty, sixel or iTerm2, a git gutter, live reload, following a growing
+log as `tail -f` does, `o` over a source file's definitions, callouts and footnotes, fourteen
+themes and your own, remappable keys, and `--record` and `--replay` to turn a session into a bug
+report.
 
 ## Performance
 
@@ -141,8 +142,7 @@ git config --global interactive.diffFilter 'ada --color-only'
 Diffs and `git blame` are highlighted in each file's language, changed words marked. `n` `N` step
 between files and commits, and `o` lists them. A file's path is a link when the file is there:
 `Tab` and `Enter` open it at its first change, and `BS` goes back to the diff (`S-BS` from wherever
-you went in the file). Each hunk's `+12,4`
-is a link to its own first line.
+you went in the file). Each hunk's `+12,4` is a link to its own first line.
 
 ![git log -p paged by ada, its outline open: four commits and their files with the lines added and removed, the second commit's Rust picked](site/media/git-outline.png)
 
@@ -342,9 +342,10 @@ are reported with the file, line and column.
 ## Other files
 
 Code and config files (`main.rs`, `Cargo.lock`, `Makefile`, `.zshrc`, or a `#!` first line) are
-highlighted, with the git gutter, search, `e` and `--line` working on their lines. ada's own lexers
-cover 73 languages, and lex SQL and regexes inside other languages' strings too; the other languages bat
-knows open plain, as does other text. Binary files aren't shown. The lexers are a library on
+highlighted, with the git gutter, search, `e` and `--line` working on their lines, and `o` lists a
+source file's types, functions and fields: `Enter` lands on one with its doc comment above. ada's
+own lexers cover 75 languages, and lex SQL and regexes inside other languages' strings too; the
+other languages bat knows open plain, as does other text. Binary files aren't shown. The lexers are a library on
 crates.io, [ada-parse](https://crates.io/crates/ada-parse), versioned with ada.
 
 Stdin and files with no extension are judged by their first 8 KB: a diff, `git blame`, a mermaid
@@ -412,6 +413,13 @@ cargo build --release
 vhs demo/demo.tape
 ffmpeg -y -i demo/demo.gif -c:v libwebp_anim -quality 80 -loop 0 site/media/hero.webp
 ```
+
+## As a library
+
+ada's lexers are a library of their own, [ada-parse](https://crates.io/crates/ada-parse), with a
+stated API under semver. The `ada-md` crate's library is ada's internals, public for ada's own
+tools: it follows no semver and changes in any release, so a crate that uses it pins an exact
+version (`ada-md = "=1.3.0"`).
 
 ## License
 
