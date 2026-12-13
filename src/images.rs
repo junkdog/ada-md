@@ -23,7 +23,7 @@ use std::thread;
 use std::time::{Instant, UNIX_EPOCH};
 
 use crate::geom::{Rect, Size};
-use crate::style::{Color, Style};
+use crate::style::{Color, Kind, Style};
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageReader};
 
@@ -736,6 +736,175 @@ impl ImageCache {
     }
 }
 
+/// An image's rows as text, for a host that paints rows of text rather than ada's [`Grid`]
+/// (FEAT-037): what [`Encoded::rows`] gives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rows {
+    /// Each row's text, the first row asked for first: `cols` cells, SGR-styled, ending with no
+    /// style left on and no newline. Kitty's placeholders in the image's id color, half-blocks,
+    /// or blanks where a sixel or iTerm2 image goes.
+    pub text: Vec<String>,
+    /// Escape sequences to write once the rows are, each with the cursor on the first cell of
+    /// its row (the image's row, not an index into `text`), in order: kitty's transmission the
+    /// first time the image is shown, a sixel image of the rows shown (erasing its cells first),
+    /// iTerm2's image a row. A sixel or iTerm2 image moves the cursor its own way, so the host
+    /// puts it back after, and writes the image again whenever its rows are written again or
+    /// the rows shown change.
+    pub seqs: Vec<(u16, String)>,
+}
+
+/// What painting rows of an image takes, the same for [`render`]'s grid and [`Encoded::rows`]'
+/// text: each comes in the order the cells and sequences are to be written.
+enum Part<'a> {
+    /// Row `row`'s placeholders, the first `cols` columns, in the image's id color.
+    Placeholders { row: u16, color: Color },
+    /// Row `row`'s half-blocks, the first `cols` columns.
+    Halfblocks { row: u16, cells: &'a [HalfBlock] },
+    /// The kitty image's transmission, before the placeholder at row `row`'s first column.
+    Transmit { row: u16, color: Color, seq: String },
+    /// A sequence that draws over `rows` rows from row `row`'s first cell.
+    Cover { row: u16, rows: u16, seq: &'a str },
+}
+
+impl Encoded {
+    /// Rows `rows` of the image, its first `cols` columns, as text and the sequences to write
+    /// after it (FEAT-037). The same parts [`render`] paints into a grid, so asking for them
+    /// marks a kitty image sent and keeps a sixel image's last rows, as painting does.
+    pub fn rows(&self, rows: Range<u16>, cols: u16) -> Rows {
+        let size = self.size();
+        let rows = rows.start.min(size.height)..rows.end.min(size.height);
+        let cols = cols.min(size.width);
+        let mut text: Vec<String> = rows
+            .clone()
+            .map(|_| " ".repeat(usize::from(cols)))
+            .collect();
+        let mut seqs = Vec::new();
+        let at = |row: u16| usize::from(row - rows.start);
+        self.parts(rows.clone(), cols, |part| match part {
+            Part::Placeholders { row, color } => {
+                let line = &mut text[at(row)];
+                line.clear();
+                let id = match color.kind() {
+                    Kind::Rgb(r, g, b) => Some((r, g, b)),
+                    _ => None,
+                };
+                sgr(line, id, None);
+                let mut cells = String::new();
+                kitty::placeholders(row, cols, &mut cells);
+                line.push_str(&cells);
+                line.push_str("\x1b[0m");
+            }
+            Part::Halfblocks { row, cells } => {
+                let line = &mut text[at(row)];
+                line.clear();
+                let mut pen = (None, None);
+                for cell in cells {
+                    let (symbol, fg, bg) = cell.cell();
+                    let next = (fg, bg);
+                    if next != pen {
+                        sgr(line, next.0, next.1);
+                        pen = next;
+                    }
+                    line.push_str(symbol);
+                }
+                if pen != (None, None) {
+                    line.push_str("\x1b[0m");
+                }
+            }
+            Part::Transmit { row, seq, .. } => seqs.push((row, seq)),
+            Part::Cover { row, seq, .. } => seqs.push((row, seq.to_owned())),
+        });
+        Rows { text, seqs }
+    }
+
+    /// The parts of rows `rows` and the first `cols` columns, both inside the image, to `each`.
+    fn parts(&self, rows: Range<u16>, cols: u16, mut each: impl FnMut(Part<'_>)) {
+        if rows.is_empty() || cols == 0 {
+            return;
+        }
+        match &*self.0 {
+            Image::Kitty { transmit, sent, .. } => {
+                let [_, r, g, b] = transmit.color.to_be_bytes();
+                let color = Color::rgb(r, g, b);
+                for row in rows.clone() {
+                    each(Part::Placeholders { row, color });
+                }
+                // the first cell painted carries the transmission, the first time
+                if !sent.swap(true, Ordering::Relaxed) {
+                    let seq = transmit.seq();
+                    each(Part::Transmit {
+                        row: rows.start,
+                        color,
+                        seq,
+                    });
+                }
+            }
+            Image::Halfblocks { size, cells } => {
+                for row in rows {
+                    let line = &cells[usize::from(row) * usize::from(size.width)..];
+                    let cells = &line[..usize::from(cols)];
+                    each(Part::Halfblocks { row, cells });
+                }
+            }
+            Image::Sixel {
+                cell,
+                pixels,
+                shown,
+                ..
+            } => {
+                let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+                let seq = match &*shown {
+                    Some(s) if (&s.rows, s.cols) == (&rows, cols) => &s.seq,
+                    _ => {
+                        let mut seq = Vec::new();
+                        erase(&mut seq, cols, rows.len() as u16);
+                        let px = |n: u16, by: u16| u32::from(n) * u32::from(by);
+                        let (top, bottom) =
+                            (px(rows.start, cell.height), px(rows.end, cell.height));
+                        pixels.encode(top..bottom, px(cols, cell.width), &mut seq);
+                        let seq = String::from_utf8(seq).unwrap_or_default();
+                        &shown
+                            .insert(Shown {
+                                rows: rows.clone(),
+                                cols,
+                                seq,
+                            })
+                            .seq
+                    }
+                };
+                each(Part::Cover {
+                    row: rows.start,
+                    rows: rows.len() as u16,
+                    seq,
+                });
+            }
+            // a row cut on the right would need encoding again: such a row is left as it is, as
+            // ratatui-image left it
+            Image::Iterm2 { size, rows: seqs } if cols == size.width => {
+                for row in rows {
+                    let seq = &seqs[usize::from(row)];
+                    each(Part::Cover { row, rows: 1, seq });
+                }
+            }
+            Image::Iterm2 { .. } => {}
+        }
+    }
+}
+
+/// The SGR sequence that sets the foreground `fg` and background `bg`, the default for `None`.
+fn sgr(out: &mut String, fg: Option<pixels::Rgb>, bg: Option<pixels::Rgb>) {
+    use std::fmt::Write as _;
+    out.push_str("\x1b[");
+    match fg {
+        Some((r, g, b)) => _ = write!(out, "38;2;{r};{g};{b}"),
+        None => out.push_str("39"),
+    }
+    match bg {
+        Some((r, g, b)) => _ = write!(out, ";48;2;{r};{g};{b}m"),
+        None => out.push_str(";49m"),
+    }
+}
+
 /// Paint `image` with its top-left corner at column `x` and row `y` of `area`. Rows outside
 /// `area` are clipped, so `y` may be negative.
 pub fn render(image: &Encoded, grid: &mut Grid, area: Rect, x: u16, y: i32) {
@@ -754,79 +923,38 @@ pub fn render(image: &Encoded, grid: &mut Grid, area: Rect, x: u16, y: i32) {
         let y = i32::from(area.y) + y + i32::from(row);
         (area.x + x + col, y as u16)
     };
-    match &*image.0 {
-        Image::Kitty { transmit, sent, .. } => {
-            let [_, r, g, b] = transmit.color.to_be_bytes();
-            let color = Color::rgb(r, g, b);
-            for row in rows.clone() {
-                for col in 0..cols {
-                    grid.placeholder(at(row, col), (row, col), color);
-                }
-            }
-            // the first cell painted carries the transmission, the first time
-            if !rows.is_empty() && cols > 0 && !sent.swap(true, Ordering::Relaxed) {
-                let mut first = transmit.seq();
-                first.extend(kitty::placeholder(rows.start, 0));
-                grid.image_cell(at(rows.start, 0), &first, color);
+    image.parts(rows, cols, |part| match part {
+        Part::Placeholders { row, color } => {
+            for col in 0..cols {
+                grid.placeholder(at(row, col), (row, col), color);
             }
         }
-        Image::Halfblocks { size, cells } => {
+        Part::Halfblocks { row, cells } => {
             let rgb = |c: Option<pixels::Rgb>| c.map(|(r, g, b)| Color::rgb(r, g, b));
-            for row in rows.clone() {
-                let line = &cells[usize::from(row) * usize::from(size.width)..];
-                for (col, cell) in line.iter().take(usize::from(cols)).enumerate() {
-                    let (text, fg, bg) = cell.cell();
-                    let (x, y) = at(row, col as u16);
-                    let style = Style {
-                        fg: rgb(fg),
-                        bg: rgb(bg),
-                        ..Style::new()
-                    };
-                    grid.set_stringn(x, y, text, 1, style);
-                }
+            for (col, cell) in cells.iter().enumerate() {
+                let (text, fg, bg) = cell.cell();
+                let (x, y) = at(row, col as u16);
+                let style = Style {
+                    fg: rgb(fg),
+                    bg: rgb(bg),
+                    ..Style::new()
+                };
+                grid.set_stringn(x, y, text, 1, style);
             }
         }
-        Image::Sixel {
-            cell,
-            pixels,
-            shown,
-            ..
+        Part::Transmit {
+            row,
+            color,
+            mut seq,
         } => {
-            if rows.is_empty() || cols == 0 {
-                return;
-            }
-            let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
-            let seq = match &*shown {
-                Some(s) if (&s.rows, s.cols) == (&rows, cols) => &s.seq,
-                _ => {
-                    let mut seq = Vec::new();
-                    erase(&mut seq, cols, rows.len() as u16);
-                    let px = |n: u16, by: u16| u32::from(n) * u32::from(by);
-                    let (top, bottom) = (px(rows.start, cell.height), px(rows.end, cell.height));
-                    pixels.encode(top..bottom, px(cols, cell.width), &mut seq);
-                    let seq = String::from_utf8(seq).unwrap_or_default();
-                    &shown
-                        .insert(Shown {
-                            rows: rows.clone(),
-                            cols,
-                            seq,
-                        })
-                        .seq
-                }
-            };
-            let (x, y) = at(rows.start, 0);
-            grid.image(Rect::new(x, y, cols, rows.len() as u16), seq);
+            seq.extend(kitty::placeholder(row, 0));
+            grid.image_cell(at(row, 0), &seq, color);
         }
-        // a row cut on the right would need encoding again: such a row is left as it is, as
-        // ratatui-image left it
-        Image::Iterm2 { size, rows: seqs } if cols == size.width => {
-            for row in rows {
-                let (x, y) = at(row, 0);
-                grid.image(Rect::new(x, y, cols, 1), &seqs[usize::from(row)]);
-            }
+        Part::Cover { row, rows, seq } => {
+            let (x, y) = at(row, 0);
+            grid.image(Rect::new(x, y, cols, rows), seq);
         }
-        Image::Iterm2 { .. } => {}
-    }
+    });
 }
 
 /// Erase `cols` × `rows` cells from the cursor and leave it where it was: what an image's
@@ -1285,6 +1413,98 @@ pub(crate) mod tests {
 
     fn cells_of(frame: &str) -> usize {
         frame.matches('\u{10EEEE}').count()
+    }
+
+    /// An image's rows as text (FEAT-037), from the same parts the grid is painted from: kitty's
+    /// placeholders in its color, sent the first time; half-blocks; blanks under a sixel image,
+    /// written once for the rows shown; blanks under iTerm2's rows, a PNG each, none for a row cut.
+    #[test]
+    fn an_images_rows_as_text() {
+        let size = Size::new(3, 2);
+        let blanks = || vec!["   ".to_owned(); 2];
+
+        let (path, image) = encoded(Proto::Kitty, "rows-kitty", (30, 40), size);
+        let transmit = image.transmit().unwrap();
+        let [_, r, g, b] = transmit.color.to_be_bytes();
+        let row = |y: u16| {
+            let mut cells = String::new();
+            kitty::placeholders(y, 3, &mut cells);
+            format!("\x1b[38;2;{r};{g};{b};49m{cells}\x1b[0m")
+        };
+        let first = image.rows(0..2, 3);
+        assert_eq!(first.text, [row(0), row(1)]);
+        assert_eq!(first.seqs.len(), 1);
+        assert_eq!(first.seqs[0].0, 0);
+        assert!(first.seqs[0].1.starts_with("\x1b_Ga=T"), "{:?}", first.seqs);
+        // sent once: the next rows are text alone; rows past the image are left out
+        let next = image.rows(1..5, 2);
+        assert!(next.seqs.is_empty());
+        assert_eq!(next.text.len(), 1);
+        assert_eq!(next.text[0].matches('\u{10EEEE}').count(), 2);
+        // painted into a grid after, it isn't sent again either
+        let area = Rect::new(0, 0, 3, 2);
+        let mut grid = Grid::empty(area);
+        render(&image, &mut grid, area, 0, 0);
+        assert!(!grid.symbol((0, 0)).contains("\x1b_G"));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+        let (path, image) = encoded(Proto::Halfblocks, "rows-half", (30, 40), size);
+        let rows = image.rows(0..2, 3);
+        assert!(rows.seqs.is_empty());
+        let mut grid = Grid::empty(area);
+        render(&image, &mut grid, area, 0, 0);
+        for (y, text) in rows.text.iter().enumerate() {
+            assert!(
+                text.starts_with("\x1b[38;2;") && text.ends_with("\x1b[0m"),
+                "{text:?}"
+            );
+            let symbols: String = (0..3).map(|x| grid.symbol((x, y as u16))).collect();
+            assert_eq!(strip(text), symbols);
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+        let (path, image) = encoded(Proto::Sixel, "rows-sixel", (30, 40), size);
+        let rows = image.rows(0..2, 3);
+        assert_eq!(rows.text, blanks());
+        let both = "\x1b[3X\x1b[B\x1b[3X\x1b[1A\x1bP9;1;0q\"1;1;30;40#";
+        assert_eq!(rows.seqs.len(), 1);
+        assert!(rows.seqs[0].1.starts_with(both), "{:?}", rows.seqs);
+        // the bottom row alone, cut to two columns: from its own first cell, 20 by 20 pixels
+        let cut = image.rows(1..2, 2);
+        assert_eq!(cut.text, ["  "]);
+        assert_eq!(cut.seqs[0].0, 1);
+        assert!(
+            cut.seqs[0].1.starts_with("\x1b[2X\x1bP9;1;0q\"1;1;20;20#"),
+            "{cut:?}"
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+        let (path, image) = encoded(Proto::Iterm2, "rows-iterm", (30, 40), size);
+        let rows = image.rows(0..2, 3);
+        assert_eq!(rows.text, blanks());
+        let at: Vec<u16> = rows.seqs.iter().map(|s| s.0).collect();
+        assert_eq!(at, [0, 1]);
+        assert!(
+            rows.seqs
+                .iter()
+                .all(|s| s.1.contains("1337;File=inline=1;"))
+        );
+        let cut = image.rows(0..2, 2);
+        assert_eq!((cut.text, cut.seqs), (vec!["  ".to_owned(); 2], vec![]));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// `text` without its SGR sequences.
+    fn strip(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("\x1b[") {
+            out.push_str(&rest[..at]);
+            let end = rest[at..].find('m').map_or(rest.len(), |m| at + m + 1);
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
     }
 
     #[test]

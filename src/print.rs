@@ -120,6 +120,41 @@ pub fn render(doc: &Doc, theme: &Theme, params: LayoutParams, opts: Options) -> 
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A block image's rows in [`render_reserved`]'s output, left for the host to draw (FEAT-037).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reserved {
+    /// The image's link: its index in the document's links and in [`Pictures::files`].
+    pub link: LinkId,
+    /// The image file, as [`Pictures`] found it.
+    pub path: PathBuf,
+    /// The output line that shows the first of [`rows`](Reserved::rows), counted from 0.
+    pub line: usize,
+    /// The column the image starts at: its rows' text is blank up to it, and ends there.
+    pub x: u16,
+    /// Its size in cells, columns × rows, as the layout fitted it: what to encode it at.
+    pub size: Size,
+    /// The image's rows the output holds, on lines `line` on: all of them, unless
+    /// [`Options::align`] or [`Options::rows`] cut it.
+    pub rows: Range<u16>,
+}
+
+/// [`render`], with each block image's rows laid out and left blank for the host to draw, and
+/// where they are: for a host that paints rows of text and decodes images on a thread of its own
+/// (FEAT-037), with [`images::encode`] and [`Encoded::rows`](images::Encoded::rows). The images
+/// are those of `opts.images`, at the sizes its files give and `params.images` fits (whose
+/// `proto` and `reuse_ids` don't matter here); nothing is decoded and no image is sent.
+pub fn render_reserved(
+    doc: &Doc,
+    theme: &Theme,
+    params: LayoutParams,
+    opts: Options,
+) -> (String, Vec<Reserved>) {
+    let mut out = Vec::new();
+    let mut reserved = Vec::new();
+    write_with(doc, theme, params, opts, &mut out, Some(&mut reserved)).expect("writing to a Vec");
+    (String::from_utf8_lossy(&out).into_owned(), reserved)
+}
+
 /// Output is written in pieces of about this size: building all of it first held up to twice
 /// its size (6.3 MB in an 8 MB buffer for XL) at the peak (O-16).
 const PIECE: usize = 64 * 1024;
@@ -133,6 +168,19 @@ pub fn write(
     params: LayoutParams,
     opts: Options,
     w: &mut dyn Write,
+) -> io::Result<()> {
+    write_with(doc, theme, params, opts, w, None)
+}
+
+/// [`write`], the block images' rows left blank and added to `reserved` when it's given, not
+/// drawn ([`render_reserved`]).
+fn write_with(
+    doc: &Doc,
+    theme: &Theme,
+    params: LayoutParams,
+    opts: Options,
+    w: &mut dyn Write,
+    mut reserved: Option<&mut Vec<Reserved>>,
 ) -> io::Result<()> {
     let lay_out = || {
         let mut measure = Measure::new(doc, &theme.glyphs);
@@ -183,21 +231,44 @@ pub fn write(
     out.resize(pad, b'\n');
     let mut sgr = Sgr::new();
     let mut image: Option<(u32, Drawn)> = None;
+    // the image slot whose rows are being reserved
+    let mut held: Option<u32> = None;
     let rows = layout.rows.iter().enumerate().skip(skip);
     for (r, row) in rows.take(opts.rows.unwrap_or(usize::MAX)) {
         let mut line = start_line(&painter, &overlay, r, row, &mut out, &mut sgr);
         if let (RowKind::Image { slot }, Some(pictures)) = (row.kind, opts.images)
             && let Some(at) = layout.images.get(slot as usize)
         {
-            if image.as_ref().is_none_or(|(s, _)| *s != slot) {
-                // a kitty image is sent before the first of its rows that shows
-                w.write_all(&out)?;
-                out.clear();
-                image = Some((slot, Drawn::new(pictures, at, slot, w)?));
-            }
-            if let Some((_, drawn)) = &image {
-                let frame = Pen::of(theme.style(StyleKey::ImageFrame));
-                drawn.row(r as u32 - at.row, frame, &mut line, &mut out, &mut sgr);
+            if let Some(reserved) = reserved.as_deref_mut() {
+                // the first of its rows that shows says where it goes
+                if held != Some(slot)
+                    && let Some(Some((path, _))) = pictures.files.get(at.link as usize)
+                {
+                    let first = r as u32 - at.row;
+                    let last = (at.row + u32::from(at.size.height)).min(end as u32) - at.row;
+                    reserved.push(Reserved {
+                        link: at.link,
+                        path: path.clone(),
+                        line: pad + (r - skip),
+                        x: layout.numbers + at.x,
+                        size: at.size,
+                        rows: first as u16..last as u16,
+                    });
+                }
+                held = Some(slot);
+                // blank out to the image, so that its text follows the row's
+                line.pad(&mut out, &mut sgr);
+            } else {
+                if image.as_ref().is_none_or(|(s, _)| *s != slot) {
+                    // a kitty image is sent before the first of its rows that shows
+                    w.write_all(&out)?;
+                    out.clear();
+                    image = Some((slot, Drawn::new(pictures, at, slot, w)?));
+                }
+                if let Some((_, drawn)) = &image {
+                    let frame = Pen::of(theme.style(StyleKey::ImageFrame));
+                    drawn.row(r as u32 - at.row, frame, &mut line, &mut out, &mut sgr);
+                }
             }
         }
         end_line(&line, &mut out);
@@ -560,6 +631,15 @@ impl Line {
             self.set(style, out, sgr);
         }
         put(from, len, out);
+    }
+
+    /// Write the blanks held back, which a line's end would drop.
+    fn pad(&mut self, out: &mut Vec<u8>, sgr: &mut Sgr) {
+        if self.spaces > 0 {
+            self.blank(Pen::default(), out, sgr);
+            put(&BLANKS, self.spaces, out);
+            self.spaces = 0;
+        }
     }
 
     /// For blanks, which show only their background: keep the pen if it draws them so.
@@ -1404,6 +1484,124 @@ mod tests {
         assert_eq!(rows.len(), 2, "{out:?}");
         assert!(rows.iter().all(|r| r.matches('▀').count() == 6));
         assert!(!out.contains("\x1b_G"));
+    }
+
+    /// A host's print (FEAT-037): each block image's rows laid out at the size the pictures give,
+    /// left blank out to where the image starts, and where they are; one in a list, under a
+    /// table, and one from a transcluded note, found from that note. Nothing is decoded or sent,
+    /// and the lines are the ones a print that draws the images has.
+    #[test]
+    fn a_hosts_print_reserves_the_image_rows() {
+        use crate::doc::{Dialect, Embeds, embed::Note, parse_with};
+        use crate::links::LocalTarget;
+
+        let png = crate::images::tests::png("reserved", 60, 40);
+        let dir = png.parent().unwrap().to_owned();
+        std::fs::rename(&png, dir.join("pic.png")).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let other = crate::images::tests::png("reserved-other", 30, 40);
+        std::fs::rename(&other, dir.join("sub/pic2.png")).unwrap();
+        std::fs::remove_dir_all(other.parent().unwrap()).unwrap();
+        let host = dir.join("note.md");
+        let embeds = Embeds(
+            vec![Note {
+                from: host.clone(),
+                target: LocalTarget::Wiki("other".into()),
+                path: dir.join("sub/other.md"),
+                mtime: None,
+                text: "![from other](pic2.png)\n".into(),
+            }]
+            .into(),
+        );
+        let md = "| a | b |\n|---|---|\n| 1 | 2 |\n\n- item\n\n  ![in a list](pic.png)\n\n\
+                  ![[other]]\n\nend\n";
+        let doc = parse_with(md, Dialect::CommonMark, &host, &embeds);
+        let cell = Size::new(10, 20);
+        let pictures = Pictures::find(
+            &doc,
+            &host,
+            &links::BuiltinResolver,
+            Proto::Kitty,
+            cell,
+            false,
+        );
+        let params = LayoutParams {
+            width: 40,
+            max_width: None,
+            table_mode: Default::default(),
+            code_wrap: true,
+            code_labels: false,
+            bare: false,
+            line_numbers: Default::default(),
+            glyphs_gen: 0,
+            properties: Default::default(),
+            images: Some(crate::layout::ImageFit {
+                cell,
+                max_rows: 6,
+                screen_rows: 10,
+            }),
+        };
+        let theme = Theme::builtin();
+        let opts = Options {
+            images: Some(&pictures),
+            ..Options::default()
+        };
+        let (out, reserved) = render_reserved(&doc, &theme, params, opts);
+        assert!(!out.contains("\x1b_G") && !out.contains('\u{10EEEE}') && !out.contains('▀'));
+        let paths: Vec<_> = reserved.iter().map(|r| r.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [dir.join("pic.png"), dir.join("sub/pic2.png")],
+            "{reserved:?}"
+        );
+        let sizes: Vec<_> = reserved.iter().map(|r| (r.size, r.rows.clone())).collect();
+        assert_eq!(sizes, [(Size::new(6, 2), 0..2), (Size::new(3, 2), 0..2)]);
+        let lines: Vec<&str> = out.lines().collect();
+        let width = |l: &str| {
+            plain(l)
+                .chars()
+                .map(|c| c.width().unwrap_or(0))
+                .sum::<usize>()
+        };
+        for r in &reserved {
+            assert!(r.x > 0, "indented by the list and the embed: {r:?}");
+            for l in &lines[r.line..r.line + 2] {
+                assert_eq!(width(l), usize::from(r.x), "{l:?} for {r:?}");
+            }
+        }
+        assert!(
+            lines[reserved[0].line + 2].contains("in a list"),
+            "{lines:#?}"
+        );
+        assert!(lines[..reserved[0].line].iter().any(|l| l.contains('1')));
+        // drawn, the same lines; but the image rows, each its row's text then the image's
+        let drawn = render(&doc, &theme, params, opts);
+        let drawn: Vec<&str> = drawn.lines().collect();
+        assert_eq!(drawn.len(), lines.len());
+        let image_rows = |r: &Reserved| r.line..r.line + usize::from(r.size.height);
+        for (i, (l, d)) in lines.iter().zip(&drawn).enumerate() {
+            if !reserved.iter().any(|r| image_rows(r).contains(&i)) {
+                assert_eq!(l, d);
+            }
+        }
+        // numbered, the image starts past the numbers
+        let numbered = LayoutParams {
+            line_numbers: crate::layout::LineNumbers::All,
+            ..params
+        };
+        let (out, at) = render_reserved(&doc, &theme, numbered, opts);
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(at[0].x > reserved[0].x, "{at:?}");
+        assert_eq!(width(lines[at[0].line]), usize::from(at[0].x));
+        // a row budget that cuts the first image: its first row alone, and no second
+        let opts = Options {
+            rows: Some(reserved[0].line + 1),
+            ..opts
+        };
+        let (_, cut) = render_reserved(&doc, &theme, params, opts);
+        assert_eq!(cut.len(), 1);
+        assert_eq!((cut[0].line, cut[0].rows.clone()), (reserved[0].line, 0..1));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
