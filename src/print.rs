@@ -533,7 +533,7 @@ enum Drawn {
         cols: u16,
         rows: u16,
     },
-    /// Why not, shown on its first row.
+    /// Why not, shown on its first row: one line ([`images::one_line`]).
     Failed(String),
 }
 
@@ -562,12 +562,12 @@ impl Drawn {
                         kitty::transmit(w, id, &payload, cols, rows)?;
                         Drawn::Kitty { id, cols }
                     }
-                    Err(why) => Drawn::Failed(why),
+                    Err(why) => Drawn::Failed(images::one_line(&why)),
                 }
             }
             _ => match pixels::decode_to(path, |_| (u32::from(cols), 2 * u32::from(rows))) {
                 Ok(image) => Drawn::Halfblocks { image, cols, rows },
-                Err(why) => Drawn::Failed(why),
+                Err(why) => Drawn::Failed(images::one_line(&why)),
             },
         })
     }
@@ -1484,6 +1484,73 @@ mod tests {
         assert_eq!(rows.len(), 2, "{out:?}");
         assert!(rows.iter().all(|r| r.matches('▀').count() == 6));
         assert!(!out.contains("\x1b_G"));
+    }
+
+    /// An image that fails to decode says why on its first row, on that row alone: zune-jpeg's
+    /// "Not enough bytes" ends in a line break, which was an extra line (fuzz round 16). The JPEG
+    /// is cut after it was found, at its scan's start, where the probe read its size.
+    #[test]
+    fn an_image_that_fails_says_why_on_one_row() {
+        let dir = std::env::temp_dir().join(format!("ada-print-cut-jpeg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = image::RgbImage::from_fn(64, 64, |x, y| image::Rgb([x as u8, y as u8, 90]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&img)
+            .unwrap();
+        let path = dir.join("pic.jpg");
+        std::fs::write(&path, &jpeg).unwrap();
+        let doc = crate::doc::parse("![a cat](pic.jpg)\n\nafter\n");
+        let cell = Size::new(10, 20);
+        let resolver = &links::BuiltinResolver;
+        let note = dir.join("note.md");
+        let found = [Proto::Kitty, Proto::Halfblocks]
+            .map(|proto| Pictures::find(&doc, &note, resolver, proto, cell, false));
+        let sos = jpeg.windows(2).position(|w| w == [0xff, 0xda]).unwrap();
+        std::fs::write(&path, &jpeg[..sos]).unwrap();
+        for pictures in &found {
+            assert_eq!(pictures.files[0], Some((path.clone(), (64, 64))));
+            let params = LayoutParams {
+                width: 40,
+                max_width: None,
+                table_mode: Default::default(),
+                code_wrap: true,
+                code_labels: true,
+                bare: false,
+                line_numbers: Default::default(),
+                glyphs_gen: 0,
+                properties: Default::default(),
+                images: Some(crate::layout::ImageFit {
+                    cell,
+                    max_rows: 6,
+                    screen_rows: 10,
+                }),
+            };
+            let opts = Options {
+                images: Some(pictures),
+                ..Options::default()
+            };
+            let proto = pictures.proto;
+            let out = render(&doc, &Theme::builtin(), params, opts);
+            let (kept, _) = render_reserved(&doc, &Theme::builtin(), params, opts);
+            assert!(out.contains("found 0\x1b"), "{proto:?}: {out:?}");
+            assert_eq!(
+                out.lines().count(),
+                kept.lines().count(),
+                "{proto:?}: {out:?}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_line_says_why() {
+        assert_eq!(
+            images::one_line("I/O errors Not enough bytes, expected 1 but found 0\n"),
+            "I/O errors Not enough bytes, expected 1 but found 0"
+        );
+        assert_eq!(images::one_line(" a\r\n\tb\x1b c  "), "a b c");
+        assert_eq!(images::one_line("\n"), "");
     }
 
     /// A host's print (FEAT-037): each block image's rows laid out at the size the pictures give,

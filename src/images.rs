@@ -677,7 +677,24 @@ pub enum Entry {
     /// A job is on its way.
     Pending,
     Ready(Encoded),
+    /// Why not, on one line ([`one_line`]).
     Failed(String),
+}
+
+/// Why an image failed, as one line to show in its place: a decoder's message can hold line
+/// breaks (zune-jpeg's "Not enough bytes …" ends in one), which in a print were an extra line
+/// (fuzz round 16). Each run of whitespace and control characters is one space, trimmed.
+pub fn one_line(why: &str) -> String {
+    let mut line = String::with_capacity(why.len());
+    for word in why.split(|c: char| c.is_whitespace() || c.is_control()) {
+        if !word.is_empty() {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+    }
+    line
 }
 
 /// Encoded images, by key. The least recently requested go first once it holds `CACHE_CAP`.
@@ -719,7 +736,7 @@ impl ImageCache {
     pub fn insert(&mut self, key: ImageKey, result: Result<Encoded, String>) {
         let entry = match result {
             Ok(image) => Entry::Ready(image),
-            Err(e) => Entry::Failed(e),
+            Err(e) => Entry::Failed(one_line(&e)),
         };
         self.put(key, entry);
     }
