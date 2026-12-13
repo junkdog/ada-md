@@ -3,6 +3,45 @@
 The important changes in each release of ada, newest first. A release includes the changes of the pre-releases
 before it.
 
+## [1.3.0](https://github.com/junkdog/ada-md/compare/v1.2.0..v1.3.0) (unreleased)
+
+ada 1.3 follows a growing input as `tail -f` does, lists a source file's definitions under `o`, and links a
+diff's paths to their files. R and Zig join, 75 languages in all, and large documents take less memory.
+
+### Following
+
+- A pipe shows its lines as they arrive (`kubectl logs -f api | ada`).
+- `F` or `-f` stays on the end as a pipe or file grows; `-p -f` keeps printing what's appended.
+
+### Code and diffs
+
+- `o` in a source file lists its types, functions and fields.
+- A definition picked with `o` lands with its doc comment above it.
+- A diff's paths and hunks are links: `Enter` opens the file at the change, `BS` goes back.
+- `S-BS` goes back to the previous file (terminals with kitty's keyboard protocol).
+- A right-button drag scrolls the document.
+
+### Highlighting
+
+- R, with SQL, regexes, C++, HTML, JavaScript and CSS in its strings.
+- Zig and ZON, with format strings and SQL.
+- `uv run` scripts read as Python.
+
+### Performance
+
+- Large documents: a 2 MB note's session peaks at ‹B2› MiB, down from ‹B2›.
+- Less memory for history: only the latest large document stays parsed, the others are read again on the way back.
+- Diffs highlight 17% faster; printing is faster, tables most of all.
+
+### Fixes
+
+- Long bash command runs and TypeScript type arguments no longer highlight in quadratic time.
+
+### Library
+
+- ada-md's library is ada's internals, outside semver: pin it with `=1.3.0`. `Painter::row` takes a row index.
+- `Encoded::rows` and `print::render_reserved`, for a host that paints rows of text.
+
 ## [1.2.0](https://github.com/junkdog/ada-md/compare/v1.1.0..v1.2.0) (2026-12-05)
 
 ada 1.2 reads an Obsidian vault as Obsidian shows it, and pages git and man in place of delta and less: diffs and
