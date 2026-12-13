@@ -368,11 +368,16 @@ fn host_rows(a: u8, b: u8, flags: u8) {
             let cells: String = (0..size.width)
                 .map(|x| grid.symbol((x, y as u16)))
                 .collect();
-            assert_eq!(
-                stdin::strip(text),
-                cells,
-                "{proto:?} row {y}: text and grid differ"
-            );
+            let mut plain = stdin::strip(text).into_owned();
+            if proto == Proto::Kitty {
+                // every cell numbered by its row's and column's diacritics; the grid keeps those
+                // beside the placeholder, so its symbol is the placeholder alone
+                let mut want = String::new();
+                kitty::placeholders(y as u16, size.width, &mut want);
+                assert_eq!(plain, want, "kitty row {y}: placeholders");
+                plain.retain(|c| c == kitty::PLACEHOLDER);
+            }
+            assert_eq!(plain, cells, "{proto:?} row {y}: text and grid differ");
         }
     }
 }
