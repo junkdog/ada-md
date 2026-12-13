@@ -122,6 +122,9 @@ build() {
   # after another into their one target dir
   local -a pids
   local t p rc=0
+  # both builds make their target dir under target/ by a rename into it: on a fresh checkout
+  # the second found no target/ yet (round 16's trial, `No such file or directory … target/notc…`)
+  mkdir -p $F/target
   $fz & pids+=($!)
   { for t in $NOTC; do CARGO_TARGET_DIR=$F/target/notc $fz --no-trace-compares $t || exit 1; done } &
   pids+=($!)
