@@ -88,7 +88,7 @@ Single-threaded, on an AMD Ryzen AI MAX+ PRO 395 (November 2026):
   token-only [logos](https://crates.io/crates/logos) lexer on JSON and Rust, which gives
   tokens where ada-parse gives scopes.
 
-Code size is the trade: every language is compiled in, about 4.4 MB of ada's release binary
+Code size is the trade: every language is compiled in, about 4.5 MB of ada's release binary
 (x86_64, fat LTO, stripped).
 
 ## Stability
