@@ -12,6 +12,9 @@
 //!     where gif decodes the frame one way read whole and another a row at a time (a malformed LZW
 //!     tail, IMG-008), the reference is the frame as ada reads it, composed the same way
 //!   - kitty's payload, base64 and PNG decoded back, is the pixels
+//!   - encoded for each protocol, its rows as a host's text (`Encoded::rows`, FEAT-037) are the
+//!     rows asked for, each its columns wide, with the sequences each protocol writes after them,
+//!     and the cells a grid is painted with
 //!
 //! The first three bytes pick the size: a box the image is fitted into (as print and the TUI ask),
 //! or a size of its own, possibly past the image's; the rest is the file.
@@ -23,15 +26,20 @@
 #![no_main]
 
 use std::io::Cursor;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use ada::images::{self, Probe};
+use ada::geom::{Rect, Size};
+use ada::grid::Grid;
+use ada::images::{self, Encoder, ImageKey, Probe, Proto};
 use ada::kitty::{self, Payload};
 use ada::pixels;
+use ada::stdin;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use libfuzzer_sys::fuzz_target;
+use unicode_width::UnicodeWidthChar;
 
 /// Where each input is written: `decode_to` reads a path. In `/dev/shm`, so it stays in memory.
 fn scratch() -> &'static PathBuf {
@@ -298,4 +306,113 @@ fuzz_target!(|data: &[u8]| {
         back.as_bytes() == out.as_bytes(),
         "kitty's PNG doesn't decode to the pixels sent"
     );
+
+    // a host's rows of text (FEAT-037), for an image the reference could decode too
+    if small {
+        host_rows(data[0], data[1], *flags);
+    }
 });
+
+/// The scratch file encoded for a protocol, as rows of text (`Encoded::rows`, FEAT-037): every
+/// row asked for inside the image, each its columns wide; kitty's transmission with the first
+/// rows asked for and never again, a sixel image from the first row's cell, an iTerm2 PNG a row
+/// when no column is cut; the same cells a grid is painted with, where the text holds them
+/// (kitty's placeholders, half-blocks), and blanks elsewhere.
+fn host_rows(a: u8, b: u8, flags: u8) {
+    let proto = Proto::ALL[usize::from(flags >> 1) % Proto::ALL.len()];
+    let cell = Size::new(2 + u16::from(flags >> 3), 4 + u16::from(flags >> 3) * 2);
+    let key = ImageKey {
+        path: scratch().clone(),
+        mtime: None,
+        size: Size::new(1 + u16::from(a % 24), 1 + u16::from(b % 12)),
+    };
+    let Ok(image) = images::encode(&Encoder::new(proto, cell), &key) else {
+        return;
+    };
+    let size = image.size();
+    assert!(
+        size.width <= key.size.width && size.height <= key.size.height,
+        "{proto:?}: encoded at {size:?} for {:?}",
+        key.size
+    );
+    // a cut first, part of its rows and columns, unless both bytes ask for all of it
+    let (start, end) = (u16::from(a >> 5), u16::from(b >> 4));
+    let (rows, cols) = match a & 0x10 {
+        0 => (0..u16::MAX, u16::MAX),
+        _ => (start..start + end, 1 + u16::from(b & 7)),
+    };
+    let shown = rows.start.min(size.height)..rows.end.min(size.height);
+    let shown_cols = cols.min(size.width);
+    let first = image.rows(rows.clone(), cols);
+    check_rows(proto, &first, shown.clone(), shown_cols, size);
+    let sent = |r: &images::Rows| r.seqs.iter().any(|s| s.1.starts_with("\x1b_Ga=T"));
+    if proto == Proto::Kitty {
+        let asked = !shown.is_empty() && shown_cols > 0;
+        assert_eq!(sent(&first), asked, "kitty sent: {:?}", first.seqs);
+    }
+    // all of it, then painted into a grid
+    let all = image.rows(0..size.height, size.width);
+    check_rows(proto, &all, 0..size.height, size.width, size);
+    if proto == Proto::Kitty {
+        assert!(
+            !sent(&all) || !sent(&first),
+            "kitty sent twice: {:?}",
+            all.seqs
+        );
+    }
+    let area = Rect::new(0, 0, size.width, size.height);
+    let mut grid = Grid::empty(area);
+    images::render(&image, &mut grid, area, 0, 0);
+    if matches!(proto, Proto::Kitty | Proto::Halfblocks) {
+        for (y, text) in all.text.iter().enumerate() {
+            let cells: String = (0..size.width)
+                .map(|x| grid.symbol((x, y as u16)))
+                .collect();
+            assert_eq!(
+                stdin::strip(text),
+                cells,
+                "{proto:?} row {y}: text and grid differ"
+            );
+        }
+    }
+}
+
+fn check_rows(proto: Proto, got: &images::Rows, rows: Range<u16>, cols: u16, size: Size) {
+    let n = if cols == 0 { 0 } else { rows.len() };
+    assert_eq!(
+        got.text.len(),
+        rows.len(),
+        "{proto:?} {rows:?}×{cols} of {size:?}"
+    );
+    for (text, y) in got.text.iter().zip(rows.clone()) {
+        let plain = stdin::strip(text);
+        let width: usize = plain.chars().map(|c| c.width().unwrap_or(0)).sum();
+        assert_eq!(width, usize::from(cols), "{proto:?} row {y}: {text:?}");
+        if matches!(proto, Proto::Sixel | Proto::Iterm2) {
+            assert!(
+                plain.chars().all(|c| c == ' '),
+                "{proto:?} row {y}: {text:?}"
+            );
+        }
+    }
+    for (row, seq) in &got.seqs {
+        assert!(
+            rows.contains(row),
+            "{proto:?}: a sequence at row {row} of {rows:?}"
+        );
+        assert!(!seq.is_empty(), "{proto:?}: an empty sequence at row {row}");
+    }
+    let at: Vec<u16> = got.seqs.iter().map(|s| s.0).collect();
+    match proto {
+        Proto::Sixel if n > 0 => assert_eq!(at, [rows.start], "sixel's {rows:?}×{cols}"),
+        Proto::Iterm2 if n > 0 && cols == size.width => {
+            assert_eq!(at, rows.clone().collect::<Vec<_>>(), "iTerm2's {rows:?}")
+        }
+        Proto::Iterm2 => assert!(
+            at.is_empty(),
+            "iTerm2's {rows:?}×{cols} of {size:?}: {at:?}"
+        ),
+        Proto::Halfblocks => assert!(at.is_empty(), "half-blocks send nothing: {at:?}"),
+        _ => assert!(n > 0 || at.is_empty(), "nothing shown, {at:?} sent"),
+    }
+}

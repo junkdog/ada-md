@@ -7,7 +7,9 @@
 //! keys and mouse events through the default keymap (a drag selects text, and presses an op or a
 //! few apart count as double and triple clicks), and `T` lists two extra themes with wide, empty
 //! and ASCII glyphs. The document is markdown, code, config, a diff, plain text or an image, as its
-//! name says, and links lead to code files at a `#L42` line. `S` and the settings popup (`F2`, `,`)
+//! name says, and links lead to code files at a `#L42` line. One read from `-` grows as stdin
+//! would, a few lines at a time when the script says stdin grew, until it says stdin ended
+//! (FEAT-027). `S` and the settings popup (`F2`, `,`)
 //! read a fuzzed config file, answered at once as the interactive loop does, and it is never
 //! written: what `S` would write, and what the popup's `s` writes, must read back with nothing left
 //! to save. Every step is painted, and the rows kept on quit replay to the last frame. Nothing may
@@ -116,6 +118,11 @@ enum Op {
     FileChanged {
         other: bool,
         mtime: Option<u8>,
+    },
+    /// More bytes on stdin, or its end (FEAT-027): `Cmd::TakeStdin` for a document read from
+    /// `-` that grows, else it's read again whole.
+    StdinGrew {
+        ended: bool,
     },
     /// Deliver the pending result at this index (mod the queue's length).
     Deliver(u8),
@@ -1316,6 +1323,7 @@ impl Session<'_> {
                     mtime: mtime.map(u64::from),
                 }
             }
+            Op::StdinGrew { ended } => Msg::StdinGrew { ended },
             Op::Deliver(i) => {
                 self.deliver(usize::from(i));
                 return None;

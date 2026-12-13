@@ -6,7 +6,9 @@
 //! type, JPEG, truncated, not an image at all, missing) or to one file whose bytes the input
 //! holds, with sizes true or not, as a file changed since its probe. Text in its own colors
 //! (FEAT-022: colored stdin that isn't a diff, or `-l ansi`) has its runs, read from its SGR
-//! sequences, checked against the lines it shows. Nothing may panic.
+//! sequences, checked against the lines it shows. With images on, half the inputs print again
+//! as a host that draws the images itself would (`render_reserved`, FEAT-037): the same lines,
+//! but the images' rows, blank up to each image and where they say. Nothing may panic.
 //!
 //! ```zsh
 //! cargo +nightly fuzz run -s none -a print -- -dict=fuzz/markdown.dict -max_len=16384
@@ -31,6 +33,7 @@ use ada::theme::Theme;
 use image::{DynamicImage, ImageFormat};
 use libfuzzer_sys::arbitrary::{self, Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
+use unicode_width::UnicodeWidthChar;
 
 /// `main`'s `PREVIEW_ROWS`.
 const PREVIEW_ROWS: usize = 2000;
@@ -53,6 +56,7 @@ struct Setup {
     /// Images on, by protocol: kitty or half-blocks.
     images: Option<bool>,
     reuse_ids: bool,
+    /// The font's cell in pixels, the low bits; the width's top bit prints as a host would too.
     cell: (u8, u8),
     /// The fixture each link leads to, cycled.
     picks: Vec<u8>,
@@ -307,7 +311,72 @@ fuzz_target!(|data: &[u8]| {
         !out.contains('\u{FFFD}') || text.contains('\u{FFFD}'),
         "the output has bytes that aren't UTF-8"
     );
+    // a host's print (FEAT-037): the images' rows left blank, on the top bit of the cell's width
+    if let Some(pictures) = &pictures
+        && setup.cell.0 & 0x80 != 0
+    {
+        let (kept, reserved) = print::render_reserved(&doc, &theme, filetype.params(params), opts);
+        if trace {
+            eprintln!("{reserved:#?}");
+        }
+        reserved_rows(&text, &out, &kept, &reserved, pictures, &opts);
+    }
 });
+
+/// [`print::render_reserved`]'s output is the print's, line for line, but on the images' rows,
+/// which it leaves blank up to each image's column and ends there; no image is drawn or sent.
+/// Each image is one of the document's, at its file's path, its rows those its size holds: all
+/// of them unless `--line` or a row budget cut it, on lines the output has.
+fn reserved_rows(
+    text: &str,
+    drawn: &str,
+    kept: &str,
+    reserved: &[print::Reserved],
+    pictures: &Pictures,
+    opts: &Options,
+) {
+    for drawing in ["\x1b_G", "\u{10EEEE}"] {
+        assert!(
+            text.contains(drawing) || !kept.contains(drawing),
+            "{drawing:?} in a print with the images left out"
+        );
+    }
+    let drawn: Vec<&str> = drawn.lines().collect();
+    let lines: Vec<&str> = kept.lines().collect();
+    assert_eq!(lines.len(), drawn.len(), "a line for each the print has");
+    let cut = opts.align.is_some() || opts.rows.is_some();
+    for r in reserved {
+        let file = pictures.files.get(r.link as usize).and_then(Option::as_ref);
+        assert_eq!(file.map(|f| &f.0), Some(&r.path), "{r:?}");
+        assert!(
+            r.rows.start < r.rows.end && r.rows.end <= r.size.height,
+            "rows {:?} of {:?}",
+            r.rows,
+            r.size
+        );
+        assert!(
+            cut || r.rows == (0..r.size.height),
+            "{r:?} cut with no --line or row budget"
+        );
+        let shown = r.line..r.line + r.rows.len();
+        assert!(shown.end <= lines.len(), "{r:?} past {} lines", lines.len());
+        for l in &lines[shown] {
+            let width: usize = ada::stdin::strip(l)
+                .chars()
+                .map(|c| c.width().unwrap_or(0))
+                .sum();
+            assert_eq!(width, usize::from(r.x), "{l:?} for {r:?}");
+        }
+    }
+    let on_image = |i: usize| {
+        reserved
+            .iter()
+            .any(|r| (r.line..r.line + r.rows.len()).contains(&i))
+    };
+    for (i, (l, d)) in lines.iter().zip(&drawn).enumerate() {
+        assert!(on_image(i) || l == d, "line {i}: {l:?} drawn {d:?}");
+    }
+}
 
 /// Text in its own colors (FEAT-022): its highlighting, read from the input's SGR sequences, has
 /// a line of runs for each line the document shows, each run on that line as tabs expand it,
