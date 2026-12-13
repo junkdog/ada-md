@@ -255,7 +255,7 @@ pub const ALIASES: &[(&str, &str)] = &[
 static OTHERS: &[&str] = &["resolv.conf"];
 
 /// The suffixes bat ignores at a file name's end (its `IgnoredSuffixes`, checked on bat 0.26.1
-/// file by file, X-145): an editor's backup, apt's, dpkg's, ucf's and rpm's, and a build
+/// file by file, X-145, and the same in 0.27.0): an editor's backup, apt's, dpkg's, ucf's and rpm's, and a build
 /// system's template (`.in`). bat names such a file by the rest ([`Lang::strip_ignored_suffix`]).
 #[doc(hidden)]
 pub const IGNORED_SUFFIXES: &[&str] = &[
@@ -1361,7 +1361,7 @@ const fn decided(
     }
 }
 
-/// bat 0.26.1's first-line regexes, read off its grammars: each `may` asks for what the
+/// bat 0.27.0's first-line regexes, read off its grammars: each `may` asks for what the
 /// regex can't match without (its anchor, its words), ignoring ASCII case where the regex
 /// does. Shebang regexes name their interpreter, so a line naming none of a later regex's
 /// words is past it.
@@ -1437,11 +1437,11 @@ const FIRST_LINES: &[FirstLineRegex] = &[
         |t| t.has_ci("perl"),
         |line| Some(is_perl_line(&line.to_ascii_lowercase())),
     ),
-    // ^#!\s*/.*\bpython(\d(\.\d)?)?\b
+    // ^#!\s*/.*\b(python(\d(\.\d)?)?|uv)\b
     decided(
         "Python",
         Lang::Python,
-        |t| t.shebang() && t.has("python"),
+        |t| t.shebang() && (t.has("python") || t.has("uv")),
         |line| Some(is_python_line(line)),
     ),
     // (?xi: ^\#! .* \bj?ruby\b | ^\# \s* -\*- [^*]* ruby [^*]* -\*-)
@@ -1459,6 +1459,10 @@ const FIRST_LINES: &[FirstLineRegex] = &[
         |t| t.shebang() && t.has("sh") || t.has("shell-script"),
         |line| Some(is_bash_line(line)),
     ),
+    // ^\#!.*\b(tclsh|wish|expect)\b
+    may("Tcl", |t| {
+        t.shebang() && ["tclsh", "wish", "expect"].iter().any(|w| t.has(w))
+    }),
     // textile
     may("Textile", |t| t.has("textile")),
     // (?x: ^(?: <\?xml\s
@@ -1636,7 +1640,8 @@ fn is_any_space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{180e}' | '\u{200b}' | '\u{feff}')
 }
 
-/// bat's Python first-line regex, `^#!\s*/.*\bpython(\d(\.\d)?)?\b`, on an ASCII line.
+/// bat's Python first-line regex, `^#!\s*/.*\b(python(\d(\.\d)?)?|uv)\b`, on an ASCII line:
+/// `uv` for a script `uv run` runs (`#!/usr/bin/env -S uv run --script`).
 fn is_python_line(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("#!") else {
         return false;
@@ -1656,6 +1661,9 @@ fn is_python_line(line: &str) -> bool {
             _ => false,
         };
         starts && ends
+    }) || rest.match_indices("uv").any(|(i, word)| {
+        let starts = i == 0 || !is_word(b[i - 1]);
+        starts && b.get(i + word.len()).is_none_or(|&c| !is_word(c))
     })
 }
 
@@ -2054,6 +2062,8 @@ mod tests {
             "#! /usr/bin/env python3.12 -u",
             "#!/usr/local/bin/python2.7",
             "#!/opt/python/bin/python",
+            "#!/usr/bin/env -S uv run --script",
+            "#!/home/u/.local/bin/uv run",
         ];
         for line in python {
             assert_eq!(Lang::from_first_line(line), Some(Lang::Python), "{line}");
@@ -2080,6 +2090,8 @@ mod tests {
             "#!python3",
             "#!/usr/bin/python312",
             "#!/usr/bin/rubyx",
+            "#!/usr/bin/env uvx ruff",
+            "#!uv run",
             "<?xml",
             "# -*- mode: shell-script",
             "# -*- mode: shell-* -*-",
@@ -2110,6 +2122,14 @@ mod tests {
             assert_eq!(Lang::first_line(line), FirstLine::None, "{line}");
         }
         assert_eq!(Lang::first_line("#!/usr/bin/env escript"), FirstLine::Ask);
+        // Tcl's regex (bat 0.27.0) comes after Bash's in the set, so it's tried first
+        for line in [
+            "#!/usr/bin/env tclsh",
+            "#!/usr/bin/expect -f",
+            "#!/bin/sh # wish",
+        ] {
+            assert_eq!(Lang::first_line(line), FirstLine::Ask, "{line}");
+        }
         // ignoring case, the Kelvin sign is a `k` and `ſ` an `s`
         assert_eq!(Lang::first_line("#!/usr/bin/ma\u{212a}e"), FirstLine::Ask);
         assert_eq!(

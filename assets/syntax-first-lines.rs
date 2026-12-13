@@ -38,7 +38,7 @@
   ^\#! .* \bperl\b |                     # shebang
   ^\# \s* -\*- [^*]* perl [^*]* -\*-     # editorconfig
 )"#),
-    ("Python", r#"^#!\s*/.*\bpython(\d(\.\d)?)?\b"#),
+    ("Python", r#"^#!\s*/.*\b(python(\d(\.\d)?)?|uv)\b"#),
     ("Ruby", r#"(?xi:
   ^\#! .* \bj?ruby\b |                # shebang
   ^\# \s* -\*- [^*]* ruby [^*]* -\*-  # editorconfig
@@ -47,6 +47,7 @@
   ^\#! .* \b(bash|zsh|sh|tcsh|ash|dash|ksh)\b
 | ^\# \s* -\*- [^*]* mode: \s* shell-script [^*]* -\*-
 "#),
+    ("Tcl", r#"^\#!.*\b(tclsh|wish|expect)\b"#),
     ("Textile", r#"textile"#),
     ("XML", r#"(?x:
   ^(?:

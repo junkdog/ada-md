@@ -39,7 +39,7 @@ Perl: (?xi:
   ^\#! .* \bperl\b |                     # shebang
   ^\# \s* -\*- [^*]* perl [^*]* -\*-     # editorconfig
 )
-Python: ^#!\s*/.*\bpython(\d(\.\d)?)?\b
+Python: ^#!\s*/.*\b(python(\d(\.\d)?)?|uv)\b
 Ruby: (?xi:
   ^\#! .* \bj?ruby\b |                # shebang
   ^\# \s* -\*- [^*]* ruby [^*]* -\*-  # editorconfig
@@ -48,6 +48,7 @@ Bourne Again Shell (bash): (?x)
   ^\#! .* \b(bash|zsh|sh|tcsh|ash|dash|ksh)\b
 | ^\# \s* -\*- [^*]* mode: \s* shell-script [^*]* -\*-
 
+Tcl: ^\#!.*\b(tclsh|wish|expect)\b
 Textile: textile
 XML: (?x:
   ^(?:

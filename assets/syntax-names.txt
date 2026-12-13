@@ -99,12 +99,20 @@ CMake C++ Header	hh.in	hpp.in	hxx.in	h++.in
 CMake	CMakeLists.txt	cmake
 CMakeCache	CMakeCache.txt
 CMakeCommands
+ACUCOBOL
+COBOL	ccp	scbl	cbl	cob	dds	wks	pco
+OpenCOBOL
+dir	dir
+jcl	jcl
+Unit Test Report
 Comma Separated Values
 Pipe Separated Values
 Semi-Colon Separated Values
 Separated Values	csv
 Tab Separated Values	tsv
+CUE	cue
 Cabal	cabal
+Caddyfile	Caddyfile
 CoffeeScript	coffee	Cakefile	coffee.erb	cson
 CpuInfo	cpuinfo
 Crontab	tab	crontab	cron.d
