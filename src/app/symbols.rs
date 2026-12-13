@@ -131,15 +131,21 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         }
         "entity.name.union" => Some(Kind::Union),
         "entity.name.impl" => Some(Kind::Impl),
-        "entity.name.type.alias" | "entity.name.type.typedef" | "entity.name.type.using" => {
-            Some(Kind::Type)
-        }
+        // Zig's error sets the last
+        "entity.name.type.alias"
+        | "entity.name.type.typedef"
+        | "entity.name.type.using"
+        | "entity.name.error.set" => Some(Kind::Type),
         // a type's name where it's referred to as well in these: TypeScript's `T` in
-        // `x: T`, Terraform's block types (`dynamic`, `content`)
+        // `x: T`, Terraform's block types (`dynamic`, `content`), Zig's types
         "entity.name.type"
             if !matches!(
                 lang,
-                Lang::TypeScript | Lang::TypeScriptReact | Lang::JavaScript | Lang::Terraform
+                Lang::TypeScript
+                    | Lang::TypeScriptReact
+                    | Lang::JavaScript
+                    | Lang::Terraform
+                    | Lang::Zig
             ) =>
         {
             Some(Kind::Type)
@@ -150,7 +156,7 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         "entity.name.variable" => Some(Kind::Var),
         // a declaration's only in these; PHP's and C's are accesses (`$this->x`, `n.value`)
         "variable.other.member" if matches!(lang, Lang::Rust | Lang::CSharp) => Some(Kind::Field),
-        // the field declarations of Go, Java, Python, TypeScript and JavaScript (a scope of the
+        // the field declarations of Go, Java, Python, Zig, TypeScript and JavaScript (a scope of the
         // language's inside some: Java's constants', Python's builtins', TypeScript's property's)
         "variable.other.member.declaration" => Some(Kind::Field),
         _ => None,
@@ -622,6 +628,31 @@ mod tests {
                 (2, "fn", "area"),
                 (1, "type", "Alias"),
                 (1, "mod", "NS"),
+            ])
+        );
+    }
+
+    #[test]
+    fn zig_definitions_not_references() {
+        let text = "const std = @import(\"std\");\nconst Allocator = std.mem.Allocator;\n\
+                    pub const Point = struct {\n    x: f32 = 0,\n    kind: Kind,\n\n    \
+                    const Self = @This();\n    pub fn init(a: Allocator) Point {\n        \
+                    return Point{ .x = 1, .kind = .red };\n    }\n};\n\
+                    const Kind = enum { red, green };\nconst Err = error{Bad};\n\
+                    const Id = u32;\nfn main() Err!void {}\n";
+        assert_eq!(
+            names("zig", text),
+            own(&[
+                (1, "struct", "Point"),
+                (2, "field", "x"),
+                (2, "field", "kind"),
+                (2, "fn", "init"),
+                (1, "enum", "Kind"),
+                (2, "field", "red"),
+                (2, "field", "green"),
+                (1, "type", "Err"),
+                (1, "type", "Id"),
+                (1, "fn", "main"),
             ])
         );
     }

@@ -94,6 +94,9 @@ const LANGS: &[(&str, Lang)] = &[
     // X-172's corpus: 75 R repositories' files (the interpreter, the tidyverse, r-lib's, DBI and its
     // drivers, data.table, shiny, knitr, lme4, brms, DESeq2, Seurat…)
     ("r", Lang::R),
+    // X-173's corpus: 80 Zig repositories' files (the compiler and its library, Ghostty, TigerBeetle,
+    // zls, microzig, Lightpanda, Roc, zml, libxev, pg.zig, zig-sqlite…)
+    ("zig", Lang::Zig),
     // X-138's corpus: 49 Elixir repositories' files (Elixir, Phoenix, Ecto, Livebook, Plausible…)
     ("elixir", Lang::Elixir),
     // X-136's corpus: 42 Haskell repositories' files

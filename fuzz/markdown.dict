@@ -182,6 +182,7 @@
 "```tf\x0a"
 "```ts\x0a"
 "```tsx\x0a"
+"```zig\x0a"
 "```log\x0a"
 "```known_hosts\x0a"
 "```ssh_config\x0a"

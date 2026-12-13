@@ -1975,3 +1975,61 @@ msg	defb	"hi", 0
 	MOV	A,M
 	PUSH	PSW
 ```
+
+## Zig
+
+```zig
+//! A ring buffer, and what prints it.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+pub const Error = error{ Full, Empty } || Allocator.Error;
+
+/// A fixed ring of `T`s, overwriting nothing.
+pub fn Ring(comptime T: type, comptime capacity: usize) type {
+    return struct {
+        items: [capacity]T = undefined,
+        head: usize = 0,
+        len: usize = 0,
+
+        const Self = @This();
+
+        pub fn push(self: *Self, item: T) Error!void {
+            if (self.len == capacity) return error.Full;
+            self.items[(self.head +% self.len) % capacity] = item;
+            self.len += 1;
+        }
+    };
+}
+
+const Shape = union(enum) {
+    circle: f32,
+    rect: struct { w: f32, h: f32 },
+
+    fn area(shape: Shape) f32 {
+        return switch (shape) {
+            .circle => |r| std.math.pi * r * r,
+            .rect => |s| s.w * s.h,
+        };
+    }
+};
+
+pub fn main() !void {
+    var ring: Ring(u8, 4) = .{};
+    const found = for ("ada", 0..) |c, i| {
+        try ring.push(c);
+        if (c == 'd') break i;
+    } else null;
+    std.debug.print("{s}: {d} of {d:0>2}\n", .{ "ring", ring.len, found orelse 0 });
+
+    var row = try db.row(
+        \\SELECT name, count(*) FROM users
+        \\WHERE age > ?1 -- adults
+    , .{18}) orelse return;
+    defer row.deinit();
+}
+
+test "area" {
+    try std.testing.expectEqual(6, Shape.area(.{ .rect = .{ .w = 2, .h = 3 } }));
+}
+```

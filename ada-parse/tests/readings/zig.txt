@@ -1,0 +1,759 @@
+# Zig: ada-parse/tests/readings.rs, zig
+   1 | //! A module's doc, for the whole file.
+       "//! A module's doc, for the whole file." comment.line.documentation.zig
+   2 | const std = @import("std");
+       "const" storage.modifier.zig
+       "std" variable.zig
+       "=" keyword.operator.assignment.zig
+       "@import" keyword.control.import.zig
+       "(" punctuation.section.parens.begin.zig
+       "\"std\"" string.quoted.double.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+   3 | const Allocator = std.mem.Allocator;
+       "const" storage.modifier.zig
+       "Allocator" entity.name.type.zig
+       "=" keyword.operator.assignment.zig
+       "std" variable.zig
+       "mem" variable.zig
+       "Allocator" entity.name.type.zig
+       ";" punctuation.terminator.zig
+   4 | pub const Error = error{ OutOfMemory, Closed } || std.Io.Reader.Error;
+       "pub" storage.modifier.zig
+       "const" storage.modifier.zig
+       "Error" entity.name.error.set.zig
+       "=" keyword.operator.assignment.zig
+       "error" storage.type.error.zig
+       "{" punctuation.section.braces.begin.zig
+       "OutOfMemory" entity.name.error.zig
+       "," punctuation.separator.zig
+       "Closed" entity.name.error.zig
+       "}" punctuation.section.braces.end.zig
+       "||" keyword.operator.other.zig
+       "std" variable.zig
+       "Io" entity.name.type.zig
+       "Reader" entity.name.type.zig
+       "Error" entity.name.type.zig
+       ";" punctuation.terminator.zig
+   5 | 
+   6 | /// A point; `x` first.
+       "/// A point; `x` first." comment.line.documentation.zig
+   7 | //// not a doc
+       "//// not a doc" comment.line.zig
+   8 | pub const Point = extern struct {
+       "pub" storage.modifier.zig
+       "const" storage.modifier.zig
+       "Point" entity.name.struct.zig
+       "=" keyword.operator.assignment.zig
+       "extern" storage.modifier.zig
+       "struct" storage.type.struct.zig
+       "{" punctuation.section.braces.begin.zig
+   9 |     x: f32 = 0,
+       "x" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "f32" storage.type.zig
+       "=" keyword.operator.assignment.zig
+       "0" constant.numeric.integer.zig
+       "," punctuation.separator.zig
+  10 |     y: ?*align(4) const Elem = null, // a comment
+       "y" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "?" keyword.operator.other.zig
+       "*" keyword.operator.arithmetic.zig
+       "align" storage.modifier.zig
+       "(" punctuation.section.parens.begin.zig
+       "4" constant.numeric.integer.zig
+       ")" punctuation.section.parens.end.zig
+       "const" storage.modifier.zig
+       "Elem" storage.type.zig
+       "=" keyword.operator.assignment.zig
+       "null" constant.language.zig
+       "," punctuation.separator.zig
+       "// a comment" comment.line.zig
+  11 |     type: [N:0]u8,
+       "type" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "N" entity.name.type.zig
+       ":" punctuation.separator.zig
+       "0" constant.numeric.integer.zig
+       "u8" storage.type.zig
+       "," punctuation.separator.zig
+  12 |     comptime flag: bool = true,
+       "comptime" storage.modifier.zig
+       "flag" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "bool" storage.type.zig
+       "=" keyword.operator.assignment.zig
+       "true" constant.language.zig
+       "," punctuation.separator.zig
+  13 | 
+  14 |     const Self = @This();
+       "const" storage.modifier.zig
+       "Self" entity.name.type.zig
+       "=" keyword.operator.assignment.zig
+       "@This" support.function.zig
+       "(" punctuation.section.parens.begin.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+  15 |     pub const origin: Point = .{ .x = 0.0, .y = null };
+       "pub" storage.modifier.zig
+       "const" storage.modifier.zig
+       "origin" variable.zig
+       ":" punctuation.separator.zig
+       "Point" storage.type.zig
+       "=" keyword.operator.assignment.zig
+       "{" punctuation.section.braces.begin.zig
+       "x" variable.other.member.zig
+       "=" keyword.operator.assignment.zig
+       "0.0" constant.numeric.float.zig
+       "," punctuation.separator.zig
+       "y" variable.other.member.zig
+       "=" keyword.operator.assignment.zig
+       "null" constant.language.zig
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  16 | 
+  17 |     pub fn init(self: *Self, comptime T: type, items: []const T) !Self {
+       "pub" storage.modifier.zig
+       "fn" storage.type.function.zig
+       "init" entity.name.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "self" variable.parameter.zig
+       ":" punctuation.separator.zig
+       "*" keyword.operator.arithmetic.zig
+       "Self" storage.type.zig
+       "," punctuation.separator.zig
+       "comptime" storage.modifier.zig
+       "T" variable.parameter.zig
+       ":" punctuation.separator.zig
+       "type" storage.type.zig
+       "," punctuation.separator.zig
+       "items" variable.parameter.zig
+       ":" punctuation.separator.zig
+       "const" storage.modifier.zig
+       "T" storage.type.zig
+       ")" punctuation.section.parens.end.zig
+       "!" keyword.operator.logical.zig
+       "Self" storage.type.zig
+       "{" punctuation.section.braces.begin.zig
+  18 |         var sum: T = 0;
+       "var" storage.modifier.zig
+       "sum" variable.zig
+       ":" punctuation.separator.zig
+       "T" storage.type.zig
+       "=" keyword.operator.assignment.zig
+       "0" constant.numeric.integer.zig
+       ";" punctuation.terminator.zig
+  19 |         for (items, 0..) |item, i| sum += item * @as(T, @intCast(i));
+       "for" keyword.control.zig
+       "(" punctuation.section.parens.begin.zig
+       "items" variable.zig
+       "," punctuation.separator.zig
+       "0" constant.numeric.integer.zig
+       ".." keyword.operator.other.zig
+       ")" punctuation.section.parens.end.zig
+       "|" keyword.operator.bitwise.zig
+       "item" variable.zig
+       "," punctuation.separator.zig
+       "i" variable.zig
+       "|" keyword.operator.bitwise.zig
+       "sum" variable.zig
+       "+=" keyword.operator.assignment.zig
+       "item" variable.zig
+       "*" keyword.operator.arithmetic.zig
+       "@as" support.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "T" entity.name.type.zig
+       "," punctuation.separator.zig
+       "@intCast" support.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "i" variable.zig
+       "))" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+  20 |         errdefer |err| std.log.err("{s}: {t}", .{ @src().fn_name, err });
+       "errdefer" keyword.control.zig
+       "|" keyword.operator.bitwise.zig
+       "err" variable.zig
+       "|" keyword.operator.bitwise.zig
+       "std" variable.zig
+       "log" variable.zig
+       "err" variable.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "\"" string.quoted.double.zig
+       "{s}" string.quoted.double.zig constant.other.placeholder.zig
+       ": " string.quoted.double.zig
+       "{t}" string.quoted.double.zig constant.other.placeholder.zig
+       "\"" string.quoted.double.zig
+       "," punctuation.separator.zig
+       "{" punctuation.section.braces.begin.zig
+       "@src" support.function.zig
+       "(" punctuation.section.parens.begin.zig
+       ")" punctuation.section.parens.end.zig
+       "fn_name" variable.zig
+       "," punctuation.separator.zig
+       "err" variable.zig
+       "}" punctuation.section.braces.end.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+  21 |         return .{ .x = @floatFromInt(sum) };
+       "return" keyword.control.zig
+       "{" punctuation.section.braces.begin.zig
+       "x" variable.other.member.zig
+       "=" keyword.operator.assignment.zig
+       "@floatFromInt" support.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "sum" variable.zig
+       ")" punctuation.section.parens.end.zig
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  22 |     }
+       "}" punctuation.section.braces.end.zig
+  23 | };
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  24 | const Kind = enum(u8) { red, green = 0x1F, @"or", _ };
+       "const" storage.modifier.zig
+       "Kind" entity.name.enum.zig
+       "=" keyword.operator.assignment.zig
+       "enum" storage.type.enum.zig
+       "(" punctuation.section.parens.begin.zig
+       "u8" storage.type.zig
+       ")" punctuation.section.parens.end.zig
+       "{" punctuation.section.braces.begin.zig
+       "red" variable.other.member.declaration.zig
+       "," punctuation.separator.zig
+       "green" variable.other.member.declaration.zig
+       "=" keyword.operator.assignment.zig
+       "0x1F" constant.numeric.integer.hexadecimal.zig
+       "," punctuation.separator.zig
+       "@\"or\"" variable.other.member.declaration.zig
+       "," punctuation.separator.zig
+       "_" variable.zig
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  25 | const Value = union(Kind) { red: void, green: i64 };
+       "const" storage.modifier.zig
+       "Value" entity.name.union.zig
+       "=" keyword.operator.assignment.zig
+       "union" storage.type.union.zig
+       "(" punctuation.section.parens.begin.zig
+       "Kind" entity.name.type.zig
+       ")" punctuation.section.parens.end.zig
+       "{" punctuation.section.braces.begin.zig
+       "red" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "void" storage.type.zig
+       "," punctuation.separator.zig
+       "green" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "i64" storage.type.zig
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  26 | const Pair = struct { u32, Point };
+       "const" storage.modifier.zig
+       "Pair" entity.name.struct.zig
+       "=" keyword.operator.assignment.zig
+       "struct" storage.type.struct.zig
+       "{" punctuation.section.braces.begin.zig
+       "u32" storage.type.zig
+       "," punctuation.separator.zig
+       "Point" entity.name.type.zig
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  27 | const Regs = bitpack struct(u16) { lo: u8, hi: u8 };
+       "const" storage.modifier.zig
+       "Regs" entity.name.struct.zig
+       "=" keyword.operator.assignment.zig
+       "bitpack" storage.modifier.zig
+       "struct" storage.type.struct.zig
+       "(" punctuation.section.parens.begin.zig
+       "u16" storage.type.zig
+       ")" punctuation.section.parens.end.zig
+       "{" punctuation.section.braces.begin.zig
+       "lo" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "u8" storage.type.zig
+       "," punctuation.separator.zig
+       "hi" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "u8" storage.type.zig
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  28 | extern "c" fn puts(s: [*:0]const u8, ...) callconv(.c) c_int;
+       "extern" storage.modifier.zig
+       "\"c\"" string.quoted.double.zig
+       "fn" storage.type.function.zig
+       "puts" entity.name.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "s" variable.parameter.zig
+       ":" punctuation.separator.zig
+       "*" keyword.operator.arithmetic.zig
+       ":" punctuation.separator.zig
+       "0" constant.numeric.integer.zig
+       "const" storage.modifier.zig
+       "u8" storage.type.zig
+       "," punctuation.separator.zig
+       "..." keyword.operator.other.zig
+       ")" punctuation.section.parens.end.zig
+       "callconv" storage.modifier.zig
+       "(" punctuation.section.parens.begin.zig
+       ".c" constant.language.enum.zig
+       ")" punctuation.section.parens.end.zig
+       "c_int" storage.type.zig
+       ";" punctuation.terminator.zig
+  29 | fn List(comptime T: type) type {
+       "fn" storage.type.function.zig
+       "List" entity.name.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "comptime" storage.modifier.zig
+       "T" variable.parameter.zig
+       ":" punctuation.separator.zig
+       "type" storage.type.zig
+       ")" punctuation.section.parens.end.zig
+       "type" storage.type.zig
+       "{" punctuation.section.braces.begin.zig
+  30 |     return struct { head: std.AutoHashMap(u32, std.ArrayList(T)), cb: *const fn (T, usize) anyerror!void };
+       "return" keyword.control.zig
+       "struct" storage.type.struct.zig
+       "{" punctuation.section.braces.begin.zig
+       "head" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "std.AutoHashMap" storage.type.zig
+       "(" punctuation.section.parens.begin.zig
+       "u32" storage.type.zig
+       "," punctuation.separator.zig
+       "std.ArrayList" storage.type.zig
+       "(" punctuation.section.parens.begin.zig
+       "T" storage.type.zig
+       "))" punctuation.section.parens.end.zig
+       "," punctuation.separator.zig
+       "cb" variable.other.member.declaration.zig
+       ":" punctuation.separator.zig
+       "*" keyword.operator.arithmetic.zig
+       "const" storage.modifier.zig
+       "fn" storage.type.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "T" storage.type.zig
+       "," punctuation.separator.zig
+       "usize" storage.type.zig
+       ")" punctuation.section.parens.end.zig
+       "anyerror" storage.type.zig
+       "!" keyword.operator.logical.zig
+       "void" storage.type.zig
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  31 | }
+       "}" punctuation.section.braces.end.zig
+  32 | fn long(
+       "fn" storage.type.function.zig
+       "long" entity.name.function.zig
+       "(" punctuation.section.parens.begin.zig
+  33 |     a: u32,
+       "a" variable.parameter.zig
+       ":" punctuation.separator.zig
+       "u32" storage.type.zig
+       "," punctuation.separator.zig
+  34 |     noalias b: anytype,
+       "noalias" storage.modifier.zig
+       "b" variable.parameter.zig
+       ":" punctuation.separator.zig
+       "anytype" storage.type.zig
+       "," punctuation.separator.zig
+  35 | ) align(16) error{Bad}!@TypeOf(b) {
+       ")" punctuation.section.parens.end.zig
+       "align" storage.modifier.zig
+       "(" punctuation.section.parens.begin.zig
+       "16" constant.numeric.integer.zig
+       ")" punctuation.section.parens.end.zig
+       "error" storage.type.error.zig
+       "{" punctuation.section.braces.begin.zig
+       "Bad" entity.name.error.zig
+       "}" punctuation.section.braces.end.zig
+       "!" keyword.operator.logical.zig
+       "@TypeOf" support.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "b" variable.zig
+       ")" punctuation.section.parens.end.zig
+       "{" punctuation.section.braces.begin.zig
+  36 |     const n, var m: u64 = .{ 1_000, 0b1010 };
+       "const" storage.modifier.zig
+       "n" variable.zig
+       "," punctuation.separator.zig
+       "var" storage.modifier.zig
+       "m" variable.zig
+       ":" punctuation.separator.zig
+       "u64" storage.type.zig
+       "=" keyword.operator.assignment.zig
+       "{" punctuation.section.braces.begin.zig
+       "1_000" constant.numeric.integer.zig
+       "," punctuation.separator.zig
+       "0b1010" constant.numeric.integer.binary.zig
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  37 |     outer: while (m > n) : (m -%= 1) {
+       "outer" entity.name.label.zig
+       ":" punctuation.separator.zig
+       "while" keyword.control.zig
+       "(" punctuation.section.parens.begin.zig
+       "m" variable.zig
+       ">" keyword.operator.logical.zig
+       "n" variable.zig
+       ")" punctuation.section.parens.end.zig
+       ":" punctuation.separator.zig
+       "(" punctuation.section.parens.begin.zig
+       "m" variable.zig
+       "-%=" keyword.operator.assignment.zig
+       "1" constant.numeric.integer.zig
+       ")" punctuation.section.parens.end.zig
+       "{" punctuation.section.braces.begin.zig
+  38 |         if (a == 3 and b != 'x' or !c) continue :outer else break;
+       "if" keyword.control.conditional.zig
+       "(" punctuation.section.parens.begin.zig
+       "a" variable.zig
+       "==" keyword.operator.logical.zig
+       "3" constant.numeric.integer.zig
+       "and" keyword.operator.word.zig
+       "b" variable.zig
+       "!=" keyword.operator.logical.zig
+       "'x'" string.quoted.single.zig
+       "or" keyword.operator.word.zig
+       "!" keyword.operator.logical.zig
+       "c" variable.zig
+       ")" punctuation.section.parens.end.zig
+       "continue" keyword.control.zig
+       ":" punctuation.separator.zig
+       "outer" entity.name.label.zig
+       "else" keyword.control.conditional.zig
+       "break" keyword.control.zig
+       ";" punctuation.terminator.zig
+  39 |     }
+       "}" punctuation.section.braces.end.zig
+  40 |     const v = blk: {
+       "const" storage.modifier.zig
+       "v" variable.zig
+       "=" keyword.operator.assignment.zig
+       "blk" entity.name.label.zig
+       ":" punctuation.separator.zig
+       "{" punctuation.section.braces.begin.zig
+  41 |         break :blk switch (a) {
+       "break" keyword.control.zig
+       ":" punctuation.separator.zig
+       "blk" entity.name.label.zig
+       "switch" keyword.control.conditional.zig
+       "(" punctuation.section.parens.begin.zig
+       "a" variable.zig
+       ")" punctuation.section.parens.end.zig
+       "{" punctuation.section.braces.begin.zig
+  42 |             0...9, 'a' => .digit,
+       "0" constant.numeric.integer.zig
+       "..." keyword.operator.other.zig
+       "9" constant.numeric.integer.zig
+       "," punctuation.separator.zig
+       "'a'" string.quoted.single.zig
+       "=>" keyword.operator.other.zig
+       ".digit" constant.language.enum.zig
+       "," punctuation.separator.zig
+  43 |             .red, .green => |tag| @tagName(tag),
+       ".red" constant.language.enum.zig
+       "," punctuation.separator.zig
+       ".green" constant.language.enum.zig
+       "=>" keyword.operator.other.zig
+       "|" keyword.operator.bitwise.zig
+       "tag" variable.zig
+       "|" keyword.operator.bitwise.zig
+       "@tagName" support.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "tag" variable.zig
+       ")" punctuation.section.parens.end.zig
+       "," punctuation.separator.zig
+  44 |             else => unreachable,
+       "else" keyword.control.conditional.zig
+       "=>" keyword.operator.other.zig
+       "unreachable" keyword.control.zig
+       "," punctuation.separator.zig
+  45 |         };
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  46 |     };
+       "}" punctuation.section.braces.end.zig
+       ";" punctuation.terminator.zig
+  47 |     sw: switch (v) { .digit => continue :sw .red, else => {} }
+       "sw" entity.name.label.zig
+       ":" punctuation.separator.zig
+       "switch" keyword.control.conditional.zig
+       "(" punctuation.section.parens.begin.zig
+       "v" variable.zig
+       ")" punctuation.section.parens.end.zig
+       "{" punctuation.section.braces.begin.zig
+       ".digit" constant.language.enum.zig
+       "=>" keyword.operator.other.zig
+       "continue" keyword.control.zig
+       ":" punctuation.separator.zig
+       "sw" entity.name.label.zig
+       ".red" constant.language.enum.zig
+       "," punctuation.separator.zig
+       "else" keyword.control.conditional.zig
+       "=>" keyword.operator.other.zig
+       "{" punctuation.section.braces.begin.zig
+       "}" punctuation.section.braces.end.zig
+       "}" punctuation.section.braces.end.zig
+  48 |     _ = m +| 1 <<| 2; m *%= 3; m ^= ~n; m >>= 0x1.8p-3;
+       "_" variable.zig
+       "=" keyword.operator.assignment.zig
+       "m" variable.zig
+       "+|" keyword.operator.arithmetic.zig
+       "1" constant.numeric.integer.zig
+       "<<|" keyword.operator.bitwise.zig
+       "2" constant.numeric.integer.zig
+       ";" punctuation.terminator.zig
+       "m" variable.zig
+       "*%=" keyword.operator.assignment.zig
+       "3" constant.numeric.integer.zig
+       ";" punctuation.terminator.zig
+       "m" variable.zig
+       "^=" keyword.operator.assignment.zig
+       "~" keyword.operator.bitwise.zig
+       "n" variable.zig
+       ";" punctuation.terminator.zig
+       "m" variable.zig
+       ">>=" keyword.operator.assignment.zig
+       "0x1.8p-3" constant.numeric.float.hexadecimal.zig
+       ";" punctuation.terminator.zig
+  49 |     const s = "tab\t q\" \x41 \u{1F600} \q" ++ [_]u8{ '\n', '要' } ** 2;
+       "const" storage.modifier.zig
+       "s" variable.zig
+       "=" keyword.operator.assignment.zig
+       "\"tab" string.quoted.double.zig
+       "\\t" string.quoted.double.zig constant.character.escape.zig
+       " q" string.quoted.double.zig
+       "\\\"" string.quoted.double.zig constant.character.escape.zig
+       " " string.quoted.double.zig
+       "\\x41" string.quoted.double.zig constant.character.escape.zig
+       " " string.quoted.double.zig
+       "\\u{1F600}" string.quoted.double.zig constant.character.escape.zig
+       " " string.quoted.double.zig
+       "\\q" string.quoted.double.zig invalid.illegal.character.zig
+       "\"" string.quoted.double.zig
+       "++" keyword.operator.arithmetic.zig
+       "_" variable.zig
+       "u8" storage.type.zig
+       "{" punctuation.section.braces.begin.zig
+       "'" string.quoted.single.zig
+       "\\n" string.quoted.single.zig constant.character.escape.zig
+       "'" string.quoted.single.zig
+       "," punctuation.separator.zig
+       "'要'" string.quoted.single.zig
+       "}" punctuation.section.braces.end.zig
+       "**" keyword.operator.arithmetic.zig
+       "2" constant.numeric.integer.zig
+       ";" punctuation.terminator.zig
+  50 |     return std.heap.page_allocator
+       "return" keyword.control.zig
+       "std" variable.zig
+       "heap" variable.zig
+       "page_allocator" variable.zig
+  51 |         .create(Point).*.y.?.len orelse error.Bad;
+       "create" variable.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "Point" entity.name.type.zig
+       ")" punctuation.section.parens.end.zig
+       ".*" keyword.operator.other.zig
+       "y" variable.zig
+       ".?" keyword.operator.other.zig
+       "len" variable.zig
+       "orelse" keyword.control.conditional.zig
+       "error" storage.type.error.zig
+       "." punctuation.accessor.zig
+       "Bad" entity.name.error.zig
+       ";" punctuation.terminator.zig
+  52 | }
+       "}" punctuation.section.braces.end.zig
+  53 | test "prints {d}" {
+       "test" storage.type.test.zig
+       "\"prints {d}\"" string.quoted.double.zig
+       "{" punctuation.section.braces.begin.zig
+  54 |     std.debug.print("{} {d:0>2} {[name]s:<10} {{}} { no }\n", .{a});
+       "std" variable.zig
+       "debug" variable.zig
+       "print" variable.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "\"" string.quoted.double.zig
+       "{}" string.quoted.double.zig constant.other.placeholder.zig
+       " " string.quoted.double.zig
+       "{d:0>2}" string.quoted.double.zig constant.other.placeholder.zig
+       " " string.quoted.double.zig
+       "{[name]s:<10}" string.quoted.double.zig constant.other.placeholder.zig
+       " " string.quoted.double.zig
+       "{{}}" string.quoted.double.zig constant.character.escape.zig
+       " { no }" string.quoted.double.zig
+       "\\n" string.quoted.double.zig constant.character.escape.zig
+       "\"" string.quoted.double.zig
+       "," punctuation.separator.zig
+       "{" punctuation.section.braces.begin.zig
+       "a" variable.zig
+       "}" punctuation.section.braces.end.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+  55 |     try w.print(
+       "try" keyword.control.conditional.zig
+       "w" variable.zig
+       "print" variable.function.zig
+       "(" punctuation.section.parens.begin.zig
+  56 |         \\const {s} = "\n";
+       "\\\\const " string.quoted.other.zig
+       "{s}" string.quoted.other.zig constant.other.placeholder.zig
+       " = \"\\n\";" string.quoted.other.zig
+  57 |         \\  {{ {d} }}
+       "\\\\  " string.quoted.other.zig
+       "{{" string.quoted.other.zig constant.character.escape.zig
+       " " string.quoted.other.zig
+       "{d}" string.quoted.other.zig constant.other.placeholder.zig
+       " " string.quoted.other.zig
+       "}}" string.quoted.other.zig constant.character.escape.zig
+  58 |     , .{ name, 1 });
+       "," punctuation.separator.zig
+       "{" punctuation.section.braces.begin.zig
+       "name" variable.zig
+       "," punctuation.separator.zig
+       "1" constant.numeric.integer.zig
+       "}" punctuation.section.braces.end.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+  59 |     try shell.run("git commit {s}", .{m});
+       "try" keyword.control.conditional.zig
+       "shell" variable.zig
+       "run" variable.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "\"git commit " string.quoted.double.zig
+       "{s}" string.quoted.double.zig constant.other.placeholder.zig
+       "\"" string.quoted.double.zig
+       "," punctuation.separator.zig
+       "{" punctuation.section.braces.begin.zig
+       "m" variable.zig
+       "}" punctuation.section.braces.end.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+  60 |     var row = try db.row(
+       "var" storage.modifier.zig
+       "row" variable.zig
+       "=" keyword.operator.assignment.zig
+       "try" keyword.control.conditional.zig
+       "db" variable.zig
+       "row" variable.function.zig
+       "(" punctuation.section.parens.begin.zig
+  61 |         \\SELECT id, 'a' FROM users -- all
+       "\\\\" string.quoted.other.zig
+       "SELECT" string.quoted.other.zig keyword.other.DML.sql
+       " id, " string.quoted.other.zig
+       "'" string.quoted.other.zig string.quoted.single.sql punctuation.definition.string.begin.sql
+       "a" string.quoted.other.zig string.quoted.single.sql
+       "'" string.quoted.other.zig string.quoted.single.sql punctuation.definition.string.end.sql
+       " " string.quoted.other.zig
+       "FROM" string.quoted.other.zig keyword.other.DML.sql
+       " users " string.quoted.other.zig
+       "--" string.quoted.other.zig comment.line.double-dash.sql punctuation.definition.comment.sql
+       " all" string.quoted.other.zig comment.line.double-dash.sql
+  62 |         \\WHERE age > ?1
+       "\\\\" string.quoted.other.zig
+       "WHERE" string.quoted.other.zig keyword.other.DML.sql
+       " age " string.quoted.other.zig
+       ">" string.quoted.other.zig keyword.operator.comparison.sql
+       " " string.quoted.other.zig
+       "?1" string.quoted.other.zig constant.other.placeholder.sql
+  63 |     , .{18});
+       "," punctuation.separator.zig
+       "{" punctuation.section.braces.begin.zig
+       "18" constant.numeric.integer.zig
+       "}" punctuation.section.braces.end.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+  64 |     try db.exec("UPDATE t SET a = \"b\"", .{});
+       "try" keyword.control.conditional.zig
+       "db" variable.zig
+       "exec" variable.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "\"" string.quoted.double.zig
+       "UPDATE" string.quoted.double.zig keyword.other.DML.sql
+       " t " string.quoted.double.zig
+       "SET" string.quoted.double.zig keyword.other.DML.sql
+       " a " string.quoted.double.zig
+       "=" string.quoted.double.zig keyword.operator.comparison.sql
+       " " string.quoted.double.zig
+       "\\\"" string.quoted.double.zig constant.character.escape.zig
+       "b" string.quoted.double.zig
+       "\\\"" string.quoted.double.zig constant.character.escape.zig
+       "\"" string.quoted.double.zig
+       "," punctuation.separator.zig
+       "{" punctuation.section.braces.begin.zig
+       "}" punctuation.section.braces.end.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+  65 | }
+       "}" punctuation.section.braces.end.zig
+  66 | comptime {
+       "comptime" storage.modifier.zig
+       "{" punctuation.section.braces.begin.zig
+  67 |     asm volatile ("syscall"
+       "asm" keyword.control.zig
+       "volatile" storage.modifier.zig
+       "(" punctuation.section.parens.begin.zig
+       "\"syscall\"" string.quoted.double.zig
+  68 |         : [ret] "={rax}" (-> usize),
+       ":" punctuation.separator.zig
+       "ret" variable.zig
+       "\"={rax}\"" string.quoted.double.zig
+       "(" punctuation.section.parens.begin.zig
+       "->" keyword.operator.other.zig
+       "usize" storage.type.zig
+       ")" punctuation.section.parens.end.zig
+       "," punctuation.separator.zig
+  69 |         : [n] "{rax}" (n),
+       ":" punctuation.separator.zig
+       "n" variable.zig
+       "\"{rax}\"" string.quoted.double.zig
+       "(" punctuation.section.parens.begin.zig
+       "n" variable.zig
+       ")" punctuation.section.parens.end.zig
+       "," punctuation.separator.zig
+  70 |         : .{ .rcx = true });
+       ":" punctuation.separator.zig
+       "{" punctuation.section.braces.begin.zig
+       "rcx" variable.other.member.zig
+       "=" keyword.operator.assignment.zig
+       "true" constant.language.zig
+       "}" punctuation.section.braces.end.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+  71 | }
+       "}" punctuation.section.braces.end.zig
+  72 | usingnamespace foo; const f = async g(); io.async(h, .{}); const open = "open
+       "usingnamespace" keyword.other.usingnamespace.zig
+       "foo" variable.zig
+       ";" punctuation.terminator.zig
+       "const" storage.modifier.zig
+       "f" variable.zig
+       "=" keyword.operator.assignment.zig
+       "async" keyword.control.async.zig
+       "g" variable.function.zig
+       "(" punctuation.section.parens.begin.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+       "io" variable.zig
+       "async" variable.function.zig
+       "(" punctuation.section.parens.begin.zig
+       "h" variable.zig
+       "," punctuation.separator.zig
+       "{" punctuation.section.braces.begin.zig
+       "}" punctuation.section.braces.end.zig
+       ")" punctuation.section.parens.end.zig
+       ";" punctuation.terminator.zig
+       "const" storage.modifier.zig
+       "open" variable.zig
+       "=" keyword.operator.assignment.zig
+       "\"open" string.quoted.double.zig
+  73 | const after = MAX_LEN;
+       "const" storage.modifier.zig
+       "after" variable.zig
+       "=" keyword.operator.assignment.zig
+       "MAX_LEN" variable.constant.zig
+       ";" punctuation.terminator.zig

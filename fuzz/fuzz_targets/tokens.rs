@@ -34,8 +34,8 @@ use libfuzzer_sys::fuzz_target;
 /// Groovy's X-135; Elixir's X-138; CSS's X-125; Nix's X-103; Diff's X-163; x86's and ARM's
 /// assembly X-171; RISC-V's, MIPS's, Z80's and 6502's X-181; 68k's X-183; Dart's X-169; man pages'
 /// X-188; markdown's X-189, its fences' code on rules that keep guests checked too: [`Guests`];
-/// Perl's X-170; R's X-172).
-const RUN_SCANS: [Lang; 66] = [
+/// Perl's X-170; R's X-172; Zig's X-173).
+const RUN_SCANS: [Lang; 67] = [
     Lang::Bash,
     Lang::Makefile,
     Lang::Scss,
@@ -59,6 +59,7 @@ const RUN_SCANS: [Lang; 66] = [
     Lang::Dart,
     Lang::Perl,
     Lang::R,
+    Lang::Zig,
     Lang::Elixir,
     Lang::Haskell,
     Lang::LiterateHaskell,

@@ -101,6 +101,58 @@ fn wide_word_starting(b: &[u8], i: usize) -> bool {
     wide_char(b, i).is_some_and(is_wide_word)
 }
 
+/// Where the run of a name's ASCII bytes (`[A-Za-z0-9_]`) from `from` ends: sixteen bytes a step
+/// on x86-64 (SSE2's compares, the line's last step read again from its end less sixteen, as
+/// [`find_in`] does; Scala's, X-137), a byte a step elsewhere. Go's, Python's and Zig's names.
+#[inline(always)]
+pub fn name_run(b: &[u8], from: usize) -> usize {
+    let n = b.len();
+    #[cfg(target_arch = "x86_64")]
+    if n >= 16 && from < n {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is part of x86-64; every load reads `b[q..q + 16]` with `q + 16 <= n`
+        unsafe {
+            let misses = |q: usize| {
+                let w = _mm_loadu_si128(b.as_ptr().add(q).cast());
+                // a letter: `(c | 0x20) - 'a' < 26`, unsigned, as a signed compare biased by 128
+                let l = _mm_add_epi8(
+                    _mm_or_si128(w, _mm_set1_epi8(0x20)),
+                    _mm_set1_epi8((128u8.wrapping_sub(b'a')) as i8),
+                );
+                let alpha = _mm_cmplt_epi8(l, _mm_set1_epi8((128 + 26) as u8 as i8));
+                let d = _mm_add_epi8(w, _mm_set1_epi8((128u8.wrapping_sub(b'0')) as i8));
+                let digit = _mm_cmplt_epi8(d, _mm_set1_epi8((128 + 10) as u8 as i8));
+                let us = _mm_cmpeq_epi8(w, _mm_set1_epi8(b'_' as i8));
+                let m = _mm_or_si128(_mm_or_si128(alpha, digit), us);
+                !(_mm_movemask_epi8(m) as u32) & 0xffff
+            };
+            let mut i = from;
+            while i + 16 <= n {
+                let m = misses(i);
+                if m != 0 {
+                    return i + m.trailing_zeros() as usize;
+                }
+                i += 16;
+            }
+            if i == n {
+                return n;
+            }
+            let q = n - 16;
+            let m = misses(q) >> (i - q);
+            return if m != 0 {
+                i + m.trailing_zeros() as usize
+            } else {
+                n
+            };
+        }
+    }
+    let mut e = from;
+    while e < n && WORD[usize::from(b[e])] {
+        e += 1;
+    }
+    e
+}
+
 /// Where the run of `\w` ([`is_word`]) at `p` ends: ASCII's bytes on the table at once, inline;
 /// the run on from a byte past ASCII out of line ([`wide_word_end`]).
 pub fn word_end(b: &[u8], mut p: usize) -> usize {

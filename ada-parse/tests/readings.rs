@@ -693,6 +693,94 @@ fn r() {
     readings("r", Lang::R, text);
 }
 
+/// Zig's readings (X-173, a scanner of ada's own): docs and comments, imports and aliases, error
+/// sets, containers and their fields (a primitive's name among them), types in fields, parameters
+/// and results, primitives anywhere, signatures across lines, captures, labels and labeled
+/// switches, enum literals and declaration literals, a chain over lines, operators by the longest
+/// match, numbers, escapes, format strings' placeholders by the call and by the arguments after
+/// them, SQL in a driver's calls, inline assembly, what left the language and what is new in it,
+/// a string open at its line's end. The departures from bat's grammar are pinned in ada-parse's
+/// `zig` tests.
+#[test]
+fn zig() {
+    let text = concat!(
+        "//! A module's doc, for the whole file.\n",
+        "const std = @import(\"std\");\n",
+        "const Allocator = std.mem.Allocator;\n",
+        "pub const Error = error{ OutOfMemory, Closed } || std.Io.Reader.Error;\n",
+        "\n",
+        "/// A point; `x` first.\n",
+        "//// not a doc\n",
+        "pub const Point = extern struct {\n",
+        "    x: f32 = 0,\n",
+        "    y: ?*align(4) const Elem = null, // a comment\n",
+        "    type: [N:0]u8,\n",
+        "    comptime flag: bool = true,\n",
+        "\n",
+        "    const Self = @This();\n",
+        "    pub const origin: Point = .{ .x = 0.0, .y = null };\n",
+        "\n",
+        "    pub fn init(self: *Self, comptime T: type, items: []const T) !Self {\n",
+        "        var sum: T = 0;\n",
+        "        for (items, 0..) |item, i| sum += item * @as(T, @intCast(i));\n",
+        "        errdefer |err| std.log.err(\"{s}: {t}\", .{ @src().fn_name, err });\n",
+        "        return .{ .x = @floatFromInt(sum) };\n",
+        "    }\n",
+        "};\n",
+        "const Kind = enum(u8) { red, green = 0x1F, @\"or\", _ };\n",
+        "const Value = union(Kind) { red: void, green: i64 };\n",
+        "const Pair = struct { u32, Point };\n",
+        "const Regs = bitpack struct(u16) { lo: u8, hi: u8 };\n",
+        "extern \"c\" fn puts(s: [*:0]const u8, ...) callconv(.c) c_int;\n",
+        "fn List(comptime T: type) type {\n",
+        "    return struct { head: std.AutoHashMap(u32, std.ArrayList(T)), cb: *const fn (T, usize) anyerror!void };\n",
+        "}\n",
+        "fn long(\n",
+        "    a: u32,\n",
+        "    noalias b: anytype,\n",
+        ") align(16) error{Bad}!@TypeOf(b) {\n",
+        "    const n, var m: u64 = .{ 1_000, 0b1010 };\n",
+        "    outer: while (m > n) : (m -%= 1) {\n",
+        "        if (a == 3 and b != 'x' or !c) continue :outer else break;\n",
+        "    }\n",
+        "    const v = blk: {\n",
+        "        break :blk switch (a) {\n",
+        "            0...9, 'a' => .digit,\n",
+        "            .red, .green => |tag| @tagName(tag),\n",
+        "            else => unreachable,\n",
+        "        };\n",
+        "    };\n",
+        "    sw: switch (v) { .digit => continue :sw .red, else => {} }\n",
+        "    _ = m +| 1 <<| 2; m *%= 3; m ^= ~n; m >>= 0x1.8p-3;\n",
+        "    const s = \"tab\\t q\\\" \\x41 \\u{1F600} \\q\" ++ [_]u8{ '\\n', '要' } ** 2;\n",
+        "    return std.heap.page_allocator\n",
+        "        .create(Point).*.y.?.len orelse error.Bad;\n",
+        "}\n",
+        "test \"prints {d}\" {\n",
+        "    std.debug.print(\"{} {d:0>2} {[name]s:<10} {{}} { no }\\n\", .{a});\n",
+        "    try w.print(\n",
+        "        \\\\const {s} = \"\\n\";\n",
+        "        \\\\  {{ {d} }}\n",
+        "    , .{ name, 1 });\n",
+        "    try shell.run(\"git commit {s}\", .{m});\n",
+        "    var row = try db.row(\n",
+        "        \\\\SELECT id, 'a' FROM users -- all\n",
+        "        \\\\WHERE age > ?1\n",
+        "    , .{18});\n",
+        "    try db.exec(\"UPDATE t SET a = \\\"b\\\"\", .{});\n",
+        "}\n",
+        "comptime {\n",
+        "    asm volatile (\"syscall\"\n",
+        "        : [ret] \"={rax}\" (-> usize),\n",
+        "        : [n] \"{rax}\" (n),\n",
+        "        : .{ .rcx = true });\n",
+        "}\n",
+        "usingnamespace foo; const f = async g(); io.async(h, .{}); const open = \"open\n",
+        "const after = MAX_LEN;\n",
+    );
+    readings("zig", Lang::Zig, text);
+}
+
 /// Elixir's readings (X-138, a scanner of ada's own): a hashbang, a module's head, `@moduledoc`
 /// and `@doc` (a heredoc, a `~S` one, a string, `false`), attributes, `use`/`import`/`alias`,
 /// function heads with guards, defaults and `do:`, a head across lines, a protocol's head without

@@ -27,7 +27,7 @@ mod tests;
 mod text;
 
 use crate::emit::{Rules, Run, Runs, Sink, Spans};
-use crate::prim::{WORD, char_len, is_name_start, wide_word_end};
+use crate::prim::{char_len, is_name_start, name_run, wide_word_end};
 use crate::regex;
 use crate::sql;
 use crate::words::{Words, text_len};
@@ -853,58 +853,6 @@ fn name_end(b: &[u8], p: usize) -> usize {
     let mut e = name_run(b, p + 1);
     if e < b.len() && b[e] >= 0x80 {
         e = wide_word_end(b, e);
-    }
-    e
-}
-
-/// Where the run of a name's ASCII bytes (`[A-Za-z0-9_]`) from `from` ends: sixteen bytes a step
-/// on x86-64 (SSE2's compares, the line's last step read again from its end less sixteen, as
-/// [`crate::prim::find_in`] does; Scala's, X-137), a byte a step elsewhere.
-#[inline(always)]
-fn name_run(b: &[u8], from: usize) -> usize {
-    let n = b.len();
-    #[cfg(target_arch = "x86_64")]
-    if n >= 16 && from < n {
-        use std::arch::x86_64::*;
-        // SAFETY: SSE2 is part of x86-64; every load reads `b[q..q + 16]` with `q + 16 <= n`
-        unsafe {
-            let misses = |q: usize| {
-                let w = _mm_loadu_si128(b.as_ptr().add(q).cast());
-                // a letter: `(c | 0x20) - 'a' < 26`, unsigned, as a signed compare biased by 128
-                let l = _mm_add_epi8(
-                    _mm_or_si128(w, _mm_set1_epi8(0x20)),
-                    _mm_set1_epi8((128u8.wrapping_sub(b'a')) as i8),
-                );
-                let alpha = _mm_cmplt_epi8(l, _mm_set1_epi8((128 + 26) as u8 as i8));
-                let d = _mm_add_epi8(w, _mm_set1_epi8((128u8.wrapping_sub(b'0')) as i8));
-                let digit = _mm_cmplt_epi8(d, _mm_set1_epi8((128 + 10) as u8 as i8));
-                let us = _mm_cmpeq_epi8(w, _mm_set1_epi8(b'_' as i8));
-                let m = _mm_or_si128(_mm_or_si128(alpha, digit), us);
-                !(_mm_movemask_epi8(m) as u32) & 0xffff
-            };
-            let mut i = from;
-            while i + 16 <= n {
-                let m = misses(i);
-                if m != 0 {
-                    return i + m.trailing_zeros() as usize;
-                }
-                i += 16;
-            }
-            if i == n {
-                return n;
-            }
-            let q = n - 16;
-            let m = misses(q) >> (i - q);
-            return if m != 0 {
-                i + m.trailing_zeros() as usize
-            } else {
-                n
-            };
-        }
-    }
-    let mut e = from;
-    while e < n && WORD[usize::from(b[e])] {
-        e += 1;
     }
     e
 }

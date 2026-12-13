@@ -74,16 +74,19 @@ LANGS=(
   dart 2255 7
   # X-188: from its first corpus's cmin (2026-11-21, after its 300 s smoke)
   manpage 5124 1
-  # X-170, X-191: Perl, from its cmin after X-191's 300 s smoke (2026-11-22: its HTML, CSS, JavaScript,
-  # JSON and XML bodies and the guest pass on the run path; X-170's corpus had reached 5,955 edges)
-  perl 16080 27
+  # X-170, X-191: Perl, from its cmin after X-173's 300 s smoke (2026-12-13): 20,323 edges, weighted, as
+  # markdown's below, by those outside its guests' modules (HTML's, CSS's, JavaScript's, JSON's and XML's)
+  perl 13894 33
   # X-190: markdown, from its first corpus's cmin (2026-11-22, X-189's seeding and 300 s smoke: 52,100 edges).
   # A fence's code runs on its language's scanner, so 47 K of those edges are other rows' code: its weight is
   # the 4,733 outside the other languages' modules (markdown.rs, the shared code, core), or its worker would be
   # markdown's alone, one lane of the runner's four
   markdown 4733 36
-  # X-172: R, from its cmin after the 300 s smoke and 900 s follow-up (2026-12-12)
-  r 2672 8
+  # X-172, X-197: R, from its cmin after X-173's 300 s smoke and 900 s follow-up (2026-12-13): 17,099 edges, by
+  # those outside its guests' modules (C++'s, HTML's, JavaScript's, CSS's and SCSS's)
+  r 5881 30
+  # X-173: Zig, from its cmin after the 300 s smoke and 900 s follow-up (2026-12-13)
+  zig 5360 8
 )
 typeset -A weight pass
 for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done
