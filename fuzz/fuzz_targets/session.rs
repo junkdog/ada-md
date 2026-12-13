@@ -7,9 +7,9 @@
 //! keys and mouse events through the default keymap (a drag selects text, and presses an op or a
 //! few apart count as double and triple clicks), and `T` lists two extra themes with wide, empty
 //! and ASCII glyphs. The document is markdown, code, config, a diff, plain text or an image, as its
-//! name says, and links lead to code files at a `#L42` line. One read from `-` grows as stdin
-//! would, a few lines at a time when the script says stdin grew, until it says stdin ended
-//! (FEAT-027). `S` and the settings popup (`F2`, `,`)
+//! name says, and links lead to code files at a `#L42` line. One read from `-` is typed by that
+//! name, as `-l` types a pipe, and grows as stdin would, a few lines at a time when the script
+//! says stdin grew, until it says stdin ended (FEAT-027). `S` and the settings popup (`F2`, `,`)
 //! read a fuzzed config file, answered at once as the interactive loop does, and it is never
 //! written: what `S` would write, and what the popup's `s` writes, must read back with nothing left
 //! to save. Every step is painted, and the rows kept on quit replay to the last frame. Nothing may
@@ -1410,8 +1410,21 @@ fuzz_target!(|data: &[u8]| {
     let graphics: Option<(u8, u8, u8)> = u.arbitrary().unwrap_or_default();
     let stdin = u.ratio(1, 16).unwrap_or(false);
     let name: usize = u.int_in_range(0..=DOC_NAMES.len() - 1).unwrap_or(0);
+    // a pipe still open comes in whole lines (`effects::take`), so its text ends in a line break
+    let doc: Arc<str> = match stdin && !doc.is_empty() && !doc.ends_with('\n') {
+        true => format!("{doc}\n").into(),
+        false => doc,
+    };
 
     let mut state = State::new(theme(), config);
+    // a pipe typed by the name's type, as `ada -l LANG` types one: a pipe of code or text then
+    // grows in place, and `StdinGrew` takes its lines by `Cmd::TakeStdin` (an untyped pipe only
+    // past 1 MiB, so round 16 never reached it). From the name the input already decodes, which a
+    // pipe doesn't otherwise use, so saved inputs decode as before
+    if stdin {
+        state.config.language = ada::filetype::FileType::by_path(Path::new(DOC_NAMES[name]))
+            .map(|t| (PathBuf::from("-"), t));
+    }
     state.themes.extend_from_slice(extra_themes());
     let out = Rc::new(RefCell::new(Vec::new()));
     let screen = Screen::new(Tap(out.clone()), Cells::new(state.size.w, state.size.h));

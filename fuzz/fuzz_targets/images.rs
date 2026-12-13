@@ -10,7 +10,8 @@
 //!     them), shrunk as stored and then turned, as ada does
 //!   - a GIF is its first frame on its logical screen, transparent around it, as `image` composes it;
 //!     where gif decodes the frame one way read whole and another a row at a time (a malformed LZW
-//!     tail, IMG-008), the reference is the frame as ada reads it, composed the same way
+//!     stream, IMG-008 and IMG-009), the reference is the frame's rows on the screen as ada reads
+//!     them, composed the same way
 //!   - kitty's payload, base64 and PNG decoded back, is the pixels
 //!   - encoded for each protocol, its rows as a host's text (`Encoded::rows`, FEAT-037) are the
 //!     rows asked for, each its columns wide, with the sequences each protocol writes after them,
@@ -100,9 +101,11 @@ fn naive(src: (u32, u32), dst: (u32, u32), channels: usize, px: &[u8]) -> Vec<u8
 /// A GIF's first frame read a row at a time (`fill_buffer`, as ada reads it, so a frame is never
 /// held whole) and composed on its logical screen as `image` composes it (transparent around
 /// it, cut at the screen's edges); `None` where that read gives what the whole read
-/// (`read_into_buffer`, `image`'s) gives, or fails. The two differ where the frame's LZW stream
-/// runs on past its last pixel without an end code, in the frame's last rows (IMG-008, fuzz
-/// round 14): gif's own quirk, the whole read the right one. An interlaced frame ada reads whole.
+/// (`read_into_buffer`, `image`'s) gives, or fails. Only the frame's rows on the screen are read
+/// by rows, as ada stops there. The two reads differ on some malformed LZW streams: one that runs
+/// on past the frame's last pixel without an end code (IMG-008, fuzz round 14), or split into
+/// sub-blocks of a byte or two (round 16, from mid-frame on, the row read failing further down):
+/// gif 0.14.2's own quirk, the whole read the right one. An interlaced frame ada reads whole.
 fn gif_rows_on_screen(file: &[u8]) -> Option<DynamicImage> {
     let decoder = || {
         let mut options = gif::DecodeOptions::new();
@@ -118,7 +121,12 @@ fn gif_rows_on_screen(file: &[u8]) -> Option<DynamicImage> {
     if frame.interlaced || fw == 0 || fw * fh > 4 << 20 {
         return None;
     }
-    let mut by_rows = vec![0; fw * fh * 4];
+    // the rows ada reads: a frame's rows past the screen's bottom are cut, so never read
+    let shown = fh.min(sh.saturating_sub(top) as usize);
+    if shown == 0 {
+        return None;
+    }
+    let mut by_rows = vec![0; fw * shown * 4];
     for row in by_rows.chunks_mut(fw * 4) {
         if !rows.fill_buffer(row).ok()? {
             return None;
@@ -128,16 +136,16 @@ fn gif_rows_on_screen(file: &[u8]) -> Option<DynamicImage> {
     whole.next_frame_info().ok()??;
     let mut at_once = vec![0; fw * fh * 4];
     whole.read_into_buffer(&mut at_once).ok()?;
-    if by_rows == at_once {
+    if by_rows == at_once[..by_rows.len()] {
         return None;
     }
-    let frame = image::RgbaImage::from_raw(fw as u32, fh as u32, by_rows)?;
+    let frame = image::RgbaImage::from_raw(fw as u32, shown as u32, by_rows)?;
     Some(DynamicImage::ImageRgba8(image::RgbaImage::from_fn(
         sw,
         sh,
         |x, y| {
             let (fx, fy) = (x.wrapping_sub(left), y.wrapping_sub(top));
-            if (fx as usize) < fw && (fy as usize) < fh {
+            if (fx as usize) < fw && (fy as usize) < shown {
                 *frame.get_pixel(fx, fy)
             } else {
                 image::Rgba([0; 4])
@@ -256,7 +264,8 @@ fuzz_target!(|data: &[u8]| {
             _ => None,
         };
         // a GIF frame gif decodes one way read whole (`image`) and another a row at a time (ada):
-        // the frame as ada reads it, composed as `image` composes it, is the reference
+        // the frame's rows on the screen as ada reads them, composed as `image` composes it, are the
+        // reference
         let img = match img {
             Some(_) if image::guess_format(file).ok() == Some(ImageFormat::Gif) => {
                 gif_rows_on_screen(file).or(img)
