@@ -97,8 +97,9 @@ tables rank on), the first finished synchronized update (DEC 2026) that shows it
 
 ### Known timeouts
 
-`timeouts.py` lists the cells that always hit their cap: md-tui 0.11.0 on XL (284 s to paint, against 90 s), bat
-0.26.1 on `huge.log` and mcat 0.6.5 on both huge files, printed whole (over 60 s). They're skipped while the
+`timeouts.py` lists the cells that always hit their cap: md-tui 0.11.0 on XL (284 s to paint, against 90 s) and
+mcat 0.6.5 on both huge files, printed whole (over 60 s); bat 0.26.1 on `huge.log` was listed until bat 0.27.0
+printed it in 18.8 s (2026-12-13). They're skipped while the
 installed tool's `--version` still names that version: `mkspec.py` leaves the job out and `b2p.zsh` the command,
 which saves 11 minutes of lane time (about 5 of wall time) and 12 of the previewer files. The tables don't change:
 `doctables.py` shows a skipped b2p cell as `> 60 s`, as when it was killed, and md-tui's XL cells were empty

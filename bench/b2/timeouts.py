@@ -12,8 +12,8 @@ B = (os.environ.get("B2_ROOT") or os.path.join(os.path.dirname(os.path.abspath(_
 KNOWN = [
     # 284 s and 283 s of CPU to paint the 2 MB document, against the 90 s cap (feature-matrix-comparison)
     dict(bench="b2", tool="mdtui", bin=B + "/mdt", version="0.11.0", cells=["mdtui-xl"]),
-    # bat takes minutes to print 80 MB; mcat never printed either huge file in 60 s
-    dict(bench="b2p", tool="bat", bin="/usr/bin/bat", version="0.26.1", cells=["huge.log whole bat"]),
+    # mcat never printed either huge file in 60 s (bat 0.26.1 on huge.log whole was listed too, until 0.27.0
+    # printed it in 18.8 s on 2026-12-13)
     dict(bench="b2p", tool="mcat", bin=B + "/mcat", version="0.6.5",
          cells=["huge.json whole mcat", "huge.log whole mcat"]),
 ]

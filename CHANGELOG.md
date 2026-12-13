@@ -29,7 +29,7 @@ diff's paths to their files. R and Zig join, 75 languages in all, and large docu
 
 ### Performance
 
-- Large documents: a 2 MB note's session peaks at ‹B2› MiB, down from ‹B2›.
+- Large documents take 27% less memory (a 2 MB note: 72.4 → 53.0 MiB), and open and reload nearly twice as fast.
 - Less memory for history: only the latest large document stays parsed, the others are read again on the way back.
 - Diffs highlight 17% faster; printing is faster, tables most of all.
 
