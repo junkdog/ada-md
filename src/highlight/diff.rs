@@ -232,7 +232,8 @@ pub(super) struct Diff {
     /// `+`'s, `-`'s and `!`'s rules, the mark's and the text's, as Diff's lexer gives them.
     marks: [(Rule, Rule); 3],
     spans: Vec<Span>,
-    /// A line's runs as a lexer gives them, before they're laid into the block's.
+    /// A line's runs as Diff's lexer gives them, before they're laid into the block's: a hunk
+    /// line's text is lexed in place, at the block's end (X-175).
     runs: Vec<Run>,
     /// The old side's runs of a context line, which only its state is wanted from.
     spare: Vec<Run>,
@@ -243,6 +244,8 @@ pub(super) struct Diff {
     preamble: Preamble,
     /// The block's lines' changed words, and the next line's place among them.
     words: words::Words,
+    /// The vector a block's lines are read into, empty between blocks.
+    block_lines: Vec<&'static str>,
     next: usize,
     /// An added line's whitespace errors, and its words runs where it has any.
     errors: Vec<(u32, u32)>,
@@ -278,6 +281,7 @@ impl Diff {
             header: None,
             preamble: Preamble::new(theme),
             words: words::Words::default(),
+            block_lines: Vec::new(),
             next: 0,
             errors: Vec::new(),
             pieces: Vec::new(),
@@ -337,22 +341,33 @@ impl Diff {
         theme: &SyntaxTheme,
         out: &mut LineRuns,
     ) -> Option<usize> {
-        let mut raw = raw.map(|r| Lines(Some(r)));
+        // each text's `\n`s found 64 bytes a step, ahead of its lines, as ada-parse splits a
+        // block's (X-087): a search from each line's start cost a call and a missed exit a line,
+        // twice in an expanded block (X-175)
+        let mut nl = ada_parse::Newlines::new(text.as_bytes());
+        // the raw text, its `\n`s, and where its next line starts: `None` past its last
+        let mut raw = raw.map(|r| (r, ada_parse::Newlines::new(r.as_bytes()), Some(0)));
         let mut at = 0;
         for _ in 0..max {
-            let rest = &text[at..];
-            let (line, next) = match memchr::memchr(b'\n', rest.as_bytes()) {
-                Some(i) => (&rest[..i], Some(at + i + 1)),
-                None => (rest, None),
-            };
+            let e = nl.next();
+            let (line, next) = (&text[at..e], (e < text.len()).then_some(e + 1));
             // the line as the diff has it, its tabs and `\r`, which its words are told by
             let (own, rest) = match &mut raw {
-                Some(raw) => (raw.next_raw().unwrap_or(line), *raw),
+                Some((r, raw_nl, start)) => match *start {
+                    Some(p) => {
+                        let (r, re) = (*r, raw_nl.next());
+                        *start = (re < r.len()).then_some(re + 1);
+                        (&r[p..re], Lines(start.map(|s| &r[s..])))
+                    }
+                    None => (line, Lines(None)),
+                },
                 None => (line, Lines(next.map(|n| &text[n..]))),
             };
             let line = line.strip_suffix('\r').unwrap_or(line);
+            // by reference: copied in, its fields' four stores were read back as two 16-byte
+            // loads at each line's start, which no store forwards (X-175)
             let ahead = Ahead { rest, more };
-            self.line((line, own), ahead, theme, out);
+            self.line((line, own), &ahead, theme, out);
             at = next?;
         }
         Some(at)
@@ -365,7 +380,7 @@ impl Diff {
     fn line(
         &mut self,
         (line, own): (&str, &str),
-        ahead: Ahead<'_>,
+        ahead: &Ahead<'_>,
         theme: &SyntaxTheme,
         out: &mut LineRuns,
     ) {
@@ -382,14 +397,14 @@ impl Diff {
         if !line.starts_with('\\') {
             self.block = None;
         }
-        let mut next = ahead;
+        let mut next = *ahead;
         if self.header_line(line, next.next(), out) {
             self.unhunked = false;
             return;
         }
         if let Some(hunk) = ada_parse::diff_hunk(line) {
             self.start(theme);
-            self.assembly((None, (hunk.old, hunk.new), ahead), theme);
+            self.assembly((None, (hunk.old, hunk.new), *ahead), theme);
             self.left = (hunk.old > 0 || hunk.new > 0).then_some((hunk.old, hunk.new));
             let (s, e) = hunk.section;
             return self.hunk_line(line, line, (s as u32, e as u32), theme, out);
@@ -587,13 +602,13 @@ impl Diff {
     /// git's shows (PGR-005): a `-` or `+` line outside a hunk starts one of no counts
     /// ([`LOOSE`]), which a line neither changed nor context ends, or a file's `---` and `+++`
     /// headers.
-    fn loose(&mut self, line: &str, ahead: Ahead<'_>, theme: &SyntaxTheme) {
+    fn loose(&mut self, line: &str, ahead: &Ahead<'_>, theme: &SyntaxTheme) {
         if !self.unhunked {
             return;
         }
         match self.left {
             Some(LOOSE) => {
-                if file_follows(line, ahead, true) {
+                if file_follows(line, *ahead, true) {
                     self.left = None;
                 }
             }
@@ -602,7 +617,7 @@ impl Diff {
                 && !line.starts_with("+++") =>
             {
                 self.resolve(theme);
-                self.assembly((Some(line), LOOSE, ahead), theme);
+                self.assembly((Some(line), LOOSE, *ahead), theme);
                 self.left = Some(LOOSE);
                 (self.old, self.new) = (State::default(), State::default());
             }
@@ -614,7 +629,7 @@ impl Diff {
     /// line that ends it early (a hunk's lines miscounted, as a patch edited by hand has them:
     /// a line neither side has room for, or a file's `---`, `+++` and `@@`, PGR-006). `ahead`
     /// are the lines after it.
-    fn body(&mut self, line: &str, ahead: Ahead<'_>) -> Option<Body> {
+    fn body(&mut self, line: &str, ahead: &Ahead<'_>) -> Option<Body> {
         if let Some(other) = self.other {
             return self.other_body(other, line);
         }
@@ -625,7 +640,7 @@ impl Diff {
                 *new -= 1;
                 Side::New
             }
-            Some(b'-') if *old > 0 && !(!loose && file_follows(line, ahead, false)) => {
+            Some(b'-') if *old > 0 && !(!loose && file_follows(line, *ahead, false)) => {
                 *old -= 1;
                 Side::Old
             }
@@ -770,7 +785,7 @@ impl Diff {
     /// Where a hunk's line, `own` as the diff has it, of `side`, the hunk's counts `left` before
     /// it, is in a change block: at a block's first line, the block is read in `ahead` and its
     /// words found.
-    fn block(&mut self, own: &str, side: Side, left: Option<(u32, u32)>, ahead: Ahead<'_>) {
+    fn block(&mut self, own: &str, side: Side, left: Option<(u32, u32)>, ahead: &Ahead<'_>) {
         match (side, self.block) {
             (Side::Both, _) => self.block = None,
             (Side::Old, Some(false)) | (Side::New, Some(_)) => {
@@ -782,14 +797,18 @@ impl Diff {
                 self.next = 0;
                 // a block whose first line is added, or whose hunk adds no more lines, is one
                 // side's alone: no pairs
+                let mut lines = recycle(std::mem::take(&mut self.block_lines));
                 let read = match (side, left) {
-                    (Side::Old, Some((_, new))) if new > 0 => read_block(own, left, ahead),
+                    (Side::Old, Some((_, new))) if new > 0 => {
+                        read_block(own, left, *ahead, &mut lines)
+                    }
                     _ => None,
                 };
                 match read {
-                    Some((lines, old)) => self.words.block(&lines, old),
+                    Some(old) => self.words.block(&lines, old),
                     None => self.words.block(&[], 0),
                 }
+                self.block_lines = recycle(lines);
             }
         }
     }
@@ -861,12 +880,12 @@ impl Diff {
                 }
             }
         }
-        // the language the line shows in: a context line's the new file's
-        let shown = self.files[match side {
+        // the side the line shows on, its language's: a context line's the new file's
+        let lexed = match side {
             Side::Old => Side::Old,
             _ => Side::New,
-        } as usize];
-        if shown == File::Unnamed {
+        };
+        if self.files[lexed as usize] == File::Unnamed {
             if let Some(m) = mark {
                 let (mark, text) = self.marks[m];
                 open.push(marked, mark);
@@ -878,37 +897,61 @@ impl Diff {
         }
         // the mark is ASCII, or the line is shorter than it
         let text = line.get(marked as usize..).unwrap_or_default();
-        self.runs.clear();
-        match side {
-            Side::Old => self.lex(Side::Old, text, theme, true),
-            Side::New => self.lex(Side::New, text, theme, true),
-            Side::Both => {
-                let before = self.new;
-                self.lex(Side::New, text, theme, true);
-                // the old side, from where it is: the new side's state when they're the same
-                match self.files {
-                    [File::Lang(i), File::Lang(j)] if i == j && self.old == before => {
-                        self.old = self.new;
-                    }
-                    _ => self.lex(Side::Old, text, theme, false),
+        // a changed line's mark, then its text's runs lexed in place after it, their ends moved
+        // past the mark: not lexed apart and copied over (X-175)
+        if let Some(m) = mark {
+            open.push(marked, self.marks[m].0);
+        }
+        let from = open.runs.len();
+        // the new side's state before a context line, which its old side starts from when the
+        // sides' states are the same
+        let before = match side {
+            Side::Both => self.new,
+            _ => State::default(),
+        };
+        self.lex(lexed, text, theme, Some(open.runs));
+        if side == Side::Both {
+            // the old side, from where it is: the new side's state when they're the same
+            match self.files {
+                [File::Lang(i), File::Lang(j)] if i == j && self.old == before => {
+                    self.old = self.new;
                 }
+                _ => self.lex(Side::Old, text, theme, None),
             }
         }
-        match mark {
-            Some(m) => open.push(marked, self.marks[m].0),
-            None if !self.runs.is_empty() => open.push(marked, NONE),
-            None => {}
+        let runs = &mut open.runs[from..];
+        for r in runs.iter_mut() {
+            r.end += marked;
         }
-        for r in &self.runs {
-            open.push(r.end + marked, r.rule);
+        // a context line's mark plain, joined to its text's first run where that's plain too;
+        // a changed line's joined where its first run is the mark's rule (as `OpenLine::push`)
+        if let Some(&first) = runs.first() {
+            let prev = match mark {
+                Some(_) => open.runs[from - 1].rule,
+                None => NONE,
+            };
+            match (mark, first.rule == prev) {
+                (Some(_), true) => {
+                    open.runs[from - 1].end = first.end;
+                    open.runs.remove(from);
+                }
+                (None, false) => open.runs.insert(
+                    from,
+                    Run {
+                        end: marked,
+                        rule: NONE,
+                    },
+                ),
+                _ => {}
+            }
         }
         open.end();
     }
 
     /// Lex `text`, a hunk line's after its mark, on `side`'s state in its file's language:
-    /// into `runs` when `shown`, else for the state alone (a context line's old side). Nothing
+    /// its runs at `shown`'s end, else for the state alone (a context line's old side). Nothing
     /// for a file in no language ada lexes.
-    fn lex(&mut self, side: Side, text: &str, theme: &SyntaxTheme, shown: bool) {
+    fn lex(&mut self, side: Side, text: &str, theme: &SyntaxTheme, shown: Option<&mut Vec<Run>>) {
         let File::Lang(i) = self.files[side as usize] else {
             return;
         };
@@ -918,16 +961,9 @@ impl Diff {
             Side::Old => &mut self.old,
             _ => &mut self.new,
         };
-        if shown {
+        if let Some(runs) = shown {
             let resolving = &mut Resolving { rules, theme };
-            ada_parse::lex_runs(
-                lang,
-                text,
-                state,
-                &mut self.spans,
-                resolving,
-                &mut self.runs,
-            );
+            ada_parse::lex_runs(lang, text, state, &mut self.spans, resolving, runs);
         } else {
             self.spare.clear();
             ada_parse::lex_runs(
@@ -1116,16 +1152,17 @@ impl Diff {
 }
 
 /// Read the change block `first` starts, the hunk's counts `left` before it, as [`Diff::body`]
-/// will read its lines: its lines as the diff has them (tabs, a `\r` at the end), and how many
-/// are removed lines; `None` when the block is past [`BLOCK_LINES`] or [`BLOCK_BYTES`].
+/// will read its lines: its lines as the diff has them (tabs, a `\r` at the end) into `block`,
+/// which is empty, and how many are removed lines; `None` when the block is past
+/// [`BLOCK_LINES`] or [`BLOCK_BYTES`].
 fn read_block<'a>(
     first: &'a str,
     left: Option<(u32, u32)>,
     ahead: Ahead<'a>,
-) -> Option<(Vec<&'a str>, usize)> {
+    block: &mut Vec<&'a str>,
+) -> Option<usize> {
     let (mut old, mut new) = left?;
     let (mut lines, mut bytes, mut removed) = (0, 0, 0);
-    let mut block = Vec::new();
     // `after` the lines after `line`
     let (mut line, mut after) = (first, ahead);
     loop {
@@ -1162,7 +1199,14 @@ fn read_block<'a>(
             None => break,
         }
     }
-    Some((block, removed))
+    Some(removed)
+}
+
+/// `v` emptied, as a vector of strings of another lifetime on the same allocation: a change
+/// block's lines are read into one vector, kept from block to block.
+fn recycle<'b>(mut v: Vec<&str>) -> Vec<&'b str> {
+    v.clear();
+    v.into_iter().map(|_| unreachable!("emptied")).collect()
 }
 
 /// The longest `+++` line [`file_follows`] takes for a header: past it, a streamed print may hold

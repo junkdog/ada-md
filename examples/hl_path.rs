@@ -140,6 +140,11 @@ fn main() {
                     if let Some(tint) = spans.tint(n) {
                         tint.hash(&mut h);
                     }
+                    // and its changed words (FEAT-023, X-175); none on any other line
+                    let words = spans.words(n);
+                    if !words.is_empty() {
+                        format!("{words:?}").hash(&mut h);
+                    }
                     u32::MAX.hash(&mut h);
                 }
             }

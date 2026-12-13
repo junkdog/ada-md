@@ -276,9 +276,9 @@ pub const IGNORED_SUFFIXES: &[&str] = &[
     ".in",
 ];
 
-/// The extensions and whole file names each language's syntax claims, lowercase: syntect
-/// compares them ignoring ASCII case.
-static EXTENSIONS: &[(Lang, &[&str])] = &[
+/// The extensions and whole file names each language's syntax claims: syntect compares them
+/// ignoring ASCII case. Looked up through [`BY_FIRST`].
+const EXTENSIONS: &[(Lang, &[&str])] = &[
     (
         Lang::Json,
         &[
@@ -571,6 +571,69 @@ static EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Clojure, &["clj", "cljc", "cljs", "edn"]),
 ];
 
+/// Each language with its [`Lang::name`] and [`Lang::label`], in [`Lang::ALL`]'s order, so that a
+/// search by name compares strings in a loop, with no call for each language (X-175).
+static NAMES: [(Lang, &str, &str); Lang::ALL.len()] = {
+    let mut names = [(Lang::Json, "", ""); Lang::ALL.len()];
+    let mut i = 0;
+    while i < names.len() {
+        let l = Lang::ALL[i];
+        names[i] = (l, l.name(), l.label());
+        i += 1;
+    }
+    names
+};
+
+/// How many extensions and names [`EXTENSIONS`] holds.
+const EXTENSION_COUNT: usize = {
+    let (mut n, mut i) = (0, 0);
+    while i < EXTENSIONS.len() {
+        n += EXTENSIONS[i].1.len();
+        i += 1;
+    }
+    n
+};
+
+/// [`EXTENSIONS`]' names, each with its language, grouped by their first byte in lowercase and in
+/// the table's order within a group, and where each byte's group starts (the next byte's start its end): a
+/// lookup compares the names of its first byte's group alone (X-175: a search through the whole
+/// table, and through it again for the extension of a name it didn't find, was 6% of Diff's time in
+/// ada, where each file's header names a language). Built when compiled.
+static BY_FIRST: ([(Lang, &str); EXTENSION_COUNT], [u16; 257]) = {
+    // the names of each first byte, then where each group starts
+    let mut starts = [0u16; 257];
+    let mut t = 0;
+    while t < EXTENSIONS.len() {
+        let mut e = 0;
+        while e < EXTENSIONS[t].1.len() {
+            starts[EXTENSIONS[t].1[e].as_bytes()[0].to_ascii_lowercase() as usize + 1] += 1;
+            e += 1;
+        }
+        t += 1;
+    }
+    let mut b = 1;
+    while b < 257 {
+        starts[b] += starts[b - 1];
+        b += 1;
+    }
+    // each name into its group's next place, in the table's order
+    let mut next = starts;
+    let mut names = [(Lang::Json, ""); EXTENSION_COUNT];
+    let mut t = 0;
+    while t < EXTENSIONS.len() {
+        let (lang, exts) = EXTENSIONS[t];
+        let mut e = 0;
+        while e < exts.len() {
+            let first = exts[e].as_bytes()[0].to_ascii_lowercase() as usize;
+            names[next[first] as usize] = (lang, exts[e]);
+            next[first] += 1;
+            e += 1;
+        }
+        t += 1;
+    }
+    (names, starts)
+};
+
 impl Lang {
     /// Every language, in no promised order.
     pub const ALL: &'static [Lang] = &[
@@ -653,7 +716,7 @@ impl Lang {
 
     /// The name of the syntax it stands in for, as bat's syntax set names it (`Rust`,
     /// `Bourne Again Shell (bash)`). Emacs Lisp's and Scheme's are `Lisp`'s.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Lang::Json => "JSON",
             Lang::Log => "log",
@@ -735,7 +798,7 @@ impl Lang {
     /// Scheme's own, which lead back to them ([`Lang::from_token`]) where `Lisp` would give
     /// Common Lisp's reading.
     #[doc(hidden)]
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Lang::EmacsLisp => "Emacs Lisp",
             Lang::Scheme => "Scheme",
@@ -931,16 +994,18 @@ impl Lang {
     /// The language a syntax's own name gives, as `find_syntax_by_name` matches it: exactly.
     #[doc(hidden)]
     pub fn from_name(name: &str) -> Option<Lang> {
-        Lang::ALL.iter().copied().find(|l| l.name() == name)
+        NAMES.iter().find(|n| n.1 == name).map(|n| n.0)
     }
 
     /// The language an extension or a whole file name gives, as `find_syntax_by_extension`
     /// matches it: ignoring ASCII case.
     #[doc(hidden)]
     pub fn from_extension(ext: &str) -> Option<Lang> {
-        EXTENSIONS
+        let (names, starts) = &BY_FIRST;
+        let first = usize::from(ext.as_bytes().first()?.to_ascii_lowercase());
+        names[usize::from(starts[first])..usize::from(starts[first + 1])]
             .iter()
-            .find(|(_, exts)| any_eq(exts, ext))
+            .find(|(_, name)| name.eq_ignore_ascii_case(ext))
             .map(|&(l, _)| l)
     }
 
@@ -956,9 +1021,10 @@ impl Lang {
             .find(|(alias, _)| alias.eq_ignore_ascii_case(lang))
             .map_or(lang, |&(_, token)| token);
         Lang::from_extension(token).or_else(|| {
-            Lang::ALL.iter().copied().find(|l| {
-                l.name().eq_ignore_ascii_case(token) || l.label().eq_ignore_ascii_case(token)
-            })
+            NAMES
+                .iter()
+                .find(|n| n.1.eq_ignore_ascii_case(token) || n.2.eq_ignore_ascii_case(token))
+                .map(|n| n.0)
         })
     }
 
@@ -1859,6 +1925,36 @@ mod tests {
         assert_eq!(Lang::from_token("HTML"), Some(Lang::Html));
         assert_eq!(Lang::from_file_name("index.html"), Some(Lang::Html));
         assert_eq!(Lang::from_token("java"), Some(Lang::Java));
+    }
+
+    /// X-175: the index finds what a search through the whole table finds, the table's first
+    /// claimant of a name, in any case; and the name table is `name` and `label`.
+    #[test]
+    fn extensions_by_first_byte_as_the_table() {
+        let search = |ext: &str| {
+            EXTENSIONS
+                .iter()
+                .find(|(_, exts)| exts.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+                .map(|&(l, _)| l)
+        };
+        for &(_, exts) in EXTENSIONS {
+            for &e in exts {
+                let cases = [
+                    e.to_ascii_lowercase(),
+                    e.to_ascii_uppercase(),
+                    format!("{e}x"),
+                ];
+                for name in [e.to_owned()].into_iter().chain(cases) {
+                    assert_eq!(Lang::from_extension(&name), search(&name), "{name}");
+                }
+            }
+        }
+        for name in ["", "x", "ÿ", "\u{80}", "README", "rst"] {
+            assert_eq!(Lang::from_extension(name), search(name), "{name}");
+        }
+        for (&l, n) in Lang::ALL.iter().zip(&NAMES) {
+            assert_eq!(*n, (l, l.name(), l.label()));
+        }
     }
 
     #[test]

@@ -773,8 +773,10 @@ const NL_STEPS: usize = 32;
 /// A block's `\n`s, found 64 bytes a step a stretch ahead of its lines ([`split_lines`], X-087):
 /// a line's end is the next one taken from the buffer. A search a line from the line's start
 /// ended on a branch whose step count the line's length set, missed on most lines (35–40% of
-/// Rust's per-line cycles and misses).
-struct Newlines<'t> {
+/// Rust's per-line cycles and misses). Hidden public for ada's diff reading, which splits its
+/// lines itself (X-175).
+#[doc(hidden)]
+pub struct Newlines<'t> {
     b: &'t [u8],
     /// Where the search has reached: every `\n` before it is held or taken.
     at: usize,
@@ -788,7 +790,7 @@ struct Newlines<'t> {
 
 impl<'t> Newlines<'t> {
     #[inline(always)]
-    fn new(b: &'t [u8]) -> Self {
+    pub fn new(b: &'t [u8]) -> Self {
         Newlines {
             b,
             at: 0,
@@ -801,7 +803,8 @@ impl<'t> Newlines<'t> {
 
     /// The next `\n` past the last one taken, or `b`'s end past the last.
     #[inline(always)]
-    fn next(&mut self) -> usize {
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> usize {
         if self.taken == self.held && !self.refill() {
             return self.b.len();
         }

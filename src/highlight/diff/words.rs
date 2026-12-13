@@ -301,11 +301,17 @@ pub(super) fn whitespace_errors(line: &str, mark: usize, out: &mut Vec<(u32, u32
     let blank = |b: &u8| matches!(b, b' ' | b'\t');
     let body = line.strip_suffix('\r').unwrap_or(line).as_bytes();
     let text = body.get(mark..).unwrap_or_default();
-    // most lines: no blank at the end, and no tab for a space to be before
-    if !text.last().is_some_and(blank) && memchr::memchr(b'\t', text).is_none() {
+    let indent = text.iter().take_while(|b| blank(b)).count();
+    // most lines: no blank at the end, and no space before a tab in the indentation (read
+    // there alone: a search of the whole line for a tab was a call an added line, X-175)
+    let tabbed = |i: &[u8]| {
+        i.iter()
+            .position(|&b| b == b' ')
+            .is_some_and(|s| i[s..].contains(&b'\t'))
+    };
+    if !text.last().is_some_and(blank) && !tabbed(&text[..indent]) {
         return;
     }
-    let indent = text.iter().take_while(|b| blank(b)).count();
     // the spaces before each tab of the indentation
     let mut spaces = None;
     for (i, &b) in text[..indent].iter().enumerate() {
@@ -347,22 +353,19 @@ fn likeness(a: &[u64], b: &[u64]) -> Option<u32> {
 }
 
 /// How many words two lines' sorted bags of hashes share, when at least `least`: `None` as soon
-/// as the words left can't make it.
+/// as the words left can't make it. A step's moves are counted, not branched on: which bag moves
+/// is a coin's toss to the predictor, and the branches missed on most steps (X-175: this loop was
+/// a tenth of the words' time, a block's every removed line weighed against every added one).
 fn shared(a: &[u64], b: &[u64], least: usize) -> Option<usize> {
     let (mut i, mut j, mut n) = (0, 0, 0);
     while i < a.len() && j < b.len() {
         if n + (a.len() - i).min(b.len() - j) < least {
             return None;
         }
-        match a[i].cmp(&b[j]) {
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-            std::cmp::Ordering::Equal => {
-                n += 1;
-                i += 1;
-                j += 1;
-            }
-        }
+        let (x, y) = (a[i], b[j]);
+        n += usize::from(x == y);
+        i += usize::from(x <= y);
+        j += usize::from(y <= x);
     }
     (n >= least).then_some(n)
 }
