@@ -1,5 +1,11 @@
 //! ada: a terminal markdown viewer. The pipeline is Source → [`doc`] → [`layout`] → paint
 //! ([`ui`], [`print`](mod@print)); interaction goes through the message architecture in [`app`].
+//!
+//! **This library is ada's internals, not an API.** It is public so that ada's own binaries,
+//! examples and tools can reach its modules; it follows no semver and changes in any release. A
+//! crate that uses it anyway pins an exact version (`ada-md = "=X.Y.Z"`), so that each bump is a
+//! deliberate change. The stable library is [ada-parse](https://docs.rs/ada-parse), ada's
+//! lexers, whose API follows semver.
 
 pub mod app;
 pub mod cli;
