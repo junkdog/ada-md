@@ -35,8 +35,9 @@ const CHAIN_STEPS: usize = 4096 / STEP;
 const CHAIN: usize = 64;
 
 /// The addresses reserved, of which only what blocks were handed out from is ever touched: small
-/// blocks are under a byte a byte of markdown, and past this they come from malloc again.
-const REGION: usize = 256 << 20;
+/// blocks are under a byte a byte of markdown, and past this they come from malloc again. Under
+/// Miri, which backs a mapping byte for byte, 16 MiB.
+const REGION: usize = if cfg!(miri) { 16 << 20 } else { 256 << 20 };
 
 /// [`Region::base`] while the region is off: no address is within [`REGION`] past it.
 const OFF: usize = usize::MAX - REGION;
@@ -268,13 +269,15 @@ impl Region {
         if self.is_on() {
             return;
         }
+        // Miri takes no flags but these two, nor `madvise`
+        let reserve = if cfg!(miri) { 0 } else { libc::MAP_NORESERVE };
         // SAFETY: a new private mapping, of no file, at an address the kernel picks
         let start = unsafe {
             libc::mmap(
                 null_mut(),
                 REGION,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | reserve,
                 -1,
                 0,
             )
@@ -285,7 +288,10 @@ impl Region {
         // A huge page counts whole however little of it is used: with them the peak was higher
         // than with no region. Where the kernel has none, the call fails and nothing is lost.
         // SAFETY: the mapping just made
-        unsafe { libc::madvise(start, REGION, libc::MADV_NOHUGEPAGE) };
+        #[cfg(not(miri))]
+        unsafe {
+            libc::madvise(start, REGION, libc::MADV_NOHUGEPAGE)
+        };
         lists.rest = start.cast();
         lists.left = REGION;
         self.base.store(start.addr(), Ordering::Relaxed);
@@ -461,6 +467,16 @@ mod tests {
         Region::new()
     }
 
+    /// Unmap `region`'s mapping, of which nothing is used any more: at its first address, with the
+    /// provenance of what no block was handed out from, which is the mapping's (no exposed address,
+    /// so Miri can check it).
+    unsafe fn unmap(region: &Region) {
+        let base = region.base.load(Ordering::Relaxed);
+        let start = region.with(|lists| lists.rest.with_addr(base));
+        // SAFETY: the caller's
+        unsafe { libc::munmap(start.cast(), REGION) };
+    }
+
     /// Off, every block is malloc's; on, the small ones are the region's, and blocks from before
     /// go back to malloc.
     #[test]
@@ -492,7 +508,7 @@ mod tests {
             let bytes = std::slice::from_raw_parts(again, MAX - 3);
             assert!(bytes.iter().all(|&b| b == 0));
             region.dealloc(again, layout(MAX - 3));
-            libc::munmap(std::ptr::with_exposed_provenance_mut(base), REGION);
+            unmap(&region);
         }
     }
 
@@ -524,8 +540,7 @@ mod tests {
                 assert!(kept.iter().enumerate().all(|(i, &b)| b == i as u8));
             }
             region.dealloc(block, layout(size));
-            let base = region.base.load(Ordering::Relaxed);
-            libc::munmap(std::ptr::with_exposed_provenance_mut(base), REGION);
+            unmap(&region);
         }
     }
 
@@ -543,8 +558,7 @@ mod tests {
             for block in blocks {
                 region.dealloc(block, layout(2 * STEP));
             }
-            let base = region.base.load(Ordering::Relaxed);
-            libc::munmap(std::ptr::with_exposed_provenance_mut(base), REGION);
+            unmap(&region);
         }
     }
 
@@ -591,11 +605,17 @@ mod tests {
                 );
             }
             OWN.set(null_mut());
-            let base = region.base.load(Ordering::Relaxed);
-            // SAFETY: the region's mapping, of which nothing is used any more
-            unsafe { libc::munmap(std::ptr::with_exposed_provenance_mut(base), REGION) };
+            // SAFETY: nothing of the region is used any more
+            unsafe { unmap(&region) };
         }
     }
+
+    /// A block on its way to another thread: its pointer kept whole, not an address, so Miri
+    /// follows its provenance across.
+    struct Shared(*mut u8);
+
+    // SAFETY: a block is the list's while it's on it, then the thread's that took it off
+    unsafe impl Send for Shared {}
 
     /// Threads allocating, resizing and freeing each other's blocks never share one, with lists of
     /// their own or without.
@@ -603,7 +623,9 @@ mod tests {
     fn threads_never_share_a_block() {
         let region = region();
         region.open();
-        let (region, shared) = (&region, &Mutex::new(Vec::<(usize, usize, u8)>::new()));
+        let (region, shared) = (&region, &Mutex::new(Vec::<(Shared, usize, u8)>::new()));
+        // Miri's threads and the lock are slow: fewer rounds, still past the 64 blocks shared
+        let rounds = if cfg!(miri) { 400 } else { 20_000 };
         std::thread::scope(|s| {
             for t in 0..4_u8 {
                 s.spawn(move || {
@@ -611,7 +633,7 @@ mod tests {
                         region.own_lists();
                     }
                     let mut seed = u32::from(t) + 1;
-                    for _ in 0..20_000 {
+                    for _ in 0..rounds {
                         seed ^= seed << 13;
                         seed ^= seed >> 17;
                         seed ^= seed << 5;
@@ -628,12 +650,11 @@ mod tests {
                             assert!(kept.iter().all(|&b| b == mark));
                             block.write_bytes(mark, to);
                             let mut list = shared.lock().unwrap();
-                            list.push((block.expose_provenance(), to, mark));
+                            list.push((Shared(block), to, mark));
                             let at = seed as usize / 7 % list.len();
                             let taken = (list.len() > 64).then(|| list.swap_remove(at));
                             drop(list);
-                            if let Some((addr, size, mark)) = taken {
-                                let block = std::ptr::with_exposed_provenance_mut::<u8>(addr);
+                            if let Some((Shared(block), size, mark)) = taken {
                                 let kept = std::slice::from_raw_parts(block, size);
                                 assert!(kept.iter().all(|&b| b == mark));
                                 region.dealloc(block, layout(size));
@@ -643,5 +664,12 @@ mod tests {
                 });
             }
         });
+        // SAFETY: the threads are done, and their blocks still on the list are freed
+        unsafe {
+            for (Shared(block), size, _) in shared.lock().unwrap().drain(..) {
+                region.dealloc(block, layout(size));
+            }
+            unmap(region);
+        }
     }
 }
