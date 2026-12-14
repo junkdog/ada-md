@@ -84,6 +84,9 @@ pub(super) struct Nav {
     land: Landing,
 }
 
+/// A document's local targets, and the answer each had, if any ([`Document::link_answers`]).
+pub(super) type LinkAnswers = (Vec<(PathBuf, LocalTarget)>, Vec<Option<Resolved>>);
+
 /// The local targets of `doc`'s links, the file at `path`, each with the file it's resolved
 /// from (a transcluded note's links from that note, OBS-007), without duplicates, and each
 /// link's index among them.
@@ -201,15 +204,26 @@ impl Document {
     /// still comes, and corrects a link whose file came or went meanwhile; when nothing did, it
     /// changes no cell, and the frame it makes writes nothing.
     pub(super) fn keep_links(&mut self, old: &Document) {
-        let (old_targets, old_index) = local_targets(&old.doc, &old.path);
-        let mut known = vec![None; old_targets.len()];
-        for (&i, state) in old_index.iter().zip(&old.links) {
+        self.keep_answers(old.link_answers());
+    }
+
+    /// The answers this document's local links have, by target: what [`Document::keep_links`]
+    /// gives a reload of it, taken apart for one whose IR becomes the reload's (RLD-004).
+    pub(super) fn link_answers(&self) -> LinkAnswers {
+        let (targets, index) = local_targets(&self.doc, &self.path);
+        let mut known = vec![None; targets.len()];
+        for (&i, state) in index.iter().zip(&self.links) {
             if let Some(i) = i
                 && known[i].is_none()
             {
                 known[i] = answer(state);
             }
         }
+        (targets, known)
+    }
+
+    /// [`Document::keep_links`] with the answers `old`'s links had.
+    pub(super) fn keep_answers(&mut self, (old_targets, known): LinkAnswers) {
         if known.iter().all(Option::is_none) {
             return;
         }

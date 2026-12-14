@@ -97,8 +97,9 @@ for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done
 # markdown target's corpus, add 2.1× the edges (`session`), 1.35× (`print`) and 2.2× (`render`) in 30
 # minutes, every worker that ran them ahead of its pair. What only the compare-guided runs reached was a
 # fraction of what only the others did. They build into target/notc, so neither build's flags rebuild
-# the other's dependencies.
-NOTC=(tokens session print render)
+# the other's dependencies. `reparse` (RLD-004) is built so as a markdown target like `render`, without
+# a measurement of its own: its oracle compares whole debug prints, where the compare hooks cost most.
+NOTC=(tokens session print render reparse)
 
 binary() {
   if (( ${NOTC[(Ie)$1]} )); then
@@ -150,6 +151,9 @@ flags() {
   dirs=()
   case $1 in
     session|render) args=(-dict=markdown.dict -max_len=16384) ;;
+    # the notes of tests/ as seeds until its corpus is in a store: a fixture reads as an edit's
+    # five bytes, then the note (RLD-004)
+    reparse) args=(-dict=markdown.dict -max_len=16384); dirs=(../tests) ;;
     print) args=(-dict=markdown.dict -max_len=16384); dirs=(../tests) ;;
     diagram) args=(-dict=diagram.dict) ;;
     stream|tokens) args=(-dict=tokens.dict -max_len=65536) ;;

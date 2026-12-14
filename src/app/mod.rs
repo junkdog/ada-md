@@ -661,7 +661,22 @@ impl Document {
         (forced, dialect, embeds): (Option<FileType>, Dialect, Embeds),
     ) -> Self {
         let filetype = forced.unwrap_or_else(|| FileType::of(&path, &text));
-        let mut doc = filetype.parse_shared(&path, &text, dialect, &embeds);
+        let doc = filetype.parse_shared(&path, &text, dialect, &embeds);
+        let read = (filetype, dialect, embeds, doc);
+        Self::with_doc(path, mtime, text, glyphs, params, generation, read)
+    }
+
+    /// [`Document::parsed`], its IR `doc` made already: `text` as a file of `filetype` reads in
+    /// `dialect`, with `embeds`.
+    fn with_doc(
+        path: PathBuf,
+        mtime: Option<u64>,
+        text: Text,
+        glyphs: &Glyphs,
+        params: LayoutParams,
+        generation: u64,
+        (filetype, dialect, embeds, mut doc): (FileType, Dialect, Embeds, Doc),
+    ) -> Self {
         // a diff kept in git's colors (a word diff, FEAT-032) too, its block's text the input
         // without its escapes: any colored input is read, as a growing one may become a diff
         // and the scan makes links of a diff's shapes only
@@ -1255,6 +1270,45 @@ impl State {
         self.reproject();
     }
 
+    /// The markdown note on screen, `path`, made `text`'s by parsing only the blocks around what
+    /// changed, in place (RLD-004), with the answers its local links had (RLD-002); parsed only,
+    /// not laid out. `None` where it isn't the same note read the same way, or the change can't
+    /// be parsed alone: then `text` is parsed whole. A note with embeds is always parsed whole.
+    fn reparsed(
+        &mut self,
+        path: &Path,
+        mtime: Option<u64>,
+        text: &Text,
+        (dialect, embeds): (Dialect, &Embeds),
+    ) -> Option<Document> {
+        let forced = self.config.forced_type(path);
+        let old = (self.doc.as_mut()).filter(|d| {
+            d.path == path
+                && d.dialect == dialect
+                && d.filetype == FileType::Markdown
+                && d.embeds.is_empty()
+                && embeds.is_empty()
+        })?;
+        if forced.unwrap_or_else(|| FileType::of(path, text)) != FileType::Markdown {
+            return None;
+        }
+        // before its IR becomes the new one's
+        let answers = old.link_answers();
+        let mut doc = mem::take(&mut old.doc);
+        if !crate::doc::reparse(&mut doc, &old.text, text, dialect) {
+            old.doc = doc;
+            return None;
+        }
+        let read = (FileType::Markdown, dialect, embeds.clone(), doc);
+        let (glyphs, params) = (&self.theme.glyphs, self.params());
+        let (path, text) = (path.to_owned(), text.clone());
+        let mut new = Document::with_doc(path, mtime, text, glyphs, params, 0, read);
+        new.keep_answers(answers);
+        #[cfg(test)]
+        tests::REPARSED.set(tests::REPARSED.get() + 1);
+        Some(new)
+    }
+
     /// Make a loaded document current, reusing the cached one when its text is unchanged, or
     /// the one the loader prepared, and stash the previous one. Returns the commands a fresh
     /// document needs.
@@ -1282,18 +1336,31 @@ impl State {
             }
             None => {
                 self.generation += 1;
+                let prepared = (prepared.and_then(Prepared::take)).filter(|d| d.dialect == dialect);
+                // a load the loader didn't parse: a reload only where it changed (RLD-004), else
+                // whole, here; laid out below as the loader's parsed reload is, in the buffers of
+                // the layout it replaces
+                let prepared = match prepared {
+                    None => self.reparsed(&path, mtime, &text, (dialect, &embeds)),
+                    prepared => prepared,
+                };
                 let glyphs = &self.theme.glyphs;
-                let mut doc = match prepared.and_then(Prepared::take) {
+                let prepared = prepared.unwrap_or_else(|| {
+                    let forced = self.config.forced_type(&path);
+                    let read = (forced, dialect, embeds);
+                    Document::parsed(path, mtime, text, glyphs, params, self.generation, read)
+                });
+                let mut doc = match prepared {
                     // laid out for the screen as it was: the width or the glyphs may have
                     // changed since
-                    Some(mut doc) if doc.dialect == dialect && doc.laid_out => {
+                    mut doc if doc.laid_out => {
                         doc.generation = self.generation;
                         doc.relayout(glyphs, params);
                         doc
                     }
-                    // a reload, parsed only: laid out here in the buffers of the layout it
+                    // parsed only: laid out here, a reload in the buffers of the layout it
                     // replaces, so a reload never holds two (MEM-020), sorted first as that one
-                    Some(mut doc) if doc.dialect == dialect => {
+                    mut doc => {
                         doc.generation = self.generation;
                         let old = self.doc.as_mut().filter(|d| d.path == doc.path);
                         let spare = old.map(|old| {
@@ -1301,14 +1368,6 @@ impl State {
                             old.take_layout()
                         });
                         doc.lay_out_parsed(glyphs, params, spare, head);
-                        doc
-                    }
-                    _ => {
-                        let forced = self.config.forced_type(&path);
-                        let (generation, read) = (self.generation, (forced, dialect, embeds));
-                        let mut doc =
-                            Document::parsed(path, mtime, text, glyphs, params, generation, read);
-                        doc.lay_out_parsed(glyphs, params, None, head);
                         doc
                     }
                 };
@@ -2182,6 +2241,11 @@ fn loader_answer(cmds: &[Cmd], text: &str) -> Msg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// How many reloads [`State::reparsed`] parsed only where they changed (RLD-004).
+        pub(super) static REPARSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
 
     fn loaded(text: &str, w: u16, h: u16) -> State {
         let mut state = State::new(Theme::builtin(), Config::default());
@@ -4546,6 +4610,47 @@ mod tests {
 
     fn layout_of(state: &State) -> String {
         format!("{:?}", state.doc.as_ref().unwrap().layout)
+    }
+
+    /// A reload of a large note parses only the blocks around what changed (RLD-004), and shows
+    /// what a fresh load of the edited note shows, at the top and at the end, its links where
+    /// they led; an edit that can't be parsed alone (a fence left open) is parsed whole.
+    #[test]
+    fn a_reload_parses_only_what_changed() {
+        let note = linked() + &long_note();
+        assert!(note.len() >= 64 << 10);
+        let edits = [
+            (note.replacen("# A\n", "# A changed\n", 1), 1),
+            (
+                note.replacen("paragraph 5 with", "paragraph five, with", 1),
+                1,
+            ),
+            (note.replacen("## Part 9\n", "## Part 9\n\n```\n", 1), 0),
+        ];
+        for (edited, reparsed) in edits {
+            let mut state = loaded("", 80, 20);
+            load_at(&mut state, "a.md", &note);
+            update(&mut state, Msg::Reload);
+            REPARSED.set(0);
+            load_at(&mut state, "a.md", &edited);
+            assert_eq!(REPARSED.get(), reparsed);
+            // the status line says `reloaded`
+            state.status = None;
+            let mut fresh = loaded("", 80, 20);
+            load_at(&mut fresh, "a.md", &edited);
+            assert_eq!(frame(&state), frame(&fresh));
+            let links = |s: &State| format!("{:?}", s.doc.as_ref().unwrap().links);
+            assert_eq!(links(&state), links(&fresh));
+            for s in [&mut state, &mut fresh] {
+                update(
+                    s,
+                    Msg::Scroll {
+                        by: ScrollBy::Bottom,
+                    },
+                );
+            }
+            assert_eq!(frame(&state), frame(&fresh));
+        }
     }
 
     /// The event loop lays out a document to its first frame, draws it, then lays out the rest:

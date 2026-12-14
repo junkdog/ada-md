@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{
-    Anchor, AnchorKind, Block, BlockKind, Doc, Footnote, Inlines, LinkKind, LinkRef, Run, RunKind,
-    Slots, TextRange,
+    Anchor, AnchorKind, Block, BlockKind, CodeBlock, Doc, Footnote, Inlines, LineRange, LinkKind,
+    LinkRef, Run, RunKind, Slots, TextRange,
 };
 use crate::links::{self, LocalTarget, Resolved, Resolver};
 
@@ -250,7 +250,9 @@ pub struct Embed {
 }
 
 /// How far a note's IR moves when it's grafted into another's: what each of its numberings
-/// starts at in the document it joins.
+/// starts at in the document it joins. A reload that parses only what changed (RLD-004) moves the
+/// blocks after the change by these too, back as well as on: each is added wrapping, a move back
+/// its two's complement, and `lines` moves source lines (a graft keeps a note's own, 0).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Offsets {
     pub text: u32,
@@ -263,52 +265,93 @@ pub(super) struct Offsets {
     pub codes: u32,
     pub units: u32,
     pub notes: u32,
+    pub lines: u32,
+}
+
+/// `n` moved by `by`, wrapping: `by` may be a move back.
+fn add(n: u32, by: u32) -> u32 {
+    n.wrapping_add(by)
 }
 
 impl Offsets {
+    /// Source line `line` moved, but 0, which is no line.
+    pub fn line(self, line: u32) -> u32 {
+        match line {
+            0 => 0,
+            _ => add(line, self.lines),
+        }
+    }
+
+    fn lines(self, r: LineRange) -> LineRange {
+        match r.is_none() {
+            true => r,
+            false => LineRange {
+                start: self.line(r.start),
+                end: self.line(r.end),
+            },
+        }
+    }
+
     pub fn run(self, run: &Run) -> Run {
         let text = TextRange {
-            start: run.text.start + self.text,
-            end: run.text.end + self.text,
+            start: add(run.text.start, self.text),
+            end: add(run.text.end, self.text),
         };
         let kind = match run.kind() {
-            RunKind::Math(id) => RunKind::Math(id + self.math),
-            RunKind::InlineImage(l) => RunKind::InlineImage(l + self.links),
-            RunKind::Embed(l) => RunKind::Embed(l + self.links),
-            RunKind::FootnoteRef(f) => RunKind::FootnoteRef(f + self.footnotes),
+            RunKind::Math(id) => RunKind::Math(add(id, self.math)),
+            RunKind::InlineImage(l) => RunKind::InlineImage(add(l, self.links)),
+            RunKind::Embed(l) => RunKind::Embed(add(l, self.links)),
+            RunKind::FootnoteRef(f) => RunKind::FootnoteRef(add(f, self.footnotes)),
             kind => kind,
         };
-        let link = run.link().map(|l| l + self.links);
-        Run::new(text, run.style, link, run.src_line, kind)
+        let link = run.link().map(|l| add(l, self.links));
+        Run::new(text, run.style, link, self.line(run.src_line), kind)
     }
 
     pub fn link(self, mut link: LinkRef) -> LinkRef {
-        if let LinkKind::Footnote(f) = &mut link.kind {
-            *f += self.footnotes;
-        }
+        self.move_link(&mut link);
         link
     }
 
+    pub fn move_link(self, link: &mut LinkRef) {
+        if let LinkKind::Footnote(f) = &mut link.kind {
+            *f = add(*f, self.footnotes);
+        }
+        link.src_line = self.line(link.src_line);
+    }
+
     pub fn anchor(self, mut anchor: Anchor) -> Anchor {
+        self.move_anchor(&mut anchor);
+        anchor
+    }
+
+    pub fn move_anchor(self, anchor: &mut Anchor) {
         match &mut anchor.kind {
-            AnchorKind::Footnote(f) => *f += self.footnotes,
-            AnchorKind::Block { unit, .. } => *unit += self.units,
+            AnchorKind::Footnote(f) => *f = add(*f, self.footnotes),
+            AnchorKind::Block { unit, lines } => {
+                *unit = add(*unit, self.units);
+                *lines = self.lines(*lines);
+            }
             AnchorKind::Heading(_) => {}
         }
-        anchor
     }
 
     pub fn math(self, r: TextRange) -> TextRange {
         TextRange {
-            start: r.start + self.text,
-            end: r.end + self.text,
+            start: add(r.start, self.text),
+            end: add(r.end, self.text),
         }
     }
 
     pub fn footnote(self, mut note: Footnote) -> Footnote {
-        note.anchor = note.anchor.map(|a| a + self.anchors);
-        self.blocks(&mut note.blocks);
+        self.move_footnote(&mut note);
         note
+    }
+
+    pub fn move_footnote(self, note: &mut Footnote) {
+        note.anchor = note.anchor.map(|a| add(a, self.anchors));
+        note.src = self.lines(note.src);
+        self.blocks(&mut note.blocks);
     }
 
     pub fn embedded(self, mut e: Embedded) -> Embedded {
@@ -319,13 +362,20 @@ impl Offsets {
 
     fn inlines(self, i: &mut Inlines) {
         i.runs = slots(i.runs, self.runs);
-        i.unit += self.units;
+        i.unit = add(i.unit, self.units);
     }
 
     pub fn blocks(self, blocks: &mut [Block]) {
         for block in blocks {
+            block.src = self.lines(block.src);
             self.block(&mut block.kind);
         }
+    }
+
+    fn code(self, code: &mut CodeBlock) {
+        code.id = add(code.id, self.codes);
+        code.first_unit = add(code.first_unit, self.units);
+        code.first_line = self.line(code.first_line);
     }
 
     fn block(self, kind: &mut BlockKind) {
@@ -334,11 +384,12 @@ impl Offsets {
                 inlines, anchor, ..
             } => {
                 self.inlines(inlines);
-                *anchor += self.anchors;
+                *anchor = add(*anchor, self.anchors);
             }
             BlockKind::Paragraph(inlines) | BlockKind::Math(inlines) => self.inlines(inlines),
             BlockKind::List(list) => {
                 for item in &mut list.items {
+                    item.src = self.lines(item.src);
                     self.blocks(&mut item.blocks);
                 }
             }
@@ -348,31 +399,31 @@ impl Offsets {
                 }
                 self.blocks(blocks);
             }
-            BlockKind::Code(code) => {
-                code.id += self.codes;
-                code.first_unit += self.units;
-            }
+            BlockKind::Code(code) => self.code(code),
             BlockKind::Table(table) => {
-                table.id += self.tables;
+                table.id = add(table.id, self.tables);
+                for row in std::iter::once(&mut table.header).chain(&mut table.rows) {
+                    row.src = self.lines(row.src);
+                }
                 for cell in &mut table.cells {
                     self.inlines(cell);
                 }
             }
             BlockKind::Image { link, unit, .. } => {
-                *link += self.links;
-                *unit += self.units;
+                *link = add(*link, self.links);
+                *unit = add(*unit, self.units);
             }
             BlockKind::Properties(p) => {
                 for row in &mut p.rows {
+                    row.src = self.lines(row.src);
                     self.inlines(&mut row.value);
                 }
-                p.source.id += self.codes;
-                p.source.first_unit += self.units;
+                self.code(&mut p.source);
             }
             BlockKind::Embed(e) => {
                 self.inlines(&mut e.title);
                 self.blocks(&mut e.blocks);
-                e.note += self.notes;
+                e.note = add(e.note, self.notes);
             }
             BlockKind::Rule | BlockKind::Html(_) | BlockKind::FootnoteDefs => {}
         }
@@ -404,8 +455,8 @@ impl Doc {
 /// `s` moved on by `by`.
 fn slots(s: Slots, by: u32) -> Slots {
     Slots {
-        start: s.start + by,
-        end: s.end + by,
+        start: add(s.start, by),
+        end: add(s.end, by),
     }
 }
 

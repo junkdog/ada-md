@@ -90,6 +90,41 @@ pub fn parse_with(text: &str, dialect: Dialect, path: &Path, embeds: &Embeds) ->
     .unwrap_or_else(|| super::file::code(text, None))
 }
 
+/// A note's whole lines parsed alone, from the start of one of its top-level blocks, as the note
+/// reads them there (RLD-004): past its front matter, so none is read here, and without embeds.
+/// `None` where pulldown-cmark panics or passes [`max_events`], which a reload takes for a whole
+/// parse. The caller has made sure no `%%` comment is in an Obsidian note. Its false closers are
+/// masked with `mask`, the note's ([`chosen_mask`]): the note's byte is free in the slice too,
+/// and where it's a control byte, what it keeps is decided by each `$`'s line ([`line_safe`]).
+/// `None` too where the slice holds a false closer, which a single pass would leave unmasked:
+/// which the whole note's passes mask (PAR-014 to PAR-019) wasn't shown to be the slice's.
+pub(super) fn slice(text: &str, dialect: Dialect, mask: Option<u8>) -> Option<Doc> {
+    guard::catch(|| {
+        let note = Note {
+            dialect,
+            drawing: false,
+            obsidian: matches!(dialect, Dialect::Obsidian { .. }),
+            front: 0,
+            max: max_events(text.len()),
+            embedding: None,
+            chosen: Some(mask),
+            passes: Cell::new(0),
+        };
+        let doc = passes(text, first_masked(text, 0, note.chosen), &note, false)?.ok()?;
+        (note.passes.get() == 1).then_some(doc)
+    })
+    .flatten()
+}
+
+/// The byte a parse of `text` masks its false closers with, chosen over the whole text
+/// ([`unused_byte`]): `None` for a text without a `$`, which masks none, and `Some(None)` for one
+/// that leaves no byte to mask with (only a fuzzer's), whose math is read as pulldown-cmark reads
+/// it. Every punctuation byte masks alike; a control byte keeps the false closers it would change
+/// the parse at ([`kept_besides`], PAR-015).
+pub(super) fn chosen_mask(text: &str) -> Option<Option<u8>> {
+    memchr::memchr(b'$', text.as_bytes()).map(|_| mask_byte(text))
+}
+
 /// What a parse transcludes embeds from: the notes read, and the notes being parsed.
 #[derive(Clone, Copy)]
 struct Embedding<'a> {
@@ -185,6 +220,8 @@ fn markdown(text: &str, dialect: Dialect, embedding: Option<Embedding<'_>>) -> O
         front,
         max,
         embedding,
+        chosen: None,
+        passes: Cell::new(0),
     };
     if !obsidian || !super::comments::any(text) {
         return passes(text, first(text, front), &note, false)?.ok();
@@ -223,6 +260,11 @@ struct Note<'e> {
     front: usize,
     max: usize,
     embedding: Option<Embedding<'e>>,
+    /// The byte to mask false closers with where the text is a slice of a note: the note's
+    /// ([`slice`]). `None` chooses it over the text.
+    chosen: Option<Option<u8>>,
+    /// How many passes [`passes`] took.
+    passes: Cell<u32>,
 }
 
 /// The source of [`markdown`]'s first pass over `text`: `text` with the `$`s [`never_opens`]
@@ -241,6 +283,11 @@ struct First<'t> {
 }
 
 fn first(text: &str, front: usize) -> First<'_> {
+    first_masked(text, front, None)
+}
+
+/// [`first`], masking with `chosen` where it's some ([`Note::chosen`]).
+fn first_masked(text: &str, front: usize, chosen: Option<Option<u8>>) -> First<'_> {
     let mut source = Cow::Borrowed(text);
     let mut mask = None;
     // a note without a `$` past its front matter has no math, and no wiki link's target to read
@@ -258,7 +305,7 @@ fn first(text: &str, front: usize) -> First<'_> {
     let never = tests::hooked(never);
     let mut never = never;
     if !never.is_empty() {
-        mask = premasked(&mut source, text, front, &mut never);
+        mask = premasked(&mut source, text, front, &mut never, chosen);
     }
     First {
         source,
@@ -289,6 +336,8 @@ fn passes(
         front,
         max,
         embedding,
+        chosen,
+        ..
     } = *note;
     let First {
         mut source,
@@ -362,6 +411,7 @@ fn passes(
         }
         // a builder that met a false closer stopped there ([`Builder::dead`])
         if !b.dead {
+            note.passes.set(pass as u32 + 1);
             return Some(Ok(b.finish()));
         }
         if let (Some(e), Some(spent)) = (embedding, spent) {
@@ -378,7 +428,7 @@ fn passes(
         marks = mem::take(&mut b.marks);
         pass += 1;
         // a text holding every candidate byte (only a fuzzer's): math as pulldown-cmark reads it
-        let Some(m) = mask.or_else(|| mask_byte(text)) else {
+        let Some(m) = mask.or_else(|| chosen.unwrap_or_else(|| mask_byte(text))) else {
             last = true;
             continue;
         };
@@ -1233,8 +1283,9 @@ fn premasked(
     text: &str,
     from: usize,
     never: &mut Vec<usize>,
+    chosen: Option<Option<u8>>,
 ) -> Option<u8> {
-    let m = mask_byte(text)?;
+    let m = chosen.unwrap_or_else(|| mask_byte(text))?;
     let all = never.len();
     line_safe(text.as_bytes(), never, m.is_ascii_control(), true);
     if never.len() < all {
@@ -4307,6 +4358,7 @@ impl<'s> Builder<'s> {
             codes: self.code_blocks,
             units: self.units,
             notes: self.embedded.len() as u32,
+            lines: 0,
         };
         self.text.push_str(&doc.text);
         self.runs.extend(doc.runs.iter().map(|r| o.run(r)));
@@ -6337,7 +6389,7 @@ mod tests {
         let mut source = Cow::Borrowed(&*text);
         let mut never = never_opens(&text, 0);
         let all = never.len();
-        let mask = premasked(&mut source, &text, 0, &mut never);
+        let mask = premasked(&mut source, &text, 0, &mut never, None);
         eprintln!("{all} found, {} masked with {mask:?}", never.len());
         for at in never {
             let from = text.floor_char_boundary(at.saturating_sub(50));

@@ -41,7 +41,17 @@ pub struct Prepare {
     /// Whether the loader lays it out too: not when it reloads the document on screen, whose
     /// layout's buffers it's laid out in when installed (MEM-020).
     pub lay_out: bool,
+    /// The document on screen is this one, a markdown note of 64 KiB or more (`REPARSE_FROM`)
+    /// without embeds: a reload whose text [`crate::doc::may_reparse`] from the known one isn't
+    /// parsed here, but where only the blocks around the change are, as it's installed (RLD-004).
+    pub reparse: bool,
 }
+
+/// A reload of a markdown note this many bytes or more parses only the blocks around what changed
+/// (RLD-004), as `update` installs it. A smaller one's whole parse on the loader takes a few tenths
+/// of a millisecond at most, and should the blocks fail to parse alone, the UI thread's whole parse
+/// would be as small.
+const REPARSE_FROM: usize = 64 << 10;
 
 /// A document the loader parsed, and laid out unless it's a reload, moved into the state when its
 /// `DocLoaded` arrives.
@@ -83,7 +93,12 @@ pub fn prepare(msg: Msg, how: &Prepare) -> Msg {
         return msg;
     };
     let known = (how.known.as_ref()).is_some_and(|(t, e)| **t == *text && *e == embeds);
-    let doc = (!known).then(|| {
+    // left to `update`, which parses only what changed (RLD-004)
+    let reparse = how.reparse
+        && embeds.is_empty()
+        && (how.known.as_ref())
+            .is_some_and(|(t, _)| crate::doc::may_reparse(t, &text, how.flavor.dialect(vault)));
+    let doc = (!known && !reparse).then(|| {
         let (glyphs, params) = (&how.glyphs, how.params);
         let read = (how.forced, how.flavor.dialect(vault), embeds.clone());
         let (p, t) = (path.clone(), text.clone());
@@ -153,6 +168,11 @@ impl State {
             forced: self.config.forced_type(&path),
             flavor: self.config.flavor,
             lay_out: on_screen.is_none(),
+            reparse: on_screen.is_some_and(|d| {
+                d.filetype == FileType::Markdown
+                    && d.embeds.is_empty()
+                    && d.text.len() >= REPARSE_FROM
+            }),
         };
         Cmd::LoadDoc {
             path,

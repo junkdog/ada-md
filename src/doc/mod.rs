@@ -10,6 +10,7 @@ pub mod front;
 mod lines;
 mod parse;
 pub mod props;
+mod reparse;
 pub mod slug;
 pub mod tex;
 
@@ -24,6 +25,9 @@ pub use embed::{Embed, Embedded, Embeds};
 pub use fence::language as fence_language;
 pub use flavor::{Dialect, Flavor, Vault};
 pub use parse::{options, parse, parse_as, parse_with};
+#[doc(hidden)]
+pub use reparse::canonical;
+pub use reparse::{may_reparse, reparse};
 
 pub type LinkId = u32;
 pub type AnchorId = u32;
