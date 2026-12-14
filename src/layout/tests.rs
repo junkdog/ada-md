@@ -7,7 +7,8 @@ use crate::geom::Size;
 
 use super::{
     ImageFit, Layout, LayoutParams, LineNumbers, Measure, PropertiesMode, RowKind, Sort, TableMode,
-    layout, layout_measured, layout_print, relayout, text_width,
+    lay_out_more, lay_out_rest, layout, layout_measured, layout_print, relayout, relayout_head,
+    text_width,
 };
 use crate::doc::{AnchorKind, BlockKind, Dialect, Task, parse, parse_as};
 use crate::theme::{Glyphs, TableBorder, Theme};
@@ -82,6 +83,61 @@ fn relayout_in_spare_buffers_matches_a_fresh_layout() {
             spare = reused;
         }
     }
+}
+
+/// Laid out head first, then the rest (LAY-014), whole or a slice at a time, every fixture's
+/// layout is the one laid out whole, wherever the head stops, and the head's rows are the
+/// whole's first: the frame drawn from the head is the whole's.
+#[test]
+fn a_head_and_its_rest_are_the_whole_layout() {
+    let theme = Theme::builtin();
+    let g = &theme.glyphs;
+    let mut spare = layout(&parse("# spare\n\n[a](b) `c`\n"), g, params(30));
+    let mut stopped = 0;
+    for (name, md) in &fixtures() {
+        let doc = parse(md);
+        let measure = Measure::new(&doc, g);
+        for (width, numbers) in [(24, false), (80, false), (80, true), (140, false)] {
+            let p = LayoutParams {
+                line_numbers: if numbers {
+                    LineNumbers::All
+                } else {
+                    LineNumbers::Off
+                },
+                ..params(width)
+            };
+            let whole = layout_measured(&doc, &measure, g, p);
+            let n = whole.row_count();
+            let mut heads = vec![0, 1, 5, n / 3, n / 2, n];
+            heads.dedup();
+            for rows in heads {
+                let mut head = relayout_head(&doc, &measure, g, p, spare, rows);
+                let at = format!("{name} at {width}, head {rows}");
+                if head.is_partial() {
+                    stopped += 1;
+                    assert!(head.row_count() > rows, "{at}");
+                    let shown = (0..head.rows.len()).map(|r| head.row_text(r));
+                    let want = (0..head.rows.len()).map(|r| whole.row_text(r));
+                    assert!(shown.eq(want), "{at}");
+                    let same = format!("{:?}", &whole.rows[..head.rows.len()]);
+                    assert_eq!(format!("{:?}", head.rows), same, "{at}");
+                }
+                lay_out_rest(&mut head, &doc, &measure, g);
+                assert!(!head.is_partial(), "{at}");
+                assert_eq!(format!("{head:?}"), format!("{whole:?}"), "{at}");
+                // the rest a slice at a time, as the event loop lays it out
+                let mut sliced = relayout_head(&doc, &measure, g, p, head, rows);
+                let mut slices = 0;
+                while sliced.is_partial() {
+                    lay_out_more(&mut sliced, &doc, &measure, g, Some(slices % 4));
+                    slices += 1;
+                }
+                assert_eq!(format!("{sliced:?}"), format!("{whole:?}"), "{at}, sliced");
+                spare = sliced;
+            }
+        }
+    }
+    assert!(stopped > 100, "heads that stopped early: {stopped}");
 }
 
 /// Print's layout is the screen's without the search segments and link hits (MEM-05).

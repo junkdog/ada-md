@@ -699,6 +699,9 @@ impl State {
         text: Text,
         prepared: Option<Prepared>,
     ) -> Vec<Cmd> {
+        // a reload at the top lands at the top, where a layout laid out head first has its rows
+        // (LAY-014); any other place is laid out whole first
+        let top = nav.op == NavOp::Reload && self.scroll == 0;
         if nav.op == NavOp::Reload {
             // the document stayed on screen while it loaded: keep the place it has now
             if let Some(entry) = self.entry().filter(|e| e.path == nav.path) {
@@ -725,7 +728,10 @@ impl State {
             }
         }
         self.shift_history(nav.op);
-        let cmds = self.install(nav.path, (mtime, vault, embeds), text, prepared);
+        let mut cmds = self.install(nav.path, (mtime, vault, embeds), text, prepared);
+        if !top {
+            cmds.extend(self.lay_out_rest());
+        }
         match nav.land {
             Landing::Entry(entry) => self.restore(&entry),
             Landing::Frag(None) => {}

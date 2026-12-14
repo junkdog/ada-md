@@ -568,6 +568,12 @@ impl Default for Config {
     }
 }
 
+/// A document laid out head first is this many bytes or more (LAY-014). A smaller one lays out in
+/// a few tenths of a millisecond at most (S's 12 KB in ~0.05), and head first only split what
+/// came for its first frame, the code's colors and the terminal's answer, into frames of their
+/// own: S's first paint +2% of its instructions, a frame's.
+const HEAD_FROM: usize = 64 << 10;
+
 /// One loaded document with its layouts: the current one and the previous one, so toggling back
 /// and forth during a resize drag stays cheap. A reload's document comes from the loader parsed
 /// only, and is laid out as it's installed (MEM-020).
@@ -638,7 +644,7 @@ impl Document {
         read: (Option<FileType>, Dialect, Embeds),
     ) -> Self {
         let mut doc = Self::parsed(path, mtime, text, glyphs, params, generation, read);
-        doc.lay_out_parsed(glyphs, params, None);
+        doc.lay_out_parsed(glyphs, params, None, None);
         doc
     }
 
@@ -943,15 +949,39 @@ impl Document {
     }
 
     /// Lay out a document parsed without its layout ([`Document::parsed`]), in the buffers of
-    /// `spare`, a layout no longer needed, when there is one.
-    fn lay_out_parsed(&mut self, glyphs: &Glyphs, params: LayoutParams, spare: Option<Layout>) {
+    /// `spare`, a layout no longer needed, when there is one. With `head`, only up to the block
+    /// that takes the rows past it, for the first frame (LAY-014): [`Document::lay_out_rest`]
+    /// lays out the rest.
+    fn lay_out_parsed(
+        &mut self,
+        glyphs: &Glyphs,
+        params: LayoutParams,
+        spare: Option<Layout>,
+        head: Option<u32>,
+    ) {
         let params = self.filetype.params(params);
         if self.measure.glyphs_gen != params.glyphs_gen {
             self.measure.remeasure(&self.doc, glyphs);
         }
         self.prev = spare;
-        self.layout = self.lay_out(glyphs, params);
+        self.layout = match head {
+            Some(rows) => {
+                let spare = self.prev.take().unwrap_or_else(|| Layout::empty(params));
+                layout::relayout_head(&self.doc, &self.measure, glyphs, params, spare, rows)
+            }
+            None => self.lay_out(glyphs, params),
+        };
         self.laid_out = true;
+    }
+
+    /// Lay out the rest of a layout laid out head first ([`Document::lay_out_parsed`]), or with
+    /// `rows`, a slice of it that many rows long; whether there was any.
+    fn lay_out_more(&mut self, glyphs: &Glyphs, rows: Option<u32>) -> bool {
+        if !self.layout.is_partial() {
+            return false;
+        }
+        layout::lay_out_more(&mut self.layout, &self.doc, &self.measure, glyphs, rows);
+        true
     }
 
     /// Give up the layout, for a reload's document to be laid out in its buffers (MEM-020); the
@@ -1064,6 +1094,10 @@ pub struct State {
     pub selection: Option<Selection>,
     /// The press a drag selects from, while the button is down.
     drag: Option<selecting::Drag>,
+    /// Whether a document is laid out head first (LAY-014): the rows its first frame needs, the
+    /// rest once that frame is drawn. The event loop's, which draws it; `update` alone lays out
+    /// whole.
+    head_first: bool,
 }
 
 impl State {
@@ -1121,7 +1155,59 @@ impl State {
             next_start,
             selection: None,
             drag: None,
+            head_first: false,
         }
+    }
+
+    /// The rows the first frame of a document of `bytes` needs, when it's laid out head first
+    /// (LAY-014): the screen's, and the screen below, which images are decoded ahead for. Whole
+    /// while a search goes on, whose matches are projected over all of it, or the view follows
+    /// the input, whose frame is the end; and under [`HEAD_FROM`].
+    fn head_rows(&self, bytes: usize) -> Option<u32> {
+        let whole = self.search.is_some() || self.following || bytes < HEAD_FROM;
+        (self.head_first && !whole).then(|| 2 * self.viewport_height())
+    }
+
+    /// Whether the document on screen is laid out head first, its rest still to come.
+    pub(super) fn layout_partial(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.layout.is_partial())
+    }
+
+    /// Lay out the rest of a document laid out head first (LAY-014), and ask for what it holds:
+    /// its code blocks' highlighting, which [`State::highlight_all`] couldn't key without it.
+    pub(super) fn lay_out_rest(&mut self) -> Vec<Cmd> {
+        self.lay_out_more(None)
+    }
+
+    /// [`State::lay_out_rest`] a slice of `rows` rows at a time: the highlighting is asked for
+    /// once the last slice is laid out.
+    pub(super) fn lay_out_more(&mut self, rows: Option<u32>) -> Vec<Cmd> {
+        let Some(doc) = &mut self.doc else {
+            return Vec::new();
+        };
+        if !doc.lay_out_more(&self.theme.glyphs, rows) || doc.layout.is_partial() {
+            return Vec::new();
+        }
+        self.highlight_rest()
+    }
+
+    /// Whether `msg` may change what the screen shows: any message but a block's highlighting
+    /// that no code on the screen shows, which the worker sends for every block, mostly off it.
+    /// A frame that changes nothing costs as much to build: on L, 2–9 of them a first paint.
+    pub(super) fn may_show(&self, msg: &Msg) -> bool {
+        let (Msg::Highlighted { spans, .. }, Some(doc)) = (msg, &self.doc) else {
+            return true;
+        };
+        // a replay's marker carries none, and asks for the block again
+        let Some(key) = spans.0.as_ref().map(|s| s.key) else {
+            return true;
+        };
+        // a block that grew shows its last highlighting meanwhile (FEAT-027)
+        let shows = |b: CodeId| {
+            (doc.layout.code.get(b as usize))
+                .is_some_and(|i| i.key == Some(key) || i.was.is_some_and(|(k, _)| k == key))
+        };
+        self.visible_code().into_iter().any(shows)
     }
 
     /// Rows available to the document; the bottom row is the status bar.
@@ -1180,6 +1266,7 @@ impl State {
         prepared: Option<Prepared>,
     ) -> Vec<Cmd> {
         let params = self.params();
+        let head = self.head_rows(text.len());
         let dialect = self.config.flavor.dialect(vault);
         let cached = self
             .cache
@@ -1213,13 +1300,16 @@ impl State {
                             doc.set_sorts(|t| old.measure.sort(t));
                             old.take_layout()
                         });
-                        doc.lay_out_parsed(glyphs, params, spare);
+                        doc.lay_out_parsed(glyphs, params, spare, head);
                         doc
                     }
                     _ => {
                         let forced = self.config.forced_type(&path);
                         let (generation, read) = (self.generation, (forced, dialect, embeds));
-                        Document::new(path, mtime, text, glyphs, params, generation, read)
+                        let mut doc =
+                            Document::parsed(path, mtime, text, glyphs, params, generation, read);
+                        doc.lay_out_parsed(glyphs, params, None, head);
+                        doc
                     }
                 };
                 if let Some(old) = self.doc.as_ref().filter(|d| d.path == doc.path) {
@@ -1349,9 +1439,12 @@ impl State {
         if self.config.follow && self.doc.is_none() && path.as_os_str() != "-" {
             self.follow_file = Some(path.clone());
         }
-        let cmds = self.install(path, loaded, text, prepared);
-        if let (Some(line), Some(doc)) = (self.config.start_line.take(), &self.doc) {
-            self.scroll = doc.layout.row_for_line(line).unwrap_or(0);
+        let mut cmds = self.install(path, loaded, text, prepared);
+        if let Some(line) = self.config.start_line.take() {
+            cmds.extend(self.lay_out_rest());
+            if let Some(doc) = &self.doc {
+                self.scroll = doc.layout.row_for_line(line).unwrap_or(0);
+            }
         }
         self.scroll = self.scroll.min(self.max_scroll());
         cmds
@@ -1416,14 +1509,30 @@ impl State {
         })];
         let visible = self.visible_code();
         let rest = (0..doc.doc.code_count).filter(|b| !visible.contains(b));
+        let order = (visible.iter().map(|&b| (b, true))).chain(rest.map(|b| (b, false)));
+        cmds.extend(self.highlight_jobs(order));
+        cmds
+    }
+
+    /// Jobs for the blocks the rest of a layout laid out head first holds (LAY-014), once it's
+    /// laid out: the head's were asked for already.
+    fn highlight_rest(&mut self) -> Vec<Cmd> {
+        let count = self.doc.as_ref().map_or(0, |d| d.doc.code_count);
+        self.highlight_jobs((0..count).map(|b| (b, false)))
+    }
+
+    /// Jobs for the blocks of `order` not highlighted or asked for yet, in its order; each
+    /// block's flag says whether it's urgent.
+    fn highlight_jobs(&mut self, order: impl Iterator<Item = (CodeId, bool)>) -> Vec<Cmd> {
+        let Some(doc) = &self.doc else {
+            return Vec::new();
+        };
         let blocks = doc.doc.code_blocks();
-        for (block, urgent) in visible
-            .iter()
-            .map(|&b| (b, true))
-            .chain(rest.map(|b| (b, false)))
-        {
+        let mut cmds = Vec::new();
+        for (block, urgent) in order {
             // the layout's key: a block it didn't lay out has none, as front matter shown as
-            // rows and an embedded note's (PRN-006); `highlight_visible` asks once one shows
+            // rows and an embedded note's (PRN-006), or one past a head laid out first
+            // (LAY-014); `highlight_visible` asks once one shows
             let key = doc.layout.code.get(block as usize).and_then(|c| c.key);
             let (Some(code), Some(key)) = (blocks.get(block as usize), key) else {
                 continue;
@@ -4412,6 +4521,145 @@ mod tests {
         // `r` still can't reload stdin
         update(&mut state, Msg::Reload);
         assert_eq!(state.status.as_deref(), Some("stdin can't be reloaded"));
+    }
+
+    // --- LAY-014: a document laid out head first ------------------------------------------------
+
+    /// A note many screens long, past [`HEAD_FROM`], with code blocks all the way down.
+    fn long_note() -> String {
+        (1..=800)
+            .map(|i| {
+                format!(
+                    "## Part {i}\n\nparagraph {i} with words enough to wrap at narrow widths, \
+                     and more.\n\n```rust\nfn f{i}() {{}}\n```\n\n"
+                )
+            })
+            .collect()
+    }
+
+    fn frame(state: &State) -> String {
+        let area = crate::geom::Rect::new(0, 0, state.size.w, state.size.h);
+        let mut grid = crate::grid::Grid::empty(area);
+        crate::ui::view(state, &mut grid);
+        format!("{grid:?}")
+    }
+
+    fn layout_of(state: &State) -> String {
+        format!("{:?}", state.doc.as_ref().unwrap().layout)
+    }
+
+    /// The event loop lays out a document to its first frame, draws it, then lays out the rest:
+    /// the frame is the whole layout's, and the rest asks for its blocks' highlighting after the
+    /// head's, as one whole layout asks for them.
+    #[test]
+    fn a_head_first_load_draws_the_whole_layouts_frame() {
+        let mut whole = loaded("", 80, 20);
+        let want = jobs(&load_at(&mut whole, "a.md", &long_note()));
+        let mut state = loaded("", 80, 20);
+        state.head_first = true;
+        let mut asked = jobs(&load_at(&mut state, "a.md", &long_note()));
+        assert!(state.layout_partial());
+        let rows = state.doc.as_ref().unwrap().layout.row_count();
+        assert!(rows > 2 * state.viewport_height(), "{rows} rows");
+        assert!(rows < whole.doc.as_ref().unwrap().layout.row_count() / 4);
+        assert_eq!(frame(&state), frame(&whole));
+        asked.extend(jobs(&state.lay_out_rest()));
+        assert!(!state.layout_partial());
+        assert_eq!(asked, want);
+        assert_eq!(layout_of(&state), layout_of(&whole));
+        assert_eq!(frame(&state), frame(&whole));
+        assert!(state.lay_out_rest().is_empty(), "nothing left");
+    }
+
+    /// A block's highlighting takes a frame only when code on the screen shows it: its own
+    /// block's, or a twin's with the same text, whose key it shares; one below the screen changes
+    /// nothing on it until the view gets there.
+    #[test]
+    fn only_highlighting_on_the_screen_takes_a_frame() {
+        let code = |name: &str| format!("```rust\nfn {name}() {{}}\n```\n\n");
+        let md = [code("top"), sample(), code("top"), code("below")].concat();
+        let mut state = loaded("", 80, 20);
+        let results: Vec<Msg> = (load_at(&mut state, "a.md", &md).into_iter())
+            .filter_map(|c| match c {
+                Cmd::Highlight(job) => Some(job.run()),
+                _ => None,
+            })
+            .collect();
+        let shows = |state: &State| {
+            (results.iter())
+                .map(|m| match m {
+                    Msg::Highlighted { block, .. } => (*block, state.may_show(m)),
+                    _ => unreachable!("{m:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        // the twin's key is the first block's, asked for once
+        assert_eq!(shows(&state), [(0, true), (2, false)]);
+        assert!(state.may_show(&Msg::Scroll {
+            by: ScrollBy::Rows(1)
+        }));
+        update(
+            &mut state,
+            Msg::Scroll {
+                by: ScrollBy::Bottom,
+            },
+        );
+        assert_eq!(shows(&state), [(0, true), (2, true)]);
+    }
+
+    /// Laid out head first: a reload at the top, from the loader or not; one further down, a
+    /// start at `--line`, a load while a search goes on or the view follows the input, and a
+    /// note under [`HEAD_FROM`], laid out whole, landing where they did.
+    #[test]
+    fn only_a_frame_at_the_top_is_laid_out_head_first() {
+        let note = long_note();
+        assert!(note.len() >= HEAD_FROM);
+        let mut state = loaded("", 80, 20);
+        state.head_first = true;
+        load_at(&mut state, "a.md", &note[..HEAD_FROM / 2]);
+        assert!(!state.layout_partial(), "a small note");
+        load_at(&mut state, "a.md", &note);
+        state.lay_out_rest();
+        // a reload at the top, parsed by the loader and laid out in the buffers of the layout
+        // it replaces (MEM-020), and one parsed here
+        let edited = format!("# New title\n\nNew intro.\n\n{note}");
+        let cmds = update(&mut state, Msg::Reload);
+        update(&mut state, loader_answer(&cmds, &edited));
+        assert!(state.layout_partial());
+        assert_eq!(state.scroll, 0);
+        state.lay_out_rest();
+        update(&mut state, Msg::Reload);
+        load_at(&mut state, "a.md", &note);
+        assert!(state.layout_partial());
+        state.lay_out_rest();
+        // further down: anchored to the same source line, as before
+        update(
+            &mut state,
+            Msg::Scroll {
+                by: ScrollBy::Rows(100),
+            },
+        );
+        let line = top_line(&state);
+        let cmds = update(&mut state, Msg::Reload);
+        update(&mut state, loader_answer(&cmds, &edited));
+        assert!(!state.layout_partial());
+        assert_eq!(top_line(&state), line);
+        // `--line`
+        let mut state = loaded("", 80, 20);
+        state.head_first = true;
+        state.config.start_line = Some(300);
+        load_at(&mut state, "a.md", &note);
+        assert!(!state.layout_partial());
+        assert!(state.scroll > 0);
+        // following the input, from the start
+        let mut state = State::new(Theme::builtin(), Config::default());
+        let size = Size { w: 80, h: 20 };
+        update(&mut state, Msg::Init { size });
+        state.head_first = true;
+        state.following = true;
+        load_at(&mut state, "a.md", &note);
+        assert!(!state.layout_partial());
+        assert_eq!(state.scroll, state.max_scroll());
     }
 
     // --- O-32: loading off the UI thread -------------------------------------------------------

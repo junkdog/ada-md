@@ -293,6 +293,8 @@ fn event_loop(
     let keys = state.config.keys.clone();
     spawn_input(tx, keys, resumed, plan.map(|p| (p, deadline)));
 
+    // a document is laid out to its first frame, which is drawn before the rest (LAY-014)
+    state.head_first = true;
     let mut queue = VecDeque::from([Msg::Init { size }, Msg::Open { path }]);
     // What waits for a navigation's document, which loads off this thread (O-32): keys and
     // resizes answer from the document on screen meanwhile, but `Back Back` still goes back
@@ -301,7 +303,22 @@ fn event_loop(
     // `S` was pressed, and the input thread waits to hear whether the save box opened
     let mut saving = false;
     loop {
+        // whether a message may have changed what the screen shows, which takes a frame
+        let mut shown = false;
         while let Some(msg) = queue.pop_front() {
+            // a layout laid out head first is whole before any message reads it: its frame
+            // waits for the next one (LAY-014)
+            if state.layout_partial() {
+                let mut results = Vec::new();
+                for cmd in state.lay_out_rest() {
+                    results.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
+                }
+                queue.push_front(msg);
+                for msg in results.into_iter().rev() {
+                    queue.push_front(msg);
+                }
+                continue;
+            }
             if state.loading() && msg.waits_for_load() {
                 held.push_back(msg);
                 continue;
@@ -309,6 +326,7 @@ fn event_loop(
             if let Some(rec) = recorder.as_deref_mut() {
                 rec.log(&msg).map_err(|e| format!("recording: {e}"))?;
             }
+            shown |= state.may_show(&msg);
             if let Msg::Graphics { proto, cell, wire } = msg {
                 let cell = Cells::new(cell.w, cell.h);
                 effects.set_encoder(images::Encoder::new(proto, cell).wire(wire));
@@ -356,32 +374,75 @@ fn event_loop(
         if state.quit {
             return Ok(());
         }
-        draw_frame(terminal, state).map_err(|e| e.to_string())?;
+        if shown {
+            draw_frame(terminal, state).map_err(|e| e.to_string())?;
+        }
+        // The rest of a layout laid out head first, now that its first frame is out (LAY-014), a
+        // slice at a time: between slices, the highlighting that frame waits for paints as it
+        // comes, and every other message waits for the rest.
+        let mut later = Vec::new();
+        while state.layout_partial() {
+            for cmd in state.lay_out_more(Some(REST_SLICE)) {
+                queue.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
+            }
+            let mut painted = false;
+            for msg in rx.try_iter() {
+                if !matches!(msg, Msg::Highlighted { .. }) {
+                    later.push(msg);
+                    continue;
+                }
+                painted |= state.may_show(&msg);
+                if let Some(rec) = recorder.as_deref_mut() {
+                    rec.log(&msg).map_err(|e| format!("recording: {e}"))?;
+                }
+                for cmd in update(state, msg) {
+                    queue.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
+                }
+            }
+            if painted {
+                draw_frame(terminal, state).map_err(|e| e.to_string())?;
+            }
+        }
+        if !queue.is_empty() || !later.is_empty() {
+            for msg in later {
+                enqueue(&mut queue, msg);
+            }
+            continue;
+        }
 
         let Ok(msg) = rx.recv() else {
             return Ok(());
         };
         for msg in std::iter::once(msg).chain(rx.try_iter()) {
-            // A resize drag produces a burst, and so do typing a search pattern quickly and
-            // dragging a selection: only the last one matters.
-            let superseded = matches!(
-                (&msg, queue.back()),
-                (Msg::Resize { .. }, Some(Msg::Resize { .. }))
-                    | (Msg::SearchInput { .. }, Some(Msg::SearchInput { .. }))
-                    | (Msg::OutlineFilter { .. }, Some(Msg::OutlineFilter { .. }))
-                    | (Msg::Drag { .. }, Some(Msg::Drag { .. }))
-            );
-            if superseded {
-                queue.pop_back();
-            }
-            match queue
-                .back_mut()
-                .and_then(|last| coalesce(last, &msg).map(|m| (last, m)))
-            {
-                Some((last, merged)) => *last = merged,
-                None => queue.push_back(msg),
-            }
+            enqueue(&mut queue, msg);
         }
+    }
+}
+
+/// The rows of a layout laid out head first that the event loop lays out between two looks at
+/// the highlighting that came for its first frame (LAY-014): ~0.3 ms of a large note's.
+const REST_SLICE: u32 = 2048;
+
+/// Queue `msg` read from the channel. A resize drag produces a burst, and so do typing a search
+/// pattern quickly and dragging a selection: only the last one matters. Scrolls the same way
+/// merge ([`coalesce`]).
+fn enqueue(queue: &mut VecDeque<Msg>, msg: Msg) {
+    let superseded = matches!(
+        (&msg, queue.back()),
+        (Msg::Resize { .. }, Some(Msg::Resize { .. }))
+            | (Msg::SearchInput { .. }, Some(Msg::SearchInput { .. }))
+            | (Msg::OutlineFilter { .. }, Some(Msg::OutlineFilter { .. }))
+            | (Msg::Drag { .. }, Some(Msg::Drag { .. }))
+    );
+    if superseded {
+        queue.pop_back();
+    }
+    match queue
+        .back_mut()
+        .and_then(|last| coalesce(last, &msg).map(|m| (last, m)))
+    {
+        Some((last, merged)) => *last = merged,
+        None => queue.push_back(msg),
     }
 }
 

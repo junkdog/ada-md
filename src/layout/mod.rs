@@ -499,6 +499,9 @@ pub struct Layout {
     pub code: Vec<CodeInfo>,
     /// Block images shown as images, in row order.
     pub images: Vec<ImageSlot>,
+    /// The first top-level block not laid out yet, when the layout was laid out head first
+    /// ([`relayout_head`], LAY-014): [`lay_out_rest`] lays out the rest.
+    rest: Option<usize>,
 }
 
 impl Layout {
@@ -522,11 +525,18 @@ impl Layout {
             tables: Vec::new(),
             code: Vec::new(),
             images: Vec::new(),
+            rest: None,
         }
     }
 
     pub fn row_count(&self) -> u32 {
         self.rows.len() as u32
+    }
+
+    /// Whether only the head is laid out ([`relayout_head`]): what reads past it, or the
+    /// whole, waits for [`lay_out_rest`].
+    pub fn is_partial(&self) -> bool {
+        self.rest.is_some()
     }
 
     /// The columns `hit` shows in, the code shifted `code_x` columns sideways: a link in a line
@@ -684,7 +694,58 @@ pub fn relayout(
     params: LayoutParams,
     spare: Layout,
 ) -> Layout {
-    relayout_lines(doc, measure, glyphs, params, spare, doc.line_count(), true)
+    relayout_lines(
+        doc,
+        measure,
+        glyphs,
+        params,
+        spare,
+        doc.line_count(),
+        true,
+        None,
+    )
+}
+
+/// [`relayout`] up to the top-level block that takes the rows past `rows` (LAY-014): what a
+/// frame at the top needs, so it can be drawn before the rest, which [`lay_out_rest`] lays out.
+/// A top-level block's rows depend only on the block, the params, the measure and the glyphs,
+/// so the rows laid out in two steps are the rows laid out in one.
+pub fn relayout_head(
+    doc: &Doc,
+    measure: &Measure,
+    glyphs: &Glyphs,
+    params: LayoutParams,
+    spare: Layout,
+    rows: u32,
+) -> Layout {
+    let lines = doc.line_count();
+    relayout_lines(doc, measure, glyphs, params, spare, lines, true, Some(rows))
+}
+
+/// Lay out the rest of a layout [`relayout_head`] laid out the head of, after its rows, as
+/// [`relayout`] would have. Nothing to do for a whole one.
+pub fn lay_out_rest(layout: &mut Layout, doc: &Doc, measure: &Measure, glyphs: &Glyphs) {
+    lay_out_more(layout, doc, measure, glyphs, None);
+}
+
+/// [`lay_out_rest`] a slice at a time: with `rows`, only up to the block that takes the layout
+/// that many rows further, the rest left for the next call.
+pub fn lay_out_more(
+    layout: &mut Layout,
+    doc: &Doc,
+    measure: &Measure,
+    glyphs: &Glyphs,
+    rows: Option<u32>,
+) {
+    let Some(from) = layout.rest.take() else {
+        return;
+    };
+    let upto = rows.map(|rows| layout.row_count().saturating_add(rows));
+    let out = mem::replace(layout, Layout::empty(layout.params));
+    let mut b = Builder::new(doc, measure, glyphs, out, true);
+    b.out.rest = lay_out_blocks(&mut b, from, upto);
+    b.out.end_segs();
+    *layout = b.out;
 }
 
 /// [`layout_measured`] for print, which reads only the rows: without [`Layout::search`] and
@@ -692,7 +753,16 @@ pub fn relayout(
 /// instructions; XL's map is 1.6 MiB, though it sat in heap the peak held anyway).
 pub fn layout_print(doc: &Doc, measure: &Measure, glyphs: &Glyphs, params: LayoutParams) -> Layout {
     let spare = Layout::empty(params);
-    relayout_lines(doc, measure, glyphs, params, spare, doc.line_count(), false)
+    relayout_lines(
+        doc,
+        measure,
+        glyphs,
+        params,
+        spare,
+        doc.line_count(),
+        false,
+        None,
+    )
 }
 
 /// [`layout_print`] for a piece of a longer file printed a piece at a time (O-52): its line
@@ -712,10 +782,13 @@ pub fn relayout_piece(
         spare,
         lines,
         false,
+        None,
     )
 }
 
-/// `screen`: also record what only the TUI reads ([`Builder::screen`]).
+/// `screen`: also record what only the TUI reads ([`Builder::screen`]). `head`: stop after the
+/// top-level block whose rows pass that many, the rest left to [`lay_out_rest`].
+#[allow(clippy::too_many_arguments)]
 fn relayout_lines(
     doc: &Doc,
     measure: &Measure,
@@ -724,6 +797,7 @@ fn relayout_lines(
     spare: Layout,
     lines: u32,
     screen: bool,
+    head: Option<u32>,
 ) -> Layout {
     let numbers = number_width(lines, params);
     // the width beside the numbers, which the margin's room is measured in
@@ -836,19 +910,35 @@ fn relayout_lines(
         tables,
         code,
         images,
+        rest: None,
     };
     let mut b = Builder::new(doc, measure, glyphs, out, screen);
+    b.out.rest = lay_out_blocks(&mut b, 0, head);
+    if screen {
+        b.out.end_segs();
+    }
+    b.out
+}
+
+/// Lay out the document's top-level blocks from block `from`, after the rows `b` has. With
+/// `head`, stop once the rows pass it: the first block left, if any is.
+fn lay_out_blocks(b: &mut Builder<'_>, from: usize, head: Option<u32>) -> Option<usize> {
+    let doc = b.doc;
+    let blocks = &doc.blocks;
     // properties that took no rows (hidden, or none to show) leave no gap
     let gap = |i: usize, b: &Builder<'_>| match i {
         0 => false,
         1 => {
             let rows = b.out.block_rows[0].clone();
-            !(rows.is_empty() && matches!(doc.blocks[0].kind, BlockKind::Properties(_)))
+            !(rows.is_empty() && matches!(blocks[0].kind, BlockKind::Properties(_)))
         }
         _ => true,
     };
-    for (i, block) in doc.blocks.iter().enumerate() {
-        if gap(i, &b) {
+    for (i, block) in blocks.iter().enumerate().skip(from) {
+        if head.is_some_and(|rows| b.out.row_count() > rows) {
+            return Some(i);
+        }
+        if gap(i, b) {
             b.blank_row();
         }
         let first = b.out.row_count();
@@ -860,10 +950,7 @@ fn relayout_lines(
         b.out.text.len(),
         "text past the last span"
     );
-    if screen {
-        b.out.end_segs();
-    }
-    b.out
+    None
 }
 
 /// Lay out what [`crate::doc::file::append`] added to a document that is one whole-file code

@@ -1,6 +1,9 @@
 //! Arbitrary bytes → parse → layout at an arbitrary size → paint, with a relayout at a second
 //! size, the table, code and properties toggles, and a search (plan P7). Nothing may panic.
 //! Every note the bytes embed is their own first 128 bytes, transcluded two notes deep (OBS-007).
+//! Then the bytes as a note laid out head first and its rest (LAY-014), at the last params and as
+//! many rows as `h`, the rest whole and a slice of `w2 % 8` rows at a time, must be the layout laid
+//! out whole.
 //!
 //! ```zsh
 //! cargo +nightly fuzz run render -- -max_total_time=600
@@ -11,6 +14,7 @@
 use ada::app::{Computed, Config, Cursor, Effects, Msg, ScrollBy, Size, State};
 use ada::doc::embed::{self, Note};
 use ada::doc::{Embeds, Vault};
+use ada::layout;
 use ada::record::{Entry, replay_headless};
 use ada::theme::Theme;
 use libfuzzer_sys::fuzz_target;
@@ -81,4 +85,23 @@ fuzz_target!(|data: &[u8]| {
         .collect();
     let mut state = State::new(Theme::builtin(), Config::default());
     replay_headless(&entries, &mut state, &mut Effects::new(None), false).expect("headless");
+
+    let doc = ada::doc::parse(&text);
+    let (glyphs, params) = (&state.theme.glyphs, state.params());
+    let measure = layout::Measure::new(&doc, glyphs);
+    let whole = layout::layout_measured(&doc, &measure, glyphs, params);
+    let whole = format!("{whole:?}");
+    let spare = layout::Layout::empty(params);
+    let mut head = layout::relayout_head(&doc, &measure, glyphs, params, spare, u32::from(*h));
+    layout::lay_out_rest(&mut head, &doc, &measure, glyphs);
+    assert_eq!(format!("{head:?}"), whole, "head first");
+    let mut sliced = layout::relayout_head(&doc, &measure, glyphs, params, head, u32::from(*h));
+    while sliced.is_partial() {
+        layout::lay_out_more(&mut sliced, &doc, &measure, glyphs, Some(u32::from(w2 % 8)));
+    }
+    assert_eq!(
+        format!("{sliced:?}"),
+        whole,
+        "head first, a slice at a time"
+    );
 });

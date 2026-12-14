@@ -3,8 +3,9 @@
 //! the document on screen keeps answering keys and resizes. A reload of the document on screen is
 //! parsed only: `update` lays it out as it installs it, in the buffers of the layout it replaces,
 //! so a reload holds one layout, not two (MEM-020); the screen waits for that layout, not for the
-//! parse. A recording keeps only the text, so a replayed load parses in `update`, as a load does
-//! without a loader (ADR-19).
+//! parse, and for a large note at the top only for the rows of its first frame, the rest laid
+//! out once that's drawn (LAY-014). A recording keeps only the text, so a replayed load parses in `update`, as a
+//! load does without a loader (ADR-19).
 
 use std::fmt;
 use std::path::PathBuf;
