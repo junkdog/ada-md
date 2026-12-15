@@ -37,19 +37,33 @@ impl Measure {
     }
 }
 
+/// Items `old` of a list replaced by `new` others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    pub old: Range<u32>,
+    pub new: u32,
+}
+
+impl Cut {
+    /// How far what follows moves, wrapping.
+    pub fn by(&self) -> u32 {
+        self.new.wrapping_sub(self.old.len() as u32)
+    }
+}
+
 /// Make `layout`, of a document before the reparse `s` made it `doc`, the layout [`super::relayout`]
-/// would make of `doc`, by laying out only the new blocks. False, and nothing changes, where that
-/// can't be done or isn't worth it: a layout laid out head first with its rest to come, or one made
-/// for print; line numbers that take another column; or over 64 KiB of new blocks to lay out.
-/// `measure` is `doc`'s, and must say of the blocks kept what it did when `layout` was made: the
-/// same images' sizes, sorted tables and glyphs.
+/// would make of `doc`, by laying out only the new blocks, and answer with the rows replaced. `None`,
+/// and nothing changes, where that can't be done or isn't worth it: a layout laid out head first with
+/// its rest to come, or one made for print; line numbers that take another column; or over 64 KiB of
+/// new blocks to lay out. `measure` is `doc`'s, and must say of the blocks kept what it did when
+/// `layout` was made: the same images' sizes, sorted tables and glyphs.
 pub fn splice(
     layout: &mut Layout,
     doc: &Doc,
     measure: &Measure,
     glyphs: &Glyphs,
     s: &Spliced,
-) -> bool {
+) -> Option<Cut> {
     let (from, to) = (s.blocks.start, s.blocks.end);
     let end = from + s.new;
     let bytes = block_bytes(doc, from..end);
@@ -59,7 +73,7 @@ pub fn splice(
         || number_width(doc.line_count(), layout.params) != layout.numbers
         || bytes > MOST
     {
-        return false;
+        return None;
     }
 
     // the new blocks' rows, and the blank one before the block after them, which may come or go
@@ -84,6 +98,10 @@ pub fn splice(
     };
     let last = (layout.block_rows.get(to)).map_or(layout.rows.len(), |r| r.start as usize);
     let rows = first..last;
+    let replaced = Cut {
+        old: first as u32..last as u32,
+        new: piece.rows.len() as u32,
+    };
     let span_at =
         |r: usize| (layout.rows.get(r)).map_or(layout.spans.len(), |r| r.first_span as usize);
     let spans = span_at(rows.start)..span_at(rows.end);
@@ -330,14 +348,18 @@ pub fn splice(
     for r in &mut layout.block_rows[at..] {
         *r = below(r);
     }
-    true
+    Some(replaced)
 }
 
 /// `v`'s items `old` replaced by `new`, what follows moved once. Where they don't fit, `v` takes
 /// the room they need and a sixteenth more: grown by doubling, a note that grows a line a reload
 /// would in time hold twice its layout (MEM-020). Not `Vec::splice`, which took 2.5 KB of code
 /// for each of the lists.
-fn put<T: Copy>(v: &mut Vec<T>, old: Range<usize>, new: impl ExactSizeIterator<Item = T>) {
+pub(crate) fn put<T: Copy>(
+    v: &mut Vec<T>,
+    old: Range<usize>,
+    new: impl ExactSizeIterator<Item = T>,
+) {
     place(v, old, new, |v, from, to| v.copy_within(from, to));
 }
 
@@ -379,7 +401,7 @@ fn place<T: Clone>(
 }
 
 /// [`put`]'s room, for the text.
-fn reserve(text: &mut String, new: usize, old: &Range<usize>) {
+pub(crate) fn reserve(text: &mut String, new: usize, old: &Range<usize>) {
     let len = text.len() - old.len() + new;
     if len > text.capacity() {
         text.reserve_exact(len + len / 16 - text.len());

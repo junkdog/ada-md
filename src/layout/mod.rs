@@ -27,7 +27,8 @@ use crate::doc::{
 };
 use crate::images;
 use crate::theme::{Glyphs, StyleKey};
-pub use splice::splice;
+pub use splice::{Cut, splice};
+pub(crate) use splice::{put, reserve};
 use table::ColMeasure;
 pub use table::Sort;
 use wrap::{Line, NBSP, PAD, Seg, Wrapped, text_width};

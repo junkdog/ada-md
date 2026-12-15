@@ -3,7 +3,8 @@
 //! holds sits and how plain text is split into runs (`doc::canonical`), and the same print at two
 //! widths. Where the reparse declines, the note's IR must be left as it was. The note's layout on
 //! two screens, spliced as its IR was (`layout::splice`), must be the one the edited IR lays out
-//! to, and left as it was where the splice declines.
+//! to, and left as it was where the splice declines. So must its search map (SRCH-008), two
+//! searches' matches and where they show on those screens.
 //!
 //! The bytes: the dialect (the low bit, Obsidian's), where the edit starts (two bytes, little
 //! endian, wrapped to the note), how many bytes it takes out, how many it puts in, those bytes,
@@ -18,8 +19,12 @@
 use ada::doc::{self, Dialect, Doc};
 use ada::geom::Size;
 use ada::layout::{self, ImageFit, Layout, LayoutParams, LineNumbers, Measure};
+use ada::search::{self, Projection, SearchMap};
 use ada::theme::{Glyphs, Theme};
 use libfuzzer_sys::fuzz_target;
+
+/// What's searched for: words, and what links' hidden text and math's TeX hold.
+const PATTERNS: [&str; 2] = [r"\b\w+ ?", r"[.x\-]p?|\\^"];
 
 fn params(width: u16) -> LayoutParams {
     LayoutParams {
@@ -95,7 +100,17 @@ fuzz_target!(|data: &[u8]| {
 
     let theme = Theme::builtin();
     let mut got = doc::parse_as(&old, dialect);
-    let layouts = screens().map(|p| laid_out(&got, &theme.glyphs, p).1);
+    let mut map = SearchMap::build(&got, &theme.glyphs);
+    let searches = PATTERNS.map(|p| {
+        let re = search::compile(p).expect("a pattern that compiles");
+        let matches = map.find(&re);
+        (p, re, matches)
+    });
+    let layouts = screens().map(|p| {
+        let layout = laid_out(&got, &theme.glyphs, p).1;
+        let shown = (searches.each_ref()).map(|(.., m)| Projection::new(&map, m, &layout));
+        (layout, shown)
+    });
     let Some(spliced) = doc::reparse(&mut got, &old, &new, dialect) else {
         let was = doc::parse_as(&old, dialect);
         same(
@@ -107,19 +122,56 @@ fuzz_target!(|data: &[u8]| {
         );
         return;
     };
-    for mut layout in layouts {
+    let units = map.splice(&got, &theme.glyphs, &spliced);
+    let whole = SearchMap::build(&got, &theme.glyphs);
+    same(
+        &format!("{map:#?}"),
+        &format!("{whole:#?}"),
+        "the search map",
+        &old,
+        &new,
+    );
+    // none where there are more matches than are kept
+    let found = searches.map(|(p, re, matches)| {
+        let found = search::rematch(&re, p, &matches, &units);
+        if let Some((matches, _)) = &found {
+            let whole = format!("{:#?}", map.find(&re));
+            let what = format!("/{p}/'s matches");
+            same(&format!("{matches:#?}"), &whole, &what, &old, &new);
+        }
+        found
+    });
+    for (mut layout, shown) in layouts {
         let was = format!("{layout:#?}");
         let (measure, want) = laid_out(&got, &theme.glyphs, layout.params);
         let at = layout.params.width;
-        let (want, what) =
-            match layout::splice(&mut layout, &got, &measure, &theme.glyphs, &spliced) {
-                true => (
-                    format!("{want:#?}"),
-                    format!("the layout at {at}, spliced,"),
-                ),
-                false => (was, format!("the layout at {at}, not spliced,")),
-            };
+        let rows = layout::splice(&mut layout, &got, &measure, &theme.glyphs, &spliced);
+        let (want, what) = match rows {
+            Some(_) => (
+                format!("{want:#?}"),
+                format!("the layout at {at}, spliced,"),
+            ),
+            None => (was, format!("the layout at {at}, not spliced,")),
+        };
         same(&format!("{layout:#?}"), &want, &what, &old, &new);
+        let Some(rows) = rows else {
+            continue;
+        };
+        for (shown, found) in shown.into_iter().zip(&found) {
+            let Some((matches, cuts)) = found else {
+                continue;
+            };
+            let got = shown.splice(&map, (matches, cuts), (&layout, &rows));
+            let whole = Projection::new(&map, matches, &layout);
+            let what = format!("the matches shown at {at}");
+            same(
+                &format!("{got:#?}"),
+                &format!("{whole:#?}"),
+                &what,
+                &old,
+                &new,
+            );
+        }
     }
     let mut want = doc::parse_as(&new, dialect);
     for width in [20, 80] {

@@ -8,6 +8,6 @@
 *.pending-snap
 /.bench-lock
 /.bench-running
-/.work/
+/.work
 /.idea/
 

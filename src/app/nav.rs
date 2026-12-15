@@ -686,10 +686,15 @@ impl State {
             op: NavOp::Reload,
             land: Landing::Entry(entry.clone()),
         });
+        let cmd = self.load_cmd(entry.path);
         if let Some(doc) = &mut self.doc {
+            // a reload that may parse only what changed may keep a search's text too (SRCH-008)
+            let may_keep = matches!(&cmd, Cmd::LoadDoc { prepare, .. } if prepare.reparse);
+            let map = (doc.search_map.take()).filter(|_| may_keep && self.search.is_some());
             doc.release_caches();
+            doc.search_map = map;
         }
-        vec![self.load_cmd(entry.path)]
+        vec![cmd]
     }
 
     /// Read the document on screen again whole, keeping its place: the input it shows grew.

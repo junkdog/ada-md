@@ -8,8 +8,8 @@ use regex::Regex;
 
 use super::{Cmd, Dir, Document, Input, State};
 use crate::doc::{LinkId, LinkKind, TableId};
-use crate::layout::RowKind;
-use crate::search::{self, Match, Projection, UnitKind};
+use crate::layout::{Cut, RowKind};
+use crate::search::{self, Match, NewUnits, Projection, UnitKind};
 
 #[derive(Debug)]
 pub struct Search {
@@ -190,13 +190,37 @@ impl State {
         self.reproject();
     }
 
-    /// [`State::rematch`] after the document grew (FEAT-027): the match picked stays picked.
+    /// [`State::rematch`] after the document grew (FEAT-027), or for the search from before the
+    /// prompt, under which it may have changed: the match picked stays picked.
     pub(super) fn rematch_kept(&mut self) {
         let current = self.search.as_ref().and_then(|s| s.current);
         self.rematch();
         if let Some(search) = &mut self.search {
             search.current = current.filter(|&c| (c as usize) < search.matches.len());
         }
+    }
+
+    /// [`State::rematch`] after a reload that kept the searchable text but for `units` (SRCH-008):
+    /// only those are matched, and where the layout was kept too, but for `rows`, only their matches
+    /// projected. A pattern that may match across units is matched whole.
+    pub(super) fn rematch_new(&mut self, units: &NewUnits, rows: Option<Cut>) {
+        let (Some(search), Some(doc)) = (&mut self.search, &self.doc) else {
+            return;
+        };
+        let found = search::rematch(&search.regex, &search.pattern, &search.matches, units);
+        let (Some((matches, cuts)), Some(map)) = (found, &doc.search_map) else {
+            return self.rematch();
+        };
+        search.matches = matches;
+        search.current = None;
+        let Some(rows) = rows else {
+            return self.reproject();
+        };
+        let old = std::mem::take(&mut search.projection);
+        let matches = (&search.matches[..], &cuts);
+        search.projection = old.splice(map, matches, (&doc.layout, &rows));
+        #[cfg(test)]
+        super::tests::PROJECTED.set(super::tests::PROJECTED.get() + 1);
     }
 
     /// Project the matches onto the current layout.
@@ -311,7 +335,7 @@ impl State {
             }
             self.search = prompt.saved;
             self.scroll = prompt.origin;
-            self.reproject();
+            self.rematch_kept();
             if prompt.error.is_none() {
                 self.search_next(Dir::Next);
             }
@@ -330,7 +354,7 @@ impl State {
         };
         self.search = prompt.saved;
         self.scroll = prompt.origin;
-        self.reproject();
+        self.rematch_kept();
     }
 
     /// `n` / `N`.

@@ -1069,17 +1069,29 @@ mod tests {
         measure
     }
 
+    /// What [`compare`] searches for: a letter, words, what a search has in links and math's TeX,
+    /// and what may match across lines, which is never matched in part.
+    const PATTERNS: [&str; 4] = ["a", r"\b\w+ ?", r"[.x\-]p?|\^", r"a\s+b"];
+
     /// Whether `new` was reparsed from `old`, where it reads as the whole parse does (printed at
-    /// `widths`, and its IR), and the old note's layout spliced is the one its IR lays out to;
-    /// else what differs.
+    /// `widths`, and its IR), and the old note's layout and searches spliced are the ones its IR
+    /// gives; else what differs.
     fn compare(old: &str, new: &str, dialect: Dialect, widths: &[u16]) -> Result<bool, String> {
+        use crate::search::{Projection, SearchMap, compile, rematch};
+        thread_local! {
+            static COMPILED: [regex::Regex; 4] = PATTERNS.map(|p| compile(p).unwrap());
+        }
         let theme = crate::theme::Theme::builtin();
         let g = &theme.glyphs;
         let mut doc = parse_as(old, dialect);
+        let mut map = SearchMap::build(&doc, g);
+        let res = COMPILED.with(Clone::clone);
+        let found = res.each_ref().map(|re| map.find(re));
         let laid_out = screens().map(|p| {
             let measure = measured(&doc, g, &p);
             let layout = crate::layout::layout_measured(&doc, &measure, g, p);
-            (measure, layout)
+            let shown = found.each_ref().map(|m| Projection::new(&map, m, &layout));
+            (measure, layout, shown)
         });
         let Some(spliced) = reparse(&mut doc, old, new, dialect) else {
             let was = parse_as(old, dialect);
@@ -1088,15 +1100,48 @@ mod tests {
                 false => Err("declined, but changed the IR".into()),
             };
         };
-        for (mut old_measure, mut layout) in laid_out {
+        let units = map.splice(&doc, g, &spliced);
+        // compared as they are: written out, a large note's took 25 GB over the corpus test's threads
+        let whole = SearchMap::build(&doc, g);
+        if map != whole {
+            same(&map, &whole).map_err(|e| format!("the search map:\n{e}"))?;
+        }
+        let mut again = Vec::new();
+        for ((re, pattern), old) in res.iter().zip(PATTERNS).zip(&found) {
+            let new = rematch(re, pattern, old, &units);
+            let whole = map.find(re);
+            let most = old.len().max(whole.len());
+            let in_part = !pattern.contains(r"\s") && most < crate::search::MAX_MATCHES;
+            if new.is_some() != in_part {
+                return Err(format!("/{pattern}/ matched in part: {}", new.is_some()));
+            }
+            if let Some((matches, _)) = &new
+                && *matches != whole
+            {
+                same(matches, &whole).map_err(|e| format!("/{pattern}/'s matches:\n{e}"))?;
+            }
+            again.push(new);
+        }
+        for (mut old_measure, mut layout, shown) in laid_out {
             let p = layout.params;
             let mut measure = measured(&doc, g, &p);
             let was = format!("{layout:?}");
             let want = crate::layout::layout_measured(&doc, &measure, g, p);
-            if crate::layout::splice(&mut layout, &doc, &measure, g, &spliced) {
+            if let Some(rows) = crate::layout::splice(&mut layout, &doc, &measure, g, &spliced) {
                 SPLICED.set(SPLICED.get() + 1);
                 same(&layout, &want)
                     .map_err(|e| format!("the layout at {}, spliced:\n{e}", p.width))?;
+                for ((old, new), pattern) in shown.into_iter().zip(&again).zip(PATTERNS) {
+                    let Some((matches, cuts)) = new else {
+                        continue;
+                    };
+                    let got = old.splice(&map, (matches, cuts), (&layout, &rows));
+                    let whole = Projection::new(&map, matches, &layout);
+                    if got != whole {
+                        same(&got, &whole)
+                            .map_err(|e| format!("/{pattern}/ projected at {}:\n{e}", p.width))?;
+                    }
+                }
                 // and the tables' measures kept are theirs
                 measure.keep_tables(&mut old_measure, &spliced);
                 let again = crate::layout::layout_measured(&doc, &measure, g, p);
@@ -1363,9 +1408,9 @@ mod tests {
 
     /// The notes under the folders `ADA_REPARSE_CORPUS` names (`:` between them), each edited at
     /// up to `ADA_REPARSE_EDITS` places (12) four ways (a word put in, a character, a line and a
-    /// blank line taken out) in both dialects, on 32 threads: every reparse reads as the whole
-    /// parse, printed at 80 columns and in its IR. Prints how many were reparsed, and the first
-    /// differences.
+    /// blank line taken out) in both dialects, on 16 threads: every reparse reads as the whole
+    /// parse, printed at 80 columns and in its IR. Prints the first differences as they're found,
+    /// then how many were reparsed.
     ///
     /// ```zsh
     /// ADA_REPARSE_CORPUS=~/opt/birb-vault:bench/b2/root/corpus cargo test --release --lib \
@@ -1398,13 +1443,10 @@ mod tests {
             notes(std::path::Path::new(dir), &mut files);
         }
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let (tried, done) = (
-            std::sync::atomic::AtomicUsize::new(0),
-            std::sync::atomic::AtomicUsize::new(0),
-        );
-        let bad = std::sync::Mutex::new(Vec::new());
+        let [tried, done, bad] = [const { std::sync::atomic::AtomicUsize::new(0) }; 3];
         std::thread::scope(|s| {
-            for _ in 0..32 {
+            // not a thread per CPU: each took ~800 MB, 25 GB on 32
+            for _ in 0..16 {
                 s.spawn(|| {
                     use std::sync::atomic::Ordering::Relaxed;
                     while let Some(path) = files.get(next.fetch_add(1, Relaxed)) {
@@ -1434,11 +1476,13 @@ mod tests {
                                     tried.fetch_add(1, Relaxed);
                                     match compare(&old, new, dialect, &[80]) {
                                         Ok(d) => _ = done.fetch_add(usize::from(d), Relaxed),
-                                        Err(why) => bad.lock().unwrap().push(format!(
-                                            "{} at byte {at}, {dialect:?}: {}",
+                                        // at once, so a run that's stopped has shown them
+                                        Err(why) if bad.fetch_add(1, Relaxed) < 5 => println!(
+                                            "\n{} at byte {at}, {dialect:?}: {}",
                                             path.display(),
                                             why.chars().take(3000).collect::<String>()
-                                        )),
+                                        ),
+                                        Err(_) => {}
                                     }
                                 }
                             }
@@ -1447,17 +1491,13 @@ mod tests {
                 });
             }
         });
-        let bad = bad.into_inner().unwrap();
+        let bad = bad.into_inner();
         println!(
-            "{} notes, {} edits, {} reparsed, {} differ",
+            "{} notes, {} edits, {} reparsed, {bad} differ",
             files.len(),
             tried.into_inner(),
             done.into_inner(),
-            bad.len()
         );
-        for b in bad.iter().take(5) {
-            println!("\n{b}");
-        }
-        assert!(bad.is_empty());
+        assert_eq!(bad, 0);
     }
 }

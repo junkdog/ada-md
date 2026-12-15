@@ -39,7 +39,7 @@ use crate::layout::{
     self, ImageFit, Layout, LayoutParams, LineNumbers, Measure, PropertiesMode, RowKind, TableMode,
 };
 use crate::links::{LocalTarget, Resolved};
-use crate::search::SearchMap;
+use crate::search::{NewUnits, SearchMap};
 use crate::select::{self, CopyOn, Selection};
 use crate::text::{Tail, Text};
 use crate::theme::{Glyphs, Theme};
@@ -991,17 +991,17 @@ impl Document {
     }
 
     /// Lay out a document [reparsed](State::reparsed) from `old` by laying out only the blocks
-    /// `s` replaced, in `old`'s layout, taken (RLD-004). False, and `old` keeps its layout, where
-    /// it was laid out for another screen or other glyphs, its images' sizes or a sorted table
-    /// shaped its rows, neither known for this one yet, or [`layout::splice`] declines: then it's
-    /// laid out as any reload is.
+    /// `s` replaced, in `old`'s layout, taken (RLD-004); answers with the rows they took. `None`,
+    /// and `old` keeps its layout, where it was laid out for another screen or other glyphs, its
+    /// images' sizes or a sorted table shaped its rows, neither known for this one yet, or
+    /// [`layout::splice`] declines: then it's laid out as any reload is.
     fn splice_layout(
         &mut self,
         old: &mut Document,
         glyphs: &Glyphs,
         params: LayoutParams,
         s: &Spliced,
-    ) -> bool {
+    ) -> Option<layout::Cut> {
         let params = self.filetype.params(params);
         let measure = &old.measure;
         if !old.laid_out
@@ -1010,19 +1010,19 @@ impl Document {
             || measure.has_images()
             || measure.has_sorts()
         {
-            return false;
+            return None;
         }
         let mut layout = old.take_layout();
-        if !layout::splice(&mut layout, &self.doc, &self.measure, glyphs, s) {
+        let Some(rows) = layout::splice(&mut layout, &self.doc, &self.measure, glyphs, s) else {
             old.layout = layout;
-            return false;
-        }
+            return None;
+        };
         self.measure.keep_tables(&mut old.measure, s);
         self.layout = layout;
         self.laid_out = true;
         #[cfg(test)]
         tests::SPLICED.set(tests::SPLICED.get() + 1);
-        true
+        Some(rows)
     }
 
     /// Lay out the rest of a layout laid out head first ([`Document::lay_out_parsed`]), or with
@@ -1051,7 +1051,7 @@ impl Document {
 
     /// Drop what the document a reload brings builds for itself (O-36): the spare layout and the
     /// searchable text. Until it arrives, a resize lays out again, and a search builds the map
-    /// again.
+    /// again. A reload that may keep the searchable text leaves it ([`State::reload`]).
     fn release_caches(&mut self) {
         self.prev = None;
         self.search_map = None;
@@ -1308,16 +1308,18 @@ impl State {
 
     /// The markdown note on screen, `path`, made `text`'s by parsing only the blocks around what
     /// changed, in place (RLD-004), with the answers its local links had (RLD-002); parsed only,
-    /// not laid out, with what [`Document::splice_layout`] needs to lay it out. `None` where it
-    /// isn't the same note read the same way, or the change can't be parsed alone: then `text` is
-    /// parsed whole. A note with embeds is always parsed whole.
+    /// not laid out, with what [`Document::splice_layout`] needs to lay it out. The searchable text
+    /// it had, if built, is kept but for those blocks' ([`SearchMap::splice`], SRCH-008), with what
+    /// [`State::rematch_new`] needs to match only them. `None` where it isn't the same note read the
+    /// same way, or the change can't be parsed alone: then `text` is parsed whole. A note with embeds
+    /// is always parsed whole.
     fn reparsed(
         &mut self,
         path: &Path,
         mtime: Option<u64>,
         text: &Text,
         (dialect, embeds): (Dialect, &Embeds),
-    ) -> Option<(Document, Spliced)> {
+    ) -> Option<(Document, (Spliced, Option<NewUnits>))> {
         let forced = self.config.forced_type(path);
         let old = (self.doc.as_mut()).filter(|d| {
             d.path == path
@@ -1336,14 +1338,17 @@ impl State {
             old.doc = doc;
             return None;
         };
+        let mut map = old.search_map.take();
+        let units = (map.as_mut()).map(|m| m.splice(&doc, &self.theme.glyphs, &spliced));
         let read = (FileType::Markdown, dialect, embeds.clone(), doc);
         let (glyphs, params) = (&self.theme.glyphs, self.params());
         let (path, text) = (path.to_owned(), text.clone());
         let mut new = Document::with_doc(path, mtime, text, glyphs, params, 0, read);
         new.keep_answers(answers);
+        new.search_map = map;
         #[cfg(test)]
         tests::REPARSED.set(tests::REPARSED.get() + 1);
-        Some((new, spliced))
+        Some((new, (spliced, units)))
     }
 
     /// Make a loaded document current, reusing the cached one when its text is unchanged, or
@@ -1365,6 +1370,8 @@ impl State {
             .position(|d| d.path == path && d.reads(&text, &embeds, dialect))
             .map(|i| self.cache.remove(i));
         let mut cmds = Vec::new();
+        // the searchable text's new units and the layout's new rows, where a reload kept the rest
+        let mut kept = (None, None);
         let doc = match cached {
             Some(mut doc) => {
                 doc.mtime = mtime;
@@ -1383,6 +1390,8 @@ impl State {
                         .unzip(),
                     prepared => (prepared, None),
                 };
+                let (spliced, units) = spliced.unzip();
+                kept.0 = units.flatten();
                 let glyphs = &self.theme.glyphs;
                 let prepared = prepared.unwrap_or_else(|| {
                     let forced = self.config.forced_type(&path);
@@ -1403,11 +1412,10 @@ impl State {
                     mut doc => {
                         doc.generation = self.generation;
                         let mut old = self.doc.as_mut().filter(|d| d.path == doc.path);
-                        let done = match (&mut old, &spliced) {
-                            (Some(old), Some(s)) => doc.splice_layout(old, glyphs, params, s),
-                            _ => false,
-                        };
-                        if !done {
+                        if let (Some(old), Some(s)) = (&mut old, &spliced) {
+                            kept.1 = doc.splice_layout(old, glyphs, params, s);
+                        }
+                        if kept.1.is_none() {
                             let spare = old.map(|old| {
                                 doc.set_sorts(|t| old.measure.sort(t));
                                 old.take_layout()
@@ -1436,7 +1444,10 @@ impl State {
         self.focus = None;
         self.clear_selection();
         self.scroll = 0;
-        self.rematch();
+        match kept {
+            (Some(units), rows) => self.rematch_new(&units, rows),
+            _ => self.rematch(),
+        }
         cmds.extend(self.highlight_all());
         cmds.extend(self.image_jobs());
         cmds.extend(self.git_cmd());
@@ -2293,6 +2304,8 @@ mod tests {
         pub(super) static REPARSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// How many of them [`Document::splice_layout`] laid out only there too.
         pub(super) static SPLICED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// And how many of those [`State::rematch_new`] matched and projected only there (SRCH-008).
+        pub(super) static PROJECTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 
     fn loaded(text: &str, w: u16, h: u16) -> State {
@@ -4701,6 +4714,59 @@ mod tests {
         }
     }
 
+    /// The searchable text, the matches and where they show.
+    fn found(state: &State) -> String {
+        let search = state.search.as_ref().unwrap();
+        let map = &state.doc.as_ref().unwrap().search_map;
+        format!("{map:?} {:?} {:?}", search.matches, search.projection)
+    }
+
+    /// A search goes on across a reload that keeps its text (SRCH-008) where its matches can't be
+    /// kept: a pattern that may match across lines, a screen resized while the file loads, and
+    /// with the prompt open, which the search from before it comes back from.
+    #[test]
+    fn a_search_kept_across_a_reload_finds_what_a_fresh_one_does() {
+        let note = linked() + &long_note();
+        let edited = note.replacen("paragraph 5 with words", "words, five of words", 1);
+        let fresh = |pattern: &str, w: u16| {
+            let mut state = loaded("", w, 20);
+            load_at(&mut state, "a.md", &edited);
+            search(&mut state, pattern);
+            found(&state)
+        };
+        let searched = |pattern: &str| {
+            let mut state = loaded("", 80, 20);
+            load_at(&mut state, "a.md", &note);
+            search(&mut state, pattern);
+            update(&mut state, Msg::SearchSubmit);
+            PROJECTED.set(0);
+            state
+        };
+        for (pattern, kept) in [("words", 1), (r"words\s", 0)] {
+            let mut state = searched(pattern);
+            let cmds = update(&mut state, Msg::Reload);
+            assert!(state.doc.as_ref().unwrap().search_map.is_some());
+            update(&mut state, loader_answer(&cmds, &edited));
+            assert_eq!(PROJECTED.get(), kept, "{pattern}");
+            assert_eq!(found(&state), fresh(pattern, 80));
+        }
+
+        let mut state = searched("words");
+        let cmds = update(&mut state, Msg::Reload);
+        let size = Size { w: 60, h: 20 };
+        update(&mut state, Msg::Resize { size });
+        update(&mut state, loader_answer(&cmds, &edited));
+        assert_eq!(PROJECTED.get(), 1);
+        assert_eq!(found(&state), fresh("words", 60));
+
+        let mut state = searched("words");
+        update(&mut state, Msg::SearchOpen);
+        let cmds = update(&mut state, Msg::Reload);
+        update(&mut state, loader_answer(&cmds, &edited));
+        update(&mut state, Msg::SearchCancel);
+        assert_eq!(found(&state), fresh("words", 80));
+    }
+
     /// A reload parsed only where it changed is laid out only there too (RLD-004), at the top,
     /// further down, and with a search on, whose matches are the fresh load's: the layout is the
     /// one a fresh load lays out, whole at once. With a table sorted it's laid out whole.
@@ -4716,14 +4782,7 @@ mod tests {
             format!("{note}\nA last paragraph with words.\n"),
         ];
         let search = |state: &mut State| {
-            update(state, Msg::SearchOpen);
-            update(
-                state,
-                Msg::SearchInput {
-                    pattern: "words".into(),
-                    cursor: input::Cursor(5),
-                },
-            );
+            search(state, "words");
             update(state, Msg::SearchSubmit);
         };
         for edited in &edits {
@@ -4739,9 +4798,11 @@ mod tests {
                 update(&mut state, Msg::Scroll { by });
                 let line = top_line(&state);
                 SPLICED.set(0);
+                PROJECTED.set(0);
                 let cmds = update(&mut state, Msg::Reload);
                 update(&mut state, loader_answer(&cmds, edited));
                 assert_eq!(SPLICED.get(), 1);
+                assert_eq!(PROJECTED.get(), u32::from(searched));
                 assert!(!state.layout_partial());
                 assert_eq!(top_line(&state), line);
 
@@ -4750,10 +4811,6 @@ mod tests {
                 assert_eq!(layout_of(&state), layout_of(&fresh));
                 if searched {
                     search(&mut fresh);
-                    let found = |s: &State| {
-                        let search = s.search.as_ref().unwrap();
-                        format!("{:?} {:?}", search.matches, search.projection)
-                    };
                     assert_eq!(found(&state), found(&fresh));
                 }
                 // and a reload back splices the spliced one
@@ -4763,6 +4820,10 @@ mod tests {
                 let mut first = loaded("", 80, 20);
                 load_at(&mut first, "a.md", &note);
                 assert_eq!(layout_of(&state), layout_of(&first));
+                if searched {
+                    search(&mut first);
+                    assert_eq!(found(&state), found(&first));
+                }
             }
         }
         // sorted, its rows are its sort's
@@ -5041,7 +5102,7 @@ mod tests {
     }
 
     /// O-36: while a reload loads, the old document drops the caches the new one builds anyway,
-    /// and still answers keys and resizes.
+    /// and still answers keys and resizes. (A large note keeps a search's text: SRCH-008.)
     #[test]
     fn a_reload_releases_the_old_documents_caches() {
         let mut state = loaded("", 80, 20);
