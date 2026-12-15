@@ -29,16 +29,27 @@ use super::slug::Slugger;
 use super::{AnchorKind, Block, BlockKind, Doc, Inlines, RunKind};
 
 /// `doc`, the IR of `old` read in `dialect`, made the IR of `new` by parsing only the blocks
-/// around what changed; false, and `doc` as it was, where that can't be done, so `new` is to be
-/// parsed whole. `doc` must be what [`super::parse_as`] made of `old` (not a note with embeds).
-pub fn reparse(doc: &mut Doc, old: &str, new: &str, dialect: Dialect) -> bool {
-    match plan(doc, old, new, dialect) {
-        Some(patch) => {
-            apply(doc, patch);
-            true
-        }
-        None => false,
-    }
+/// around what changed, and where they went, for its layout to be spliced too
+/// ([`crate::layout::splice`]); `None`, and `doc` as it was, where that can't be done, so `new` is
+/// to be parsed whole. `doc` must be what [`super::parse_as`] made of `old` (not a note with
+/// embeds).
+pub fn reparse(doc: &mut Doc, old: &str, new: &str, dialect: Dialect) -> Option<Spliced> {
+    plan(doc, old, new, dialect).map(|patch| apply(doc, patch))
+}
+
+/// What a [`reparse`] replaced, and how far it moved what follows.
+#[derive(Debug)]
+pub struct Spliced {
+    /// The old top-level blocks replaced, and how many took their place.
+    pub(crate) blocks: Range<usize>,
+    pub(crate) new: usize,
+    /// The old document's numberings at the first block replaced, and past the last: what the
+    /// blocks after them (and the footnotes) hold from `to` on moved by `after`, wrapping, and the
+    /// new blocks' stand from `from` to `to` so moved. Lines from `to.lines` on moved too
+    /// (`u32::MAX` where no block with lines follows).
+    pub(crate) from: Offsets,
+    pub(crate) to: Offsets,
+    pub(crate) after: Offsets,
 }
 
 /// Whether `new`, read in `dialect`, may be [`reparse`]d from `old`, from the texts alone: what a
@@ -584,7 +595,7 @@ fn same_headings(doc: &Doc, range: Range<u32>, win: &Doc) -> bool {
 }
 
 /// Splice `p`'s blocks into `doc`, and move what follows them.
-fn apply(doc: &mut Doc, p: Patch) {
+fn apply(doc: &mut Doc, p: Patch) -> Spliced {
     let Patch {
         win,
         blocks,
@@ -701,8 +712,9 @@ fn apply(doc: &mut Doc, p: Patch) {
     }
 
     into.blocks(&mut win_blocks);
-    let at = blocks.start + win_blocks.len();
-    doc.blocks.splice(blocks, win_blocks);
+    let new = win_blocks.len();
+    let at = blocks.start + new;
+    doc.blocks.splice(blocks.clone(), win_blocks);
     after.blocks(&mut doc.blocks[at..]);
     if old_next != 0 {
         for note in doc.footnotes.iter_mut().filter(|n| n.src.start >= old_next) {
@@ -734,6 +746,17 @@ fn apply(doc: &mut Doc, p: Patch) {
                 AnchorKind::Block { .. } => {}
             }
         }
+    }
+    let lines = match old_next {
+        0 => u32::MAX,
+        n => n,
+    };
+    Spliced {
+        blocks,
+        new,
+        from,
+        to: Offsets { lines, ..to },
+        after,
     }
 }
 
@@ -1010,20 +1033,81 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// How many layouts [`compare`] spliced.
+        static SPLICED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The screens whose layouts [`compare`] splices: narrow, and wide with line numbers and every
+    /// link's image measured.
+    fn screens() -> [crate::layout::LayoutParams; 2] {
+        let images = crate::layout::ImageFit {
+            cell: crate::geom::Size::new(10, 20),
+            max_rows: 6,
+            screen_rows: 16,
+        };
+        let wide = crate::layout::LayoutParams {
+            line_numbers: crate::layout::LineNumbers::All,
+            images: Some(images),
+            ..params(80)
+        };
+        [params(20), wide]
+    }
+
+    /// `doc` measured for `params`, each link's image 400×300 where they show images.
+    fn measured(
+        doc: &Doc,
+        glyphs: &crate::theme::Glyphs,
+        params: &crate::layout::LayoutParams,
+    ) -> crate::layout::Measure {
+        let mut measure = crate::layout::Measure::new(doc, glyphs);
+        if params.images.is_some() {
+            for link in 0..doc.links.len() {
+                measure.set_image(link as u32, Some((400, 300)));
+            }
+        }
+        measure
+    }
+
     /// Whether `new` was reparsed from `old`, where it reads as the whole parse does (printed at
-    /// `widths`, and its IR); else what differs.
+    /// `widths`, and its IR), and the old note's layout spliced is the one its IR lays out to;
+    /// else what differs.
     fn compare(old: &str, new: &str, dialect: Dialect, widths: &[u16]) -> Result<bool, String> {
+        let theme = crate::theme::Theme::builtin();
+        let g = &theme.glyphs;
         let mut doc = parse_as(old, dialect);
-        if !reparse(&mut doc, old, new, dialect) {
+        let laid_out = screens().map(|p| {
+            let measure = measured(&doc, g, &p);
+            let layout = crate::layout::layout_measured(&doc, &measure, g, p);
+            (measure, layout)
+        });
+        let Some(spliced) = reparse(&mut doc, old, new, dialect) else {
             let was = parse_as(old, dialect);
             return match format!("{doc:?}") == format!("{was:?}") {
                 true => Ok(false),
                 false => Err("declined, but changed the IR".into()),
             };
+        };
+        for (mut old_measure, mut layout) in laid_out {
+            let p = layout.params;
+            let mut measure = measured(&doc, g, &p);
+            let was = format!("{layout:?}");
+            let want = crate::layout::layout_measured(&doc, &measure, g, p);
+            if crate::layout::splice(&mut layout, &doc, &measure, g, &spliced) {
+                SPLICED.set(SPLICED.get() + 1);
+                same(&layout, &want)
+                    .map_err(|e| format!("the layout at {}, spliced:\n{e}", p.width))?;
+                // and the tables' measures kept are theirs
+                measure.keep_tables(&mut old_measure, &spliced);
+                let again = crate::layout::layout_measured(&doc, &measure, g, p);
+                same(&again, &want)
+                    .map_err(|e| format!("laid out at {} with measures kept:\n{e}", p.width))?;
+            } else if format!("{layout:?}") != was {
+                return Err(format!("declined at {}, but changed the layout", p.width));
+            }
         }
         let mut whole = parse_as(new, dialect);
         // what shows, before the IR is compared without what nothing reads
-        let theme = crate::theme::Theme::builtin();
         for &width in widths {
             let shown =
                 |d: &Doc| crate::print::render(d, &theme, params(width), Default::default());
@@ -1034,17 +1118,23 @@ mod tests {
         }
         canonical(&mut doc);
         canonical(&mut whole);
-        let (got, want) = (format!("{doc:#?}"), format!("{whole:#?}"));
-        if got == want {
-            return Ok(true);
+        same(&doc, &whole).map_err(|e| format!("the IR, reparsed:\n{e}"))?;
+        Ok(true)
+    }
+
+    /// `got` is `want`, as `Debug` writes them; else the lines around their first difference.
+    fn same(got: &impl std::fmt::Debug, want: &impl std::fmt::Debug) -> Result<(), String> {
+        if format!("{got:?}") == format!("{want:?}") {
+            return Ok(());
         }
+        let (got, want) = (format!("{got:#?}"), format!("{want:#?}"));
         let (g, w): (Vec<_>, Vec<_>) = (got.lines().collect(), want.lines().collect());
         let at = (g.iter().zip(&w))
             .position(|(a, b)| a != b)
             .unwrap_or(g.len().min(w.len()));
         let from = at.saturating_sub(12);
         Err(format!(
-            "the IR, reparsed:\n{}\nwhole:\n{}",
+            "{}\nwhole:\n{}",
             g[from..(at + 6).min(g.len())].join("\n"),
             w[from..(at + 6).min(w.len())].join("\n")
         ))
@@ -1106,6 +1196,28 @@ mod tests {
             }
             let end = NOTE[at..].find('\n').map_or(NOTE.len(), |i| at + i + 1);
             both(NOTE, &format!("{}{}", &NOTE[..at], &NOTE[end..]));
+        }
+    }
+
+    /// A table with only a header takes no rows as records, and stands on the row after it: before,
+    /// in, or after the blocks replaced, or last in the note, its place is kept.
+    #[test]
+    fn a_table_that_takes_no_rows_keeps_its_place() {
+        let table = "| a | e | i | o | u | ü |\n|---|---|---|---|---|---|\n";
+        let parts = [
+            "one\n", table, "two\n", "#\n", "three\n", table, "four\n", table,
+        ];
+        let note = parts.join("\n");
+        for (at, _) in note.match_indices(|c: char| c.is_ascii_lowercase()) {
+            let (head, rest) = note.split_at(at);
+            both(&note, &format!("{head}new {rest}"));
+            both(&note, &format!("{head}\n\n{rest}"));
+        }
+        for i in 0..=parts.len() {
+            let with = |more: &str| [&parts[..i], &[more], &parts[i..]].concat().join("\n");
+            assert!(both(&note, &with("new\n")));
+            both(&note, &with(table));
+            both(&with("new\n"), &note);
         }
     }
 
@@ -1240,6 +1352,13 @@ mod tests {
         }
         // most parts name across blocks or leave a fence open somewhere: ~15% reparse
         assert!(done > cases / 10, "{done} of {cases} reparsed");
+        // and nearly all of those splice: not where a line number takes another digit
+        let spliced = SPLICED.get() as usize;
+        assert!(
+            spliced > done * 2 * 9 / 10,
+            "{spliced} of {} layouts spliced",
+            done * 2
+        );
     }
 
     /// The notes under the folders `ADA_REPARSE_CORPUS` names (`:` between them), each edited at

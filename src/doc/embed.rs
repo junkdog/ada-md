@@ -254,7 +254,7 @@ pub struct Embed {
 /// blocks after the change by these too, back as well as on: each is added wrapping, a move back
 /// its two's complement, and `lines` moves source lines (a graft keeps a note's own, 0).
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Offsets {
+pub(crate) struct Offsets {
     pub text: u32,
     pub runs: u32,
     pub links: u32,

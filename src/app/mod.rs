@@ -28,7 +28,8 @@ use std::sync::Arc;
 
 use crate::config::LiveReload;
 use crate::doc::{
-    BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, LinkKind, Vault,
+    BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, LinkKind,
+    Spliced, Vault,
 };
 use crate::filetype::FileType;
 use crate::git::LineMarks;
@@ -989,6 +990,41 @@ impl Document {
         self.laid_out = true;
     }
 
+    /// Lay out a document [reparsed](State::reparsed) from `old` by laying out only the blocks
+    /// `s` replaced, in `old`'s layout, taken (RLD-004). False, and `old` keeps its layout, where
+    /// it was laid out for another screen or other glyphs, its images' sizes or a sorted table
+    /// shaped its rows, neither known for this one yet, or [`layout::splice`] declines: then it's
+    /// laid out as any reload is.
+    fn splice_layout(
+        &mut self,
+        old: &mut Document,
+        glyphs: &Glyphs,
+        params: LayoutParams,
+        s: &Spliced,
+    ) -> bool {
+        let params = self.filetype.params(params);
+        let measure = &old.measure;
+        if !old.laid_out
+            || old.layout.params != params
+            || [measure.glyphs_gen, self.measure.glyphs_gen] != [params.glyphs_gen; 2]
+            || measure.has_images()
+            || measure.has_sorts()
+        {
+            return false;
+        }
+        let mut layout = old.take_layout();
+        if !layout::splice(&mut layout, &self.doc, &self.measure, glyphs, s) {
+            old.layout = layout;
+            return false;
+        }
+        self.measure.keep_tables(&mut old.measure, s);
+        self.layout = layout;
+        self.laid_out = true;
+        #[cfg(test)]
+        tests::SPLICED.set(tests::SPLICED.get() + 1);
+        true
+    }
+
     /// Lay out the rest of a layout laid out head first ([`Document::lay_out_parsed`]), or with
     /// `weight`, a slice of it that heavy ([`layout::lay_out_more`]); whether there was any.
     fn lay_out_more(&mut self, glyphs: &Glyphs, weight: Option<u64>) -> bool {
@@ -1272,15 +1308,16 @@ impl State {
 
     /// The markdown note on screen, `path`, made `text`'s by parsing only the blocks around what
     /// changed, in place (RLD-004), with the answers its local links had (RLD-002); parsed only,
-    /// not laid out. `None` where it isn't the same note read the same way, or the change can't
-    /// be parsed alone: then `text` is parsed whole. A note with embeds is always parsed whole.
+    /// not laid out, with what [`Document::splice_layout`] needs to lay it out. `None` where it
+    /// isn't the same note read the same way, or the change can't be parsed alone: then `text` is
+    /// parsed whole. A note with embeds is always parsed whole.
     fn reparsed(
         &mut self,
         path: &Path,
         mtime: Option<u64>,
         text: &Text,
         (dialect, embeds): (Dialect, &Embeds),
-    ) -> Option<Document> {
+    ) -> Option<(Document, Spliced)> {
         let forced = self.config.forced_type(path);
         let old = (self.doc.as_mut()).filter(|d| {
             d.path == path
@@ -1295,10 +1332,10 @@ impl State {
         // before its IR becomes the new one's
         let answers = old.link_answers();
         let mut doc = mem::take(&mut old.doc);
-        if !crate::doc::reparse(&mut doc, &old.text, text, dialect) {
+        let Some(spliced) = crate::doc::reparse(&mut doc, &old.text, text, dialect) else {
             old.doc = doc;
             return None;
-        }
+        };
         let read = (FileType::Markdown, dialect, embeds.clone(), doc);
         let (glyphs, params) = (&self.theme.glyphs, self.params());
         let (path, text) = (path.to_owned(), text.clone());
@@ -1306,7 +1343,7 @@ impl State {
         new.keep_answers(answers);
         #[cfg(test)]
         tests::REPARSED.set(tests::REPARSED.get() + 1);
-        Some(new)
+        Some((new, spliced))
     }
 
     /// Make a loaded document current, reusing the cached one when its text is unchanged, or
@@ -1337,12 +1374,14 @@ impl State {
             None => {
                 self.generation += 1;
                 let prepared = (prepared.and_then(Prepared::take)).filter(|d| d.dialect == dialect);
-                // a load the loader didn't parse: a reload only where it changed (RLD-004), else
-                // whole, here; laid out below as the loader's parsed reload is, in the buffers of
-                // the layout it replaces
-                let prepared = match prepared {
-                    None => self.reparsed(&path, mtime, &text, (dialect, &embeds)),
-                    prepared => prepared,
+                // a load the loader didn't parse: a reload only where it changed (RLD-004), its
+                // layout below too, else whole, here; laid out below as the loader's parsed reload
+                // is, in the buffers of the layout it replaces
+                let (prepared, spliced) = match prepared {
+                    None => self
+                        .reparsed(&path, mtime, &text, (dialect, &embeds))
+                        .unzip(),
+                    prepared => (prepared, None),
                 };
                 let glyphs = &self.theme.glyphs;
                 let prepared = prepared.unwrap_or_else(|| {
@@ -1358,16 +1397,23 @@ impl State {
                         doc.relayout(glyphs, params);
                         doc
                     }
-                    // parsed only: laid out here, a reload in the buffers of the layout it
-                    // replaces, so a reload never holds two (MEM-020), sorted first as that one
+                    // parsed only: laid out here, a reload only where it was reparsed (RLD-004),
+                    // else in the buffers of the layout it replaces, so a reload never holds two
+                    // (MEM-020), sorted first as that one
                     mut doc => {
                         doc.generation = self.generation;
-                        let old = self.doc.as_mut().filter(|d| d.path == doc.path);
-                        let spare = old.map(|old| {
-                            doc.set_sorts(|t| old.measure.sort(t));
-                            old.take_layout()
-                        });
-                        doc.lay_out_parsed(glyphs, params, spare, head);
+                        let mut old = self.doc.as_mut().filter(|d| d.path == doc.path);
+                        let done = match (&mut old, &spliced) {
+                            (Some(old), Some(s)) => doc.splice_layout(old, glyphs, params, s),
+                            _ => false,
+                        };
+                        if !done {
+                            let spare = old.map(|old| {
+                                doc.set_sorts(|t| old.measure.sort(t));
+                                old.take_layout()
+                            });
+                            doc.lay_out_parsed(glyphs, params, spare, head);
+                        }
                         doc
                     }
                 };
@@ -2245,6 +2291,8 @@ mod tests {
     thread_local! {
         /// How many reloads [`State::reparsed`] parsed only where they changed (RLD-004).
         pub(super) static REPARSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// How many of them [`Document::splice_layout`] laid out only there too.
+        pub(super) static SPLICED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 
     fn loaded(text: &str, w: u16, h: u16) -> State {
@@ -4653,6 +4701,115 @@ mod tests {
         }
     }
 
+    /// A reload parsed only where it changed is laid out only there too (RLD-004), at the top,
+    /// further down, and with a search on, whose matches are the fresh load's: the layout is the
+    /// one a fresh load lays out, whole at once. With a table sorted it's laid out whole.
+    #[test]
+    fn a_reload_lays_out_only_what_changed() {
+        let note = linked() + &long_note();
+        // a word in the first lines, lines put in further down, a block taken out, and a line
+        // past the end
+        let edits = [
+            note.replacen("# A\n", "# A changed\n", 1),
+            note.replacen("## Part 400\n", "## Part 400\n\nnew words\n\nand more\n", 1),
+            note.replacen("```rust\nfn f9() {}\n```\n\n", "", 1),
+            format!("{note}\nA last paragraph with words.\n"),
+        ];
+        let search = |state: &mut State| {
+            update(state, Msg::SearchOpen);
+            update(
+                state,
+                Msg::SearchInput {
+                    pattern: "words".into(),
+                    cursor: input::Cursor(5),
+                },
+            );
+            update(state, Msg::SearchSubmit);
+        };
+        for edited in &edits {
+            for (rows, searched) in [(0, false), (700, false), (0, true), (700, true)] {
+                let mut state = loaded("", 80, 20);
+                state.head_first = true;
+                load_at(&mut state, "a.md", &note);
+                state.lay_out_rest();
+                if searched {
+                    search(&mut state);
+                }
+                let by = ScrollBy::Rows(rows);
+                update(&mut state, Msg::Scroll { by });
+                let line = top_line(&state);
+                SPLICED.set(0);
+                let cmds = update(&mut state, Msg::Reload);
+                update(&mut state, loader_answer(&cmds, edited));
+                assert_eq!(SPLICED.get(), 1);
+                assert!(!state.layout_partial());
+                assert_eq!(top_line(&state), line);
+
+                let mut fresh = loaded("", 80, 20);
+                load_at(&mut fresh, "a.md", edited);
+                assert_eq!(layout_of(&state), layout_of(&fresh));
+                if searched {
+                    search(&mut fresh);
+                    let found = |s: &State| {
+                        let search = s.search.as_ref().unwrap();
+                        format!("{:?} {:?}", search.matches, search.projection)
+                    };
+                    assert_eq!(found(&state), found(&fresh));
+                }
+                // and a reload back splices the spliced one
+                let cmds = update(&mut state, Msg::Reload);
+                update(&mut state, loader_answer(&cmds, &note));
+                assert_eq!(SPLICED.get(), 2);
+                let mut first = loaded("", 80, 20);
+                load_at(&mut first, "a.md", &note);
+                assert_eq!(layout_of(&state), layout_of(&first));
+            }
+        }
+        // sorted, its rows are its sort's
+        let table = format!("| a | b |\n|---|---|\n| 2 | x |\n| 1 | y |\n\n{note}");
+        let mut state = loaded("", 80, 20);
+        load_at(&mut state, "a.md", &table);
+        state.sort_column(0, 1);
+        SPLICED.set(0);
+        REPARSED.set(0);
+        load_at(
+            &mut state,
+            "a.md",
+            &table.replacen("# A\n", "# A changed\n", 1),
+        );
+        assert_eq!((REPARSED.get(), SPLICED.get()), (1, 0));
+        let doc = state.doc.as_ref().unwrap();
+        assert!(doc.measure.sort(0).is_some());
+    }
+
+    /// A markdown file followed (`-f`, FEAT-027) is read again whole as it grows, but parsed and
+    /// laid out only at its end (RLD-004), where the view stays.
+    #[test]
+    fn a_followed_note_is_parsed_and_laid_out_at_its_end() {
+        let mut note = long_note();
+        let mut state = loaded("", 80, 20);
+        load_at(&mut state, "a.md", &note);
+        update(&mut state, Msg::Tail);
+        REPARSED.set(0);
+        SPLICED.set(0);
+        for i in 1..=5 {
+            note.push_str(&format!("Line {i} of words.\n\n"));
+            let cmds = update(
+                &mut state,
+                Msg::FileChanged {
+                    path: "a.md".into(),
+                    mtime: Some(i),
+                },
+            );
+            update(&mut state, loader_answer(&cmds, &note));
+            assert_eq!((REPARSED.get(), SPLICED.get()), (i as u32, i as u32));
+            assert_eq!(state.scroll, state.max_scroll());
+        }
+        let mut fresh = loaded("", 80, 20);
+        load_at(&mut fresh, "a.md", &note);
+        assert_eq!(layout_of(&state), layout_of(&fresh));
+    }
+
     /// The event loop lays out a document to its first frame, draws it, then lays out the rest:
     /// the frame is the whole layout's, and the rest asks for its blocks' highlighting after the
     /// head's, as one whole layout asks for them.
@@ -4726,8 +4883,9 @@ mod tests {
         load_at(&mut state, "a.md", &note);
         state.lay_out_rest();
         // a reload at the top, parsed by the loader and laid out in the buffers of the layout
-        // it replaces (MEM-020), and one parsed here
-        let edited = format!("# New title\n\nNew intro.\n\n{note}");
+        // it replaces (MEM-020), and one parsed here; the reference defined has both parsed whole,
+        // so neither is spliced (RLD-004)
+        let edited = format!("# New title\n\nNew intro.\n\n[a]: b\n\n{note}");
         let cmds = update(&mut state, Msg::Reload);
         update(&mut state, loader_answer(&cmds, &edited));
         assert!(state.layout_partial());

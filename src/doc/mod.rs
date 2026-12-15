@@ -27,7 +27,7 @@ pub use flavor::{Dialect, Flavor, Vault};
 pub use parse::{options, parse, parse_as, parse_with};
 #[doc(hidden)]
 pub use reparse::canonical;
-pub use reparse::{may_reparse, reparse};
+pub use reparse::{Spliced, may_reparse, reparse};
 
 pub type LinkId = u32;
 pub type AnchorId = u32;

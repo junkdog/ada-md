@@ -3,6 +3,7 @@
 
 mod code;
 mod diagram;
+mod splice;
 mod table;
 pub mod wrap;
 
@@ -26,6 +27,7 @@ use crate::doc::{
 };
 use crate::images;
 use crate::theme::{Glyphs, StyleKey};
+pub use splice::splice;
 use table::ColMeasure;
 pub use table::Sort;
 use wrap::{Line, NBSP, PAD, Seg, Wrapped, text_width};
@@ -271,7 +273,7 @@ pub enum RowKind {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Row {
     /// Its first span in [`Layout::spans`]: a row's spans run to the next row's first, the last
     /// row's to the end, so it doesn't keep its end (MEM-019). Read them with [`Layout::spans`].
@@ -420,6 +422,11 @@ impl Measure {
     /// Some image's size is known.
     pub fn has_images(&self) -> bool {
         self.images.iter().any(Option::is_some)
+    }
+
+    /// Some table is sorted.
+    pub fn has_sorts(&self) -> bool {
+        self.sorts.iter().any(Option::is_some)
     }
 
     /// Measure again for new glyphs, keeping the image sizes and the sorted tables.
@@ -1360,25 +1367,29 @@ impl Layout {
     }
 }
 
+/// Whether a blank row comes before top-level block `i`: before all but the first, and the second
+/// where the first is properties that took no rows (hidden, or none to show). Block 1's looks at
+/// the first of `b`'s [`Layout::block_rows`], which must be block 0's.
+fn gap_before(b: &Builder<'_>, i: usize) -> bool {
+    match i {
+        0 => false,
+        1 => {
+            let hidden = matches!(b.doc.blocks[0].kind, BlockKind::Properties(_));
+            !(hidden && b.out.block_rows[0].is_empty())
+        }
+        _ => true,
+    }
+}
+
 /// Lay out the document's top-level blocks from block `from` to block `to`, after the rows `b`
 /// has. With `head`, stop once the rows pass it: the first block left, if any is.
 fn lay_out_blocks(b: &mut Builder<'_>, from: usize, to: usize, head: Option<u32>) -> Option<usize> {
     let doc = b.doc;
-    let blocks = &doc.blocks[..to];
-    // properties that took no rows (hidden, or none to show) leave no gap
-    let gap = |i: usize, b: &Builder<'_>| match i {
-        0 => false,
-        1 => {
-            let rows = b.out.block_rows[0].clone();
-            !(rows.is_empty() && matches!(blocks[0].kind, BlockKind::Properties(_)))
-        }
-        _ => true,
-    };
-    for (i, block) in blocks.iter().enumerate().skip(from) {
+    for (i, block) in doc.blocks[..to].iter().enumerate().skip(from) {
         if head.is_some_and(|rows| b.out.row_count() > rows) {
             return Some(i);
         }
-        if gap(i, b) {
+        if gap_before(b, i) {
             b.blank_row();
         }
         let first = b.out.row_count();
