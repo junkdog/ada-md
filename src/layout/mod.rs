@@ -828,9 +828,9 @@ enum Extent<'c> {
     To(usize),
     /// To a block, cut into pieces at these blocks however small, on up to three threads.
     Cut(&'c [usize], usize),
-    /// To the end, on this thread: print's. Laid out on threads, print XL took 22.8 → 17.8 ms but
-    /// peaked 22.9 → 27.2 MiB, as each of print's threads has a malloc arena of its own; laid out
-    /// and painted a range at a time, its whole layout wouldn't exist (LAY-015's fused print).
+    /// To the end, on this thread: a print's that needs its whole layout, or is too small to cut. A
+    /// large note's is painted from its [`Pieces`] instead, never stitched: stitched, print XL
+    /// peaked 4.3 MiB higher, as each of print's threads has a malloc arena of its own.
     Alone,
 }
 
@@ -840,8 +840,8 @@ fn lay_out_extent(b: &mut Builder<'_>, from: usize, extent: Extent<'_>) -> Optio
     let (to, plan) = match extent {
         Extent::Head(rows) => return lay_out_blocks(b, from, len, Some(rows)),
         Extent::Alone => return lay_out_blocks(b, from, len, None),
-        Extent::Whole => (len, plan(b.doc, from..len, crate::cores())),
-        Extent::To(to) => (to, plan(b.doc, from..to, crate::cores())),
+        Extent::Whole => (len, plan(b.doc, from..len, PIECE_WEIGHT, crate::cores())),
+        Extent::To(to) => (to, plan(b.doc, from..to, PIECE_WEIGHT, crate::cores())),
         Extent::Cut(cuts, to) => {
             let threads = (cuts.len() + 1).min(3);
             (
@@ -860,7 +860,7 @@ fn lay_out_extent(b: &mut Builder<'_>, from: usize, extent: Extent<'_>) -> Optio
 /// [`layout_measured`] for print, which reads only the rows: without [`Layout::search`] and
 /// [`Layout::hits`], which only the TUI's search and link focus read (MEM-05: 2–3% of a print's
 /// instructions; XL's map is 1.6 MiB, though it sat in heap the peak held anyway). On this thread
-/// alone: on threads, print XL peaked 4.3 MiB higher (LAY-015).
+/// alone: a large note prints from its [`Pieces`] (LAY-015), unless it has marks or images.
 pub fn layout_print(doc: &Doc, measure: &Measure, glyphs: &Glyphs, params: LayoutParams) -> Layout {
     let spare = Layout::empty(params);
     let lines = doc.line_count();
@@ -919,6 +919,116 @@ pub fn relayout_piece(
     )
 }
 
+/// A large note's layout for print, a piece of its top-level blocks at a time (LAY-015): each thread
+/// lays a piece out alone and paints it, so the whole layout never exists. A piece's rows are the
+/// rows [`layout_print`] gives its blocks, but for what they name by place (their spans, their
+/// text), which counts from the piece's start.
+pub struct Pieces<'a> {
+    doc: &'a Doc,
+    measure: Measure,
+    glyphs: &'a Glyphs,
+    params: LayoutParams,
+    /// The first block of each piece, and the end.
+    bounds: Vec<usize>,
+    threads: usize,
+}
+
+/// What a thread keeps from one of its [`Pieces`] to the next: the last one's layout, whose buffers
+/// the next takes, and its builder's.
+#[derive(Default)]
+pub struct PieceRoom {
+    layout: Option<Layout>,
+    kept: Kept,
+}
+
+impl<'a> Pieces<'a> {
+    /// The pieces to lay `doc` out in, or `None` for one small enough for one thread.
+    pub fn plan(doc: &'a Doc, glyphs: &'a Glyphs, params: LayoutParams) -> Option<Self> {
+        let blocks = doc.blocks.len();
+        // a block weighs its bytes twice at most: most notes are told by their size
+        let most = 2 * block_start(doc, blocks) as u64 + 96 * blocks as u64;
+        if most < 2 * PRINT_WEIGHT {
+            return None;
+        }
+        let plan = plan(doc, 0..blocks, PRINT_WEIGHT, crate::cores());
+        (plan.threads > 1).then(|| Self::of(doc, glyphs, params, &plan.cuts, plan.threads))
+    }
+
+    /// Cut at `cuts`, however small the pieces, for up to three threads: for the tests and the
+    /// fuzzer, as [`relayout_cut`].
+    #[doc(hidden)]
+    pub fn cut(doc: &'a Doc, glyphs: &'a Glyphs, params: LayoutParams, cuts: &[usize]) -> Self {
+        let threads = (cuts.len() + 1).min(3);
+        Self::of(doc, glyphs, params, cuts, threads)
+    }
+
+    fn of(
+        doc: &'a Doc,
+        glyphs: &'a Glyphs,
+        params: LayoutParams,
+        cuts: &[usize],
+        threads: usize,
+    ) -> Self {
+        let mut bounds = Vec::with_capacity(cuts.len() + 2);
+        bounds.push(0);
+        bounds.extend_from_slice(cuts);
+        bounds.push(doc.blocks.len());
+        debug_assert!(
+            bounds.is_sorted() && cuts.first().is_none_or(|&c| c >= 2),
+            "cuts {cuts:?} of {}",
+            doc.blocks.len()
+        );
+        Pieces {
+            doc,
+            measure: Measure::new(doc, glyphs),
+            glyphs,
+            params,
+            bounds,
+            threads,
+        }
+    }
+
+    /// How many pieces there are, one at least.
+    pub fn count(&self) -> usize {
+        self.bounds.len() - 1
+    }
+
+    /// The threads to lay them out on, the caller's included.
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+
+    /// Lay out piece `k`, in what `room` holds of the thread's last.
+    pub fn lay_out<'r>(&self, k: usize, room: &'r mut PieceRoom) -> &'r Layout {
+        let blocks = self.bounds[k]..self.bounds[k + 1];
+        let (numbers, margin) = columns(self.doc.line_count(), self.glyphs, self.params);
+        let out = Layout::piece(
+            (self.params, numbers, margin),
+            self.doc,
+            block_bytes(self.doc, blocks.clone()),
+            false,
+            room.layout.take(),
+        );
+        let kept = mem::take(&mut room.kept);
+        let mut b = Builder::with(self.doc, &self.measure, self.glyphs, out, false, kept);
+        lay_out_blocks(&mut b, blocks.start, blocks.end, None);
+        room.kept = b.keep(true);
+        room.layout.insert(b.out)
+    }
+}
+
+/// The columns line numbers take in a document of `lines` lines, and the margin's beside them.
+fn columns(lines: u32, glyphs: &Glyphs, params: LayoutParams) -> (u16, u16) {
+    let numbers = number_width(lines, params);
+    // the width beside the numbers, which the margin's room is measured in
+    let inner = LayoutParams {
+        width: params.width - numbers,
+        ..params
+    };
+    let roomy = inner.prose_width() >= 24 && !params.bare;
+    (numbers, if roomy { glyphs.margin } else { 0 })
+}
+
 /// `screen`: also record what only the TUI reads ([`Builder::screen`]). `extent`: how far, a head's
 /// rest left to [`lay_out_rest`], and on how many threads.
 #[allow(clippy::too_many_arguments)]
@@ -932,17 +1042,7 @@ fn relayout_lines(
     screen: bool,
     extent: Extent<'_>,
 ) -> Layout {
-    let numbers = number_width(lines, params);
-    // the width beside the numbers, which the margin's room is measured in
-    let inner = LayoutParams {
-        width: params.width - numbers,
-        ..params
-    };
-    let margin = if inner.prose_width() >= 24 && !params.bare {
-        glyphs.margin
-    } else {
-        0
-    };
+    let (numbers, margin) = columns(lines, glyphs, params);
     let Layout {
         mut text,
         mut spans,
@@ -998,7 +1098,7 @@ fn relayout_lines(
     let doc_lines = doc.line_count() as usize;
     let (span_room, row_room, seg_room) = match whole {
         Some(_) => {
-            let row = usize::from(inner.width)
+            let row = usize::from(params.width - numbers)
                 .saturating_sub(2 * usize::from(margin))
                 .max(16);
             let wraps = if params.code_wrap { source / row } else { 0 };
@@ -1059,6 +1159,11 @@ fn relayout_lines(
 /// 0.13 ms on two, for +0.86 MiB at its peak (+9.5%) and +26% CPU on its reload.
 const PIECE_WEIGHT: u64 = 256 << 10;
 
+/// [`PIECE_WEIGHT`] for a print's [`Pieces`], painted where they're laid out and never stitched, so
+/// threads pay sooner: L's print −11% at this, its CPU −5%. At a quarter of it, M's −8% for +8% CPU
+/// and +0.2 to +0.4 MiB.
+const PRINT_WEIGHT: u64 = 128 << 10;
+
 /// A top-level block's layout time, about, in a byte of prose's: its source bytes, a table's
 /// twice and a code block's 5/4 (xl.md's per byte, 2.8 to 3.0 ns prose and lists, 3.9 code, 5.9
 /// tables), and 96 for the block itself (a heading's 8.3 ns a byte).
@@ -1088,13 +1193,13 @@ struct Plan {
     cuts: Vec<usize>,
 }
 
-/// How to lay out top-level blocks `range` (LAY-015): on a thread for each [`PIECE_WEIGHT`] of
-/// their [`weight`], up to `cores`, one when they're lighter than two pieces; in pieces that
+/// How to lay out top-level blocks `range` (LAY-015): on a thread for each `each` of their
+/// [`weight`], up to `cores`, one when they're lighter than two of it; in pieces that
 /// shrink as they go, each about a half of an even share of what is left, down to
 /// [`LEAST_PIECE`], so the threads that claim them in order end about together however far a
 /// piece's weight is off its time, or a thread starts late. No cut before block 2, whose gap row
 /// depends on block 0's rows.
-fn plan(doc: &Doc, range: Range<usize>, cores: usize) -> Plan {
+fn plan(doc: &Doc, range: Range<usize>, each: u64, cores: usize) -> Plan {
     let (blocks, from) = (&doc.blocks[..range.end], range.start);
     let one = Plan {
         threads: 1,
@@ -1113,7 +1218,7 @@ fn plan(doc: &Doc, range: Range<usize>, cores: usize) -> Plan {
         weights.push(total);
         last = next;
     }
-    let threads = (total / PIECE_WEIGHT).min(cores as u64);
+    let threads = (total / each).min(cores as u64);
     if threads < 2 {
         return one;
     }

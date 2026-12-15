@@ -21,7 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -2015,6 +2015,21 @@ impl Highlights {
     /// process an arena a thread first ([`print::start`](crate::print::start)).
     pub fn compute_all(blocks: &[&CodeBlock], theme: &Arc<SyntaxTheme>) -> Self {
         let mut out = Self::default();
+        Self::compute_each(blocks, theme, &mut |spans| {
+            out.done.insert(spans.key, spans);
+            true
+        });
+        out
+    }
+
+    /// [`Highlights::compute_all`], each block's highlighting given to `took` as it's done, in no
+    /// order, the same text in the same language once; until `took` says to stop.
+    fn compute_each(
+        blocks: &[&CodeBlock],
+        theme: &Arc<SyntaxTheme>,
+        took: &mut dyn FnMut(Arc<CodeSpans>) -> bool,
+    ) {
+        let mut done: HashSet<u64, Keyed> = HashSet::default();
         let mut todo: Vec<(u64, Box<str>, Text)> = Vec::new();
         for code in blocks {
             let (Some(key), Some(lang)) = (key(code), &code.lang) else {
@@ -2054,25 +2069,90 @@ impl Highlights {
                 let Some(spans) = recv_watched(&rx) else {
                     break;
                 };
-                out.done.insert(spans.key, Arc::new(spans));
+                done.insert(spans.key);
+                if !took(Arc::new(spans)) {
+                    // the threads end at their next block
+                    return;
+                }
                 left -= 1;
             }
             // what the stuck threads took goes plain; they take no more
             let taken = next.swap(jobs.len(), Ordering::Relaxed).min(jobs.len());
             todo = Vec::new();
             for (i, job) in jobs.iter().enumerate() {
-                if out.done.contains_key(&job.0) {
+                if done.contains(&job.0) {
                     continue;
                 }
                 if i < taken {
-                    out.done
-                        .insert(job.0, Arc::new(CodeSpans::plain(job.0, theme.id)));
+                    if !took(Arc::new(CodeSpans::plain(job.0, theme.id))) {
+                        return;
+                    }
                 } else {
                     todo.push(job.clone());
                 }
             }
         }
+    }
+}
+
+/// A document's highlighting as it comes, for a print whose pieces are painted while it's made
+/// (LAY-015): a piece waits for its own blocks' alone.
+#[derive(Default)]
+pub struct Arriving {
+    /// What came, and whether no more will.
+    come: Mutex<(Highlights, bool)>,
+    changed: Condvar,
+    /// Nobody waits for the rest.
+    stopped: AtomicBool,
+}
+
+impl Arriving {
+    fn lock(&self) -> MutexGuard<'_, (Highlights, bool)> {
+        self.come.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Highlight `blocks` as [`Highlights::compute_all`] does, each there to [take](Self::take) once
+    /// it's done. However it ends, by a panic too, nothing waits for it after.
+    pub fn compute(&self, blocks: &[&CodeBlock], theme: &Arc<SyntaxTheme>) {
+        struct Ended<'a>(&'a Arriving);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                self.0.lock().1 = true;
+                self.0.changed.notify_all();
+            }
+        }
+        let _ended = Ended(self);
+        Highlights::compute_each(blocks, theme, &mut |spans| {
+            self.lock().0.done.insert(spans.key, spans);
+            self.changed.notify_all();
+            !self.stopped.load(Ordering::Relaxed)
+        });
+    }
+
+    /// The highlighting of `keys`, waited for: without those [`compute`](Self::compute) ended
+    /// without, which paint plain.
+    pub fn take(&self, keys: impl Iterator<Item = u64>) -> Highlights {
+        let mut out = Highlights::default();
+        for key in keys {
+            let mut come = self.lock();
+            let spans = loop {
+                match come.0.get_arc(key) {
+                    None if !come.1 => {
+                        come = (self.changed.wait(come)).unwrap_or_else(PoisonError::into_inner);
+                    }
+                    spans => break spans,
+                }
+            };
+            if let Some(spans) = spans {
+                out.done.insert(key, spans);
+            }
+        }
         out
+    }
+
+    /// No more is wanted: [`compute`](Self::compute) ends at the next block done.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
     }
 }
 

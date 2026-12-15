@@ -216,6 +216,54 @@ fn a_layout_cut_into_pieces_is_the_whole_layout() {
     assert!(cut > 100, "layouts cut: {cut}");
 }
 
+/// Laid out and painted a piece at a time (LAY-015), wherever the cuts fall, every fixture prints
+/// as it does whole: its code's colors, line numbers and all, and cut at any row.
+#[test]
+fn a_print_cut_into_pieces_is_the_whole_print() {
+    use crate::print::{Options, render, render_cut};
+    let theme = Theme::builtin();
+    let mut cut = 0;
+    for (name, md) in &fixtures() {
+        let doc = parse(md);
+        let n = doc.blocks.len();
+        let mut sets: Vec<Vec<usize>> = (2..n).map(|i| vec![i]).collect();
+        sets.push((2..n).collect());
+        sets.push((2..n).step_by(3).collect());
+        // one piece, and none: the whole on this thread
+        sets.push(Vec::new());
+        for (width, line_numbers) in [
+            (24, LineNumbers::Off),
+            (80, LineNumbers::All),
+            (140, LineNumbers::Off),
+        ] {
+            let p = LayoutParams {
+                line_numbers,
+                ..params(width)
+            };
+            let whole = render(&doc, &theme, p, Options::default());
+            let rows = whole.lines().count();
+            for (i, cuts) in sets.iter().enumerate() {
+                let at = format!("{name} at {width}, cut at {cuts:?}");
+                let pieces = render_cut(&doc, &theme, p, None, cuts);
+                assert!(pieces == whole, "{at}");
+                // the first rows alone, another number of them for each set of cuts
+                let first = i * 7 % (rows + 2);
+                let opts = Options {
+                    rows: Some(first),
+                    ..Options::default()
+                };
+                let head = render_cut(&doc, &theme, p, Some(first), cuts);
+                assert!(
+                    head == render(&doc, &theme, p, opts),
+                    "{at}, {first} of {rows} rows"
+                );
+                cut += 1;
+            }
+        }
+    }
+    assert!(cut > 100, "prints cut: {cut}");
+}
+
 /// [`plan`](super::plan) cuts a large note into pieces that shrink as they go, none over the most
 /// a piece weighs, none before block 2 nor under the least piece but the last, and none past the
 /// range's end; a light range and a small note go on one thread.
@@ -225,9 +273,10 @@ fn a_large_note_is_planned_in_shrinking_pieces() {
     let md: String = (0..2000).map(|i| format!("# h{i}\n\n{para}\n\n")).collect();
     let doc = parse(&md);
     let n = doc.blocks.len();
-    let one = super::plan(&doc, 0..n, 1);
+    let plan_of = |doc, range, cores| super::plan(doc, range, super::PIECE_WEIGHT, cores);
+    let one = plan_of(&doc, 0..n, 1);
     assert!(one.threads == 1 && one.cuts.is_empty(), "one core: {one:?}");
-    let plan = super::plan(&doc, 0..n, 4);
+    let plan = plan_of(&doc, 0..n, 4);
     assert_eq!(plan.threads, 4);
     let cuts = &plan.cuts;
     let mut sizes: Vec<usize> = cuts.windows(2).map(|w| w[1] - w[0]).collect();
@@ -239,17 +288,17 @@ fn a_large_note_is_planned_in_shrinking_pieces() {
     assert!(sizes[0] >= 52, "{sizes:?}");
     assert!(n - cuts[cuts.len() - 1] < 60, "{cuts:?} of {n}");
     // 1,200 blocks, ~720K: two threads
-    let slice = super::plan(&doc, 400..1600, 4);
+    let slice = plan_of(&doc, 400..1600, 4);
     assert_eq!(slice.threads, 2, "{slice:?}");
     assert!(
         slice.cuts.iter().all(|c| (401..1600).contains(c)),
         "{slice:?}"
     );
     assert!((450..=460).contains(&slice.cuts[0]), "{slice:?}");
-    let rest = super::plan(&doc, n - 3..n, 8);
+    let rest = plan_of(&doc, n - 3..n, 8);
     assert!(rest.threads == 1 && rest.cuts.is_empty(), "light: {rest:?}");
     let small = parse("# a\n\nb\n\nc\n\nd\n");
-    let small = super::plan(&small, 0..small.blocks.len(), 8);
+    let small = plan_of(&small, 0..small.blocks.len(), 8);
     assert!(small.threads == 1 && small.cuts.is_empty());
 }
 

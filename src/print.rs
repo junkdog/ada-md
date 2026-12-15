@@ -4,8 +4,8 @@
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
-use std::{panic, thread};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::{mem, panic, thread};
 
 use crate::geom::Size;
 use crate::style::{Color, Kind, Modifier, Style};
@@ -16,10 +16,12 @@ use unicode_width::UnicodeWidthChar;
 use crate::app;
 use crate::doc::{Doc, LineRange, LinkId};
 use crate::git::LineMarks;
-use crate::highlight::{self, Highlights, Rule, SyntaxTheme, Words};
+use crate::highlight::{self, Arriving, Highlights, Rule, SyntaxTheme, Words};
 use crate::images::{self, Probe, Proto};
 use crate::kitty;
-use crate::layout::{self, ImageSlot, Layout, LayoutParams, Measure, Row, RowKind, Span};
+use crate::layout::{
+    self, ImageSlot, Layout, LayoutParams, Measure, PieceRoom, Pieces, Row, RowKind, Span,
+};
 use crate::links::{self, Resolved, Resolver, Target};
 use crate::pixels::{self, HalfBlock};
 use crate::search::{Projection, SearchMap};
@@ -182,6 +184,14 @@ fn write_with(
     w: &mut dyn Write,
     mut reserved: Option<&mut Vec<Reserved>>,
 ) -> io::Result<()> {
+    // a mark or an image is placed by rows before it, or after: those lay out whole
+    let whole = opts.align.is_some()
+        || opts.matches.is_some()
+        || opts.gutter.is_some()
+        || (opts.images).is_some_and(|p| p.files.iter().any(Option::is_some));
+    if !whole && let Some(pieces) = Pieces::plan(doc, &theme.glyphs, params) {
+        return write_pieces(doc, theme, &pieces, params, opts.rows, w);
+    }
     let lay_out = || {
         let mut measure = Measure::new(doc, &theme.glyphs);
         for (id, file) in opts.images.map_or(&[][..], |p| &p.files).iter().enumerate() {
@@ -278,6 +288,192 @@ fn write_with(
         }
     }
     w.write_all(&out)
+}
+
+/// [`render`] of `doc` cut into pieces at the top-level blocks `cuts`, whatever its size, as a large
+/// note is printed: the output is [`render`]'s, without marks or images (LAY-015). For the tests and
+/// the `print` fuzz target.
+#[doc(hidden)]
+pub fn render_cut(
+    doc: &Doc,
+    theme: &Theme,
+    params: LayoutParams,
+    rows: Option<usize>,
+    cuts: &[usize],
+) -> String {
+    let mut out = Vec::new();
+    let pieces = Pieces::cut(doc, &theme.glyphs, params, cuts);
+    write_pieces(doc, theme, &pieces, params, rows, &mut out).expect("writing to a Vec");
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Print a large note a piece at a time, each laid out and painted on one thread and written in
+/// order (LAY-015), `rows` rows at most: the whole layout never exists. Its code is highlighted
+/// beside them, and a piece waits only for its own.
+fn write_pieces(
+    doc: &Doc,
+    theme: &Theme,
+    pieces: &Pieces,
+    params: LayoutParams,
+    rows: Option<usize>,
+    w: &mut dyn Write,
+) -> io::Result<()> {
+    let blocks = doc.shown_code(|p| params.properties.as_written(p));
+    if !blocks.iter().any(|&b| highlight::key(b).is_some()) {
+        return paint_pieces(theme, pieces, None, rows, w);
+    }
+    let syntax = Arc::new(SyntaxTheme::new(&theme.syntax));
+    let spans = Arriving::default();
+    thread::scope(|s| {
+        s.spawn(|| spans.compute(&blocks, &syntax));
+        let painted = paint_pieces(theme, pieces, Some(&spans), rows, w);
+        spans.stop();
+        painted
+    })
+}
+
+/// Pieces a thread may be ahead of the writer: the output held is at most these.
+const AHEAD: usize = 2;
+
+/// Where [`paint_pieces`] is.
+struct Turns {
+    /// The next piece to claim.
+    next: usize,
+    /// The pieces written.
+    written: usize,
+    /// Each piece's output until it's written, `None` in it when its thread panicked.
+    done: Vec<Option<Option<Vec<u8>>>>,
+    /// Outputs written, for the next ones.
+    spare: Vec<Vec<u8>>,
+}
+
+/// [`write_pieces`] on the [crew](crate::crew): each thread claims the next piece no thread has, up
+/// to [`AHEAD`] a thread past the last written; this one writes them in order as they come, and
+/// paints pieces of its own between.
+fn paint_pieces(
+    theme: &Theme,
+    pieces: &Pieces,
+    spans: Option<&Arriving>,
+    rows: Option<usize>,
+    w: &mut dyn Write,
+) -> io::Result<()> {
+    let (count, threads) = (pieces.count(), pieces.threads());
+    let turns = Mutex::new(Turns {
+        next: 0,
+        written: 0,
+        done: vec![None; count],
+        spare: Vec::new(),
+    });
+    let turn = || turns.lock().unwrap_or_else(PoisonError::into_inner);
+    // told when a piece is painted, and when one is written
+    let (painted, wrote) = (Condvar::new(), Condvar::new());
+    let claim = |wait: bool| {
+        let mut t = turn();
+        while t.next < count {
+            if t.next < t.written + AHEAD * threads {
+                t.next += 1;
+                return Some((t.next - 1, t.spare.pop().unwrap_or_default()));
+            }
+            if !wait {
+                break;
+            }
+            t = wrote.wait(t).unwrap_or_else(PoisonError::into_inner);
+        }
+        None
+    };
+    let paint = |k: usize, out: &mut Vec<u8>, room: &mut PieceRoom, sgr: &mut Sgr| {
+        let layout = pieces.lay_out(k, room);
+        let highlights = spans.map_or_else(Highlights::default, |spans| {
+            spans.take(layout.code.iter().filter_map(|c| c.key))
+        });
+        let painter = Painter {
+            theme,
+            layout,
+            highlights: &highlights,
+            code_x: 0,
+            links: &[],
+        };
+        let overlay = Overlay::default();
+        for (r, row) in layout.rows.iter().enumerate() {
+            let line = start_line(&painter, &overlay, r, row, out, sgr);
+            end_line(&line, out);
+        }
+    };
+    let fill = |k: usize, out: Option<Vec<u8>>| {
+        turn().done[k] = Some(out);
+        painted.notify_one();
+    };
+    let help = || {
+        /// Says its piece isn't coming when the thread panics on it.
+        struct Claimed<'f>(&'f (dyn Fn(usize, Option<Vec<u8>>) + Sync), usize);
+        impl Drop for Claimed<'_> {
+            fn drop(&mut self) {
+                (self.0)(self.1, None);
+            }
+        }
+        let (mut room, mut sgr) = (PieceRoom::default(), Sgr::new());
+        while let Some((k, mut out)) = claim(true) {
+            let claimed = Claimed(&fill, k);
+            paint(k, &mut out, &mut room, &mut sgr);
+            mem::forget(claimed);
+            fill(k, Some(out));
+        }
+    };
+    crate::crew::with_help(threads - 1, &help, || {
+        /// Ends the helpers' claims however the writer ends: a closed pipe, a panic.
+        struct Over<'f>(&'f dyn Fn());
+        impl Drop for Over<'_> {
+            fn drop(&mut self) {
+                (self.0)();
+            }
+        }
+        let over = || {
+            turn().next = count;
+            wrote.notify_all();
+        };
+        let _over = Over(&over);
+        let (mut room, mut sgr) = (PieceRoom::default(), Sgr::new());
+        let mut left = rows.unwrap_or(usize::MAX);
+        let mut at = 0;
+        while at < count && left > 0 {
+            let done = turn().done[at].take();
+            if let Some(out) = done {
+                // none when its thread panicked, which the crew then passes on
+                let Some(mut out) = out else { break };
+                w.write_all(first_lines(&out, &mut left))?;
+                out.clear();
+                at += 1;
+                let mut t = turn();
+                t.written = at;
+                t.spare.push(out);
+                drop(t);
+                wrote.notify_all();
+            } else if let Some((k, mut out)) = claim(false) {
+                paint(k, &mut out, &mut room, &mut sgr);
+                turn().done[k] = Some(Some(out));
+            } else {
+                let mut t = turn();
+                while t.done[at].is_none() {
+                    t = painted.wait(t).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The first `left` lines of `out`, taken off `left`.
+fn first_lines<'a>(out: &'a [u8], left: &mut usize) -> &'a [u8] {
+    if *left == usize::MAX {
+        return out;
+    }
+    for end in memchr::memchr_iter(b'\n', out) {
+        *left -= 1;
+        if *left == 0 {
+            return &out[..=end];
+        }
+    }
+    out
 }
 
 /// Rows a painting thread takes at a time: about 80 KB of output on XL.
@@ -2073,18 +2269,73 @@ mod tests {
         });
     }
 
+    /// A large note is printed in pieces (LAY-015), as it's printed whole; and a pipe closed on it
+    /// ends that print too, with pieces still to claim.
+    #[test]
+    fn a_large_note_is_printed_in_pieces() {
+        let mut text = String::new();
+        for i in 0..6000 {
+            text.push_str(&format!("paragraph {i}, *some* `code` in it, "));
+            text.push_str(&"and words to wrap ".repeat(5));
+            text.push_str("\n\n");
+            if i % 50 == 0 {
+                text.push_str(&format!("```rust\nfn main() {{ {i} }}\n```\n\n"));
+            }
+        }
+        let doc = crate::doc::parse(&text);
+        let theme = Theme::builtin();
+        let params = LayoutParams {
+            width: 60,
+            max_width: None,
+            table_mode: Default::default(),
+            code_wrap: true,
+            code_labels: true,
+            bare: false,
+            line_numbers: crate::layout::LineNumbers::All,
+            glyphs_gen: 0,
+            properties: Default::default(),
+            images: None,
+        };
+        let layout = layout::layout(&doc, &theme.glyphs, params);
+        let syntax = Arc::new(SyntaxTheme::new(&theme.syntax));
+        let highlights = Highlights::compute_all(&doc.code_blocks(), &syntax);
+        let painter = Painter {
+            theme: &theme,
+            layout: &layout,
+            highlights: &highlights,
+            code_x: 0,
+            links: &[],
+        };
+        let mut whole = Vec::new();
+        let rows = 0..layout.rows.len();
+        paint_on(&painter, &Overlay::default(), rows, 2, &mut whole).unwrap();
+        if crate::cores() > 1 {
+            assert!(Pieces::plan(&doc, &theme.glyphs, params).is_some());
+        }
+        let out = render(&doc, &theme, params, Options::default());
+        assert!(out.as_bytes() == whole);
+
+        let cuts: Vec<usize> = (2..doc.blocks.len()).step_by(40).collect();
+        let pieces = Pieces::cut(&doc, &theme.glyphs, params, &cuts);
+        let err = write_pieces(&doc, &theme, &pieces, params, None, &mut Closed).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    /// What a pipe nobody reads any more is to its writer.
+    struct Closed;
+
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// A pipe closed while rows are painted (fzf moving on) ends the print, threads and all.
     #[test]
     fn a_closed_pipe_stops_the_painting_threads() {
-        struct Closed;
-        impl Write for Closed {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::ErrorKind::BrokenPipe.into())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
         painted(|painter, len| {
             let err = paint_on(painter, &Overlay::default(), 0..len, 3, &mut Closed).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);

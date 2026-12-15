@@ -8,7 +8,8 @@
 //! (FEAT-022: colored stdin that isn't a diff, or `-l ansi`) has its runs, read from its SGR
 //! sequences, checked against the lines it shows. With images on, half the inputs print again
 //! as a host that draws the images itself would (`render_reserved`, FEAT-037): the same lines,
-//! but the images' rows, blank up to each image and where they say. Nothing may panic.
+//! but the images' rows, blank up to each image and where they say. With no marks and no images,
+//! the print cut into pieces on threads, as a large note's is, is the same. Nothing may panic.
 //!
 //! ```zsh
 //! cargo +nightly fuzz run -s none -a print -- -dict=fuzz/markdown.dict -max_len=16384
@@ -311,6 +312,14 @@ fuzz_target!(|data: &[u8]| {
         !out.contains('\u{FFFD}') || text.contains('\u{FFFD}'),
         "the output has bytes that aren't UTF-8"
     );
+    // a large note's print (LAY-015), which has no marks nor images: a piece at a time, cut every
+    // few blocks from block 2 on
+    if opts.align.is_none() && matches.is_none() && gutter.is_none() && pictures.is_none() {
+        let every = usize::from(setup.cell.1 % 5) + 1;
+        let cuts: Vec<usize> = (2..doc.blocks.len()).step_by(every).collect();
+        let cut = print::render_cut(&doc, &theme, filetype.params(params), rows, &cuts);
+        assert!(cut == out, "a print in pieces cut at {cuts:?} differs");
+    }
     // a host's print (FEAT-037): the images' rows left blank, on the top bit of the cell's width
     if let Some(pictures) = &pictures
         && setup.cell.0 & 0x80 != 0
