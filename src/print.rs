@@ -189,7 +189,7 @@ fn write_with(
         }
         // matches are projected through the search segments, which only they need
         match opts.matches {
-            Some(_) => layout::layout_measured(doc, &measure, &theme.glyphs, params),
+            Some(_) => layout::layout_marked(doc, &measure, &theme.glyphs, params),
             None => layout::layout_print(doc, &measure, &theme.glyphs, params),
         }
     };

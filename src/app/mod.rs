@@ -990,12 +990,12 @@ impl Document {
     }
 
     /// Lay out the rest of a layout laid out head first ([`Document::lay_out_parsed`]), or with
-    /// `rows`, a slice of it that many rows long; whether there was any.
-    fn lay_out_more(&mut self, glyphs: &Glyphs, rows: Option<u32>) -> bool {
+    /// `weight`, a slice of it that heavy ([`layout::lay_out_more`]); whether there was any.
+    fn lay_out_more(&mut self, glyphs: &Glyphs, weight: Option<u64>) -> bool {
         if !self.layout.is_partial() {
             return false;
         }
-        layout::lay_out_more(&mut self.layout, &self.doc, &self.measure, glyphs, rows);
+        layout::lay_out_more(&mut self.layout, &self.doc, &self.measure, glyphs, weight);
         true
     }
 
@@ -1194,13 +1194,13 @@ impl State {
         self.lay_out_more(None)
     }
 
-    /// [`State::lay_out_rest`] a slice of `rows` rows at a time: the highlighting is asked for
-    /// once the last slice is laid out.
-    pub(super) fn lay_out_more(&mut self, rows: Option<u32>) -> Vec<Cmd> {
+    /// [`State::lay_out_rest`] a slice of `weight` at a time ([`layout::lay_out_more`]): the
+    /// highlighting is asked for once the last slice is laid out.
+    pub(super) fn lay_out_more(&mut self, weight: Option<u64>) -> Vec<Cmd> {
         let Some(doc) = &mut self.doc else {
             return Vec::new();
         };
-        if !doc.lay_out_more(&self.theme.glyphs, rows) || doc.layout.is_partial() {
+        if !doc.lay_out_more(&self.theme.glyphs, weight) || doc.layout.is_partial() {
             return Vec::new();
         }
         self.highlight_rest()

@@ -97,11 +97,17 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(format!("{head:?}"), whole, "head first");
     let mut sliced = layout::relayout_head(&doc, &measure, glyphs, params, head, u32::from(*h));
     while sliced.is_partial() {
-        layout::lay_out_more(&mut sliced, &doc, &measure, glyphs, Some(u32::from(w2 % 8)));
+        let weight = u64::from(w2 % 8) * 200;
+        layout::lay_out_more(&mut sliced, &doc, &measure, glyphs, Some(weight));
     }
     assert_eq!(
         format!("{sliced:?}"),
         whole,
         "head first, a slice at a time"
     );
+    // in pieces laid out on the crew and stitched (LAY-015): every few blocks from block 2
+    let n = doc.blocks.len();
+    let cuts: Vec<usize> = (2..n).step_by(usize::from(*w2 % 5) + 1).collect();
+    let pieces = layout::relayout_cut(&doc, &measure, glyphs, params, sliced, &cuts);
+    assert_eq!(format!("{pieces:?}"), whole, "in pieces");
 });

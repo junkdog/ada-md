@@ -378,11 +378,15 @@ fn event_loop(
             draw_frame(terminal, state).map_err(|e| e.to_string())?;
         }
         // The rest of a layout laid out head first, now that its first frame is out (LAY-014), a
-        // slice at a time: between slices, the highlighting that frame waits for paints as it
-        // comes, and every other message waits for the rest.
+        // slice at a time, each on the cores (LAY-015): between slices, the highlighting that
+        // frame waits for paints as it comes, and every other message waits for the rest. The
+        // first slice is one core's, as it was: four cores' worth, the crew started for it, held
+        // what came after XL's frame 0.7 ms longer (B2's first paint +4 to +6%).
         let mut later = Vec::new();
+        let mut slice = REST_SLICE;
         while state.layout_partial() {
-            for cmd in state.lay_out_more(Some(REST_SLICE)) {
+            let weight = mem::replace(&mut slice, REST_SLICE * crate::cores() as u64);
+            for cmd in state.lay_out_more(Some(weight)) {
                 queue.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
             }
             let mut painted = false;
@@ -419,9 +423,11 @@ fn event_loop(
     }
 }
 
-/// The rows of a layout laid out head first that the event loop lays out between two looks at
-/// the highlighting that came for its first frame (LAY-014): ~0.3 ms of a large note's.
-const REST_SLICE: u32 = 2048;
+/// The [weight](crate::layout::lay_out_more) of a layout laid out head first that the event loop
+/// lays out for each core between two looks at the highlighting that came for its first frame
+/// (LAY-014): ~0.3 ms of a large note's, about 2,000 of its rows. Laid out on the cores at once
+/// (LAY-015), a slice takes about as long as one core's share did alone.
+const REST_SLICE: u64 = 96 << 10;
 
 /// Queue `msg` read from the channel. A resize drag produces a burst, and so do typing a search
 /// pattern quickly and dragging a selection: only the last one matters. Scrolls the same way

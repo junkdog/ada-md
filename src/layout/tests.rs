@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use crate::geom::Size;
 
 use super::{
-    ImageFit, Layout, LayoutParams, LineNumbers, Measure, PropertiesMode, RowKind, Sort, TableMode,
-    lay_out_more, lay_out_rest, layout, layout_measured, layout_print, relayout, relayout_head,
+    Extent, ImageFit, Layout, LayoutParams, LineNumbers, Measure, PropertiesMode, RowKind, Sort,
+    TableMode, lay_out_more, lay_out_more_cut, lay_out_rest, layout, layout_marked,
+    layout_measured, layout_print, relayout, relayout_cut, relayout_head, relayout_lines,
     text_width,
 };
 use crate::doc::{AnchorKind, BlockKind, Dialect, Task, parse, parse_as};
@@ -125,11 +126,12 @@ fn a_head_and_its_rest_are_the_whole_layout() {
                 lay_out_rest(&mut head, &doc, &measure, g);
                 assert!(!head.is_partial(), "{at}");
                 assert_eq!(format!("{head:?}"), format!("{whole:?}"), "{at}");
-                // the rest a slice at a time, as the event loop lays it out
+                // the rest a slice at a time, as the event loop lays it out: a block, or a few
                 let mut sliced = relayout_head(&doc, &measure, g, p, head, rows);
                 let mut slices = 0;
                 while sliced.is_partial() {
-                    lay_out_more(&mut sliced, &doc, &measure, g, Some(slices % 4));
+                    let weight = slices % 4 * 300;
+                    lay_out_more(&mut sliced, &doc, &measure, g, Some(weight));
                     slices += 1;
                 }
                 assert_eq!(format!("{sliced:?}"), format!("{whole:?}"), "{at}, sliced");
@@ -138,6 +140,117 @@ fn a_head_and_its_rest_are_the_whole_layout() {
         }
     }
     assert!(stopped > 100, "heads that stopped early: {stopped}");
+}
+
+/// Cut into pieces laid out on threads of their own and stitched (LAY-015), wherever the cuts
+/// fall, every fixture's layout is the one laid out on one thread: on screen and in print, its
+/// images shown, the whole and a head's rest.
+#[test]
+fn a_layout_cut_into_pieces_is_the_whole_layout() {
+    let theme = Theme::builtin();
+    let g = &theme.glyphs;
+    let mut cut = 0;
+    for (name, md) in &fixtures() {
+        let doc = parse(md);
+        let mut measure = Measure::new(&doc, g);
+        for link in 0..doc.links.len() {
+            measure.set_image(link as u32, Some((400, 300)));
+        }
+        let n = doc.blocks.len();
+        let mut sets: Vec<Vec<usize>> = (2..n).map(|i| vec![i]).collect();
+        sets.push((2..n).collect());
+        sets.push((2..n).step_by(3).collect());
+        sets.push((2..n).filter(|i| i % 2 == 1).collect());
+        sets.retain(|s| !s.is_empty());
+        let images = Some(ImageFit {
+            cell: Size::new(10, 20),
+            max_rows: 6,
+            screen_rows: 16,
+        });
+        for (width, numbers, images) in [(24, false, None), (80, true, images), (140, false, None)]
+        {
+            let p = LayoutParams {
+                line_numbers: if numbers {
+                    LineNumbers::All
+                } else {
+                    LineNumbers::Off
+                },
+                images,
+                ..params(width)
+            };
+            let whole = format!("{:?}", layout_measured(&doc, &measure, g, p));
+            let print = format!("{:?}", layout_print(&doc, &measure, g, p));
+            let marked = format!("{:?}", layout_marked(&doc, &measure, g, p));
+            assert_eq!(marked, whole, "{name} at {width}, marked print");
+            for cuts in &sets {
+                let at = format!("{name} at {width}, cut at {cuts:?}");
+                let spare = Layout::empty(p);
+                let pieces = relayout_cut(&doc, &measure, g, p, spare, cuts);
+                assert_eq!(format!("{pieces:?}"), whole, "{at}");
+                let lines = doc.line_count();
+                let spare = Layout::empty(p);
+                let extent = Extent::Cut(cuts, n);
+                let printed = relayout_lines(&doc, &measure, g, p, spare, lines, false, extent);
+                assert_eq!(format!("{printed:?}"), print, "{at}, printed");
+                // a head that stops before the first cut, its rest in pieces: in a slice to the
+                // last cut, then the rest, when there are two cuts after it
+                let mut head = relayout_head(&doc, &measure, g, p, pieces, 0);
+                if let Some(from) = head.rest {
+                    let after: Vec<usize> = cuts.iter().copied().filter(|&c| c > from).collect();
+                    if let [before @ .., last] = &after[..]
+                        && !before.is_empty()
+                    {
+                        lay_out_more_cut(&mut head, &doc, &measure, g, before, *last);
+                        assert_eq!(head.rest, Some(*last), "{at}, a slice");
+                        lay_out_more_cut(&mut head, &doc, &measure, g, &[], n);
+                    } else {
+                        lay_out_more_cut(&mut head, &doc, &measure, g, &after, n);
+                    }
+                    assert!(!head.is_partial(), "{at}");
+                    assert_eq!(format!("{head:?}"), whole, "{at}, head first");
+                }
+                cut += 1;
+            }
+        }
+    }
+    assert!(cut > 100, "layouts cut: {cut}");
+}
+
+/// [`plan`](super::plan) cuts a large note into pieces that shrink as they go, none over the most
+/// a piece weighs, none before block 2 nor under the least piece but the last, and none past the
+/// range's end; a light range and a small note go on one thread.
+#[test]
+fn a_large_note_is_planned_in_shrinking_pieces() {
+    let para = "word ".repeat(200);
+    let md: String = (0..2000).map(|i| format!("# h{i}\n\n{para}\n\n")).collect();
+    let doc = parse(&md);
+    let n = doc.blocks.len();
+    let one = super::plan(&doc, 0..n, 1);
+    assert!(one.threads == 1 && one.cuts.is_empty(), "one core: {one:?}");
+    let plan = super::plan(&doc, 0..n, 4);
+    assert_eq!(plan.threads, 4);
+    let cuts = &plan.cuts;
+    let mut sizes: Vec<usize> = cuts.windows(2).map(|w| w[1] - w[0]).collect();
+    sizes.insert(0, cuts[0]);
+    // a heading and its paragraph weigh ~1,200: the most a piece weighs is ~27 of them, the least
+    // ~14
+    assert!(sizes.windows(2).all(|w| w[1] <= w[0] + 1), "{sizes:?}");
+    assert!(sizes.iter().all(|&s| (26..=58).contains(&s)), "{sizes:?}");
+    assert!(sizes[0] >= 52, "{sizes:?}");
+    assert!(n - cuts[cuts.len() - 1] < 60, "{cuts:?} of {n}");
+    // 1,200 blocks, ~720K: two threads
+    let slice = super::plan(&doc, 400..1600, 4);
+    assert_eq!(slice.threads, 2, "{slice:?}");
+    assert!(
+        slice.cuts.iter().all(|c| (401..1600).contains(c)),
+        "{slice:?}"
+    );
+    assert!((450..=460).contains(&slice.cuts[0]), "{slice:?}");
+    let rest = super::plan(&doc, n - 3..n, 8);
+    assert!(rest.threads == 1 && rest.cuts.is_empty(), "light: {rest:?}");
+    let small = parse("# a\n\nb\n\nc\n\nd\n");
+    let small = super::plan(&small, 0..small.blocks.len(), 8);
+    assert!(small.threads == 1 && small.cuts.is_empty());
 }
 
 /// Print's layout is the screen's without the search segments and link hits (MEM-05).

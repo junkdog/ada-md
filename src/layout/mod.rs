@@ -702,8 +702,24 @@ pub fn relayout(
         spare,
         doc.line_count(),
         true,
-        None,
+        Extent::Whole,
     )
+}
+
+/// [`relayout`] with the top-level blocks cut into pieces laid out on threads of their own at
+/// `cuts`, whatever their size: the layout is [`relayout`]'s (LAY-015). For the tests and the
+/// `render` fuzz target, which hold it to the whole.
+#[doc(hidden)]
+pub fn relayout_cut(
+    doc: &Doc,
+    measure: &Measure,
+    glyphs: &Glyphs,
+    params: LayoutParams,
+    spare: Layout,
+    cuts: &[usize],
+) -> Layout {
+    let (lines, cut) = (doc.line_count(), Extent::Cut(cuts, doc.blocks.len()));
+    relayout_lines(doc, measure, glyphs, params, spare, lines, true, cut)
 }
 
 /// [`relayout`] up to the top-level block that takes the rows past `rows` (LAY-014): what a
@@ -719,7 +735,8 @@ pub fn relayout_head(
     rows: u32,
 ) -> Layout {
     let lines = doc.line_count();
-    relayout_lines(doc, measure, glyphs, params, spare, lines, true, Some(rows))
+    let head = Extent::Head(rows);
+    relayout_lines(doc, measure, glyphs, params, spare, lines, true, head)
 }
 
 /// Lay out the rest of a layout [`relayout_head`] laid out the head of, after its rows, as
@@ -728,40 +745,148 @@ pub fn lay_out_rest(layout: &mut Layout, doc: &Doc, measure: &Measure, glyphs: &
     lay_out_more(layout, doc, measure, glyphs, None);
 }
 
-/// [`lay_out_rest`] a slice at a time: with `rows`, only up to the block that takes the layout
-/// that many rows further, the rest left for the next call.
+/// [`lay_out_more`] to block `to`, cut into pieces at `cuts`, as [`relayout_cut`] cuts the whole:
+/// a slice of the rest, or all of it.
+#[doc(hidden)]
+pub fn lay_out_more_cut(
+    layout: &mut Layout,
+    doc: &Doc,
+    measure: &Measure,
+    glyphs: &Glyphs,
+    cuts: &[usize],
+    to: usize,
+) {
+    lay_out_from(layout, doc, measure, glyphs, Extent::Cut(cuts, to));
+}
+
+/// [`lay_out_rest`] a slice at a time: with `weight`, only the blocks up to the one whose weight
+/// passes it (one at least; a block's weight is about its source bytes, a table's twice), the rest
+/// left for the next call; on threads of their own when they're heavy enough (LAY-015), which a
+/// slice by rows couldn't be cut for.
 pub fn lay_out_more(
     layout: &mut Layout,
     doc: &Doc,
     measure: &Measure,
     glyphs: &Glyphs,
-    rows: Option<u32>,
+    weight: Option<u64>,
+) {
+    let extent = match (weight, layout.rest) {
+        (Some(weight), Some(from)) => Extent::To(slice_end(doc, from, weight)),
+        _ => Extent::Whole,
+    };
+    lay_out_from(layout, doc, measure, glyphs, extent);
+}
+
+/// The block past those from `from` on whose [`weight`] passes `weight`, one at least.
+fn slice_end(doc: &Doc, from: usize, weight: u64) -> usize {
+    let (mut sum, mut at) = (0, block_start(doc, from));
+    for i in from..doc.blocks.len() {
+        let next = block_start(doc, i + 1);
+        sum += self::weight(&doc.blocks[i], next.saturating_sub(at) as u64);
+        if sum > weight {
+            return i + 1;
+        }
+        at = next;
+    }
+    doc.blocks.len()
+}
+
+/// [`lay_out_more`] to `extent`: with a head, to the block whose rows pass that many in all.
+fn lay_out_from(
+    layout: &mut Layout,
+    doc: &Doc,
+    measure: &Measure,
+    glyphs: &Glyphs,
+    extent: Extent<'_>,
 ) {
     let Some(from) = layout.rest.take() else {
         return;
     };
-    let upto = rows.map(|rows| layout.row_count().saturating_add(rows));
     let out = mem::replace(layout, Layout::empty(layout.params));
     let mut b = Builder::new(doc, measure, glyphs, out, true);
-    b.out.rest = lay_out_blocks(&mut b, from, upto);
+    b.out.rest = lay_out_extent(&mut b, from, extent);
     b.out.end_segs();
     *layout = b.out;
 }
 
+/// How far [`relayout_lines`] and [`lay_out_from`] lay out, and on how many threads.
+#[derive(Clone, Copy)]
+enum Extent<'c> {
+    /// Up to the top-level block whose rows pass this many (LAY-014), on this thread.
+    Head(u32),
+    /// To the end, in pieces on as many threads as [`plan`] chooses (LAY-015).
+    Whole,
+    /// To this block, as [`Extent::Whole`] lays out to the end.
+    To(usize),
+    /// To a block, cut into pieces at these blocks however small, on up to three threads.
+    Cut(&'c [usize], usize),
+    /// To the end, on this thread: print's. Laid out on threads, print XL took 22.8 → 17.8 ms but
+    /// peaked 22.9 → 27.2 MiB, as each of print's threads has a malloc arena of its own; laid out
+    /// and painted a range at a time, its whole layout wouldn't exist (LAY-015's fused print).
+    Alone,
+}
+
+/// Lay out the top-level blocks from `from` on to `extent`: the first block left, if any is.
+fn lay_out_extent(b: &mut Builder<'_>, from: usize, extent: Extent<'_>) -> Option<usize> {
+    let len = b.doc.blocks.len();
+    let (to, plan) = match extent {
+        Extent::Head(rows) => return lay_out_blocks(b, from, len, Some(rows)),
+        Extent::Alone => return lay_out_blocks(b, from, len, None),
+        Extent::Whole => (len, plan(b.doc, from..len, crate::cores())),
+        Extent::To(to) => (to, plan(b.doc, from..to, crate::cores())),
+        Extent::Cut(cuts, to) => {
+            let threads = (cuts.len() + 1).min(3);
+            (
+                to,
+                Plan {
+                    threads,
+                    cuts: cuts.to_vec(),
+                },
+            )
+        }
+    };
+    lay_out_split(b, from..to, &plan);
+    (to < len).then_some(to)
+}
+
 /// [`layout_measured`] for print, which reads only the rows: without [`Layout::search`] and
 /// [`Layout::hits`], which only the TUI's search and link focus read (MEM-05: 2–3% of a print's
-/// instructions; XL's map is 1.6 MiB, though it sat in heap the peak held anyway).
+/// instructions; XL's map is 1.6 MiB, though it sat in heap the peak held anyway). On this thread
+/// alone: on threads, print XL peaked 4.3 MiB higher (LAY-015).
 pub fn layout_print(doc: &Doc, measure: &Measure, glyphs: &Glyphs, params: LayoutParams) -> Layout {
     let spare = Layout::empty(params);
+    let lines = doc.line_count();
     relayout_lines(
         doc,
         measure,
         glyphs,
         params,
         spare,
-        doc.line_count(),
+        lines,
         false,
-        None,
+        Extent::Alone,
+    )
+}
+
+/// [`layout_measured`] for a print with marks, which projects its matches through the search
+/// segments: on this thread, as [`layout_print`].
+pub fn layout_marked(
+    doc: &Doc,
+    measure: &Measure,
+    glyphs: &Glyphs,
+    params: LayoutParams,
+) -> Layout {
+    let spare = Layout::empty(params);
+    let lines = doc.line_count();
+    relayout_lines(
+        doc,
+        measure,
+        glyphs,
+        params,
+        spare,
+        lines,
+        true,
+        Extent::Alone,
     )
 }
 
@@ -782,12 +907,12 @@ pub fn relayout_piece(
         spare,
         lines,
         false,
-        None,
+        Extent::Alone,
     )
 }
 
-/// `screen`: also record what only the TUI reads ([`Builder::screen`]). `head`: stop after the
-/// top-level block whose rows pass that many, the rest left to [`lay_out_rest`].
+/// `screen`: also record what only the TUI reads ([`Builder::screen`]). `extent`: how far, a head's
+/// rest left to [`lay_out_rest`], and on how many threads.
 #[allow(clippy::too_many_arguments)]
 fn relayout_lines(
     doc: &Doc,
@@ -797,7 +922,7 @@ fn relayout_lines(
     spare: Layout,
     lines: u32,
     screen: bool,
-    head: Option<u32>,
+    extent: Extent<'_>,
 ) -> Layout {
     let numbers = number_width(lines, params);
     // the width beside the numbers, which the margin's room is measured in
@@ -913,18 +1038,333 @@ fn relayout_lines(
         rest: None,
     };
     let mut b = Builder::new(doc, measure, glyphs, out, screen);
-    b.out.rest = lay_out_blocks(&mut b, 0, head);
+    b.out.rest = lay_out_extent(&mut b, 0, extent);
     if screen {
         b.out.end_segs();
     }
     b.out
 }
 
-/// Lay out the document's top-level blocks from block `from`, after the rows `b` has. With
-/// `head`, stop once the rows pass it: the first block left, if any is.
-fn lay_out_blocks(b: &mut Builder<'_>, from: usize, head: Option<u32>) -> Option<usize> {
+/// The weight a thread is taken for (LAY-015), in [`weight`]'s units, about a byte of prose's
+/// time each: below two of them, a layout stays on one thread. Each thread's pieces are copies of
+/// their rows until they're stitched, so a note on threads peaks higher: L's resize took 0.15 →
+/// 0.13 ms on two, for +0.86 MiB at its peak (+9.5%) and +26% CPU on its reload.
+const PIECE_WEIGHT: u64 = 256 << 10;
+
+/// A top-level block's layout time, about, in a byte of prose's: its source bytes, a table's
+/// twice and a code block's 5/4 (xl.md's per byte, 2.8 to 3.0 ns prose and lists, 3.9 code, 5.9
+/// tables), and 96 for the block itself (a heading's 8.3 ns a byte).
+fn weight(block: &Block, bytes: u64) -> u64 {
+    let quarters = match block.kind {
+        BlockKind::Table(_) => 8,
+        BlockKind::Code(_) => 5,
+        _ => 4,
+    };
+    bytes * quarters / 4 + 96
+}
+
+/// The least weight of a piece past the first ones ([`plan`]): smaller, each piece's own costs
+/// (its buffers, its stitch) would show.
+const LEAST_PIECE: u64 = 16 << 10;
+
+/// The most weight of a piece: a piece is a second copy of its rows until it's stitched, and XL's
+/// pieces an eighth of it each held the session's peak 5 MiB over a layout alone (+1.7 at 64K).
+const MOST_PIECE: u64 = 32 << 10;
+
+/// How [`lay_out_split`] lays out the top-level blocks from a block on.
+#[derive(Debug, PartialEq, Eq)]
+struct Plan {
+    /// The threads, this one included.
+    threads: usize,
+    /// The first block of each piece after the first, in order.
+    cuts: Vec<usize>,
+}
+
+/// How to lay out top-level blocks `range` (LAY-015): on a thread for each [`PIECE_WEIGHT`] of
+/// their [`weight`], up to `cores`, one when they're lighter than two pieces; in pieces that
+/// shrink as they go, each about a half of an even share of what is left, down to
+/// [`LEAST_PIECE`], so the threads that claim them in order end about together however far a
+/// piece's weight is off its time, or a thread starts late. No cut before block 2, whose gap row
+/// depends on block 0's rows.
+fn plan(doc: &Doc, range: Range<usize>, cores: usize) -> Plan {
+    let (blocks, from) = (&doc.blocks[..range.end], range.start);
+    let one = Plan {
+        threads: 1,
+        cuts: Vec::new(),
+    };
+    if cores < 2 || blocks.len() < from.max(2) + 1 {
+        return one;
+    }
+    // the weight before each block, from `from` on
+    let mut weights = Vec::with_capacity(blocks.len() - from + 1);
+    let (mut total, mut last) = (0u64, block_start(doc, from));
+    weights.push(0);
+    for (i, block) in blocks.iter().enumerate().skip(from) {
+        let next = block_start(doc, i + 1);
+        total += weight(block, next.saturating_sub(last) as u64);
+        weights.push(total);
+        last = next;
+    }
+    let threads = (total / PIECE_WEIGHT).min(cores as u64);
+    if threads < 2 {
+        return one;
+    }
+    let (mut cuts, mut done) = (Vec::new(), 0);
+    loop {
+        let size = ((total - done) / (2 * threads)).clamp(LEAST_PIECE, MOST_PIECE);
+        let target = done + size;
+        let i = from + weights.partition_point(|&w| w < target);
+        let i = i
+            .max(from + 1)
+            .max(2)
+            .max(cuts.last().map_or(0, |&c| c + 1));
+        if target >= total || i >= blocks.len() {
+            break;
+        }
+        cuts.push(i);
+        done = weights[i - from];
+    }
+    let threads = threads.min(cuts.len() as u64 + 1) as usize;
+    Plan { threads, cuts }
+}
+
+/// Lay out top-level blocks `range` after the rows `b` has, in the pieces `plan` cuts them into,
+/// on its threads (LAY-015). This thread lays out the first piece in `b`, then each thread claims
+/// the next piece no thread has, in order, and lays it out alone; this one stitches the pieces
+/// onto `b`'s in order as they come, between pieces of its own. A top-level block's rows depend
+/// only on the block, the params, the measure and the glyphs (LAY-014), so the rows laid out in
+/// pieces are the rows laid out in one. A piece stitched goes back to a pool whose buffers the
+/// next piece claimed is laid out in, and each thread hands its builder's buffers on from piece
+/// to piece ([`Kept`]): allocated anew, the threads waited on each other at malloc's one arena
+/// (L's resize 5 context switches a layout to 26, +23% CPU). The threads are the
+/// [crew](crate::crew)'s, kept for the process: three started for each layout took 45 µs of CPU,
+/// L's resize +14%.
+fn lay_out_split(b: &mut Builder<'_>, range: Range<usize>, plan: &Plan) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    let (doc, Range { start: from, end }) = (b.doc, range);
+    let Some(&first) = plan.cuts.first() else {
+        lay_out_blocks(b, from, end, None);
+        return;
+    };
+    let cuts = &plan.cuts;
+    debug_assert!(
+        cuts.is_sorted() && first > from && first >= 2 && cuts[cuts.len() - 1] < end,
+        "cuts {cuts:?} of {from}..{end}"
+    );
+    let (measure, glyphs, screen) = (b.measure, b.g, b.screen);
+    let shape = (b.out.params, b.out.numbers, b.out.margin);
+    // piece k (1 to n) is blocks cuts[k - 1] to cuts[k], the last to the end
+    let n = cuts.len();
+    let next = AtomicUsize::new(1);
+    let claim = || Some(next.fetch_add(1, Ordering::Relaxed)).filter(|&k| k <= n);
+    let pool = Mutex::new(Vec::<Layout>::new());
+    let pooled = || pool.lock().unwrap_or_else(PoisonError::into_inner);
+    let lay_out = |k: usize, kept: &mut Kept| {
+        let blocks = cuts[k - 1]..cuts.get(k).copied().unwrap_or(end);
+        let bytes = block_bytes(doc, blocks.clone());
+        let out = Layout::piece(shape, doc, bytes, screen, pooled().pop());
+        let mut p = Builder::with(doc, measure, glyphs, out, screen, mem::take(kept));
+        lay_out_blocks(&mut p, blocks.start, blocks.end, None);
+        *kept = p.keep(true);
+        p.out
+    };
+    // piece k's slot, once it's laid out: `None` when the helper at it panicked (std's channel
+    // was 20 KB of the binary)
+    let slots = Mutex::new(
+        (0..=n)
+            .map(|_| None)
+            .collect::<Vec<Option<Option<Layout>>>>(),
+    );
+    let slot = || slots.lock().unwrap_or_else(PoisonError::into_inner);
+    let filled = std::sync::Condvar::new();
+    let fill = |k: usize, piece: Option<Layout>| {
+        slot()[k] = Some(piece);
+        filled.notify_one();
+    };
+    let help = || {
+        /// Fills its piece's slot with `None` when the thread panics on it.
+        struct Claimed<'f>(&'f (dyn Fn(usize, Option<Layout>) + Sync), usize);
+        impl Drop for Claimed<'_> {
+            fn drop(&mut self) {
+                (self.0)(self.1, None);
+            }
+        }
+        let mut kept = Kept::default();
+        while let Some(k) = claim() {
+            let claimed = Claimed(&fill, k);
+            let piece = lay_out(k, &mut kept);
+            mem::forget(claimed);
+            fill(k, Some(piece));
+        }
+    };
+    crate::crew::with_help(plan.threads - 1, &help, || {
+        lay_out_blocks(b, from, first, None);
+        let mut kept = b.keep(false);
+        let mut at = 1;
+        while at <= n {
+            let done = slot()[at].take();
+            if let Some(piece) = done {
+                // a piece a helper panicked on is laid out here, and the panic comes after
+                let piece = piece.unwrap_or_else(|| lay_out(at, &mut kept));
+                b.out.append(&piece);
+                let mut pool = pooled();
+                if pool.len() < plan.threads {
+                    pool.push(piece);
+                }
+                drop(pool);
+                at += 1;
+            } else if let Some(k) = claim() {
+                let piece = lay_out(k, &mut kept);
+                slot()[k] = Some(Some(piece));
+            } else {
+                // a helper has it
+                let mut s = slot();
+                while s[at].is_none() {
+                    s = filled.wait(s).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+        b.take_back(kept);
+    });
+    if cfg!(debug_assertions) {
+        b.rows_end = b.out.spans.len() as u32;
+    }
+}
+
+/// Where top-level block `i` starts in the source, about: its first line's start, or a block
+/// without lines' (the footnotes) the next block's, the last line's past them.
+fn block_start(doc: &Doc, i: usize) -> usize {
+    let lines = &doc.line_starts;
+    let line = doc
+        .blocks
+        .get(i..)
+        .unwrap_or_default()
+        .iter()
+        .find_map(|b| b.src.start.checked_sub(1));
+    let at = line.map_or(lines.last(), |l| lines.get(l as usize));
+    at.copied().unwrap_or(0) as usize
+}
+
+/// The source bytes of top-level blocks `range`, about.
+fn block_bytes(doc: &Doc, range: Range<usize>) -> usize {
+    block_start(doc, range.end).saturating_sub(block_start(doc, range.start))
+}
+
+impl Layout {
+    /// An empty layout for a piece (LAY-015) of about `bytes` of `doc`'s source, in the buffers
+    /// of `spare`, a piece stitched already, if there is one: its params, line numbers' and
+    /// margin's columns those of the layout it's stitched onto, with room as [`relayout_lines`]
+    /// gives.
+    fn piece(
+        (params, numbers, margin): (LayoutParams, u16, u16),
+        doc: &Doc,
+        bytes: usize,
+        screen: bool,
+        spare: Option<Layout>,
+    ) -> Layout {
+        let mut out = spare.unwrap_or_else(|| Layout::empty(params));
+        (out.params, out.numbers, out.margin) = (params, numbers, margin);
+        (out.spans_end, out.rest) = (0, None);
+        out.text.clear();
+        if out.text.capacity() < 2 * bytes - bytes / 4 {
+            // as `room` does
+            out.text = String::with_capacity(2 * bytes);
+        }
+        out.spans.clear();
+        room(&mut out.spans, bytes / 8);
+        out.rows.clear();
+        room(&mut out.rows, bytes / 48);
+        out.search.clear();
+        out.row_segs.clear();
+        if screen {
+            room(&mut out.search, bytes / 20);
+            room(&mut out.row_segs, bytes / 48 + 1);
+        }
+        out.block_rows.clear();
+        out.anchor_rows.clear();
+        out.anchor_rows.resize(doc.anchors.len(), u32::MAX);
+        out.headings.clear();
+        out.hits.clear();
+        out.grids.clear();
+        out.tables.clear();
+        out.code.clear();
+        out.code
+            .resize(doc.code_count as usize, CodeInfo::default());
+        out.images.clear();
+        out
+    }
+
+    /// Append `piece`, a layout of the top-level blocks after this one's laid out alone (LAY-015):
+    /// its rows after these, everything that names a row, a span, a byte of the text, a search
+    /// segment or an image slot moved past this one's.
+    fn append(&mut self, piece: &Layout) {
+        debug_assert!(self.rest.is_none() && piece.rest.is_none());
+        let text = self.text.len() as u32;
+        let spans = self.spans.len() as u32;
+        let rows = self.rows.len() as u32;
+        let segs = self.search.len() as u32;
+        let slots = self.images.len() as u32;
+        self.text.push_str(&piece.text);
+        self.spans_end = self.text.len() as u32;
+        (self.spans).extend(piece.spans.iter().map(|s| Span {
+            start: s.start + text,
+            ..*s
+        }));
+        self.rows.extend(piece.rows.iter().map(|r| Row {
+            first_span: r.first_span + spans,
+            kind: match r.kind {
+                RowKind::Image { slot } => RowKind::Image { slot: slot + slots },
+                kind => kind,
+            },
+            ..*r
+        }));
+        let row = |r: &Range<u32>| r.start + rows..r.end + rows;
+        (self.block_rows).extend(piece.block_rows.iter().map(row));
+        for (at, &r) in self.anchor_rows.iter_mut().zip(&piece.anchor_rows) {
+            if r != u32::MAX {
+                *at = r + rows;
+            }
+        }
+        (self.headings).extend(piece.headings.iter().map(|h| HeadingRow {
+            row: h.row + rows,
+            ..*h
+        }));
+        self.hits.extend(piece.hits.iter().map(|h| Hit {
+            row: h.row + rows,
+            ..h.clone()
+        }));
+        if !piece.row_segs.is_empty() {
+            // the rows after the last with a segment start where the piece's first does
+            self.row_segs.resize(rows as usize, segs);
+            (self.row_segs).extend(piece.row_segs.iter().map(|&s| s + segs));
+        }
+        self.search.extend_from_slice(&piece.search);
+        (self.grids).extend(piece.grids.iter().map(|g| GridRows {
+            header: row(&g.header),
+            end: g.end + rows,
+        }));
+        (self.tables).extend(piece.tables.iter().map(|t| TableRows {
+            table: t.table,
+            rows: row(&t.rows),
+        }));
+        for (at, c) in self.code.iter_mut().zip(&piece.code) {
+            if *c != CodeInfo::default() {
+                *at = *c;
+            }
+        }
+        (self.images).extend(piece.images.iter().map(|i| ImageSlot {
+            row: i.row + rows,
+            ..*i
+        }));
+    }
+}
+
+/// Lay out the document's top-level blocks from block `from` to block `to`, after the rows `b`
+/// has. With `head`, stop once the rows pass it: the first block left, if any is.
+fn lay_out_blocks(b: &mut Builder<'_>, from: usize, to: usize, head: Option<u32>) -> Option<usize> {
     let doc = b.doc;
-    let blocks = &doc.blocks;
+    let blocks = &doc.blocks[..to];
     // properties that took no rows (hidden, or none to show) leave no gap
     let gap = |i: usize, b: &Builder<'_>| match i {
         0 => false,
@@ -991,6 +1431,18 @@ pub fn append_lines(
     true
 }
 
+/// The buffers a [`Builder`] reuses from block to block, handed on to the next builder of the same
+/// thread: a layout's pieces (LAY-015) took them each anew, grown from nothing, and the threads
+/// waited on each other at malloc's one arena.
+#[derive(Default)]
+struct Kept {
+    spare: Vec<Prefix>,
+    scratch: Wrapped,
+    wraps: wrap::Scratch,
+    cells: Vec<Wrapped>,
+    flat: table::Cells,
+}
+
 impl<'a> Builder<'a> {
     /// A builder that goes on from `out`, its numbers and margin set: the columns left of them
     /// are taken from the width.
@@ -1001,6 +1453,46 @@ impl<'a> Builder<'a> {
         out: Layout,
         screen: bool,
     ) -> Self {
+        Self::with(doc, measure, glyphs, out, screen, Kept::default())
+    }
+
+    /// The buffers to hand on to another builder, which [`Builder::take_back`] takes back; with
+    /// `prefixes`, the prefixes pushed too, of a builder done with.
+    fn keep(&mut self, prefixes: bool) -> Kept {
+        let mut spare = mem::take(&mut self.spare);
+        if prefixes {
+            spare.append(&mut self.prefixes);
+        }
+        Kept {
+            spare,
+            scratch: mem::take(&mut self.scratch),
+            wraps: mem::take(&mut self.wraps),
+            cells: mem::take(&mut self.cells),
+            flat: mem::take(&mut self.flat),
+        }
+    }
+
+    fn take_back(&mut self, kept: Kept) {
+        (self.spare, self.scratch, self.wraps) = (kept.spare, kept.scratch, kept.wraps);
+        (self.cells, self.flat) = (kept.cells, kept.flat);
+    }
+
+    /// [`Builder::new`] in the buffers another builder [kept](Builder::keep).
+    fn with(
+        doc: &'a Doc,
+        measure: &'a Measure,
+        glyphs: &'a Glyphs,
+        out: Layout,
+        screen: bool,
+        kept: Kept,
+    ) -> Self {
+        let Kept {
+            spare,
+            scratch,
+            wraps,
+            cells,
+            flat,
+        } = kept;
         let (params, margin) = (out.params, out.margin);
         let out_spans = out.spans.len() as u32;
         // the rows lay out beside the numbers; `out.params` keeps the width asked for, which is
@@ -1017,7 +1509,7 @@ impl<'a> Builder<'a> {
             out,
             screen,
             prefixes: Vec::new(),
-            spare: Vec::new(),
+            spare,
             prefix_width: 0,
             right_margin: margin,
             text_key: StyleKey::Text,
@@ -1029,10 +1521,10 @@ impl<'a> Builder<'a> {
             search_col: 0,
             stripe: None,
             striped: false,
-            scratch: Wrapped::default(),
-            wraps: wrap::Scratch::default(),
-            cells: Vec::new(),
-            flat: table::Cells::default(),
+            scratch,
+            wraps,
+            cells,
+            flat,
         };
         if margin > 0 {
             b.push_prefix(&" ".repeat(margin as usize), StyleKey::Text);
