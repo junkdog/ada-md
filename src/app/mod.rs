@@ -575,9 +575,10 @@ impl Default for Config {
 /// own: S's first paint +2% of its instructions, a frame's.
 const HEAD_FROM: usize = 64 << 10;
 
-/// One loaded document with its layouts: the current one and the previous one, so toggling back
-/// and forth during a resize drag stays cheap. A reload's document comes from the loader parsed
-/// only, and is laid out as it's installed (MEM-020).
+/// One loaded document with its layouts: the current one and, unless the document is big, the
+/// previous one, so toggling back and forth during a resize drag stays cheap (MEM-031). A
+/// reload's document comes from the loader parsed only, and is laid out as it's installed
+/// (MEM-020).
 pub struct Document {
     pub path: PathBuf,
     /// Markdown, an image, or code: what the file holds decides how it's parsed and laid out.
@@ -596,6 +597,8 @@ pub struct Document {
     rest: Option<Rest>,
     measure: Measure,
     pub layout: Layout,
+    /// The layout before this one, which a resize back swaps in. Never a big document's
+    /// ([`nav::BIG`]).
     prev: Option<Layout>,
     /// False while `layout` is an empty one: the loader parsed a reload's document only, which
     /// `install` lays out in the buffers of the layout it replaces (MEM-020).
@@ -800,8 +803,7 @@ impl Document {
             glyphs,
             (from, at),
         ) {
-            let params = self.layout.params;
-            self.layout = self.lay_out(glyphs, params);
+            self.lay_out_again(glyphs, self.layout.params);
         }
         // what it was highlighted as stays until the new key's comes
         if let (at, Some(old)) = was
@@ -990,6 +992,12 @@ impl Document {
         if self.measure.glyphs_gen != params.glyphs_gen {
             self.measure.remeasure(&self.doc, glyphs);
         }
+        if self.text.len() >= nav::BIG {
+            // two of a 2 MB note's layouts, 9 MiB each, were its session's peak (MEM-031): a
+            // resize back lays out again, in a few ms
+            self.lay_out_again(glyphs, params);
+            return;
+        }
         let next = self.lay_out(glyphs, params);
         let last = mem::replace(&mut self.layout, next);
         self.prev = Some(last).filter(|l| !l.is_partial());
@@ -1119,7 +1127,15 @@ impl Document {
     fn relayout_now(&mut self, glyphs: &Glyphs, params: LayoutParams) {
         self.read_rest(glyphs);
         let params = self.filetype.params(params);
-        self.layout = self.lay_out(glyphs, params);
+        self.lay_out_again(glyphs, params);
+    }
+
+    /// Lay out again in the layout's own buffers, so there are never two (MEM-031); the previous
+    /// layout is dropped first.
+    fn lay_out_again(&mut self, glyphs: &Glyphs, params: LayoutParams) {
+        self.prev = None;
+        let own = mem::replace(&mut self.layout, Layout::empty(params));
+        self.layout = layout::relayout(&self.doc, &self.measure, glyphs, params, own);
     }
 
     /// Drop what the document a reload brings builds for itself (O-36): the spare layout and the
@@ -1409,7 +1425,7 @@ impl State {
     /// it had, if built, is kept but for those blocks' ([`SearchMap::splice`], SRCH-008), with what
     /// [`State::rematch_new`] needs to match only them. `None` where it isn't the same note read the
     /// same way, or the change can't be parsed alone: then `text` is parsed whole. A note with embeds
-    /// is always parsed whole.
+    /// is always parsed whole, and so is one piped in with a terminal's escapes.
     fn reparsed(
         &mut self,
         path: &Path,
@@ -1426,6 +1442,11 @@ impl State {
                 && embeds.is_empty()
         })?;
         if forced.unwrap_or_else(|| FileType::of(path, text)) != FileType::Markdown {
+            return None;
+        }
+        // stdin with escapes, whose IR is of the text without them
+        let as_read = |t: &Text| FileType::Markdown.parses_as_read(path, t);
+        if !as_read(&old.text) || !as_read(text) {
             return None;
         }
         // before its IR becomes the new one's
@@ -4822,6 +4843,33 @@ mod tests {
         }
     }
 
+    /// A large note piped in as it's written, in a terminal's colors, shows what it would read at
+    /// once. Its IR is of the text without the escapes, so it's parsed whole: parsed where it
+    /// changed by the text as read, ada panicked inside a `✓` (fuzz, 2026-12-16). Without any, only
+    /// what changed is parsed.
+    #[test]
+    fn a_colored_note_grows_on_stdin() {
+        for (bold, reparsed) in [("\x1b[1mbold\x1b[0m", 0), ("bold", 1)] {
+            let line = |i: u32| format!("{bold} {i} ✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓✓\n\n");
+            let note: String = (0..1000).map(line).collect();
+            assert!(note.len() >= 64 << 10);
+            let grown = format!("{note}more ✓\n\n{}", line(1000));
+            let piped = || {
+                let mut state = loaded("", 80, 20);
+                state.config.language = Some(("-".into(), FileType::Markdown));
+                state
+            };
+            let mut state = piped();
+            load_at(&mut state, "-", &note);
+            REPARSED.set(0);
+            load_at(&mut state, "-", &grown);
+            assert_eq!(REPARSED.get(), reparsed);
+            let mut fresh = piped();
+            load_at(&mut fresh, "-", &grown);
+            assert_eq!(layout_of(&state), layout_of(&fresh));
+        }
+    }
+
     /// The searchable text, the matches and where they show.
     fn found(state: &State) -> String {
         let search = state.search.as_ref().unwrap();
@@ -5435,6 +5483,38 @@ mod tests {
         assert_eq!(state.search.as_ref().unwrap().matches.len(), 11);
     }
 
+    /// MEM-031: a big document resized keeps no spare layout, and lays out in the buffers of the
+    /// one it has what a fresh one would, there and back, the top line staying; a small one
+    /// keeps its spare.
+    #[test]
+    fn a_big_document_keeps_no_spare_layout() {
+        let big = sample().repeat(nav::BIG / sample().len() + 1);
+        for (text, spare) in [(sample(), true), (big, false)] {
+            let mut state = loaded(&text, 80, 20);
+            let fresh = |state: &State| {
+                let d = state.doc.as_ref().unwrap();
+                let glyphs = &state.theme.glyphs;
+                let want = layout::layout_measured(&d.doc, &d.measure, glyphs, d.layout.params);
+                assert!(format!("{:?}", d.layout) == format!("{want:?}"));
+            };
+            let top = |state: &State| {
+                let layout = &state.doc.as_ref().unwrap().layout;
+                layout.rows[state.scroll as usize].src.start
+            };
+            state.scroll = state.max_scroll() / 2;
+            let was = top(&state);
+            for w in [60, 80, 33, 80] {
+                let size = Size { w, h: 20 };
+                update(&mut state, Msg::Resize { size });
+                let doc = state.doc.as_ref().unwrap();
+                assert_eq!(doc.layout.params.width, w);
+                assert_eq!(doc.prev.is_some(), spare);
+                assert_eq!(top(&state), was);
+                fresh(&state);
+            }
+        }
+    }
+
     /// MEM-018: the documents left behind keep neither their spare layout nor, with no search on,
     /// their searchable text, and of the big ones only the most recent stays.
     #[test]
@@ -5471,7 +5551,6 @@ mod tests {
         search(&mut state, "word");
         update(&mut state, Msg::SearchSubmit);
         resize(&mut state);
-        assert!(state.doc.as_ref().unwrap().prev.is_some());
         load_at(&mut state, "b.md", &big);
         assert_eq!(cached(&state, "a.md"), (false, true));
 

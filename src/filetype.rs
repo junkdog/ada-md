@@ -286,6 +286,12 @@ impl FileType {
         }
     }
 
+    /// Whether `path`'s document of this type is parsed from `text` as read, nothing dropped from
+    /// it: else the places its IR holds aren't `text`'s, and a change to it can't be parsed alone.
+    pub fn parses_as_read(&self, path: &Path, text: &str) -> bool {
+        matches!(self.shown_text(path, text), Cow::Borrowed(_))
+    }
+
     /// How a document of this type is laid out. Code isn't prose: it takes the terminal's
     /// whole width. An image takes the whole screen, but for its caption. Line numbers come out
     /// `Off` or not by whether the mode covers the file, and the same for every mode that does,

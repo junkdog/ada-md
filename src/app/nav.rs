@@ -15,10 +15,11 @@ use crate::text::Text;
 /// Recently visited documents kept parsed and laid out, besides the current one.
 const CACHE: usize = 15;
 
-/// A document of this many bytes or more is big: the cache keeps one, the most recent (MEM-018).
-/// A 2 MB note parsed and laid out holds ~20 MiB; one coming back after it was dropped is read
-/// and parsed again, off the screen's thread, as when it's first opened.
-const BIG: usize = 1 << 20;
+/// A document of this many bytes or more is big: it keeps no spare layout (MEM-031), and the cache
+/// keeps one such document, the most recent (MEM-018). A 2 MB note parsed and laid out holds
+/// ~20 MiB; one coming back after it was dropped is read and parsed again, off the screen's
+/// thread, as when it's first opened.
+pub(super) const BIG: usize = 1 << 20;
 
 /// The rows a jump into a source file leaves above the line it's to (FEAT-036).
 const CONTEXT: u32 = 7;

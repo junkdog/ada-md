@@ -99,11 +99,16 @@ pub fn prepare(msg: Msg, how: &Prepare) -> Msg {
         return msg;
     };
     let known = (how.known.as_ref()).is_some_and(|(t, e)| **t == *text && *e == embeds);
-    // left to `update`, which parses only what changed (RLD-004)
+    // left to `update`, which parses only what changed (RLD-004); not stdin with escapes, which it
+    // would parse whole
+    let as_read = |t: &Text| FileType::Markdown.parses_as_read(&path, t);
     let reparse = how.reparse
         && embeds.is_empty()
-        && (how.known.as_ref())
-            .is_some_and(|(t, _)| crate::doc::may_reparse(t, &text, how.flavor.dialect(vault)));
+        && (how.known.as_ref()).is_some_and(|(t, _)| {
+            crate::doc::may_reparse(t, &text, how.flavor.dialect(vault))
+                && as_read(t)
+                && as_read(&text)
+        });
     let doc = (!known && !reparse).then(|| {
         let (glyphs, params) = (&how.glyphs, how.params);
         let head = how.head.filter(|_| how.lay_out && text.len() >= HEAD_FROM);
