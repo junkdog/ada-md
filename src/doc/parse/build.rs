@@ -34,7 +34,7 @@ pub struct Note<'a> {
 #[derive(Default)]
 pub struct Kept {
     /// The next record.
-    rec: usize,
+    pub rec: usize,
     caret: usize,
     ids: std::collections::HashMap<Box<str>, FootnoteId, foldhash::fast::FixedState>,
     order: Vec<FootnoteId>,

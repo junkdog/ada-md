@@ -28,6 +28,8 @@ use crate::text::Text;
 pub use embed::{Embed, Embedded, Embeds};
 pub use fence::language as fence_language;
 pub use flavor::{Dialect, Flavor, Vault};
+#[cfg(test)]
+pub(crate) use parse::PANICS;
 pub use parse::{Rest, parse, parse_as, parse_head, parse_text, parse_with};
 #[doc(hidden)]
 pub use reparse::canonical;

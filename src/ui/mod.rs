@@ -557,7 +557,7 @@ fn position(state: &State) -> String {
 /// The headings enclosing row `top`, outermost first.
 pub fn heading_path(doc: &Document, top: u32) -> Vec<&str> {
     // a note without an H1 is headed by its properties' title (ADR-46)
-    let title = doc.doc.title();
+    let title = doc.title();
     let mut stack: Vec<(u8, u32)> = Vec::new();
     for h in doc.layout.headings.iter().take_while(|h| h.row <= top) {
         while stack.last().is_some_and(|&(level, _)| level >= h.level) {

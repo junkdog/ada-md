@@ -420,6 +420,33 @@ impl Measure {
         }
     }
 
+    /// [`Measure::new`] of a note's head, its text whole but the rest of its blocks not read yet
+    /// (PAR-027): [`Measure::read_on`] once they are. The head's few rows are scanned for what is to be
+    /// cleaned, not the whole note for them.
+    pub fn of_head(doc: &Doc, glyphs: &Glyphs) -> Self {
+        Self {
+            glyphs_gen: glyphs.generation(),
+            marks: wrap::Marks::unread(doc),
+            ..Self::default()
+        }
+        .sized(doc)
+    }
+
+    /// The rest of a document measured by its head, read: what was measured stays.
+    pub fn read_on(&mut self, doc: &Doc) {
+        *self = std::mem::take(self).sized(doc);
+        self.marks = wrap::Marks::new(doc);
+    }
+
+    /// A place for each of `doc`'s tables and links, those past the ones it has unmeasured.
+    fn sized(mut self, doc: &Doc) -> Self {
+        let tables = doc.table_count as usize;
+        self.tables.resize_with(tables, OnceLock::new);
+        self.sorts.resize(tables, None);
+        self.images.resize(doc.links.len(), None);
+        self
+    }
+
     /// Some image's size is known.
     pub fn has_images(&self) -> bool {
         self.images.iter().any(Option::is_some)
@@ -733,7 +760,8 @@ pub fn relayout_cut(
 /// [`relayout`] up to the top-level block that takes the rows past `rows` (LAY-014): what a
 /// frame at the top needs, so it can be drawn before the rest, which [`lay_out_rest`] lays out.
 /// A top-level block's rows depend only on the block, the params, the measure and the glyphs,
-/// so the rows laid out in two steps are the rows laid out in one.
+/// so the rows laid out in two steps are the rows laid out in one. `doc` may be a note's head,
+/// and the rest of it read before the rest of its layout (PAR-027).
 pub fn relayout_head(
     doc: &Doc,
     measure: &Measure,
@@ -810,7 +838,11 @@ fn lay_out_from(
     let Some(from) = layout.rest.take() else {
         return;
     };
-    let out = mem::replace(layout, Layout::empty(layout.params));
+    let mut out = mem::replace(layout, Layout::empty(layout.params));
+    // a head laid out before the rest was read has room for the head's alone (PAR-027)
+    out.anchor_rows.resize(doc.anchors.len(), u32::MAX);
+    (out.code).resize(doc.code_count as usize, CodeInfo::default());
+    out.block_rows.reserve(doc.blocks.len() - from);
     let mut b = Builder::new(doc, measure, glyphs, out, true);
     b.out.rest = lay_out_extent(&mut b, from, extent);
     b.out.end_segs();

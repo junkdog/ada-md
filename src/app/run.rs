@@ -293,7 +293,8 @@ fn event_loop(
     let keys = state.config.keys.clone();
     spawn_input(tx, keys, resumed, plan.map(|p| (p, deadline)));
 
-    // a document is laid out to its first frame, which is drawn before the rest (LAY-014)
+    // a document is read and laid out to its first frame, which is drawn before the rest (LAY-014,
+    // PAR-027)
     state.head_first = true;
     let mut queue = VecDeque::from([Msg::Init { size }, Msg::Open { path }]);
     // What waits for a navigation's document, which loads off this thread (O-32): keys and
@@ -306,8 +307,8 @@ fn event_loop(
         // whether a message may have changed what the screen shows, which takes a frame
         let mut shown = false;
         while let Some(msg) = queue.pop_front() {
-            // a layout laid out head first is whole before any message reads it: its frame
-            // waits for the next one (LAY-014)
+            // a document laid out head first is whole, its parse too (PAR-027), before any message
+            // reads it: its frame waits for the next one (LAY-014)
             if state.layout_partial() {
                 let mut results = Vec::new();
                 for cmd in state.lay_out_rest() {
@@ -374,22 +375,29 @@ fn event_loop(
         if state.quit {
             return Ok(());
         }
-        if shown {
+        if state.take_redraw() || shown {
             draw_frame(terminal, state).map_err(|e| e.to_string())?;
         }
-        // The rest of a layout laid out head first, now that its first frame is out (LAY-014), a
-        // slice at a time, each on the cores (LAY-015): between slices, the highlighting that
-        // frame waits for paints as it comes, and every other message waits for the rest. The
-        // first slice is one core's, as it was: four cores' worth, the crew started for it, held
-        // what came after XL's frame 0.7 ms longer (B2's first paint +4 to +6%).
+        // The rest of a document laid out head first, now that its first frame is out (LAY-014):
+        // of a note's parse at once (PAR-027; XL's takes ~1.8 ms), then of the layout a slice at a
+        // time, each on the cores (LAY-015). After each, the highlighting that frame waits
+        // for paints as it comes, and every other message waits for the rest. The first slice is
+        // one core's, as it was: four cores' worth, the crew started for it, held what came after
+        // XL's frame 0.7 ms longer (B2's first paint +4 to +6%).
         let mut later = Vec::new();
         let mut slice = REST_SLICE;
         while state.layout_partial() {
-            let weight = mem::replace(&mut slice, REST_SLICE * crate::cores() as u64);
-            for cmd in state.lay_out_more(Some(weight)) {
+            let cmds = match state.unread() {
+                true => state.read_rest().into_iter().collect(),
+                false => {
+                    let weight = mem::replace(&mut slice, REST_SLICE * crate::cores() as u64);
+                    state.lay_out_more(Some(weight))
+                }
+            };
+            for cmd in cmds {
                 queue.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
             }
-            let mut painted = false;
+            let mut painted = state.take_redraw();
             for msg in rx.try_iter() {
                 if !matches!(msg, Msg::Highlighted { .. }) {
                     later.push(msg);

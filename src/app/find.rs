@@ -519,7 +519,7 @@ impl State {
                     .collect()
             }
             // a note without an H1 is headed by its properties' title (ADR-46), at the top
-            (Listing::Headings, Some(doc)) => (doc.doc.title())
+            (Listing::Headings, Some(doc)) => (doc.title())
                 .map(|title| OutlineEntry {
                     id: TITLE,
                     level: 1,

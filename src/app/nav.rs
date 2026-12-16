@@ -117,20 +117,25 @@ fn local_targets(doc: &Doc, path: &Path) -> (Vec<(PathBuf, LocalTarget)>, Vec<Op
     (targets, index)
 }
 
-/// Link states that need no filesystem: anchors, footnotes, external links.
-pub(super) fn initial_links(doc: &Doc) -> Vec<LinkState> {
+/// Link states that need no filesystem: anchors, footnotes, external links. A link to what `doc`
+/// lacks is broken only where it is `whole`: a note's head may have it still to come (PAR-027).
+pub(super) fn initial_links(doc: &Doc, whole: bool) -> Vec<LinkState> {
+    let lacks = |why: &dyn Fn() -> String| match whole {
+        true => LinkState::Broken(why()),
+        false => LinkState::Pending,
+    };
     (doc.links.iter().enumerate())
         .map(|(id, link)| match Target::of(link) {
             // a transcluded note's `#heading` is its own (OBS-007)
             Target::Anchor(frag) => {
                 match links::find_anchor_in(doc, &frag, doc.link_note(id as LinkId)) {
                     Some(a) => LinkState::Anchor(a),
-                    None => LinkState::Broken(no_anchor(&frag)),
+                    None => lacks(&|| no_anchor(&frag)),
                 }
             }
             Target::Footnote(id) => match doc.footnotes.get(id as usize).and_then(|f| f.anchor) {
                 Some(a) => LinkState::Anchor(a),
-                None => LinkState::Broken("the footnote is never defined".into()),
+                None => lacks(&|| "the footnote is never defined".into()),
             },
             Target::External(url) => LinkState::External(url),
             Target::Local { .. } => LinkState::Pending,
@@ -542,12 +547,13 @@ impl State {
                 Vec::new()
             }
             Some(LinkState::Doc { path, frag }) => {
+                let top = frag.is_none();
                 self.nav = Some(Nav {
                     path: path.clone(),
                     op: NavOp::Follow,
                     land: Landing::Frag(frag),
                 });
-                vec![self.load_cmd(path)]
+                vec![self.load_cmd(path, top)]
             }
             Some(LinkState::File(path)) => {
                 if let Some(cmds) = self.open_view(link) {
@@ -627,7 +633,7 @@ impl State {
             op,
             land: Landing::Entry(entry.clone()),
         });
-        vec![self.load_cmd(entry.path)]
+        vec![self.load_cmd(entry.path, false)]
     }
 
     /// Move the current place onto the stack opposite the one `op` takes from, and with it the
@@ -686,7 +692,7 @@ impl State {
             op: NavOp::Reload,
             land: Landing::Entry(entry.clone()),
         });
-        let cmd = self.load_cmd(entry.path);
+        let cmd = self.load_cmd(entry.path, false);
         if let Some(doc) = &mut self.doc {
             // a reload that may parse only what changed may keep a search's text too (SRCH-008)
             let may_keep = matches!(&cmd, Cmd::LoadDoc { prepare, .. } if prepare.reparse);
@@ -707,7 +713,7 @@ impl State {
             op: NavOp::Reload,
             land: Landing::Entry(entry.clone()),
         });
-        vec![self.load_cmd(entry.path)]
+        vec![self.load_cmd(entry.path, false)]
     }
 
     /// The document a navigation waited for has loaded.
@@ -718,9 +724,12 @@ impl State {
         text: Text,
         prepared: Option<Prepared>,
     ) -> Vec<Cmd> {
-        // a reload at the top lands at the top, where a layout laid out head first has its rows
-        // (LAY-014); any other place is laid out whole first
-        let top = nav.op == NavOp::Reload && self.scroll == 0;
+        // a reload at the top lands at the top, as a link without a `#frag` does, where a document
+        // laid out head first has its rows (LAY-014, PAR-027); any other place is laid out whole first
+        let top = match &nav.land {
+            Landing::Frag(frag) => frag.is_none(),
+            Landing::Entry(_) => nav.op == NavOp::Reload && self.scroll == 0,
+        };
         if nav.op == NavOp::Reload {
             // the document stayed on screen while it loaded: keep the place it has now
             if let Some(entry) = self.entry().filter(|e| e.path == nav.path) {

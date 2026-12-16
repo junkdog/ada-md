@@ -319,8 +319,9 @@ fn returned(text: &Text, how: &How<'_>, code: Option<&mut Vec<Range<usize>>>) ->
 /// A note's first blocks, its document as far as line `lines` at least, and the rest to go on with
 /// ([`Rest::finish`]); `None` for a note shown whole, and for one that can't be stopped in: Obsidian's `%%`
 /// comments are found in all of it. What is left may turn out to show nothing: `[]()`, or tags alone. The
-/// head's blocks, runs and links are the first of the whole document's, ids and all; a footnote's number may
-/// still change. The note must have no embeds to transclude.
+/// head's blocks, runs and links are the first of the whole document's, ids and all, and so are its lines,
+/// the whole note's; a footnote defined in it but not referred to yet may still change its number. The note must
+/// have no embeds to transclude.
 pub fn parse_head(text: &Text, dialect: Dialect, lines: u32) -> (Doc, Option<Rest>) {
     let head = || {
         let read = front::read(text, true);
@@ -331,7 +332,7 @@ pub fn parse_head(text: &Text, dialect: Dialect, lines: u32) -> (Doc, Option<Res
         {
             return None;
         }
-        let ix = index::index(text);
+        let mut ix = index::index(text);
         if ix.returns && lone_returns(text) {
             return None;
         }
@@ -347,7 +348,9 @@ pub fn parse_head(text: &Text, dialect: Dialect, lines: u32) -> (Doc, Option<Res
         let more = b.until(lines);
         let (mut doc, kept) = b.finish();
         doc.text.note = text.clone();
-        doc.line_starts = ix.starts[..ix.lines()].to_vec();
+        // the lines are the document's from here on, lent back to finish with: 200 KB of XL's not copied
+        doc.line_starts = std::mem::take(&mut ix.starts);
+        doc.line_starts.pop();
         let rest = more.then(|| Rest {
             text: text.clone(),
             obsidian,
@@ -364,28 +367,44 @@ pub fn parse_head(text: &Text, dialect: Dialect, lines: u32) -> (Doc, Option<Res
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes [`Rest::finish`] panic, for the tests of what shows then.
+    pub(crate) static PANICS: Cell<bool> = const { Cell::new(false) };
+}
+
 /// What is left to read of a note after [`parse_head`].
 pub struct Rest {
     text: Text,
     obsidian: bool,
     line_breaks: bool,
+    /// Its lines' starts are the document's until it's finished.
     ix: Index,
     recs: Blocks,
     kept: Kept,
 }
 
 impl Rest {
+    /// Whether a heading of the first level is left to read, wherever it is nested: the note's properties'
+    /// title doesn't head it then ([`Doc::title`]), which its head alone can't tell.
+    pub fn has_h1(&self) -> bool {
+        (self.recs.recs[self.kept.rec..].iter())
+            .any(|r| matches!(r.kind, blocks::K::Atx | blocks::K::Setext) && r.x == 1)
+    }
+
     /// `doc`, the document [`parse_head`] gave, made the whole note's: what it held stays where it was, but
-    /// for the footnotes' place, its last block. Where the parser panics, all of the note shows as plain.
-    pub fn finish(self, doc: &mut Doc) {
+    /// for the footnotes' place, its last block. False where the parser panics: all of the note shows as plain
+    /// then, and nothing of what `doc` held is left.
+    pub fn finish(mut self, doc: &mut Doc) -> bool {
         let text = self.text.clone();
         let head = Cell::new(Some(std::mem::take(doc)));
         let rest = std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            assert!(!PANICS.get(), "a test's");
             let mut head = head.take()?;
-            let (note, line_starts) = (
-                std::mem::take(&mut head.text.note),
-                std::mem::take(&mut head.line_starts),
-            );
+            let note = std::mem::take(&mut head.text.note);
+            self.ix.starts = std::mem::take(&mut head.line_starts);
+            self.ix.starts.push(self.text.len() as u32);
             let how = How {
                 obsidian: self.obsidian,
                 line_breaks: self.line_breaks,
@@ -395,13 +414,17 @@ impl Rest {
             let mut b = Build::new(note_read, self.kept, head);
             b.all();
             let (mut whole, _) = b.finish();
+            whole.runs.shrink_to_fit();
+            whole.blocks.shrink_to_fit();
             whole.text.note = note;
-            whole.line_starts = line_starts;
+            whole.line_starts = self.ix.starts;
+            whole.line_starts.pop();
             Some(whole)
         });
-        *doc = guard::catch(rest)
-            .flatten()
-            .unwrap_or_else(|| super::file::code_of(text, None));
+        let whole = guard::catch(rest).flatten();
+        let went_on = whole.is_some();
+        *doc = whole.unwrap_or_else(|| super::file::code_of(text, None));
+        went_on
     }
 }
 

@@ -256,6 +256,23 @@ impl FileType {
         }
     }
 
+    /// [`FileType::parse_shared`] as far as line `lines` at least, and what is left to go on with: a
+    /// note's first screen before the rest of it (PAR-027). `None` left, and all of it read, for any other
+    /// file, a note with embeds, and one [`doc::parse_head`] can't stop in.
+    pub fn parse_head(
+        &self,
+        path: &Path,
+        text: &Text,
+        dialect: Dialect,
+        embeds: &Embeds,
+        lines: u32,
+    ) -> (Doc, Option<doc::Rest>) {
+        if *self != FileType::Markdown || !embeds.is_empty() || is_stdin(path) {
+            return (self.parse_shared(path, text, dialect, embeds), None);
+        }
+        doc::parse_head(text, dialect, lines)
+    }
+
     /// The text `path`'s document of this type shows, of `text` as read: stdin without its
     /// escapes, unless it is in its own colors (FEAT-022), a man page without its characters
     /// struck over too (X-188); a file as it is.

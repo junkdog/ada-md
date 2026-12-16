@@ -1,11 +1,13 @@
 //! Loading a document off the UI thread (O-32): the loader reads the file, parses it and lays it
 //! out at the width the screen had when the load began, then posts it with its text. Meanwhile
-//! the document on screen keeps answering keys and resizes. A reload of the document on screen is
+//! the document on screen keeps answering keys and resizes. A large one that opens at its top is laid
+//! out only as far as its first frame's rows, and a note parsed so (PAR-027): the rest is read and laid
+//! out on the UI thread once that frame is drawn. A reload of the document on screen is
 //! parsed only: `update` lays it out as it installs it, in the buffers of the layout it replaces,
 //! so a reload holds one layout, not two (MEM-020); the screen waits for that layout, not for the
 //! parse, and for a large note at the top only for the rows of its first frame, the rest laid
-//! out once that's drawn (LAY-014). A recording keeps only the text, so a replayed load parses in `update`, as a
-//! load does without a loader (ADR-19).
+//! out once that's drawn (LAY-014). A recording keeps only the text, so a replayed load parses in
+//! `update`, as a load does without a loader (ADR-19).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -14,7 +16,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use super::effects::{Stdin, stdin_for};
-use super::{Cmd, Computed, Document, Msg, State, load_doc};
+use super::{Cmd, Computed, Document, HEAD_FROM, Msg, State, load_doc};
 use crate::doc::{Embeds, Flavor};
 use crate::filetype::FileType;
 use crate::layout::{LayoutParams, Sort};
@@ -41,6 +43,10 @@ pub struct Prepare {
     /// Whether the loader lays it out too: not when it reloads the document on screen, whose
     /// layout's buffers it's laid out in when installed (MEM-020).
     pub lay_out: bool,
+    /// The rows of its first frame, when it's a document opened at its top: one of 64 KiB or more
+    /// is laid out, and a note parsed, as far as they take (`State::head_rows`, LAY-014, PAR-027),
+    /// and the rest once that frame is drawn.
+    pub head: Option<u32>,
     /// The document on screen is this one, a markdown note of 64 KiB or more (`REPARSE_FROM`)
     /// without embeds: a reload whose text [`crate::doc::may_reparse`] from the known one isn't
     /// parsed here, but where only the blocks around the change are, as it's installed (RLD-004).
@@ -100,7 +106,8 @@ pub fn prepare(msg: Msg, how: &Prepare) -> Msg {
             .is_some_and(|(t, _)| crate::doc::may_reparse(t, &text, how.flavor.dialect(vault)));
     let doc = (!known && !reparse).then(|| {
         let (glyphs, params) = (&how.glyphs, how.params);
-        let read = (how.forced, how.flavor.dialect(vault), embeds.clone());
+        let head = how.head.filter(|_| how.lay_out && text.len() >= HEAD_FROM);
+        let read = (how.forced, how.flavor.dialect(vault), embeds.clone(), head);
         let (p, t) = (path.clone(), text.clone());
         if !how.lay_out {
             let mut doc = Document::parsed(p, mtime, t, glyphs, params, 0, read);
@@ -150,8 +157,9 @@ pub fn spawn_worker(
 }
 
 impl State {
-    /// Load `path`, prepared for the screen as it is now; with nothing on screen, at once.
-    pub(super) fn load_cmd(&self, path: PathBuf) -> Cmd {
+    /// Load `path`, prepared for the screen as it is now, and where it opens at its `top`, for the
+    /// frame there first; with nothing on screen, at once.
+    pub(super) fn load_cmd(&self, path: PathBuf, top: bool) -> Cmd {
         let known = self
             .doc
             .iter()
@@ -168,6 +176,7 @@ impl State {
             forced: self.config.forced_type(&path),
             flavor: self.config.flavor,
             lay_out: on_screen.is_none(),
+            head: self.head_rows(usize::MAX).filter(|_| top),
             reparse: on_screen.is_some_and(|d| {
                 d.filetype == FileType::Markdown
                     && d.embeds.is_empty()

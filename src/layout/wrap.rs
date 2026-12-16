@@ -174,6 +174,17 @@ impl Marks {
         Marks { bits, added: first }
     }
 
+    /// [`Marks::new`] without a look at the text: any block may hold one.
+    pub fn unread(doc: &Doc) -> Self {
+        let blocks = |text: &str| text.len() / 64 + 1;
+        let first = blocks(&doc.text.note);
+        let all = first + blocks(&doc.text.added);
+        Marks {
+            bits: vec![!0; all.div_ceil(64)],
+            added: first,
+        }
+    }
+
     /// Whether the bytes of `range` may hold one: none past the text's end.
     fn any(&self, range: TextRange) -> bool {
         if range.start >= range.end {

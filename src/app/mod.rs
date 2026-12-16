@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use crate::config::LiveReload;
 use crate::doc::{
-    BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, LinkKind,
+    BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, LinkKind, Rest,
     Spliced, Vault,
 };
 use crate::filetype::FileType;
@@ -591,6 +591,9 @@ pub struct Document {
     /// watched with the file.
     pub embeds: Embeds,
     pub doc: Doc,
+    /// What is left to read of a note parsed to its first screen (PAR-027): `doc` is its head, laid
+    /// out head first, until [`Document::read_rest`].
+    rest: Option<Rest>,
     measure: Measure,
     pub layout: Layout,
     prev: Option<Layout>,
@@ -628,6 +631,16 @@ pub struct Document {
 /// it's in (ADR-45), and the notes its embeds name (OBS-007).
 type Loaded = (Option<u64>, Vault, Embeds);
 
+/// How a document is read: the type `-l` forces, the markdown's dialect (ADR-45), the notes its
+/// embeds name (OBS-007), and the rows its first frame needs when it's laid out head first
+/// ([`State::head_rows`]), which a note is parsed to first (PAR-027).
+type Read = (Option<FileType>, Dialect, Embeds, Option<u32>);
+
+/// The lines a note is parsed to for each row its first frame needs (PAR-027): a paragraph's lines
+/// join into fewer rows, blank ones and comments into none. Where they still give too few rows the
+/// note is read whole before its frame; a line more costs the frame ~65 ns (XL's).
+const LINES_A_ROW: u32 = 4;
+
 impl Document {
     /// Whether the document is `text`, with `embeds`, read in `dialect`: what a load of the same
     /// file finds, if it needn't be parsed again.
@@ -642,14 +655,16 @@ impl Document {
         glyphs: &Glyphs,
         params: LayoutParams,
         generation: u64,
-        read: (Option<FileType>, Dialect, Embeds),
+        read: Read,
     ) -> Self {
+        let head = read.3;
         let mut doc = Self::parsed(path, mtime, text, glyphs, params, generation, read);
-        doc.lay_out_parsed(glyphs, params, None, None);
+        doc.lay_out_parsed(glyphs, params, None, head);
         doc
     }
 
-    /// [`Document::new`] without its layout, which [`Document::lay_out_parsed`] makes.
+    /// [`Document::new`] without its layout, which [`Document::lay_out_parsed`] makes: with a head
+    /// to lay out, a note is parsed to its first screen only (PAR-027).
     fn parsed(
         path: PathBuf,
         mtime: Option<u64>,
@@ -657,18 +672,22 @@ impl Document {
         glyphs: &Glyphs,
         params: LayoutParams,
         generation: u64,
-        // how it's read: the type `-l` forces, the markdown's dialect (ADR-45), and the notes its
-        // embeds name (OBS-007)
-        (forced, dialect, embeds): (Option<FileType>, Dialect, Embeds),
+        (forced, dialect, embeds, head): Read,
     ) -> Self {
         let filetype = forced.unwrap_or_else(|| FileType::of(&path, &text));
-        let doc = filetype.parse_shared(&path, &text, dialect, &embeds);
+        let doc = match head {
+            Some(rows) => {
+                let lines = rows.saturating_mul(LINES_A_ROW);
+                filetype.parse_head(&path, &text, dialect, &embeds, lines)
+            }
+            None => (filetype.parse_shared(&path, &text, dialect, &embeds), None),
+        };
         let read = (filetype, dialect, embeds, doc);
         Self::with_doc(path, mtime, text, glyphs, params, generation, read)
     }
 
-    /// [`Document::parsed`], its IR `doc` made already: `text` as a file of `filetype` reads in
-    /// `dialect`, with `embeds`.
+    /// [`Document::parsed`], its IR `doc` made already, with what is left to read of it: `text` as a
+    /// file of `filetype` reads in `dialect`, with `embeds`.
     fn with_doc(
         path: PathBuf,
         mtime: Option<u64>,
@@ -676,7 +695,12 @@ impl Document {
         glyphs: &Glyphs,
         params: LayoutParams,
         generation: u64,
-        (filetype, dialect, embeds, mut doc): (FileType, Dialect, Embeds, Doc),
+        (filetype, dialect, embeds, (mut doc, rest)): (
+            FileType,
+            Dialect,
+            Embeds,
+            (Doc, Option<Rest>),
+        ),
     ) -> Self {
         // a diff kept in git's colors (a word diff, FEAT-032) too, its block's text the input
         // without its escapes: any colored input is read, as a growing one may become a diff
@@ -689,9 +713,12 @@ impl Document {
             }
             scan
         });
-        let measure = Measure::new(&doc, glyphs);
+        let measure = match rest {
+            Some(_) => Measure::of_head(&doc, glyphs),
+            None => Measure::new(&doc, glyphs),
+        };
         let layout = Layout::empty(filetype.params(params));
-        let links = nav::initial_links(&doc);
+        let links = nav::initial_links(&doc, rest.is_none());
         let images = vec![None; doc.links.len()];
         Self {
             path,
@@ -701,6 +728,7 @@ impl Document {
             text,
             embeds,
             doc,
+            rest,
             measure,
             layout,
             prev: None,
@@ -957,11 +985,42 @@ impl Document {
             mem::swap(&mut self.layout, prev);
             return;
         }
+        // prepared head first for a screen that changed before it came
+        self.read_rest(glyphs);
         if self.measure.glyphs_gen != params.glyphs_gen {
             self.measure.remeasure(&self.doc, glyphs);
         }
         let next = self.lay_out(glyphs, params);
-        self.prev = Some(mem::replace(&mut self.layout, next));
+        let last = mem::replace(&mut self.layout, next);
+        self.prev = Some(last).filter(|l| !l.is_partial());
+    }
+
+    /// What heads the outline and the heading path ([`Doc::title`]): no title while a heading of the
+    /// first level is left to read (PAR-027).
+    pub fn title(&self) -> Option<&str> {
+        (self.doc.title()).filter(|_| !self.rest.as_ref().is_some_and(Rest::has_h1))
+    }
+
+    /// Read the rest of a note parsed to its first screen (PAR-027): its layout goes on from the
+    /// blocks it has, its links lead where the whole note has them lead. Whether the rows laid out
+    /// now show otherwise: a link to a heading the note lacks, which the head alone couldn't tell,
+    /// or all of it as plain text, where the parser panicked.
+    fn read_rest(&mut self, glyphs: &Glyphs) -> bool {
+        let Some(rest) = self.rest.take() else {
+            return false;
+        };
+        let went_on = rest.finish(&mut self.doc);
+        let links = nav::initial_links(&self.doc, true);
+        let was = mem::replace(&mut self.links, links);
+        self.images = vec![None; self.doc.links.len()];
+        if !went_on {
+            self.measure = Measure::new(&self.doc, glyphs);
+            self.relayout_now(glyphs, self.layout.params);
+            return true;
+        }
+        self.measure.read_on(&self.doc);
+        let was_broken = |l: LinkId| matches!(was.get(l as usize), Some(LinkState::Broken(_)));
+        (self.layout.hits.iter()).any(|h| self.is_broken(h.link) && !was_broken(h.link))
     }
 
     /// Lay out a document parsed without its layout ([`Document::parsed`]), in the buffers of
@@ -983,9 +1042,20 @@ impl Document {
         self.layout = match head {
             Some(rows) => {
                 let spare = self.prev.take().unwrap_or_else(|| Layout::empty(params));
-                layout::relayout_head(&self.doc, &self.measure, glyphs, params, spare, rows)
+                let head =
+                    layout::relayout_head(&self.doc, &self.measure, glyphs, params, spare, rows);
+                if self.rest.is_some() && !head.is_partial() {
+                    // the lines read gave too few rows (PAR-027): all of them, then
+                    self.read_rest(glyphs);
+                    layout::relayout_head(&self.doc, &self.measure, glyphs, params, head, rows)
+                } else {
+                    head
+                }
             }
-            None => self.lay_out(glyphs, params),
+            None => {
+                self.read_rest(glyphs);
+                self.lay_out(glyphs, params)
+            }
         };
         self.laid_out = true;
     }
@@ -1026,8 +1096,10 @@ impl Document {
     }
 
     /// Lay out the rest of a layout laid out head first ([`Document::lay_out_parsed`]), or with
-    /// `weight`, a slice of it that heavy ([`layout::lay_out_more`]); whether there was any.
+    /// `weight`, a slice of it that heavy ([`layout::lay_out_more`]); whether there was any. The
+    /// document has been read whole ([`Document::read_rest`]).
     fn lay_out_more(&mut self, glyphs: &Glyphs, weight: Option<u64>) -> bool {
+        debug_assert!(self.rest.is_none(), "laid out past what is read");
         if !self.layout.is_partial() {
             return false;
         }
@@ -1045,6 +1117,7 @@ impl Document {
 
     /// Lay out again after the measurements changed, dropping the previous layout.
     fn relayout_now(&mut self, glyphs: &Glyphs, params: LayoutParams) {
+        self.read_rest(glyphs);
         let params = self.filetype.params(params);
         self.layout = self.lay_out(glyphs, params);
     }
@@ -1145,10 +1218,13 @@ pub struct State {
     pub selection: Option<Selection>,
     /// The press a drag selects from, while the button is down.
     drag: Option<selecting::Drag>,
-    /// Whether a document is laid out head first (LAY-014): the rows its first frame needs, the
-    /// rest once that frame is drawn. The event loop's, which draws it; `update` alone lays out
-    /// whole.
+    /// Whether a document is laid out head first (LAY-014), and a note parsed so (PAR-027): the rows
+    /// its first frame needs, the rest once that frame is drawn. The event loop's, which draws it;
+    /// `update` alone reads and lays out whole.
     head_first: bool,
+    /// The rest of a document showed that the frame drawn of its head shows otherwise
+    /// ([`Document::read_rest`]): the event loop draws another.
+    redraw: bool,
 }
 
 impl State {
@@ -1207,6 +1283,7 @@ impl State {
             selection: None,
             drag: None,
             head_first: false,
+            redraw: false,
         }
     }
 
@@ -1224,22 +1301,42 @@ impl State {
         self.doc.as_ref().is_some_and(|d| d.layout.is_partial())
     }
 
-    /// Lay out the rest of a document laid out head first (LAY-014), and ask for what it holds:
-    /// its code blocks' highlighting, which [`State::highlight_all`] couldn't key without it.
+    /// Read and lay out the rest of a document laid out head first (LAY-014, PAR-027), and ask for
+    /// what it holds: where its links lead, and its code blocks' highlighting, which
+    /// [`State::highlight_all`] couldn't key without it.
     pub(super) fn lay_out_rest(&mut self) -> Vec<Cmd> {
         self.lay_out_more(None)
     }
 
-    /// [`State::lay_out_rest`] a slice of `weight` at a time ([`layout::lay_out_more`]): the
-    /// highlighting is asked for once the last slice is laid out.
+    /// Whether the document on screen is a note parsed to its first screen, its rest still to read.
+    pub(super) fn unread(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.rest.is_some())
+    }
+
+    /// Read the rest of a note parsed to its first screen (PAR-027), and ask where its links lead.
+    pub(super) fn read_rest(&mut self) -> Option<Cmd> {
+        let doc = self.doc.as_mut().filter(|d| d.rest.is_some())?;
+        self.redraw |= doc.read_rest(&self.theme.glyphs);
+        nav::resolve_cmd(doc)
+    }
+
+    /// [`State::lay_out_rest`] a slice of `weight` at a time ([`layout::lay_out_more`]), once the rest
+    /// of a note is read ([`State::read_rest`]): the highlighting is asked for once the last is laid
+    /// out.
     pub(super) fn lay_out_more(&mut self, weight: Option<u64>) -> Vec<Cmd> {
+        let mut cmds: Vec<Cmd> = self.read_rest().into_iter().collect();
         let Some(doc) = &mut self.doc else {
-            return Vec::new();
+            return cmds;
         };
-        if !doc.lay_out_more(&self.theme.glyphs, weight) || doc.layout.is_partial() {
-            return Vec::new();
+        if doc.lay_out_more(&self.theme.glyphs, weight) && !doc.layout.is_partial() {
+            cmds.extend(self.highlight_rest());
         }
-        self.highlight_rest()
+        cmds
+    }
+
+    /// Whether the frame drawn of a document's head is to be drawn again, its rest read: once.
+    pub(super) fn take_redraw(&mut self) -> bool {
+        mem::take(&mut self.redraw)
     }
 
     /// Whether `msg` may change what the screen shows: any message but a block's highlighting
@@ -1340,7 +1437,7 @@ impl State {
         };
         let mut map = old.search_map.take();
         let units = (map.as_mut()).map(|m| m.splice(&doc, &self.theme.glyphs, &spliced));
-        let read = (FileType::Markdown, dialect, embeds.clone(), doc);
+        let read = (FileType::Markdown, dialect, embeds.clone(), (doc, None));
         let (glyphs, params) = (&self.theme.glyphs, self.params());
         let (path, text) = (path.to_owned(), text.clone());
         let mut new = Document::with_doc(path, mtime, text, glyphs, params, 0, read);
@@ -1393,9 +1490,12 @@ impl State {
                 let (spliced, units) = spliced.unzip();
                 kept.0 = units.flatten();
                 let glyphs = &self.theme.glyphs;
+                // a note read again keeps its tables' sorts and its links' answers, which takes all
+                // of it (PAR-027)
+                let again = self.doc.as_ref().is_some_and(|d| d.path == path);
                 let prepared = prepared.unwrap_or_else(|| {
                     let forced = self.config.forced_type(&path);
-                    let read = (forced, dialect, embeds);
+                    let read = (forced, dialect, embeds, head.filter(|_| !again));
                     Document::parsed(path, mtime, text, glyphs, params, self.generation, read)
                 });
                 let mut doc = match prepared {
@@ -1404,6 +1504,11 @@ impl State {
                     mut doc if doc.laid_out => {
                         doc.generation = self.generation;
                         doc.relayout(glyphs, params);
+                        // head first (PAR-027), and a search begun since matches all of it
+                        if head.is_none() {
+                            doc.read_rest(glyphs);
+                            doc.lay_out_more(glyphs, None);
+                        }
                         doc
                     }
                     // parsed only: laid out here, a reload only where it was reparsed (RLD-004),
@@ -1429,7 +1534,10 @@ impl State {
                     doc.keep_sorts(old, glyphs, params);
                     doc.keep_links(old);
                 }
-                cmds.extend(nav::resolve_cmd(&doc));
+                // a note's links all at once, once they're read ([`State::lay_out_more`])
+                if doc.rest.is_none() {
+                    cmds.extend(nav::resolve_cmd(&doc));
+                }
                 doc
             }
         };
@@ -1994,7 +2102,7 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             cmds
         }
-        Msg::Open { path } => vec![state.load_cmd(crate::links::normalize(&path))],
+        Msg::Open { path } => vec![state.load_cmd(crate::links::normalize(&path), true)],
         Msg::DocLoaded {
             path,
             mtime,
@@ -4892,6 +5000,194 @@ mod tests {
         assert_eq!(layout_of(&state), layout_of(&whole));
         assert_eq!(frame(&state), frame(&whole));
         assert!(state.lay_out_rest().is_empty(), "nothing left");
+    }
+
+    /// What a document is and shows, however it was read: its IR, where its links lead and its
+    /// layout.
+    fn all_of(state: &State) -> String {
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!(doc.images.len(), doc.doc.links.len());
+        format!("{:?}\n{:?}\n{:?}", doc.doc, doc.links, doc.layout)
+    }
+
+    /// `text` loaded whole, and as the event loop loads it, before its rest is read; with the
+    /// targets each asked the resolver for.
+    fn whole_and_head(path: &str, text: &str) -> [(State, Vec<Cmd>); 2] {
+        [false, true].map(|head_first| {
+            let mut state = State::new(Theme::builtin(), Config::default());
+            let size = Size { w: 80, h: 20 };
+            update(&mut state, Msg::Init { size });
+            state.head_first = head_first;
+            let cmds = resolves(load_at(&mut state, path, text));
+            (state, cmds)
+        })
+    }
+
+    fn resolves(cmds: Vec<Cmd>) -> Vec<Cmd> {
+        (cmds.into_iter())
+            .filter(|c| matches!(c, Cmd::ResolveLinks { .. }))
+            .collect()
+    }
+
+    /// PAR-027: a large note is parsed to its first screen, drawn, then read on: the frame is the
+    /// whole note's, or another is asked for; and the document, its links and its layout end up
+    /// the whole note's, whatever it starts with.
+    #[test]
+    fn a_note_parsed_to_its_first_screen_is_the_whole_note_once_read() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut notes: Vec<String> = (std::fs::read_dir(dir).expect("tests/fixtures"))
+            .map(|e| e.expect("dir entry").path())
+            .filter(|p| p.extension().is_some_and(|e| e == "md"))
+            .map(|p| std::fs::read_to_string(p).expect("fixture"))
+            .collect();
+        notes.push("a[^1] b[^late] [^1]\n\n[^1]: one[^late]\n\n[^late]: two".into());
+        notes.push("see [far](#part-700), [gone](#nowhere) and [b](b.md)".into());
+        // kilobytes the note doesn't hold as written, with control characters, which show as spaces
+        // where the measure marks them (`Measure::read_on`)
+        let pads = "a&#1;b&#9;c&nbsp;d ".repeat(3000);
+        let mut heads = 0;
+        for note in &notes {
+            let text = format!(
+                "{note}\n\n{}\n\n{pads}\n\n[last](c.md) and[^1]\n\n[^1]: n\n",
+                long_note()
+            );
+            let [(whole, want), (mut state, mut asked)] = whole_and_head("a.md", &text);
+            if state.unread() {
+                heads += 1;
+                assert!(state.layout_partial() && asked.is_empty());
+                assert!(state.doc.as_ref().unwrap().doc.blocks.len() < 600);
+            }
+            let first = frame(&state);
+            asked.extend(resolves(state.lay_out_rest()));
+            assert!(state.take_redraw() || first == frame(&whole), "{note}");
+            assert_eq!(asked, want);
+            assert_eq!(all_of(&state), all_of(&whole), "{note}");
+            assert_eq!(frame(&state), frame(&whole), "{note}");
+        }
+        assert!(heads > notes.len() / 2, "{heads} of {}", notes.len());
+    }
+
+    /// The head alone can't tell that a link's heading is in no part of the note: it's struck
+    /// through once the rest is read, by a frame of its own. A link to a heading further down, or
+    /// to a footnote defined there, shows as it will, and takes none.
+    #[test]
+    fn only_a_link_broken_by_the_rest_takes_another_frame() {
+        for (link, redrawn) in [
+            ("[far](#part-700)", false),
+            ("a note[^n]", false),
+            ("[empty]()", false),
+            ("[gone](#nowhere)", true),
+        ] {
+            let text = format!("{link}\n\n{}\n\n[^n]: x\n", long_note());
+            let [(whole, _), (mut state, _)] = whole_and_head("a.md", &text);
+            assert!(state.unread());
+            assert_eq!(frame(&state) != frame(&whole), redrawn, "{link}");
+            state.lay_out_rest();
+            assert_eq!(state.take_redraw(), redrawn, "{link}");
+            assert!(!state.take_redraw(), "once");
+            assert_eq!(frame(&state), frame(&whole), "{link}");
+        }
+    }
+
+    /// A note's properties title it unless it has an H1, which may come after the first screen.
+    #[test]
+    fn a_title_waits_for_no_h1_below_the_first_screen() {
+        for end in ["plain", "# Last", "Last\n====", "> - # Last", "## Last"] {
+            let text = format!("---\ntitle: Kept\n---\n\n{}\n\n{end}\n", long_note());
+            let [(whole, _), (mut state, _)] = whole_and_head("a.md", &text);
+            assert!(state.unread());
+            let shows = whole.doc.as_ref().unwrap().title().is_some();
+            assert_eq!(shows, ["plain", "## Last"].contains(&end));
+            assert_eq!(frame(&state), frame(&whole), "{end}");
+            state.lay_out_rest();
+            assert!(!state.take_redraw());
+            assert_eq!(frame(&state), frame(&whole), "{end}");
+        }
+    }
+
+    /// Read whole before its frame: a note whose first lines show too little for it, one with a
+    /// comment in Obsidian's dialect, and one read again.
+    #[test]
+    fn a_note_that_cant_be_stopped_in_is_read_whole() {
+        let hidden = "<!-- a comment -->\n\n".repeat(400) + &long_note();
+        let [(whole, _), (state, _)] = whole_and_head("a.md", &hidden);
+        assert!(!state.unread() && state.layout_partial());
+        assert_eq!(frame(&state), frame(&whole));
+
+        let mut state = state;
+        state.lay_out_rest();
+        load_at(&mut state, "a.md", &(long_note() + "\n[a]: b\n"));
+        assert!(!state.unread() && state.layout_partial());
+
+        let mut state = loaded("", 80, 20);
+        state.head_first = true;
+        state.config.flavor = Flavor::Obsidian;
+        load_at(&mut state, "a.md", &(long_note() + "\n%%hidden%%\n"));
+        assert!(!state.unread() && state.layout_partial());
+        load_at(&mut state, "b.md", &long_note());
+        assert!(state.unread());
+    }
+
+    /// Where the parser panics past the first screen, all of the note shows as plain text, as it
+    /// does where it panics before.
+    #[test]
+    fn a_panic_past_the_first_screen_shows_the_note_as_plain() {
+        let [_, (mut state, _)] = whole_and_head("a.md", &long_note());
+        crate::doc::PANICS.set(true);
+        state.lay_out_rest();
+        crate::doc::PANICS.set(false);
+        assert!(state.take_redraw() && !state.layout_partial());
+        let doc = state.doc.as_ref().unwrap();
+        assert!(matches!(&doc.doc.blocks[..], [b] if matches!(b.kind, BlockKind::Code(_))));
+        assert_eq!(doc.layout.row_text(0).trim(), "## Part 1");
+        assert!(state.max_scroll() > 2000);
+    }
+
+    /// A link without a `#frag` opens a large note at its top, which the loader prepares to its
+    /// first screen; the screen may have changed, or a search begun, by the time it comes.
+    #[test]
+    fn a_followed_link_opens_on_the_first_screen() {
+        let big = format!("[later](#part-700)\n\n{}", long_note());
+        let follow = |head_first: bool, link: &str, then: &[Msg]| {
+            let mut state = loaded("", 80, 20);
+            state.head_first = head_first;
+            load_at(&mut state, "a.md", link);
+            let doc_gen = state.doc.as_ref().unwrap().generation;
+            let resolved = vec![Resolved::Found("b.md".into())];
+            update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+            update(&mut state, Msg::FocusLink { dir: Dir::Next });
+            let cmds = update(&mut state, Msg::Follow);
+            for msg in then {
+                update(&mut state, msg.clone());
+            }
+            update(&mut state, loader_answer(&cmds, &big));
+            state
+        };
+        let size = Size { w: 50, h: 24 };
+        let search = [
+            Msg::SearchOpen,
+            Msg::SearchInput {
+                pattern: "paragraph 700".into(),
+                cursor: Cursor::END,
+            },
+        ];
+        let cases: [(&str, &[Msg], bool); 4] = [
+            ("[b](b.md)", &[], true),
+            ("[b](b.md#part-300)", &[], false),
+            ("[b](b.md)", &[Msg::Resize { size }], false),
+            ("[b](b.md)", &search, false),
+        ];
+        for (link, then, head) in cases {
+            let whole = follow(false, link, then);
+            let mut state = follow(true, link, then);
+            assert_eq!(state.layout_partial(), head, "{link}");
+            assert_eq!(state.unread(), head, "{link}");
+            assert_eq!(state.scroll, whole.scroll);
+            assert_eq!(frame(&state), frame(&whole), "{link}");
+            state.lay_out_rest();
+            assert_eq!(all_of(&state), all_of(&whole), "{link}");
+            assert_eq!(frame(&state), frame(&whole), "{link}");
+        }
     }
 
     /// A block's highlighting takes a frame only when code on the screen shows it: its own
