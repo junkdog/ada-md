@@ -111,7 +111,7 @@ fuzz_target!(|data: &[u8]| {
         let shown = (searches.each_ref()).map(|(.., m)| Projection::new(&map, m, &layout));
         (layout, shown)
     });
-    let Some(spliced) = doc::reparse(&mut got, &old, &new, dialect) else {
+    let Some(spliced) = doc::reparse(&mut got, &old, &new.as_str().into(), dialect) else {
         let was = doc::parse_as(&old, dialect);
         same(
             &format!("{got:#?}"),

@@ -19,7 +19,7 @@ on:
         default: '240'
       workers:
         description: Workers per target
-        default: 'session=5 print=3 render=2 reparse=2 diagram=2 stream=1 images=1 tokens=8 roots=1'
+        default: 'session=5 print=3 render=2 reparse=2 markdown=1 diagram=2 stream=1 images=1 tokens=8 roots=1'
 
 permissions:
   contents: read
@@ -55,7 +55,7 @@ jobs:
         with:
           workspaces: fuzz
       # as the local rounds build them (`ci.zsh build`): no sanitizer, debug assertions on, and
-      # `tokens`, `session`, `print`, `render` and `reparse` without trace-compares (F-019, F-021:
+      # `tokens`, `session`, `print`, `render`, `reparse` and `markdown` without trace-compares (F-019, F-021:
       # ci.zsh's NOTC). The target triple is named, as the prebuilt
       # cargo-fuzz is a musl build and defaults to its own
       - name: 🔨 Build the targets

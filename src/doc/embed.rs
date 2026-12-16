@@ -255,7 +255,9 @@ pub struct Embed {
 /// its two's complement, and `lines` moves source lines (a graft keeps a note's own, 0).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Offsets {
-    pub text: u32,
+    /// For ranges of the text added to a note; `bytes` for those of the note's own.
+    pub added: u32,
+    pub bytes: u32,
     pub runs: u32,
     pub links: u32,
     pub anchors: u32,
@@ -293,10 +295,7 @@ impl Offsets {
     }
 
     pub fn run(self, run: &Run) -> Run {
-        let text = TextRange {
-            start: add(run.text.start, self.text),
-            end: add(run.text.end, self.text),
-        };
+        let text = self.text(run.text);
         let kind = match run.kind() {
             RunKind::Math(id) => RunKind::Math(add(id, self.math)),
             RunKind::InlineImage(l) => RunKind::InlineImage(add(l, self.links)),
@@ -336,10 +335,15 @@ impl Offsets {
         }
     }
 
-    pub fn math(self, r: TextRange) -> TextRange {
+    /// `r` moved, of the note or of what was added to it.
+    pub fn text(self, r: TextRange) -> TextRange {
+        let by = match r.is_added() {
+            true => self.added,
+            false => self.bytes,
+        };
         TextRange {
-            start: add(r.start, self.text),
-            end: add(r.end, self.text),
+            start: add(r.start, by),
+            end: add(r.end, by),
         }
     }
 

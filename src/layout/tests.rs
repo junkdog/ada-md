@@ -1191,7 +1191,12 @@ fn an_embed_lays_out_the_note_on_its_line() {
     };
     let embeds = Embeds(vec![note].into());
     let md = "# Host\n\n![[other]]\n\nafter\n";
-    let doc = parse_with(md, Dialect::CommonMark, Path::new("host.md"), &embeds);
+    let doc = parse_with(
+        &md.into(),
+        Dialect::CommonMark,
+        Path::new("host.md"),
+        &embeds,
+    );
     let l = layout(&doc, &theme.glyphs, params(40));
     assert_eq!(
         render(&l),
@@ -1233,7 +1238,7 @@ fn shown_code_is_the_code_laid_out() {
     for (front, read) in [("tags: [a]\n", true), ("just text\n", false)] {
         let md = format!("---\n{front}---\n# Host\n\n```sh\nls\n```\n\n![[other]]\n");
         let obsidian = Dialect::Obsidian { line_breaks: false };
-        let doc = parse_with(&md, obsidian, Path::new("host.md"), &embeds);
+        let doc = parse_with(&md.as_str().into(), obsidian, Path::new("host.md"), &embeds);
         assert_eq!(doc.properties().map(|p| p.read), Some(read));
         for mode in [
             PropertiesMode::Show,

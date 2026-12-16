@@ -1,5 +1,5 @@
 //! The document IR (ADR-01, ADR-02): an owned, markup-free block tree, parsed once per source
-//! version. Nothing downstream of [`parse()`] sees pulldown-cmark types.
+//! version. Nothing downstream of [`parse()`] knows how it was read.
 
 mod comments;
 pub mod embed;
@@ -10,9 +10,13 @@ pub mod front;
 mod lines;
 mod parse;
 pub mod props;
+#[cfg(any(test, feature = "reference"))]
+#[doc(hidden)]
+pub mod reference;
 mod reparse;
 pub mod slug;
 pub mod tex;
+mod text;
 
 use std::hash::BuildHasher;
 use std::ops::BitOr;
@@ -24,10 +28,11 @@ use crate::text::Text;
 pub use embed::{Embed, Embedded, Embeds};
 pub use fence::language as fence_language;
 pub use flavor::{Dialect, Flavor, Vault};
-pub use parse::{options, parse, parse_as, parse_with};
+pub use parse::{Rest, parse, parse_as, parse_head, parse_text, parse_with};
 #[doc(hidden)]
 pub use reparse::canonical;
 pub use reparse::{Spliced, may_reparse, reparse};
+pub use text::{DocText, TextRange};
 
 pub type LinkId = u32;
 pub type AnchorId = u32;
@@ -95,9 +100,9 @@ pub struct Doc {
     pub code_count: u32,
     /// Search units are numbered `0..unit_count`.
     pub unit_count: u32,
-    /// Every run's text, in source order: a run holds its range (PAR-004), one heap block for
-    /// the document's inline text instead of one a run. Typeset math's TeX is here too.
-    pub text: String,
+    /// What its runs say, each a range of it (PAR-004): the note, which holds nearly all of it as written
+    /// and is shared with whoever else does, and what the note doesn't, typeset math's TeX too (PAR-025).
+    pub text: DocText,
     /// The TeX of each run of typeset math, indexed by [`MathId`]: ranges of [`Doc::text`],
     /// searched behind the math (OBS-003). The rows of one line of display math share one.
     pub math: Vec<TextRange>,
@@ -492,7 +497,7 @@ impl Slots {
 }
 
 /// The visible text of `runs`, with breaks as spaces; `text` is the document's [`Doc::text`].
-pub fn plain_text(runs: &[Run], text: &str) -> String {
+pub fn plain_text(runs: &[Run], text: &DocText) -> String {
     let mut out = String::new();
     for run in runs {
         match run.kind() {
@@ -606,28 +611,6 @@ impl std::fmt::Debug for Run {
     }
 }
 
-/// A run's text: bytes `start..end` of its document's [`Doc::text`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TextRange {
-    pub start: u32,
-    pub end: u32,
-}
-
-impl TextRange {
-    /// This range of `text`, the document's [`Doc::text`].
-    pub fn of(self, text: &str) -> &str {
-        &text[self.start as usize..self.end as usize]
-    }
-
-    pub fn len(self) -> usize {
-        (self.end - self.start) as usize
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.start == self.end
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunKind {
     Text,
@@ -653,7 +636,7 @@ impl InlineStyle {
     pub const STRIKE: Self = Self(1 << 2);
     pub const CODE: Self = Self(1 << 3);
     /// Obsidian's `==highlight==` (OBS-005), and its `#tag` (OBS-006): superscript and subscript
-    /// had their bits, never set, as pulldown-cmark's options for them are off.
+    /// had their bits, never set: ada reads neither.
     pub const HIGHLIGHT: Self = Self(1 << 4);
     pub const TAG: Self = Self(1 << 5);
     /// A class diagram member's UML classifier, static (`$`) or abstract (`*`), over whatever

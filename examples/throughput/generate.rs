@@ -137,7 +137,12 @@ impl Read {
             Read::As(dialect) => doc::parse_as(text, *dialect),
             Read::Embedding(notes) => {
                 let (path, embeds) = &notes[i];
-                doc::parse_with(text, Dialect::Obsidian { line_breaks: true }, path, embeds)
+                doc::parse_with(
+                    &text.into(),
+                    Dialect::Obsidian { line_breaks: true },
+                    path,
+                    embeds,
+                )
             }
         }
     }
@@ -525,7 +530,8 @@ pub fn census(doc: &Doc) -> BTreeMap<&'static str, usize> {
     add(&mut n, "link", doc.links.len());
     add(&mut n, "anchor", doc.anchors.len());
     add(&mut n, "tex", doc.math.len());
-    add(&mut n, "comment-marks", doc.text.matches("%%").count());
+    let percents = |r| doc.run_text(r).matches("%%").count();
+    add(&mut n, "comment-marks", doc.runs.iter().map(percents).sum());
     n
 }
 
@@ -1306,12 +1312,9 @@ fn next_note(text: &str, starts: &mut Vec<usize>) {
 }
 
 /// Notes of 4 to 16 paragraphs where about one word in eight is a price (`$5`, `$12.50`,
-/// `$1,200`), one paragraph in three with inline math among them: the text shows a price's `$`
-/// opens no math, so it is masked before the first pass and the note parses once (PAR-010,
-/// D6). One note in four has a paragraph of math that a `$` before a digit doesn't close
-/// (`$n+$5 per unit$`, pandoc's rule; shown as code, past what ada typesets), where
-/// pulldown-cmark closes it: those take the passes, parsed twice. Read as CommonMark; notes, as
-/// a pass parses a note again whole.
+/// `$1,200`), one paragraph in three with inline math among them: a price's `$` opens no math, which each has to
+/// be read on from to tell (PAR-010, D6). One note in four has a paragraph of math that a `$` before a digit doesn't
+/// close (`$n+$5 per unit$`, pandoc's rule; shown as code, past what ada typesets). Read as CommonMark.
 fn prices() -> Generated {
     let mut rng = Rng::new(0x5052_4943);
     let mut text = String::with_capacity(SIZE + 16 * 1024);

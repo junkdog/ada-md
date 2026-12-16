@@ -1778,7 +1778,7 @@ mod tests {
         );
         let md = "| a | b |\n|---|---|\n| 1 | 2 |\n\n- item\n\n  ![in a list](pic.png)\n\n\
                   ![[other]]\n\nend\n";
-        let doc = parse_with(md, Dialect::CommonMark, &host, &embeds);
+        let doc = parse_with(&md.into(), Dialect::CommonMark, &host, &embeds);
         let cell = Size::new(10, 20);
         let pictures = Pictures::find(
             &doc,

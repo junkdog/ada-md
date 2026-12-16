@@ -148,30 +148,43 @@ impl Wrapped {
 
 /// The 64-byte blocks of a document's [`Doc::text`] that hold a byte `push_clean` looks at when
 /// it folds, a bit a block: a run in none is copied unscanned (LAY-006: `push_clean`, the scan of
-/// every run and its copy, was 9–17% of layout). Width-independent, so a
-/// [`Measure`](super::Measure) holds it.
+/// every run and its copy, was 9–17% of layout). The note's blocks, then those of what was added to it.
+/// The note's line ends don't count: no run holds one, and nearly every block does. Width-independent,
+/// so a [`Measure`](super::Measure) holds it.
 #[derive(Debug, Default)]
 pub struct Marks {
     bits: Vec<u64>,
+    /// The first block of the text added.
+    added: usize,
 }
 
 impl Marks {
     pub fn new(doc: &Doc) -> Self {
-        let (blocks, rest) = doc.text.as_bytes().as_chunks::<64>();
-        let mut bits = vec![0u64; (blocks.len() + 1).div_ceil(64)];
-        let marked = (blocks.iter().map(|b| any_suspect(b))).chain([any_suspect(rest)]);
+        let (note, rest) = doc.text.note.as_bytes().as_chunks::<64>();
+        let (added, more) = doc.text.added.as_bytes().as_chunks::<64>();
+        let first = note.len() + 1;
+        let mut bits = vec![0u64; (first + added.len() + 1).div_ceil(64)];
+        let marked = (note.iter().map(|b| any_suspect::<true>(b)))
+            .chain([any_suspect::<true>(rest)])
+            .chain(added.iter().map(|b| any_suspect::<false>(b)))
+            .chain([any_suspect::<false>(more)]);
         for (i, marked) in marked.enumerate() {
             bits[i / 64] |= u64::from(marked) << (i % 64);
         }
-        Marks { bits }
+        Marks { bits, added: first }
     }
 
-    /// Whether bytes `start..end` of the text may hold one: none past the text's end.
-    fn any(&self, TextRange { start, end }: TextRange) -> bool {
-        if start >= end {
+    /// Whether the bytes of `range` may hold one: none past the text's end.
+    fn any(&self, range: TextRange) -> bool {
+        if range.start >= range.end {
             return false;
         }
-        let (first, last) = ((start / 64) as usize, ((end - 1) / 64) as usize);
+        let (bit, from) = match range.is_added() {
+            true => (TextRange::ADDED, self.added),
+            false => (0, 0),
+        };
+        let block = |at: u32| from + ((at - bit) / 64) as usize;
+        let (first, last) = (block(range.start), block(range.end - 1));
         // most runs are a few blocks inside one word of bits: one masked test (LAY-009)
         if first / 64 == last / 64 {
             let bits = (!0u64 >> (63 - last % 64)) & (!0u64 << (first % 64));
@@ -194,10 +207,11 @@ impl Marks {
 }
 
 /// Whether one of `bytes` is one [`suspect`] looks for when it folds, every byte looked at so the
-/// test vectorizes.
-fn any_suspect(bytes: &[u8]) -> bool {
+/// test vectorizes. Those of a line's end are none where `LINES`.
+fn any_suspect<const LINES: bool>(bytes: &[u8]) -> bool {
     bytes.iter().fold(false, |acc, &b| {
-        acc | (b < 0x20) | (b == 0x7f) | (b == 0xc2)
+        let end = LINES & ((b == b'\n') | (b == b'\r'));
+        acc | ((b < 0x20) & !end) | (b == 0x7f) | (b == 0xc2)
     })
 }
 
@@ -2076,6 +2090,7 @@ mod tests {
         };
         let marks = Marks {
             bits: (0..3).map(|_| next() & next() & next()).collect(),
+            added: usize::MAX,
         };
         let marked = |b: u32| {
             marks

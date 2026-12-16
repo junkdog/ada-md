@@ -1,6 +1,6 @@
 //! Front matter: a YAML block at the very start of a note, from a `---` line to a `---` or `...`
-//! line, or a TOML one between `+++` lines (Hugo's), found here rather than by pulldown-cmark,
-//! whose option for it opens a block at any `---` that starts a block, anywhere in a note: a rule
+//! line, or a TOML one between `+++` lines (Hugo's). pulldown-cmark, which ada read markdown with until 1.4,
+//! has an option for it that opens a block at any `---` that starts a block, anywhere in a note: a rule
 //! followed by text then hid everything up to the next `---`. The parse starts past the block
 //! this finds, and [`super::props`] reads it into the properties ada shows above the note
 //! (ADR-46).

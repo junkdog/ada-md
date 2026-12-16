@@ -3,46 +3,82 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+use foldhash::fast::FixedState;
+
+use super::{Anchor, AnchorKind, content_hash};
+
+/// What an ASCII byte is in a slug; 0 for nothing.
+static SLUG: [u8; 128] = {
+    let mut t = [0u8; 128];
+    let mut c = 0;
+    while c < 128 {
+        t[c] = match c as u8 {
+            c @ (b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_') => c,
+            c @ b'A'..=b'Z' => c.to_ascii_lowercase(),
+            b' ' => b'-',
+            _ => 0,
+        };
+        c += 1;
+    }
+    t
+};
+
 /// GitHub's slug: lowercase, keep alphanumerics, `-` and `_`, turn spaces into `-`, drop the rest.
 pub fn github(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.trim().chars() {
         // ASCII first, without the Unicode tables: 2.6–5× on headings (experiment 65)
-        match c {
-            'a'..='z' | '0'..='9' | '-' | '_' => out.push(c),
-            'A'..='Z' => out.push(c.to_ascii_lowercase()),
-            ' ' => out.push('-'),
-            c if c.is_ascii() => {}
-            c if c.is_alphanumeric() => out.extend(c.to_lowercase()),
-            _ => {}
+        match SLUG.get(c as usize) {
+            Some(0) => {}
+            Some(&c) => out.push(char::from(c)),
+            None if c.is_alphanumeric() => out.extend(c.to_lowercase()),
+            None => {}
         }
     }
     out
 }
 
-/// Hands out unique slugs, deduplicating with `-1`, `-2`, … like GitHub. Its map hashes with
-/// foldhash: slugs are short, and a document's headings needn't resist crafted collisions.
+/// Makes slugs unique, deduplicating with `-1`, `-2`, … like GitHub. The slugs seen are known by their
+/// hash and the anchor that has each, not copied (PAR-025): a document's headings needn't resist crafted
+/// collisions, and one that comes is told by the anchor's own slug.
 #[derive(Default)]
 pub struct Slugger {
-    seen: HashMap<String, u32, foldhash::fast::FixedState>,
+    /// By a slug's hash, the anchor that has it and how often it was asked for again.
+    seen: HashMap<u64, (u32, u32), FixedState>,
 }
 
 impl Slugger {
-    pub fn slug(&mut self, text: &str) -> String {
-        // one lookup for a new slug, the usual case
-        let slug = match self.seen.entry(github(text)) {
+    /// Tell the slug of anchor `at`, as [`github`] made it, apart from those of the anchors before it
+    /// told apart here. A block id's is as written, and never goes through this.
+    pub fn tell_apart(&mut self, anchors: &mut [Anchor], at: usize) {
+        debug_assert!(!matches!(anchors[at].kind, AnchorKind::Block { .. }));
+        let key = self.key(&anchors[at].slug, anchors);
+        let again = match self.seen.entry(key) {
+            // the usual case: a new slug
             Entry::Vacant(e) => {
-                let slug = e.key().clone();
-                e.insert(0);
-                return slug;
+                e.insert((at as u32, 0));
+                return;
             }
             Entry::Occupied(mut e) => {
-                *e.get_mut() += 1;
-                format!("{}-{}", e.key(), e.get())
+                e.get_mut().1 += 1;
+                e.get().1
             }
         };
-        self.seen.insert(slug.clone(), 0);
-        slug
+        let slug = format!("{}-{again}", anchors[at].slug);
+        let key = self.key(&slug, anchors);
+        self.seen.entry(key).or_insert((at as u32, 0)).1 = 0;
+        anchors[at].slug = slug.into();
+    }
+
+    /// `slug`'s key: its hash, or the next number free where another slug has that.
+    fn key(&self, slug: &str, anchors: &[Anchor]) -> u64 {
+        let mut key = content_hash(slug);
+        while let Some((at, _)) = self.seen.get(&key)
+            && *anchors[*at as usize].slug != *slug
+        {
+            key = key.wrapping_add(1);
+        }
+        key
     }
 }
 
@@ -95,13 +131,20 @@ mod tests {
 
     #[test]
     fn duplicates_get_suffixes() {
-        let mut s = Slugger::default();
-        assert_eq!(s.slug("Notes"), "notes");
-        assert_eq!(s.slug("Notes"), "notes-1");
-        assert_eq!(s.slug("Notes"), "notes-2");
-        assert_eq!(s.slug("Other"), "other");
-        // a heading that reads as an earlier one's suffix
-        assert_eq!(s.slug("Notes 1"), "notes-1-1");
+        let mut slugs = Slugger::default();
+        let mut anchors = Vec::new();
+        // the last reads as an earlier one's suffix
+        for text in ["Notes", "Notes", "Notes", "Other", "Notes 1"] {
+            anchors.push(Anchor {
+                slug: github(text).into(),
+                text: text.into(),
+                kind: AnchorKind::Heading(1),
+            });
+            let at = anchors.len() - 1;
+            slugs.tell_apart(&mut anchors, at);
+        }
+        let got: Vec<&str> = anchors.iter().map(|a| &*a.slug).collect();
+        assert_eq!(got, ["notes", "notes-1", "notes-2", "other", "notes-1-1"]);
     }
 
     #[test]

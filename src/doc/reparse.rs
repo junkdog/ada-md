@@ -11,8 +11,8 @@
 //! that a top-level block still starts where it did; it's dropped, and the old one kept, as the
 //! text from there on reads as before. Where any of that can't be shown, or the note holds what
 //! names across blocks near the change, nothing changes and the caller parses whole. So do a
-//! footnote defined twice, a `\r` alone, and a false closer in the slice, which the `reparse` fuzz
-//! target found reading otherwise than a whole parse.
+//! footnote defined twice and a `\r` alone, which the `reparse` fuzz target found reading otherwise than a
+//! whole parse.
 //!
 //! [`reparse`] is held to a whole parse by the `reparse` fuzz target and by tests over generated
 //! notes and edits and over every note of the corpora (an ignored test); architecture §2,
@@ -25,16 +25,20 @@ use super::embed::Offsets;
 use super::flavor::Dialect;
 use super::front;
 use super::parse;
-use super::slug::Slugger;
-use super::{AnchorKind, Block, BlockKind, Doc, Inlines, RunKind};
+use super::slug::{Slugger, github};
+use super::{AnchorKind, Block, BlockKind, Doc, Inlines, RunKind, TextRange};
+use crate::text::Text;
 
 /// `doc`, the IR of `old` read in `dialect`, made the IR of `new` by parsing only the blocks
 /// around what changed, and where they went, for its layout to be spliced too
 /// ([`crate::layout::splice`]); `None`, and `doc` as it was, where that can't be done, so `new` is
 /// to be parsed whole. `doc` must be what [`super::parse_as`] made of `old` (not a note with
 /// embeds).
-pub fn reparse(doc: &mut Doc, old: &str, new: &str, dialect: Dialect) -> Option<Spliced> {
-    plan(doc, old, new, dialect).map(|patch| apply(doc, patch))
+pub fn reparse(doc: &mut Doc, old: &str, new: &Text, dialect: Dialect) -> Option<Spliced> {
+    plan(doc, old, new, dialect).map(|patch| {
+        doc.text.note = new.clone();
+        apply(doc, patch)
+    })
 }
 
 /// What a [`reparse`] replaced, and how far it moved what follows.
@@ -56,7 +60,7 @@ pub struct Spliced {
 /// loader checks before it leaves the parse to the IR. The blocks around the change may still
 /// stop it.
 pub fn may_reparse(old: &str, new: &str, dialect: Dialect) -> bool {
-    change(old, new, dialect).is_some() && !may_define(old) && masks_alike(old, new).is_some()
+    change(old, new, dialect).is_some() && !may_define(old)
 }
 
 /// What changed between two texts, in whole lines: bytes `start..old_end` of the old text are
@@ -83,12 +87,12 @@ fn change(old: &str, new: &str, dialect: Dialect) -> Option<Change> {
     if obsidian && (comments::any(old) || comments::any(new)) {
         return None;
     }
-    // a `\r` alone ends a line for pulldown-cmark, not for the IR's lines, which the slice's
+    // a `\r` alone ends a line for the parser, not for the IR's lines, which the slice's
     // ends and a definition's place are found by
     if lone_cr(old) || lone_cr(new) {
         return None;
     }
-    // where pulldown-cmark starts, as `parse::markdown` finds it
+    // where the markdown starts, as `parse::markdown` finds it
     let front = |text: &str| match front::read(text, true) {
         Some(f) if f.excalidraw => None,
         Some(f) if f.taken(obsidian) => Some(f.end),
@@ -235,20 +239,6 @@ fn may_name_block(text: &str) -> bool {
         .any(|at| at == 0 || matches!(bytes[at - 1], b'\n' | b' ' | b'\t' | b'>'))
 }
 
-/// The byte the new note masks its false closers with ([`parse::chosen_mask`]), which its slice is
-/// to mask with, unless the blocks kept, parsed with the old note's, would read their `$`s
-/// otherwise in the new: a punctuation byte masks as any other does, a control byte keeps false
-/// closers where it would change the parse, and none leaves the math as pulldown-cmark reads it.
-/// A note without a `$` masks none, and the blocks it shares with the other hold none.
-fn masks_alike(old: &str, new: &str) -> Option<Option<u8>> {
-    let kind = |m: Option<u8>| m.map(|b| b.is_ascii_control());
-    let (was, is) = (parse::chosen_mask(old), parse::chosen_mask(new));
-    match (was, is) {
-        (Some(w), Some(i)) if kind(w) != kind(i) => None,
-        _ => Some(is.flatten()),
-    }
-}
-
 /// How many lines start in `bytes`, one after each newline.
 fn newlines(bytes: &[u8]) -> usize {
     memchr::memchr_iter(b'\n', bytes).count()
@@ -257,7 +247,8 @@ fn newlines(bytes: &[u8]) -> usize {
 /// Each numbering's count in `doc`: where it stands past its last block.
 fn counts(doc: &Doc) -> Offsets {
     Offsets {
-        text: doc.text.len() as u32,
+        added: doc.text.added.len() as u32,
+        bytes: doc.text.note.len() as u32,
         runs: doc.runs.len() as u32,
         links: doc.links.len() as u32,
         anchors: doc.anchors.len() as u32,
@@ -297,23 +288,30 @@ fn firsts(doc: &Doc, blocks: Range<usize>, line: u32, past: Offsets) -> Offsets 
 struct Firsts(Offsets);
 
 impl Firsts {
+    fn text(&mut self, range: TextRange) {
+        if range.is_added() {
+            self.0.added = self.0.added.min(range.start & !TextRange::ADDED);
+        }
+    }
+
     fn inlines(&mut self, doc: &Doc, inlines: &Inlines) {
-        let f = &mut self.0;
-        f.runs = f.runs.min(inlines.runs.start);
-        f.units = f.units.min(inlines.unit);
+        self.0.runs = self.0.runs.min(inlines.runs.start);
+        self.0.units = self.0.units.min(inlines.unit);
         for run in doc.runs(inlines) {
-            f.text = f.text.min(run.text.start);
+            self.text(run.text);
             if let Some(l) = run.link() {
-                f.links = f.links.min(l);
+                self.0.links = self.0.links.min(l);
             }
             match run.kind() {
                 RunKind::Math(m) => {
-                    f.math = f.math.min(m);
+                    self.0.math = self.0.math.min(m);
                     if let Some(tex) = doc.math.get(m as usize) {
-                        f.text = f.text.min(tex.start);
+                        self.text(*tex);
                     }
                 }
-                RunKind::InlineImage(l) | RunKind::Embed(l) => f.links = f.links.min(l),
+                RunKind::InlineImage(l) | RunKind::Embed(l) => {
+                    self.0.links = self.0.links.min(l);
+                }
                 RunKind::Text
                 | RunKind::SoftBreak
                 | RunKind::HardBreak
@@ -448,7 +446,7 @@ fn plan(doc: &Doc, old: &str, new: &str, dialect: Dialect) -> Option<Patch> {
         blocks[i + more].src.end
     };
     // the slice's first block: the last whose group ends before the change, and whose first line
-    // and the next, which pulldown-cmark may look at to start it, are clear of it too; else the
+    // and the next, which the parser may look at to start it, are clear of it too; else the
     // note's first
     let mut a = blocks[..own].partition_point(|b| b.src.end < first);
     while a > lowest
@@ -488,7 +486,7 @@ fn plan(doc: &Doc, old: &str, new: &str, dialect: Dialect) -> Option<Patch> {
     let (old_next, new_next, old_end, slice_end) = match c {
         Some(c) => {
             let src = blocks[c].src;
-            // all of it, and a line past its first, which pulldown-cmark may look at to start it
+            // all of it, and a line past its first, which the parser may look at to start it
             let last = src.end.max(src.start + 1);
             let old_end = old_at(src.start).unwrap_or(old.len());
             (src.start, shift(src.start), old_end, new_at(last + 1))
@@ -507,9 +505,7 @@ fn plan(doc: &Doc, old: &str, new: &str, dialect: Dialect) -> Option<Patch> {
     if slice.is_empty() || named(&old[start..old_end]) || named(slice) {
         return None;
     }
-    // the `$`s of the blocks kept read as the new note reads them, and the slice's too
-    let mask = masks_alike(old, new)?;
-    let mut win = parse::slice(slice, dialect, mask)?;
+    let mut win = parse::slice(slice, dialect)?;
     if !win.footnotes.is_empty() || !win.embedded.is_empty() || defines(slice, &win) {
         return None;
     }
@@ -541,8 +537,14 @@ fn plan(doc: &Doc, old: &str, new: &str, dialect: Dialect) -> Option<Patch> {
     Some(Patch {
         win,
         blocks: from..to,
-        from: head,
-        to: tail,
+        from: Offsets {
+            bytes: start as u32,
+            ..head
+        },
+        to: Offsets {
+            bytes: old_end as u32,
+            ..tail
+        },
         line,
         old_next,
         new_next,
@@ -568,7 +570,7 @@ fn starts_alone(prev: &Block, b: &Block) -> bool {
 fn truncate(win: &mut Doc, k: usize, line: u32) {
     let f = firsts(win, k..win.blocks.len(), line, counts(win));
     win.blocks.truncate(k);
-    win.text.truncate(f.text as usize);
+    win.text.added.truncate(f.added as usize);
     win.runs.truncate(f.runs as usize);
     win.links.truncate(f.links as usize);
     win.anchors.truncate(f.anchors as usize);
@@ -613,7 +615,7 @@ fn apply(doc: &mut Doc, p: Patch) -> Spliced {
     // no copies of them (an image paragraph's alt, a highlight's `==`; a linked block image's
     // link, which the block doesn't keep). Nothing reads either but through what holds them
     let held = firsts(&win, 0..win.blocks.len(), 1, counts(&win));
-    let (lead, lead_links) = (held.text, held.links);
+    let (lead, lead_links) = (held.added, held.links);
     let Doc {
         blocks: mut win_blocks,
         text,
@@ -633,7 +635,8 @@ fn apply(doc: &mut Doc, p: Patch) -> Spliced {
     // the new blocks' numberings start where the old ones' did; what follows moves by the
     // difference
     let into = Offsets {
-        text: from.text.wrapping_sub(lead),
+        added: from.added.wrapping_sub(lead),
+        bytes: start as u32,
         links: from.links.wrapping_sub(lead_links),
         footnotes: 0,
         notes: 0,
@@ -641,7 +644,8 @@ fn apply(doc: &mut Doc, p: Patch) -> Spliced {
         ..from
     };
     let after = Offsets {
-        text: more(len(text.len()) - lead, from.text, to.text),
+        added: more(len(text.added.len()) - lead, from.added, to.added),
+        bytes,
         runs: more(len(runs.len()), from.runs, to.runs),
         links: more(len(links.len()) - lead_links, from.links, to.links),
         anchors: more(len(anchors.len()), from.anchors, to.anchors),
@@ -655,18 +659,21 @@ fn apply(doc: &mut Doc, p: Patch) -> Spliced {
     };
     let range = |a: u32, b: u32| a as usize..b as usize;
 
-    doc.text
-        .replace_range(range(from.text, to.text), &text[lead as usize..]);
+    (doc.text.added).replace_range(range(from.added, to.added), &text.added[lead as usize..]);
     let at = from.runs as usize + runs.len();
     doc.runs
         .splice(range(from.runs, to.runs), runs.iter().map(|r| into.run(r)));
     // what a run after them holds past the old blocks' moves; a run no block holds may hold what
     // comes before them (a footnote defined twice keeps only its last definition's blocks)
     let past = |n: u32, end: u32, by: u32| if n >= end { n.wrapping_add(by) } else { n };
+    let place = |n: u32| match n & TextRange::ADDED {
+        0 => past(n, to.bytes, after.bytes),
+        bit => past(n - bit, to.added, after.added) | bit,
+    };
     for run in &mut doc.runs[at..] {
-        let text = super::TextRange {
-            start: past(run.text.start, to.text, after.text),
-            end: past(run.text.end, to.text, after.text),
+        let text = TextRange {
+            start: place(run.text.start),
+            end: place(run.text.end),
         };
         let kind = match run.kind() {
             RunKind::Math(m) => RunKind::Math(past(m, to.math, after.math)),
@@ -681,10 +688,10 @@ fn apply(doc: &mut Doc, p: Patch) -> Spliced {
     let at = from.math as usize + math.len();
     doc.math.splice(
         range(from.math, to.math),
-        math.into_iter().map(|m| into.math(m)),
+        math.into_iter().map(|m| into.text(m)),
     );
     for m in &mut doc.math[at..] {
-        *m = after.math(*m);
+        *m = after.text(*m);
     }
     let at = from.links as usize + links.len() - lead_links as usize;
     let links = links
@@ -739,12 +746,14 @@ fn apply(doc: &mut Doc, p: Patch) -> Spliced {
     doc.unit_count = doc.unit_count.wrapping_add(after.units);
     if reslug {
         let mut slugs = Slugger::default();
-        for a in &mut doc.anchors {
-            match a.kind {
-                AnchorKind::Heading(_) => a.slug = slugs.slug(&a.text).into(),
-                AnchorKind::Footnote(_) => a.slug = slugs.slug(&format!("fn-{}", a.text)).into(),
-                AnchorKind::Block { .. } => {}
-            }
+        for i in 0..doc.anchors.len() {
+            let a = &mut doc.anchors[i];
+            a.slug = match a.kind {
+                AnchorKind::Heading(_) => github(&a.text).into(),
+                AnchorKind::Footnote(_) => github(&format!("fn-{}", a.text)).into(),
+                AnchorKind::Block { .. } => continue,
+            };
+            slugs.tell_apart(&mut doc.anchors, i);
         }
     }
     let lines = match old_next {
@@ -762,10 +771,10 @@ fn apply(doc: &mut Doc, p: Patch) -> Spliced {
 
 /// `doc` as the checks that hold a reparse to a whole parse compare it, without what the two may
 /// differ in that nothing reads: its text cut to what its runs and math hold, in order, their
-/// ranges moved to match (where text no run holds sits: an image paragraph's alt, a highlight's
-/// `==`); and each run of plain text joined to the one before it, of the same style, link and
-/// line, in the same inlines (pulldown-cmark splits text at a `$` it may read as math, and the
-/// masks that decide which it may are chosen over the whole text: `$5` comes as one run or two).
+/// ranges moved to match, none of it the note's (where a run's text is from, and what no run holds: an image
+/// paragraph's alt);
+/// and each run of plain text joined to the one before it, of the same style, link and
+/// line, in the same inlines (the old parser split text where a delimiter that did nothing stood).
 /// The links nothing holds go too (a linked block image keeps only one of its two), the others
 /// numbered on.
 /// Runs no block holds go first, and the math only they held (a footnote defined twice keeps
@@ -975,40 +984,20 @@ fn join_runs(doc: &mut Doc) {
     doc.runs = runs;
 }
 
-/// [`canonical`]'s text cut.
+/// [`canonical`]'s text cut: what each run and its TeX say, in the runs' order, all of it added and the
+/// note empty, however much of it the note held.
 fn cut_text(doc: &mut Doc) {
-    let mut held = vec![false; doc.text.len() + 1];
-    for r in doc
-        .runs
-        .iter()
-        .map(|r| r.text)
-        .chain(doc.math.iter().copied())
-    {
-        held[r.start as usize..r.end as usize].fill(true);
-    }
-    // each offset's place in the text cut: how many bytes held come before it
-    let mut before = Vec::with_capacity(held.len());
-    let mut n = 0u32;
-    for &h in &held {
-        before.push(n);
-        n += u32::from(h);
-    }
-    let text: String = (doc.text.char_indices())
-        .filter(|&(i, _)| held[i])
-        .map(|(_, c)| c)
-        .collect();
-    let at = |x: u32| before[x as usize];
-    let moved = |r: super::TextRange| super::TextRange {
-        start: at(r.start),
-        end: at(r.end),
-    };
+    let was = std::mem::take(&mut doc.text);
+    let mut math = vec![None; doc.math.len()];
     for run in &mut doc.runs {
-        run.text = moved(run.text);
+        if let RunKind::Math(m) = run.kind() {
+            let tex = doc.math[m as usize];
+            math[m as usize].get_or_insert_with(|| doc.text.add(tex.of(&was)));
+        }
+        run.text = doc.text.add(run.text.of(&was));
     }
-    for m in &mut doc.math {
-        *m = moved(*m);
-    }
-    doc.text = text;
+    // none is left that no run holds (`drop_math`)
+    doc.math = math.into_iter().flatten().collect();
 }
 
 #[cfg(test)]
@@ -1093,7 +1082,7 @@ mod tests {
             let shown = found.each_ref().map(|m| Projection::new(&map, m, &layout));
             (measure, layout, shown)
         });
-        let Some(spliced) = reparse(&mut doc, old, new, dialect) else {
+        let Some(spliced) = reparse(&mut doc, old, &new.into(), dialect) else {
             let was = parse_as(old, dialect);
             return match format!("{doc:?}") == format!("{was:?}") {
                 true => Ok(false),
@@ -1289,17 +1278,16 @@ mod tests {
     }
 
     /// What the `reparse` fuzz target found parsed whole: a `\r` alone ends a line the IR's lines
-    /// don't; a footnote defined twice leaves an anchor no block holds; a false closer in the
-    /// slice is masked by passes that weren't shown to be the whole note's.
+    /// don't; a footnote defined twice leaves an anchor no block holds.
     #[test]
     fn what_the_fuzzer_found_is_parsed_whole() {
         let cr = "a\n\n[x]\rb\n\ntext\n\nc\n";
         assert!(!both(cr, &cr.replace("text", "word")));
         let twice = "a[^1]\n\n[^1]: one\n\n[^1]: two\n\nb\n\ntext\n\nc\n";
         assert!(!both(twice, &twice.replace("text", "word")));
+        // a `$` before a digit closes no math wherever the block is read (PAR-025)
         let closer = "a\n\nb\n\nfrom $a$1 b$ text\n\nc\n\nd\n";
-        assert!(!both(closer, &closer.replace("text", "word")));
-        // the same without the false closer is reparsed
+        assert!(both(closer, &closer.replace("text", "word")));
         let math = "a\n\nb\n\nfrom $x$ text\n\nc\n\nd\n";
         assert!(both(math, &math.replace("text", "word")));
     }

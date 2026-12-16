@@ -49,24 +49,19 @@ fi
 harness=(examples/throughput.rs examples/throughput examples/common)
 rm -rf $BUILD/examples/throughput $BUILD/examples/common
 ADDED=
-# this tree's harness reads 1.2's IR and dialects (BEN-019): a commit from before them (no `doc::parse_with`) is
-# measured by its own harness, as it was then, which meta.txt says
-if has src/doc/mod.rs 'parse_with'; then
+# this tree's harness reads the parser's API as ada's own parser has it (PAR-025): a commit from before it (no
+# `doc::parse_text`) is measured by its own harness, as it was then, which meta.txt says
+if has src/doc/mod.rs 'parse_text'; then
   cp -r $REPO/examples/throughput.rs $REPO/examples/throughput $REPO/examples/common $BUILD/examples/
   HARNESS=$(cd $REPO && find $harness -type f | sort | xargs sha256sum | sha256sum | cut -c1-16)
   DIRTY=$(git -C $REPO status --porcelain -- $harness | wc -l)
-  # C2 runs on doc::options, exported since BEN-019 (2026-11-23): exported in a 1.2 commit from before it
-  if ! has src/doc/mod.rs 'pub use parse::{options'; then
-    grep -q '^pub use parse::options;' $BUILD/src/doc/mod.rs || print 'pub use parse::options;' >> $BUILD/src/doc/mod.rs
-    ADDED+=" (doc::options exported)"
-  fi
 else
   git -C $REPO cat-file -e ${COMMIT}:examples/throughput.rs 2>/dev/null \
-    || { echo "run: $COMMIT has neither 1.2's doc API nor a harness of its own" >&2; exit 1 }
+    || { echo "run: $COMMIT has neither this tree's doc API nor a harness of its own" >&2; exit 1 }
   git -C $REPO archive $COMMIT $harness | tar -x -C $BUILD
   HARNESS=$(cd $BUILD && find $harness -type f | sort | xargs sha256sum | sha256sum | cut -c1-16)
   DIRTY=0
-  ADDED+=" (its own harness: from before 1.2's doc API)"
+  ADDED+=" (its own harness: from before ada's own parser)"
 fi
 # the harness's reference needs pulldown-cmark's HTML renderer, a dev-dependency since BEN-009's phase 2:
 # added to the manifest of a commit from before it (meta.txt says so)

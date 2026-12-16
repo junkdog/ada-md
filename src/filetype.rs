@@ -233,29 +233,26 @@ impl FileType {
     /// [`FileType::parse`], a note transcluding the notes its embeds name from `embeds`, as its
     /// load read them (OBS-007).
     pub fn parse_with(&self, path: &Path, text: &str, dialect: Dialect, embeds: &Embeds) -> Doc {
+        self.parse_shared(path, &text.into(), dialect, embeds)
+    }
+
+    /// [`FileType::parse_with`] of `text`, which the document shares when the file shows as it is,
+    /// rather than holding a copy: a whole file's block (FEAT-027), a note's runs (PAR-025).
+    pub fn parse_shared(&self, path: &Path, text: &Text, dialect: Dialect, embeds: &Embeds) -> Doc {
         if *self == FileType::ANSI {
-            return doc::file::colored(text);
+            return doc::file::colored_of(text);
         }
-        let text = &*self.shown_text(path, text);
+        let shown = match self.shown_text(path, text) {
+            Cow::Borrowed(_) => text.clone(),
+            Cow::Owned(shown) => shown.into(),
+        };
         match self {
-            FileType::Markdown => doc::parse_with(text, dialect, path, embeds),
-            FileType::Text { lang } => doc::file::code(text, *lang),
+            FileType::Markdown => doc::parse_with(&shown, dialect, path, embeds),
+            FileType::Text { lang } => doc::file::code_of(shown, *lang),
             FileType::Image => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 doc::file::image(&name)
             }
-        }
-    }
-
-    /// [`FileType::parse_with`] of `text`, which a whole file's block shares when the file shows
-    /// as it is, rather than holding a copy (FEAT-027).
-    pub fn parse_shared(&self, path: &Path, text: &Text, dialect: Dialect, embeds: &Embeds) -> Doc {
-        match self {
-            _ if *self == FileType::ANSI => doc::file::colored_of(text),
-            FileType::Text { lang } if matches!(self.shown_text(path, text), Cow::Borrowed(_)) => {
-                doc::file::code_of(text.clone(), *lang)
-            }
-            _ => self.parse_with(path, text, dialect, embeds),
         }
     }
 

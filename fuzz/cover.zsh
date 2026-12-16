@@ -37,7 +37,7 @@
 # ADA_FUZZ_LANGS=LANG, as lang.zsh's). A run's lists, logs, picks and replay findings are in target/cover/NAME/
 # until the next (its control files are removed at the end: print's are 5 GB); an input that failed in a
 # replay is a finding (`failed:` in its cover log). Each command builds the target first, as CI does
-# (`ci.zsh build`: `tokens`, `session`, `print`, `render` and `reparse` without trace-compares, F-019, F-021;
+# (`ci.zsh build`: `tokens`, `session`, `print`, `render`, `reparse` and `markdown` without trace-compares, F-019, F-021;
 # COVER_BUILD=0 skips it). Timers: an input times
 # out after COVER_INPUT_TIMEOUT seconds (30, as the rounds' -timeout), and runs over 3072 MB of RSS
 # (COVER_RSS_MB) as an OOM; a smoke's worker still running COVER_STOP_GRACE seconds (60) after the SIGTERM

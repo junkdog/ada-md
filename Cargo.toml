@@ -24,6 +24,9 @@ path = "src/main.rs"
 default = ["jemalloc"]
 # jemalloc (C, built with `make`) for musl targets, below; nothing elsewhere.
 jemalloc = ["dep:tikv-jemallocator"]
+# The parser ada's own is held to, pulldown-cmark's (`doc::reference`, PAR-025): for the fuzz targets and
+# examples/against_reference.rs, which can't see the library's tests.
+reference = ["dep:pulldown-cmark"]
 
 [dependencies]
 anpa = "0.13"
@@ -48,9 +51,8 @@ png = "0.18"
 # Already in the tree through regex. Code blocks' line counts, and line starts where AVX2 isn't
 # (PAR-003).
 memchr = "2.8"
-# `simd`: on x86_64, the scan for markup bytes takes 16 a step (SSSE3, detected at runtime) instead of one
-# whose speed hangs on where its loop lands in `.text` (PAR-005).
-pulldown-cmark = { version = "0.13.6", default-features = false, features = ["simd"] }
+# The markdown parser ada had until 1.4, for the `reference` feature alone (PAR-025): in no build of ada's.
+pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
 # Unicode's case folding (smart-case search, the sniffers' `(?i)`) and Perl's classes (`\w`, `\s`, `\d`,
 # `\b`), not the `\p{…}` classes nothing of ada's uses: those tables were a third of regex's size (BIN-004).
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
@@ -79,14 +81,21 @@ windows-sys = { version = "0.101.0", features = ["Win32_Security", "Win32_Storag
 [target.'cfg(target_env = "musl")'.dependencies]
 tikv-jemallocator = { version = "0.7.0", optional = true, features = ["unprefixed_malloc_on_supported_platforms"] }
 
+# The old parser beside ada's: the feature is the reference's
+[[example]]
+name = "against_reference"
+required-features = ["reference"]
+
 [dev-dependencies]
 insta = "1.49"
 # bat's grammars on Oniguruma, as ada highlighted until 1.1: the reference ada's lexers and its
 # selector matching are checked against (tests, examples), never in the binary (ADR-43)
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-onig"] }
-# pulldown-cmark's HTML renderer, a reference beside ada's stages in examples/throughput (BEN-009)
-pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+# The reference ada's markdown parser is checked against (PAR-025), as the feature above has it, and its HTML
+# renderer beside ada's stages in examples/throughput (BEN-009). `simd`, as ada had it: a scan for markup bytes
+# whose speed doesn't hang on where its loop lands in `.text` (PAR-005).
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html", "simd"] }
 
 # The thread CPU clock the examples share (examples/common), on macOS too.
 [target.'cfg(unix)'.dev-dependencies]

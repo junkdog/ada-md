@@ -5,20 +5,15 @@
 //! The comments go before the note is parsed, so what's inside one makes no blocks: their bytes
 //! are left out, but for their line ends, so every line keeps its number, and the `>`s of a quote
 //! the comment opened in, so the quote goes on past it. A `%%` in code (a code span or block,
-//! math, front matter) opens none: code as pulldown-cmark reads the note as written, with the
-//! `$`s the parse masks before its first pass masked ([`super::parse()`]). A note whose `%%`s all
-//! look like code ([`look_like_code`]) is parsed as written, its first pass finding its code, and
-//! again without its comments only if that finds one; any other note's code is found by a pass of
-//! pulldown-cmark of its own ([`code`]) before the parse (PAR-021). Inside a comment, the next
+//! math, front matter) opens none: code as the note reads as written. A note whose `%%`s all look like code
+//! ([`look_like_code`]) is parsed as written, which finds its code, and again without its comments only if
+//! that leaves one; any other note is read for its code alone first (PAR-021). Inside a comment, the next
 //! `%%` closes it wherever it is, as Obsidian has it: a comment around a code block hides the
 //! block.
 
 use std::ops::Range;
 
 use memchr::memmem;
-use pulldown_cmark::{Event, Tag};
-
-use super::parse::Probe;
 
 /// Whether `text` holds a `%%`: one `memmem` for a note without.
 pub fn any(text: &str) -> bool {
@@ -69,11 +64,9 @@ pub fn strip(text: &str, comments: &[Range<usize>]) -> Option<String> {
 /// Whether every `%%` in `text` past `from` looks like it's in code, so that the note is likely
 /// to hold no comment: after an odd number of backtick runs on its line (a code span), on a line
 /// indented four columns or more (an indented block), or between fence lines (a fenced block).
-/// A guess, which only picks how the note's code is found: a note that looks so is parsed as
-/// written, its first pass finding its code and its comments, and parsed again without them if
-/// it holds one; any other has its code found by [`code`] first, a pass of pulldown-cmark about
-/// half a parse's cost (PAR-021). Linear in the text: the backticks and tildes before the last
-/// `%%` are read once.
+/// A guess, which only picks how many times a note is read: one that looks so is parsed as written, and
+/// again without its comments if it holds one; any other is read for its code first (PAR-021). Linear in the
+/// text: the backticks and tildes before the last `%%` are read once.
 pub fn look_like_code(text: &str, from: usize) -> bool {
     let b = text.as_bytes();
     // the open fence's byte and length, if any, and how far fences are read
@@ -161,35 +154,6 @@ fn quote_prefix(line: &[u8], depth: usize) -> (usize, usize) {
     (len, n)
 }
 
-/// Where `source` (a note as written, its first pass's `$`s masked) has code that a `%%` can't
-/// open a comment in, in source order, or `None` past `max` events: its front matter, up to
-/// `front` (as the parse finds it, a blank line after the `---` too, OBS-011), then what a pass
-/// of pulldown-cmark over the rest finds, read by the parse's own loop into a builder that builds
-/// nothing ([`super::parse::probe`]: the loop stays the one reader of pulldown-cmark's events,
-/// PAR-023). Out of line: it runs once a note, beside the parse.
-#[inline(never)]
-pub fn code(source: &str, front: usize, max: usize) -> Option<Vec<Range<usize>>> {
-    // the front matter first
-    let start = Probe::Code(std::iter::once(0..front).collect());
-    let (Probe::Code(mut code), true) = super::parse::probe(source, front, max, start) else {
-        return None;
-    };
-    code.sort_unstable_by_key(|r| r.start);
-    Some(code)
-}
-
-/// Whether `event` is code a `%%` opens no comment in, for [`code`] and the parse's first pass
-/// of a note it finds the code of (PAR-021).
-pub fn is_code(event: &Event<'_>) -> bool {
-    matches!(
-        event,
-        Event::Start(Tag::CodeBlock(_))
-            | Event::Code(_)
-            | Event::InlineMath(_)
-            | Event::DisplayMath(_)
-    )
-}
-
 /// The comments in `text`, whose code is `code` (in order of their starts), each from its
 /// opening `%%` to past its closing one, or to the end. An inline comment with a space on both
 /// sides takes the one after with it, so that `an %%inline%% comment` reads with one space, as
@@ -226,15 +190,15 @@ pub fn find(text: &str, code: &[Range<usize>]) -> Vec<Range<usize>> {
 mod tests {
     use super::*;
 
-    /// `text`'s comments, found as a note's that doesn't look like code is: its code by a pass
-    /// of its own, its `$`s as written. `None` past `max` events.
-    fn comments(text: &str, max: usize) -> Option<Vec<Range<usize>>> {
+    /// `text`'s comments, found as a note's that doesn't look like code is: past its code as it reads
+    /// as written.
+    fn comments(text: &str) -> Vec<Range<usize>> {
         let front = super::super::front::find(text, true).unwrap_or(0);
-        Some(find(text, &code(text, front, max)?))
+        find(text, &super::super::parse::code_of(text, front))
     }
 
     fn stripped(text: &str) -> String {
-        let comments = comments(text, usize::MAX).unwrap();
+        let comments = comments(text);
         match comments.is_empty() {
             true => text.to_string(),
             false => strip(text, &comments).unwrap(),
@@ -277,7 +241,7 @@ mod tests {
     #[test]
     fn code_opens_no_comment() {
         let text = "`printf(\"%%d\")` and $50\\%%$\n\n```sql\nLIKE '%%a'\n```\n\n    %%i\n";
-        assert_eq!(comments(text, 100), Some(Vec::new()));
+        assert!(comments(text).is_empty());
         assert_eq!(
             stripped("---\nx: '%%'\n---\n%%hidden%%\n"),
             "---\nx: '%%'\n---\n\n"
@@ -298,10 +262,5 @@ mod tests {
         let out = stripped(&text);
         assert_eq!(out, ">".repeat(1000) + " \n");
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
-    }
-
-    #[test]
-    fn too_many_events_is_none() {
-        assert!(comments("%% *a* *b*", 3).is_none());
     }
 }

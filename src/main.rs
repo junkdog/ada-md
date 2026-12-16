@@ -568,7 +568,8 @@ fn print_doc(
         true => ada::doc::embed::gather(path, &text, resolver),
         false => Default::default(),
     };
-    let doc = filetype.parse_with(path, &text, config.flavor.dialect(vault), &embeds);
+    let shared = ada::text::Text::from(Arc::clone(&text));
+    let doc = filetype.parse_shared(path, &shared, config.flavor.dialect(vault), &embeds);
     // fzf redraws its preview pane for every file: its images can replace the last file's
     let reuse_ids = env::var_os("FZF_PREVIEW_LINES").is_some();
     let pictures = proto
