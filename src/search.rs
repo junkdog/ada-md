@@ -5,14 +5,16 @@
 //!
 //! The text depends only on the Doc. Matches are projected onto rows and columns per layout, so
 //! they survive resize and table-mode changes. A reload that parsed only what changed keeps the
-//! rest of all three (`splice`).
+//! rest of all three (`splice`). A file of code or a log is searched in its own text (`file`).
 
+mod file;
 mod splice;
 
 pub use splice::{NewUnits, rematch};
 
 use std::ops::Range;
 
+use file::Lines;
 use regex::{Regex, RegexBuilder};
 use unicode_width::UnicodeWidthStr;
 
@@ -57,15 +59,24 @@ pub struct Unit {
 
 /// A Doc's searchable text: every unit, joined with `\n`. Visible units come first, indexed by
 /// [`UnitId`], then the TeX behind math, in its units' order, then links' hidden text, in the
-/// links'.
+/// links'. A whole file's are its lines, read from the text it has already: `text` and `units`
+/// are empty.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SearchMap {
     pub text: String,
     pub units: Vec<Unit>,
+    file: Option<Lines>,
 }
 
 impl SearchMap {
     pub fn build(doc: &Doc, glyphs: &Glyphs) -> Self {
+        let file = Lines::of(doc);
+        if file.is_some() {
+            return SearchMap {
+                file,
+                ..SearchMap::default()
+            };
+        }
         let mut texts = Texts::new(0..doc.unit_count);
         let footnotes = doc.footnotes.iter().map(|f| &f.blocks[..]);
         for blocks in std::iter::once(&doc.blocks[..]).chain(footnotes) {
@@ -94,6 +105,7 @@ impl SearchMap {
         let mut map = SearchMap {
             text: String::with_capacity(len),
             units: Vec::with_capacity(texts.units.len() + texts.math.len() + hiding.len()),
+            file: None,
         };
         for text in &texts.units {
             map.push(text, UnitKind::Visible);
@@ -137,15 +149,44 @@ impl SearchMap {
         self.text.push('\n');
     }
 
+    /// Take the lines a whole file grew by (FEAT-027), making this the map
+    /// [`SearchMap::build`] makes of `doc`; false when it isn't a whole file's.
+    pub fn grow(&mut self, doc: &Doc) -> bool {
+        self.file.as_mut().is_some_and(|lines| lines.grow(doc))
+    }
+
     pub fn unit_text(&self, unit: UnitId) -> &str {
+        if let Some(lines) = &self.file {
+            return lines.line(unit);
+        }
         self.units
             .get(unit as usize)
             .map_or("", |u| &self.text[u.start as usize..u.end as usize])
     }
 
+    /// What unit `unit` is, if there is one.
+    pub fn kind(&self, unit: UnitId) -> Option<UnitKind> {
+        match &self.file {
+            Some(lines) => ((unit as usize) < lines.len()).then_some(UnitKind::Visible),
+            None => self.units.get(unit as usize).map(|u| u.kind),
+        }
+    }
+
+    /// Add to `matches`, those of `re` before a whole file [grew](SearchMap::grow) by the lines
+    /// from `first` on, the ones in these: then they are what [`SearchMap::find`] finds (SRCH-004).
+    /// False, and `matches` stays as it was, where only that can tell: a pattern that may match
+    /// across lines.
+    pub fn find_new(&self, re: &Regex, first: UnitId, matches: &mut Vec<Match>) -> bool {
+        (self.file.as_ref()).is_some_and(|lines| lines.find_from(re, first, matches))
+    }
+
     /// Every non-empty match of `re`, in text order, clipped to the unit it starts in.
     pub fn find(&self, re: &Regex) -> Vec<Match> {
         let mut out = Vec::new();
+        if let Some(lines) = &self.file {
+            lines.find_from(re, 0, &mut out);
+            return out;
+        }
         for m in re.find_iter(&self.text) {
             if m.is_empty() {
                 continue;
@@ -280,7 +321,8 @@ pub struct Match {
 }
 
 /// Compile a user pattern. Smart-case: case-insensitive unless the pattern has an uppercase
-/// letter; `\c` forces insensitive and `\C` sensitive.
+/// letter; `\c` forces insensitive and `\C` sensitive. `.` doesn't match a `\r`: no unit holds
+/// one, but the text of a whole file, searched as it is, may have them at its lines' ends.
 pub fn compile(pattern: &str) -> Result<Regex, String> {
     let mut clean = String::with_capacity(pattern.len());
     let mut force = None;
@@ -303,6 +345,7 @@ pub fn compile(pattern: &str) -> Result<Regex, String> {
     let insensitive = force.unwrap_or_else(|| !has_uppercase(&clean));
     RegexBuilder::new(&clean)
         .case_insensitive(insensitive)
+        .crlf(true)
         .size_limit(1 << 23)
         .build()
         .map_err(|e| match e {
@@ -361,24 +404,36 @@ impl Projection {
         Self::of(cells(map, matches, &[all], layout), matches.len())
     }
 
+    /// Project the matches a whole file's new lines added to `matches`
+    /// ([`SearchMap::find_new`]), where `layout` laid them out after the rows it had.
+    pub fn grow(&mut self, map: &SearchMap, matches: &[Match], layout: &Layout) {
+        let new = self.rank.len() as u32..matches.len() as u32;
+        self.add(cells(map, matches, &[new], layout), matches.len());
+    }
+
     /// The projection of `matches` matches that show on `cells`.
     fn of(cells: Vec<Cells>, matches: usize) -> Self {
-        let (mut order, mut first) = (Vec::new(), Vec::new());
-        let mut rank = vec![None; matches];
+        let mut of = Self::default();
+        of.add(cells, matches);
+        of
+    }
+
+    /// Add `cells`, on rows after those there are, of matches that make `matches` in all.
+    fn add(&mut self, cells: Vec<Cells>, matches: usize) {
+        self.rank.resize(matches, None);
+        let before = self.cells.len();
         for (k, c) in cells.iter().enumerate() {
-            if let Some(slot) = rank.get_mut(c.at as usize)
+            if let Some(slot) = self.rank.get_mut(c.at as usize)
                 && slot.is_none()
             {
-                *slot = Some(order.len() as u32);
-                order.push(c.at);
-                first.push(k as u32);
+                *slot = Some(self.order.len() as u32);
+                self.order.push(c.at);
+                self.first.push((before + k) as u32);
             }
         }
-        Self {
-            cells,
-            order,
-            first,
-            rank,
+        match before {
+            0 => self.cells = cells,
+            _ => self.cells.extend(cells),
         }
     }
 
@@ -417,8 +472,8 @@ fn file_cells(
 ) -> Vec<Cells> {
     let nowrap = !layout.params.code_wrap;
     let mut cells = Vec::new();
-    // the unit of the match before, and its rows
-    let mut on = (UnitId::MAX, 0..0u32);
+    // the unit of the match before, its rows and its text
+    let mut on = (UnitId::MAX, 0..0u32, "");
     // the row looked at last, with its segment: its line's end is sought once, not for each match
     // on a line of megabytes
     let mut held: Option<(u32, SearchSeg)> = None;
@@ -428,13 +483,14 @@ fn file_cells(
     for at in which.iter().cloned().flatten() {
         let m = &matches[at as usize];
         debug_assert!(
-            (map.units.get(m.unit as usize)).is_none_or(|u| u.kind == UnitKind::Visible),
+            map.kind(m.unit).is_none_or(|k| k == UnitKind::Visible),
             "a whole file hides no text"
         );
         if on.0 != m.unit {
-            on = (m.unit, layout.file_unit_rows(m.unit, on.1.start));
+            let rows = layout.file_unit_rows(m.unit, on.1.start);
+            on = (m.unit, rows, map.unit_text(m.unit));
         }
-        let text = map.unit_text(m.unit);
+        let text = on.2;
         // from the row the match starts on
         let from = held.map_or(0, |(r, _)| r);
         for row in layout.file_rows_from(on.1.clone(), m.start, from) {

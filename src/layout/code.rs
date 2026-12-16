@@ -309,8 +309,8 @@ fn kept(b: &[u8], i: usize) -> bool {
     }
 }
 
-/// Whether `line` holds a control character.
-fn needs_expanding(line: &str) -> bool {
+/// Whether `line` holds a control character, so that [`expand_tabs`] changes it.
+pub fn needs_expanding(line: &str) -> bool {
     // every control character starts with a byte below 0x20, 0x7f, or 0xc2 (C1): bytes first,
     // 16 at a time with no exit inside, which vectorizes (HL-004: the byte-at-a-time `any` was
     // a third of `expand_tabs`)

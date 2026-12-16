@@ -1270,9 +1270,29 @@ fn shown_code_is_the_code_laid_out() {
 /// LAY-016: a whole file's rows, which keep no text, spans or search segments, read as the same
 /// lines do in a block of a note, which keeps them all: whatever the lines hold (tabs, other
 /// control characters, NBSPs, wide and combining characters, CRLF, nothing), however they wrap,
-/// and wherever the file was cut when it grew.
+/// and wherever the file was cut when it grew. A search finds the same in both, though the file's
+/// reads its own text (SRCH-006).
 #[test]
 fn a_whole_files_rows_read_as_a_blocks() {
+    use crate::search::{self, Projection, SearchMap};
+    // the first six stay in a line, the others may match across lines
+    const PATTERNS: [&str; 14] = [
+        "[a-z0-9]+",
+        r"\w+ \w+",
+        ".",
+        "a.",
+        ".*d",
+        r"\bword\b| +",
+        "(?s)..+",
+        r"\s+",
+        "[^a]+",
+        "(?m)^.|.$",
+        r"\n.",
+        r"d$",
+        r"\r|\t",
+        r"\Wa",
+    ];
+    let (mut alone, mut across) = (0, 0);
     let glyphs = Theme::builtin().glyphs;
     let pieces = [
         "a",
@@ -1352,26 +1372,34 @@ fn a_whole_files_rows_read_as_a_blocks() {
         }
         assert_eq!(file.code, note.code, "{what}");
 
-        // what a search finds, and what the mouse picks, a row further down in the block
-        let map = crate::search::SearchMap::build(&doc, &glyphs);
-        for pattern in ["[a-z0-9]+", r"\w+ \w+", ".", "(?s)..+"] {
-            let matches = map.find(&crate::search::compile(pattern).unwrap());
-            let found = |l: &Layout, by: u32| {
-                let mut p = crate::search::Projection::new(&map, &matches, l);
-                p.cells.iter_mut().for_each(|c| c.row += by);
-                p
-            };
-            assert_eq!(found(&file, 1), found(&note, 0), "{what} /{pattern}/");
+        // what a search finds, and what the mouse picks, a row further down in the block: the file
+        // searched in its own text, the block in its lines copied out (SRCH-006)
+        let map = SearchMap::build(&doc, &glyphs);
+        let block_map = SearchMap::build(&block, &glyphs);
+        assert!(map.text.is_empty() && map.units.is_empty(), "{what}");
+        for unit in 0..doc.unit_count + 1 {
+            assert_eq!(map.unit_text(unit), block_map.unit_text(unit), "{what}");
+            assert_eq!(map.kind(unit), block_map.kind(unit), "{what}");
         }
-        let view = |doc, layout, code_x| crate::select::View {
+        for pattern in PATTERNS {
+            let re = search::compile(pattern).unwrap();
+            let matches = map.find(&re);
+            assert_eq!(matches, block_map.find(&re), "{what} /{pattern}/");
+            let mut found = Projection::new(&map, &matches, &file);
+            found.cells.iter_mut().for_each(|c| c.row += 1);
+            let in_block = Projection::new(&block_map, &matches, &note);
+            assert_eq!(found, in_block, "{what} /{pattern}/");
+        }
+        let view = |doc, map, layout, code_x| crate::select::View {
             doc,
-            map: &map,
+            map,
             layout,
             code_x,
         };
         for _ in 0..6 {
             let x = next(4) as u16 * 3;
-            let (a, b) = (view(&doc, &file, x), view(&block, &note, x));
+            let a = view(&doc, &map, &file, x);
+            let b = view(&block, &block_map, &note, x);
             let rows = file.row_count().max(1) as usize;
             let (r, c, r2, c2) = (next(rows) as u32, next(45), next(rows) as u32, next(45));
             let (c, c2) = (c as u16, c2 as u16);
@@ -1400,6 +1428,14 @@ fn a_whole_files_rows_read_as_a_blocks() {
         let measure = Measure::new(&doc, &glyphs);
         let mut grown = layout_measured(&doc, &measure, &glyphs, p);
         let from = doc.unit_count;
+        // a search on before it grew (SRCH-004)
+        let mut grown_map = SearchMap::build(&doc, &glyphs);
+        let searches = PATTERNS.map(|pattern| {
+            let re = search::compile(pattern).unwrap();
+            let matches = grown_map.find(&re);
+            let projection = Projection::new(&grown_map, &matches, &grown);
+            (pattern, re, matches, projection)
+        });
         let shared = crate::doc::file::Shared::default();
         if !crate::doc::file::append(&mut doc, (&text[cut..], None), &shared) {
             assert_eq!(from, 0, "{what}: cut at {cut}");
@@ -1417,7 +1453,23 @@ fn a_whole_files_rows_read_as_a_blocks() {
         }
         assert_eq!(render(&grown), render(&file), "{what}: cut at {cut}");
         assert_eq!(all(&grown), all(&file), "{what}: cut at {cut}");
+        assert!(grown_map.grow(&doc), "{what}: cut at {cut}");
+        assert_eq!(grown_map, map, "{what}: cut at {cut}");
+        for (pattern, re, mut matches, mut projection) in searches {
+            let what = format!("{what}: cut at {cut} /{pattern}/");
+            let before = matches.clone();
+            if !grown_map.find_new(&re, from, &mut matches) {
+                assert_eq!(matches, before, "{what}");
+                across += 1;
+                continue;
+            }
+            alone += 1;
+            assert_eq!(matches, map.find(&re), "{what}");
+            projection.grow(&grown_map, &matches, &grown);
+            assert_eq!(projection, Projection::new(&map, &matches, &file), "{what}");
+        }
     }
+    assert!(alone > 5000 && across > 5000, "{alone} alone, {across} not");
 }
 
 /// FEAT-027: lines a whole file grew by lay out after its rows as the whole file lays out at

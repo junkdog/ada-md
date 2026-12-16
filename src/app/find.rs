@@ -6,8 +6,8 @@ use std::borrow::Cow;
 
 use regex::Regex;
 
-use super::{Cmd, Dir, Document, Input, State};
-use crate::doc::{LinkId, LinkKind, TableId};
+use super::{Cmd, Dir, Document, Growth, Input, State};
+use crate::doc::{LinkId, LinkKind, TableId, UnitId};
 use crate::layout::{Cut, RowKind};
 use crate::search::{self, Match, NewUnits, Projection, UnitKind};
 
@@ -190,8 +190,29 @@ impl State {
         self.reproject();
     }
 
-    /// [`State::rematch`] after the document grew (FEAT-027), or for the search from before the
-    /// prompt, under which it may have changed: the match picked stays picked.
+    /// [`State::rematch`] after the document grew (FEAT-027) by the lines from `first` on: only
+    /// those are matched, and where they were laid out after the rows it had, only their matches
+    /// projected (SRCH-004). The match picked stays picked. A pattern that may match across lines
+    /// is matched whole.
+    pub(super) fn rematch_grown(&mut self, first: UnitId, grown: Growth) {
+        let (Some(search), Some(doc)) = (&mut self.search, &self.doc) else {
+            return;
+        };
+        let Some(map) = (doc.search_map.as_ref())
+            .filter(|map| map.find_new(&search.regex, first, &mut search.matches))
+        else {
+            return self.rematch_kept();
+        };
+        if grown != Growth::After {
+            return self.reproject();
+        }
+        (search.projection).grow(map, &search.matches, &doc.layout);
+        #[cfg(test)]
+        super::tests::PROJECTED.set(super::tests::PROJECTED.get() + 1);
+    }
+
+    /// [`State::rematch`] for the search from before the prompt, under which the document may have
+    /// changed, or after it grew: the match picked stays picked.
     pub(super) fn rematch_kept(&mut self) {
         let current = self.search.as_ref().and_then(|s| s.current);
         self.rematch();
@@ -424,7 +445,7 @@ impl State {
         let m = search.matches.get(search.current? as usize)?;
         let doc = self.doc.as_ref()?;
         let map = doc.search_map.as_ref()?;
-        let kind = match map.units.get(m.unit as usize)?.kind {
+        let kind = match map.kind(m.unit)? {
             UnitKind::Hidden { owner } => match doc.doc.links.get(owner as usize)?.kind {
                 LinkKind::Image => "image",
                 LinkKind::Wiki { .. } => "wiki",

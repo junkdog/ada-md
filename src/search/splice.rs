@@ -167,7 +167,7 @@ pub fn rematch(
 /// it hold, so a unit can be matched alone: nothing in it may match a `\n` or looks for the
 /// text's ends. Told from what it's written with, so some that would do are turned down: flags,
 /// `^` (also a class of all but some), `$`, and every escape but words', digits' and punctuation.
-fn stays_in_line(pattern: &str) -> bool {
+pub(super) fn stays_in_line(pattern: &str) -> bool {
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
         let ok = match c {

@@ -10,6 +10,7 @@ pub mod wrap;
 
 pub use code::{
     TAB_STOP, block_needs_expanding, expand_block, expand_tabs, expand_tabs_in, expand_tabs_onto,
+    needs_expanding,
 };
 
 #[cfg(test)]
@@ -775,7 +776,7 @@ impl Layout {
 /// The first of `items` that isn't `before`, where those that are come first: looked for from
 /// `near` on when it's there or after it, 1, 2, 4… items on until one isn't, then halving the last
 /// such step; anywhere, when it isn't.
-fn seek<T>(items: &[T], near: usize, before: impl Fn(&T) -> bool) -> usize {
+pub(crate) fn seek<T>(items: &[T], near: usize, before: impl Fn(&T) -> bool) -> usize {
     let Some(ahead) = items
         .get(near)
         .filter(|t| before(t))

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::{Cmd, Document, Msg, State};
+use super::{Cmd, Document, Growth, Msg, State};
 use crate::doc::BlockKind;
 use crate::filetype::FileType;
 use crate::text::Tail;
@@ -176,7 +176,8 @@ impl State {
         let anchor = super::ScrollAnchor::capture(&doc.layout, self.scroll);
         let rows = doc.layout.row_count();
         let whole = tail.whole(doc.text.len()).cloned();
-        if !doc.append(more, whole, glyphs) {
+        let grown = doc.append(more, whole, glyphs);
+        if grown == Growth::Not {
             return self.read_whole();
         }
         if !self.following {
@@ -201,9 +202,7 @@ impl State {
         let resolve = (doc.doc.links.len() > links)
             .then(|| super::nav::resolve_cmd(doc))
             .flatten();
-        if self.search.is_some() {
-            self.rematch_kept();
-        }
+        self.rematch_grown(lines, grown);
         let mut cmds = self.highlight_grown();
         cmds.extend(resolve);
         cmds
@@ -240,7 +239,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Computed, Config, ScrollBy, Size, update};
+    use super::super::{Computed, Config, Dir, ScrollBy, Size, update};
     use super::*;
     use crate::config::LiveReload;
     use crate::doc::Vault;
@@ -365,6 +364,53 @@ mod tests {
         assert_eq!(a.doc.line_starts, b.doc.line_starts);
         state.below = 0;
         assert_eq!(shown(&state), shown(&whole));
+    }
+
+    /// A search open while the input grows matches and projects only what came (SRCH-004), but for
+    /// a pattern that may match across lines and rows laid out again: it finds what one made
+    /// afterwards does, the match picked staying picked.
+    #[test]
+    fn a_search_goes_on_as_the_input_grows() {
+        use super::super::tests::PROJECTED;
+        use crate::layout::LineNumbers;
+        let search = |state: &mut State, pattern: &str| {
+            update(state, Msg::SearchOpen);
+            let cursor = super::super::Cursor::END;
+            let pattern = pattern.into();
+            update(state, Msg::SearchInput { pattern, cursor });
+            update(state, Msg::SearchSubmit);
+        };
+        let found = |state: &State| {
+            let search = state.search.as_ref().unwrap();
+            let map = &state.doc.as_ref().unwrap().search_map;
+            format!("{map:?} {:?} {:?}", search.matches, search.projection)
+        };
+        let batches = [&log(0..95), "a\ttab, line\r\n", "\n", &log(95..120)];
+        for (pattern, numbers, projected) in [
+            ("line", LineNumbers::Off, 3),
+            ("line", LineNumbers::Code, 2),
+            (r"line\s", LineNumbers::Off, 0),
+        ] {
+            let config = || Config {
+                line_numbers: numbers,
+                ..Config::default()
+            };
+            let mut state = showing("-", batches[0], config());
+            search(&mut state, pattern);
+            update(&mut state, Msg::SearchNext { dir: Dir::Next });
+            let current = state.search.as_ref().unwrap().current;
+            assert_eq!(current, Some(1));
+            PROJECTED.set(0);
+            for more in &batches[1..] {
+                let cmds = append(&mut state, "-", more);
+                assert!(!is_load(&cmds), "appended, not read again");
+            }
+            assert_eq!(PROJECTED.get(), projected, "{pattern} {numbers:?}");
+            assert_eq!(state.search.as_ref().unwrap().current, current);
+            let mut whole = showing("-", &batches.concat(), config());
+            search(&mut whole, pattern);
+            assert_eq!(found(&state), found(&whole), "{pattern} {numbers:?}");
+        }
     }
 
     #[test]

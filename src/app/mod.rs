@@ -644,6 +644,17 @@ type Read = (Option<FileType>, Dialect, Embeds, Option<u32>);
 /// note is read whole before its frame; a line more costs the frame ~65 ns (XL's).
 const LINES_A_ROW: u32 = 4;
 
+/// What [`Document::append`] did with the lines a document grew by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Growth {
+    /// Nothing: it must be read again whole.
+    Not,
+    /// Laid them out after the rows it had.
+    After,
+    /// Took them and laid out the whole document again, as when its line numbers grew a digit.
+    LaidOutAgain,
+}
+
 impl Document {
     /// Whether the document is `text`, with `embeds`, read in `dialect`: what a load of the same
     /// file finds, if it needn't be parsed again.
@@ -752,15 +763,15 @@ impl Document {
 
     /// Append `more`, whole lines read past the text (FEAT-027), when the document is a file of
     /// text or code that grows in place: its block takes them, laid out after its rows; `whole`
-    /// is the text with them, when the reader made it already. False, and nothing changes, when
-    /// it must be read again whole instead: markdown, a diagram, a text that doesn't end a line,
-    /// an empty one.
-    fn append(&mut self, more: &str, whole: Option<Text>, glyphs: &Glyphs) -> bool {
+    /// is the text with them, when the reader made it already. [`Growth::Not`], and nothing
+    /// changes, when it must be read again whole instead: markdown, a diagram, a text that doesn't
+    /// end a line, an empty one.
+    fn append(&mut self, more: &str, whole: Option<Text>, glyphs: &Glyphs) -> Growth {
         if !matches!(self.filetype, FileType::Text { .. }) {
-            return false;
+            return Growth::Not;
         }
         let Some(BlockKind::Code(code)) = self.doc.blocks.first().map(|b| &b.kind) else {
-            return false;
+            return Growth::Not;
         };
         let (from, at) = (self.doc.unit_count, code.text.len());
         let was = (
@@ -785,24 +796,28 @@ impl Document {
             colors: shares.1.then(|| text.clone()),
         };
         if !crate::doc::file::append(&mut self.doc, (&shown, colored), &shared) {
-            return false;
+            return Growth::Not;
         }
         self.text = text;
         if let Some(found) = self.paths.as_mut().map(|scan| scan.scan(&shown)) {
             self.links_found(found);
         }
         self.prev = None;
-        self.search_map = None;
+        // the searchable text takes the lines too, if it's built (SRCH-004)
+        if !(self.search_map.as_mut()).is_some_and(|map| map.grow(&self.doc)) {
+            self.search_map = None;
+        }
         self.diff_files = std::sync::OnceLock::new();
         self.chapters = std::sync::OnceLock::new();
         self.symbols = std::sync::OnceLock::new();
-        if !layout::append_lines(
+        let after = layout::append_lines(
             &mut self.layout,
             &self.doc,
             &self.measure,
             glyphs,
             (from, at),
-        ) {
+        );
+        if !after {
             self.lay_out_again(glyphs, self.layout.params);
         }
         // what it was highlighted as stays until the new key's comes
@@ -812,7 +827,10 @@ impl Document {
             info.was = old.was;
             self.grew.extend(old.key.map(|key| (key, at)));
         }
-        true
+        match after {
+            true => Growth::After,
+            false => Growth::LaidOutAgain,
+        }
     }
 
     /// Take the links a diff's lines added to it found (FEAT-029): new ones wait for the
@@ -3618,11 +3636,12 @@ mod tests {
         let glyphs = state.theme.glyphs.clone();
         let doc = state.doc.as_mut().unwrap();
         let more = "diff --git a/src/y.rs b/src/y.rs\n--- a/src/y.rs\n+++ b/src/y.rs\n";
-        assert!(doc.append(more, None, &glyphs));
+        assert_eq!(doc.append(more, None, &glyphs), Growth::After);
         assert_eq!(doc.doc.links.len(), 6);
         assert_eq!(doc.links[5], LinkState::Pending);
         assert!(doc.layout.hits.iter().any(|h| h.link == 5 && h.row == 16));
-        assert!(doc.append("@@ -1 +5 @@\n-a\n+b\n", None, &glyphs));
+        let more = "@@ -1 +5 @@\n-a\n+b\n";
+        assert_eq!(doc.append(more, None, &glyphs), Growth::After);
         assert_eq!(&*doc.doc.links[5].dest, "src/y.rs#L5");
         // its hunk (FEAT-030), with the line it starts on
         assert_eq!(doc.doc.links.len(), 7);
