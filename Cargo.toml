@@ -8,8 +8,9 @@ license.workspace = true
 repository.workspace = true
 homepage = "https://junkdog.github.io/ada-md/"
 readme = "README.md"
-# the tests read bench/diagrams and tests/; bench/order and .cargo are for `cargo ordered` (xtask/), run from the repo
-exclude = ["ada.jpg", "demo/", "site/", ".github/", ".githooks/", ".cargo/", "bench/images/", "bench/order/", "cliff.toml", "changelog.zsh"]
+# the tests read bench/diagrams and tests/; bench/order and .cargo are for `cargo ordered` (xtask/), run from the repo.
+# tests/commonmark is CommonMark's spec, CC BY-SA 4.0: the crate is MIT alone, so the tests that read it run from the repo
+exclude = ["ada.jpg", "demo/", "site/", ".github/", ".githooks/", ".cargo/", "bench/images/", "bench/order/", "cliff.toml", "changelog.zsh", "tests/commonmark/"]
 keywords = ["markdown", "viewer", "terminal", "tui", "pager"]
 categories = ["command-line-utilities"]
 

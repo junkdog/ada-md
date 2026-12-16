@@ -4872,6 +4872,26 @@ fn is_code(event: &Event<'_>) -> bool {
     )
 }
 
+/// The examples of a spec file: what is between a line of 32 backticks and `example`, and a line of `.`.
+pub fn spec_examples(spec: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut open: Option<String> = None;
+    for line in spec.lines() {
+        match &mut open {
+            None if line.starts_with("````````") && line.contains("example") => {
+                open = Some(String::new());
+            }
+            Some(_) if line == "." => out.extend(open.take()),
+            Some(text) => {
+                text.push_str(&line.replace('→', "\t"));
+                text.push('\n');
+            }
+            None => {}
+        }
+    }
+    out
+}
+
 /// `doc` as ada's parser's and this one's are compared: without what nothing reads, and without where its
 /// lists, items, quotes and footnotes end. Before an indented
 /// paragraph pulldown-cmark's end on the paragraph's own line, ada's on the line before (kept on purpose).

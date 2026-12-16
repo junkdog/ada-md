@@ -12,10 +12,10 @@
 //!    ([`inline`]). A run's text is a range of the note, so nothing that shows as written is copied.
 //!
 //! The third can stop at a top-level block past a first screen and go on later ([`parse_head`]). What each
-//! means is held to pulldown-cmark's reading, the parser before this one (`doc::reference`), by the tests and by
-//! `examples/against_reference.rs` over spec files, corpora and notes made at random; where the two differ, the
-//! spec decides, then what ada showed. That it takes any input, in time in its length, is the `markdown` fuzz
-//! target's and a test's to show.
+//! means is held to pulldown-cmark's reading, the parser before this one (`doc::reference`), by the tests,
+//! CommonMark's spec examples among them, and by `examples/against_reference.rs` over corpora and notes made at
+//! random; where the two differ, the spec decides, then what ada showed. That it takes any input, in time in its
+//! length, is the `markdown` fuzz target's and a test's to show.
 
 mod blocks;
 mod build;
@@ -318,8 +318,9 @@ fn returned(text: &Text, how: &How<'_>, code: Option<&mut Vec<Range<usize>>>) ->
 
 /// A note's first blocks, its document as far as line `lines` at least, and the rest to go on with
 /// ([`Rest::finish`]); `None` for a note shown whole, and for one that can't be stopped in: Obsidian's `%%`
-/// comments are found in all of it. Its blocks, runs and links are the first of the whole document's, ids and
-/// all; a footnote's number may still change. The note must have no embeds to transclude.
+/// comments are found in all of it. What is left may turn out to show nothing: `[]()`, or tags alone. The
+/// head's blocks, runs and links are the first of the whole document's, ids and all; a footnote's number may
+/// still change. The note must have no embeds to transclude.
 pub fn parse_head(text: &Text, dialect: Dialect, lines: u32) -> (Doc, Option<Rest>) {
     let head = || {
         let read = front::read(text, true);

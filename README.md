@@ -423,4 +423,5 @@ version (`ada-md = "=1.3.0"`).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE), except for CommonMark's spec in [tests/commonmark](tests/commonmark), a test fixture under
+CC BY-SA 4.0 that is in no build of ada's and not in the crate.

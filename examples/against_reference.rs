@@ -5,7 +5,7 @@
 //! ```text
 //! cargo run --release --features reference --example against_reference -- MODE [--obsidian] [--all] …
 //!     files LIST       the files LIST names, one a line
-//!     spec FILE…       the examples of CommonMark's or pulldown-cmark's spec files
+//!     spec FILE…       the examples of spec files: tests/commonmark/spec.txt, pulldown-cmark's
 //!     made N [SEED]    N notes made of markup put together at random
 //! ```
 //!
@@ -271,26 +271,6 @@ fn check(
     notes == 0
 }
 
-/// The examples of a spec file: what is between a line of 32 backticks and `example`, and a line of `.`.
-fn examples(spec: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut open: Option<String> = None;
-    for line in spec.lines() {
-        match &mut open {
-            None if line.starts_with("````````") && line.contains("example") => {
-                open = Some(String::new());
-            }
-            Some(_) if line == "." => out.extend(open.take()),
-            Some(text) => {
-                text.push_str(&line.replace('→', "\t"));
-                text.push('\n');
-            }
-            None => {}
-        }
-    }
-    out
-}
-
 /// A note of markup put together at random, dense with what meets what; the `i`th of `seed`.
 fn made(seed: u64, i: usize) -> String {
     const PIECES: [&str; 92] = [
@@ -430,7 +410,7 @@ fn main() {
         Some("spec") => {
             let mut ok = true;
             for path in &args[1..] {
-                let examples = examples(&read(path).expect(path));
+                let examples = reference::spec_examples(&read(path).expect(path));
                 println!("{path}");
                 let note = |i: usize| Some((format!("example {}", i + 1), examples[i].clone()));
                 ok &= check(examples.len(), note, dialect, (true, all));

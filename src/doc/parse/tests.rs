@@ -1727,7 +1727,18 @@ const OBSIDIAN: Dialect = Dialect::Obsidian { line_breaks: true };
 /// Pieces of markdown, each a note and all of them one: what the two parsers must read alike.
 const SNIPPETS: &str = include_str!("snippets.md");
 
-fn snippets() -> Vec<String> {
+/// CommonMark's examples, each a note. Read as the test runs, not built in: the published crate leaves the
+/// spec out, whose license is its own (tests/commonmark/README.md).
+fn spec_examples() -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/commonmark/spec.txt");
+    let spec = std::fs::read_to_string(path).expect("CommonMark's spec, in ada's repository");
+    let examples = reference::spec_examples(&spec);
+    assert_eq!(examples.len(), 652, "the examples of CommonMark 0.31.2");
+    examples
+}
+
+/// The notes both parsers must read alike: the snippets, the fixtures and the spec's examples.
+fn shared_notes() -> Vec<String> {
     let notes = [
         SNIPPETS,
         include_str!("../../../tests/fixtures/basics.md"),
@@ -1742,15 +1753,17 @@ fn snippets() -> Vec<String> {
     ];
     (SNIPPETS.split("\n%\n").chain(notes))
         .map(str::to_owned)
+        .chain(spec_examples())
         .collect()
 }
 
-/// Every snippet and fixture reads as pulldown-cmark's events read (PAR-025), in both dialects, with every kind
-/// of line end. `examples/against_reference.rs` checks the same over spec files, corpora and notes made at random.
+/// Every snippet, fixture and example of CommonMark's spec reads as pulldown-cmark's events read (PAR-025), in
+/// both dialects, with every kind of line end. `examples/against_reference.rs` checks the same over other spec
+/// files, corpora and notes made at random.
 #[test]
 #[cfg_attr(miri, ignore)]
 fn notes_read_as_the_reference_reads_them() {
-    for text in snippets() {
+    for text in shared_notes() {
         for text in [text.replace('\n', "\r\n"), text.trim_end().to_owned(), text] {
             for dialect in [Dialect::CommonMark, OBSIDIAN] {
                 let own = reference::compared(parse_as(&text, dialect));
@@ -1821,7 +1834,7 @@ fn parsed_text(md: &str) -> String {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn a_first_screen_gone_on_with_is_the_whole_note() {
-    for text in snippets() {
+    for text in shared_notes() {
         let text = Text::from(text);
         for dialect in [Dialect::CommonMark, OBSIDIAN] {
             let whole = parse_text(&text, dialect);
@@ -1836,10 +1849,11 @@ fn a_first_screen_gone_on_with_is_the_whole_note() {
                 assert!(all.starts_with(&tops(&doc)), "to line {lines} of {text:?}");
                 assert_eq!(doc.line_starts, whole.line_starts);
                 let next = all.len() - tops(&doc).len();
-                assert_eq!(
-                    rest.is_some(),
-                    next > 0 || doc.unit_count < whole.unit_count
-                );
+                // what is left may show nothing, as a paragraph of tags alone does; past the last line
+                // nothing is left
+                let left = next > 0 || doc.unit_count < whole.unit_count;
+                assert!(rest.is_some() || !left, "to line {lines} of {text:?}");
+                assert!(rest.is_none() || lines < whole.line_count(), "{text:?}");
                 if let Some(rest) = rest {
                     rest.finish(&mut doc);
                 }
