@@ -97,6 +97,10 @@ const LANGS: &[(&str, Lang)] = &[
     // X-173's corpus: 80 Zig repositories' files (the compiler and its library, Ghostty, TigerBeetle,
     // zls, microzig, Lightpanda, Roc, zml, libxev, pg.zig, zig-sqlite…)
     ("zig", Lang::Zig),
+    // X-199's corpus: 155 repositories' schemas (Google's APIs, Envoy, Buf, Perfetto, Cosmos…), and
+    // 27's text format files (TensorFlow, Google Fonts, Apollo, MediaPipe…)
+    ("proto", Lang::Protobuf),
+    ("textproto", Lang::TextProto),
     // X-138's corpus: 49 Elixir repositories' files (Elixir, Phoenix, Ecto, Livebook, Plausible…)
     ("elixir", Lang::Elixir),
     // X-136's corpus: 42 Haskell repositories' files

@@ -1,0 +1,601 @@
+# Protobuf: ada-parse/tests/readings.rs, proto
+   1 | // Schemas' head; a comment's mark apart.
+       "//" comment.line.proto punctuation.definition.comment.proto
+       " Schemas' head; a comment's mark apart." comment.line.proto
+   2 | edition = "2024";
+       "edition" keyword.other.syntax.proto
+       "=" keyword.operator.assignment.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "2024" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       ";" punctuation.terminator.proto
+   3 | package foo.bar.v1;
+       "package" keyword.other.namespace.proto
+       "foo.bar.v1" entity.name.namespace.header.proto
+       ";" punctuation.terminator.proto
+   4 | import public "a/b.proto";
+       "import" keyword.other.import.proto
+       "public" storage.modifier.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "a/b.proto" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       ";" punctuation.terminator.proto
+   5 | import option 'c.proto';
+       "import" keyword.other.import.proto
+       "option" storage.modifier.proto
+       "'" string.quoted.single.proto punctuation.definition.string.begin.proto
+       "c.proto" string.quoted.single.proto
+       "'" string.quoted.single.proto punctuation.definition.string.end.proto
+       ";" punctuation.terminator.proto
+   6 | option java_package = "com.example" ".foo";
+       "option" keyword.other.option.proto
+       "java_package" variable.annotation.proto
+       "=" keyword.operator.assignment.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "com.example" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       ".foo" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       ";" punctuation.terminator.proto
+   7 | option features.(pb.cpp).string_type = VIEW;
+       "option" keyword.other.option.proto
+       "features" variable.annotation.proto
+       "." punctuation.accessor.proto
+       "(" punctuation.section.brackets.proto
+       "pb" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "cpp" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "." punctuation.accessor.proto
+       "string_type" variable.annotation.proto
+       "=" keyword.operator.assignment.proto
+       "VIEW" constant.other.enum.proto
+       ";" punctuation.terminator.proto
+   8 | option optimize_for = SPEED;
+       "option" keyword.other.option.proto
+       "optimize_for" variable.annotation.proto
+       "=" keyword.operator.assignment.proto
+       "SPEED" constant.other.enum.proto
+       ";" punctuation.terminator.proto
+   9 | 
+  10 | /* A message,
+       "/*" comment.block.proto punctuation.definition.comment.proto
+       " A message," comment.block.proto
+  11 |  * over lines. */
+       " * over lines. " comment.block.proto
+       "*/" comment.block.proto punctuation.definition.comment.proto
+  12 | export message Point {
+       "export" storage.modifier.proto
+       "message" storage.type.class.message.proto
+       "Point" entity.name.class.proto
+       "{" punctuation.definition.block.begin.proto
+  13 |   reserved 2, 15, 9 to 11, 100 to max;
+       "reserved" storage.modifier.proto
+       "2" constant.numeric.integer.proto
+       "," punctuation.separator.proto
+       "15" constant.numeric.integer.proto
+       "," punctuation.separator.proto
+       "9" constant.numeric.integer.proto
+       "to" keyword.other.to.proto
+       "11" constant.numeric.integer.proto
+       "," punctuation.separator.proto
+       "100" constant.numeric.integer.proto
+       "to" keyword.other.to.proto
+       "max" constant.language.proto
+       ";" punctuation.terminator.proto
+  14 |   reserved "foo", 'bar';
+       "reserved" storage.modifier.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "foo" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "," punctuation.separator.proto
+       "'" string.quoted.single.proto punctuation.definition.string.begin.proto
+       "bar" string.quoted.single.proto
+       "'" string.quoted.single.proto punctuation.definition.string.end.proto
+       ";" punctuation.terminator.proto
+  15 |   reserved baz, message;
+       "reserved" storage.modifier.proto
+       "baz" variable.other.member.proto
+       "," punctuation.separator.proto
+       "message" variable.other.member.proto
+       ";" punctuation.terminator.proto
+  16 |   extensions 100 to 199 [
+       "extensions" storage.modifier.proto
+       "100" constant.numeric.integer.proto
+       "to" keyword.other.to.proto
+       "199" constant.numeric.integer.proto
+       "[" punctuation.section.brackets.proto
+  17 |     declaration = { number: 100 full_name: ".foo.ext" type: "int32" repeated: true },
+       "declaration" support.function.proto
+       "=" keyword.operator.assignment.proto
+       "{" punctuation.definition.block.begin.proto
+       "number" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "100" constant.numeric.integer.proto
+       "full_name" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       ".foo.ext" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "type" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "int32" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "repeated" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "true" constant.language.proto
+       "}" punctuation.definition.block.end.proto
+       "," punctuation.separator.proto
+  18 |     verification = DECLARATION
+       "verification" support.function.proto
+       "=" keyword.operator.assignment.proto
+       "DECLARATION" constant.other.enum.proto
+  19 |   ];
+       "]" punctuation.section.brackets.proto
+       ";" punctuation.terminator.proto
+  20 |   option (my.opt) = true;
+       "option" keyword.other.option.proto
+       "(" punctuation.section.brackets.proto
+       "my" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "opt" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "=" keyword.operator.assignment.proto
+       "true" constant.language.proto
+       ";" punctuation.terminator.proto
+  21 |   optional string message = 1 [deprecated = true, (x.y).z = -1.5e3, default = "v\n\x41\101\q"];
+       "optional" storage.modifier.proto
+       "string" support.type.proto
+       "message" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "1" constant.numeric.integer.proto
+       "[" punctuation.section.brackets.proto
+       "deprecated" support.function.proto
+       "=" keyword.operator.assignment.proto
+       "true" constant.language.proto
+       "," punctuation.separator.proto
+       "(" punctuation.section.brackets.proto
+       "x" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "y" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "." punctuation.accessor.proto
+       "z" variable.annotation.proto
+       "=" keyword.operator.assignment.proto
+       "-1.5e3" constant.numeric.float.proto
+       "," punctuation.separator.proto
+       "default" support.function.proto
+       "=" keyword.operator.assignment.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "v" string.quoted.double.proto
+       "\\n\\x41\\101" string.quoted.double.proto constant.character.escape.proto
+       "\\q" string.quoted.double.proto invalid.illegal.character.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "]" punctuation.section.brackets.proto
+       ";" punctuation.terminator.proto
+  22 |   repeated .google.protobuf.Any option = 0x10;
+       "repeated" storage.modifier.proto
+       "." punctuation.accessor.proto
+       "google" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "protobuf" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "Any" entity.name.type.proto
+       "option" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "0x10" constant.numeric.integer.hexadecimal.proto
+       ";" punctuation.terminator.proto
+  23 |   stringValue s = 4 [json_name = "S", features.utf8_validation = NONE];
+       "stringValue" entity.name.type.proto
+       "s" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "4" constant.numeric.integer.proto
+       "[" punctuation.section.brackets.proto
+       "json_name" support.function.proto
+       "=" keyword.operator.assignment.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "S" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "," punctuation.separator.proto
+       "features" support.function.proto
+       "." punctuation.accessor.proto
+       "utf8_validation" variable.annotation.proto
+       "=" keyword.operator.assignment.proto
+       "NONE" constant.other.enum.proto
+       "]" punctuation.section.brackets.proto
+       ";" punctuation.terminator.proto
+  24 |   map<string, foo.Outer.Inner> to = 5;
+       "map" support.type.map.proto
+       "<" punctuation.section.brackets.proto
+       "string" support.type.proto
+       "," punctuation.separator.proto
+       "foo" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "Outer" entity.name.type.proto
+       "." punctuation.accessor.proto
+       "Inner" entity.name.type.proto
+       ">" punctuation.section.brackets.proto
+       "to" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "5" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+  25 |   google.ads.OuterEnum
+       "google" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "ads" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "OuterEnum" entity.name.type.proto
+  26 |       .Inner long_one = 6;
+       "." punctuation.accessor.proto
+       "Inner" entity.name.type.proto
+       "long_one" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "6" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+  27 |   map map = 7; export local = 8;
+       "map" entity.name.type.proto
+       "map" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "7" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+       "export" entity.name.type.proto
+       "local" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "8" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+  28 |   oneof pick {
+       "oneof" storage.type.union.oneof.proto
+       "pick" entity.name.union.proto
+       "{" punctuation.definition.block.begin.proto
+  29 |     option (o) = { a: 1 };
+       "option" keyword.other.option.proto
+       "(" punctuation.section.brackets.proto
+       "o" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "=" keyword.operator.assignment.proto
+       "{" punctuation.definition.block.begin.proto
+       "a" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "1" constant.numeric.integer.proto
+       "}" punctuation.definition.block.end.proto
+       ";" punctuation.terminator.proto
+  30 |     sfixed64 a = 9;
+       "sfixed64" support.type.proto
+       "a" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "9" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+  31 |     group Old = 10 { required bytes b = 1; }
+       "group" storage.type.class.group.proto
+       "Old" entity.name.class.proto
+       "=" keyword.operator.assignment.proto
+       "10" constant.numeric.integer.proto
+       "{" punctuation.definition.block.begin.proto
+       "required" storage.modifier.proto
+       "bytes" support.type.proto
+       "b" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "1" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+       "}" punctuation.definition.block.end.proto
+  32 |   }
+       "}" punctuation.definition.block.end.proto
+  33 |   optional group Result = 11 [lazy = true] { optional float f = 1 [default = -inf]; }
+       "optional" storage.modifier.proto
+       "group" storage.type.class.group.proto
+       "Result" entity.name.class.proto
+       "=" keyword.operator.assignment.proto
+       "11" constant.numeric.integer.proto
+       "[" punctuation.section.brackets.proto
+       "lazy" support.function.proto
+       "=" keyword.operator.assignment.proto
+       "true" constant.language.proto
+       "]" punctuation.section.brackets.proto
+       "{" punctuation.definition.block.begin.proto
+       "optional" storage.modifier.proto
+       "float" support.type.proto
+       "f" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "1" constant.numeric.integer.proto
+       "[" punctuation.section.brackets.proto
+       "default" support.function.proto
+       "=" keyword.operator.assignment.proto
+       "-inf" constant.language.proto
+       "]" punctuation.section.brackets.proto
+       ";" punctuation.terminator.proto
+       "}" punctuation.definition.block.end.proto
+  34 |   local enum Kind { option allow_alias = true; reserved 4; RED = 0; LOW = -1; ALL = 0xfF [(o) = "x"]; }
+       "local" storage.modifier.proto
+       "enum" storage.type.enum.proto
+       "Kind" entity.name.type.enum.proto
+       "{" punctuation.definition.block.begin.proto
+       "option" keyword.other.option.proto
+       "allow_alias" variable.annotation.proto
+       "=" keyword.operator.assignment.proto
+       "true" constant.language.proto
+       ";" punctuation.terminator.proto
+       "reserved" storage.modifier.proto
+       "4" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+       "RED" constant.other.enum.proto
+       "=" keyword.operator.assignment.proto
+       "0" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+       "LOW" constant.other.enum.proto
+       "=" keyword.operator.assignment.proto
+       "-1" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+       "ALL" constant.other.enum.proto
+       "=" keyword.operator.assignment.proto
+       "0xfF" constant.numeric.integer.hexadecimal.proto
+       "[(" punctuation.section.brackets.proto
+       "o" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "=" keyword.operator.assignment.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "x" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "]" punctuation.section.brackets.proto
+       ";" punctuation.terminator.proto
+       "}" punctuation.definition.block.end.proto
+  35 |   message Inner {}
+       "message" storage.type.class.message.proto
+       "Inner" entity.name.class.proto
+       "{" punctuation.definition.block.begin.proto
+       "}" punctuation.definition.block.end.proto
+  36 | }
+       "}" punctuation.definition.block.end.proto
+  37 | extend google.protobuf.FieldOptions { optional bool mine = 50000; }
+       "extend" storage.modifier.extend.proto
+       "google" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "protobuf" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "FieldOptions" entity.name.type.proto
+       "{" punctuation.definition.block.begin.proto
+       "optional" storage.modifier.proto
+       "bool" support.type.proto
+       "mine" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "50000" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+       "}" punctuation.definition.block.end.proto
+  38 | service Points {
+       "service" storage.type.interface.service.proto
+       "Points" entity.name.type.interface.proto
+       "{" punctuation.definition.block.begin.proto
+  39 |   option (svc) = MODE;
+       "option" keyword.other.option.proto
+       "(" punctuation.section.brackets.proto
+       "svc" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "=" keyword.operator.assignment.proto
+       "MODE" constant.other.enum.proto
+       ";" punctuation.terminator.proto
+  40 |   rpc Get(stream Point) returns (stream .foo.Bar) {
+       "rpc" storage.type.function.rpc.proto
+       "Get" entity.name.function.rpc.proto
+       "(" punctuation.section.brackets.proto
+       "stream" storage.modifier.proto
+       "Point" entity.name.type.proto
+       ")" punctuation.section.brackets.proto
+       "returns" keyword.other.returns.proto
+       "(" punctuation.section.brackets.proto
+       "stream" storage.modifier.proto
+       "." punctuation.accessor.proto
+       "foo" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "Bar" entity.name.type.proto
+       ")" punctuation.section.brackets.proto
+       "{" punctuation.definition.block.begin.proto
+  41 |     option (google.api.http) = {
+       "option" keyword.other.option.proto
+       "(" punctuation.section.brackets.proto
+       "google" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "api" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "http" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "=" keyword.operator.assignment.proto
+       "{" punctuation.definition.block.begin.proto
+  42 |       get: "/v1/{name=points/*}"
+       "get" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "/v1/{name=points/*}" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+  43 |       additional_bindings { post: "/v2" body: "*" }, // a comment
+       "additional_bindings" variable.other.member.proto
+       "{" punctuation.definition.block.begin.proto
+       "post" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "/v2" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "body" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "*" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "}" punctuation.definition.block.end.proto
+       "," punctuation.separator.proto
+       "//" comment.line.proto punctuation.definition.comment.proto
+       " a comment" comment.line.proto
+  44 |       list: [1, -2.5, "s", True, RED], angles < k: nan >; [foo.ext]: 1
+       "list" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "[" punctuation.section.brackets.proto
+       "1" constant.numeric.integer.proto
+       "," punctuation.separator.proto
+       "-2.5" constant.numeric.float.proto
+       "," punctuation.separator.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "s" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "," punctuation.separator.proto
+       "True" constant.language.proto
+       "," punctuation.separator.proto
+       "RED" constant.other.enum.proto
+       "]" punctuation.section.brackets.proto
+       "," punctuation.separator.proto
+       "angles" variable.other.member.proto
+       "<" punctuation.section.brackets.proto
+       "k" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "nan" constant.language.proto
+       ">" punctuation.section.brackets.proto
+       ";" punctuation.terminator.proto
+       "[" punctuation.section.brackets.proto
+       "foo" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "ext" variable.other.member.proto
+       "]" punctuation.section.brackets.proto
+       ":" punctuation.separator.key-value.proto
+       "1" constant.numeric.integer.proto
+  45 |       [type.googleapis.com/foo.Bar] { x: .5 }
+       "[" punctuation.section.brackets.proto
+       "type" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "googleapis" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "com" variable.namespace.proto
+       "/" punctuation.accessor.proto
+       "foo" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "Bar" entity.name.type.proto
+       "]" punctuation.section.brackets.proto
+       "{" punctuation.definition.block.begin.proto
+       "x" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       ".5" constant.numeric.float.proto
+       "}" punctuation.definition.block.end.proto
+  46 |     };
+       "}" punctuation.definition.block.end.proto
+       ";" punctuation.terminator.proto
+  47 |   }
+       "}" punctuation.definition.block.end.proto
+  48 |   rpc Put (Point)
+       "rpc" storage.type.function.rpc.proto
+       "Put" entity.name.function.rpc.proto
+       "(" punctuation.section.brackets.proto
+       "Point" entity.name.type.proto
+       ")" punctuation.section.brackets.proto
+  49 |     returns (Point);
+       "returns" keyword.other.returns.proto
+       "(" punctuation.section.brackets.proto
+       "Point" entity.name.type.proto
+       ")" punctuation.section.brackets.proto
+       ";" punctuation.terminator.proto
+  50 | }
+       "}" punctuation.definition.block.end.proto
+  51 | message Rules {
+       "message" storage.type.class.message.proto
+       "Rules" entity.name.class.proto
+       "{" punctuation.definition.block.begin.proto
+  52 |   string id = 1 [(buf.validate.field).string.pattern = "^[a-z]\\d{2,}(?:x|y)*$"];
+       "string" support.type.proto
+       "id" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "1" constant.numeric.integer.proto
+       "[(" punctuation.section.brackets.proto
+       "buf" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "validate" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "field" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "." punctuation.accessor.proto
+       "string" variable.annotation.proto
+       "." punctuation.accessor.proto
+       "pattern" variable.annotation.proto
+       "=" keyword.operator.assignment.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "^" string.quoted.double.proto keyword.control.anchor.regexp
+       "[" string.quoted.double.proto constant.other.character-class.set.regexp punctuation.definition.character-class.begin.regexp
+       "a" string.quoted.double.proto constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "-" string.quoted.double.proto constant.other.character-class.set.regexp constant.other.character-class.range.regexp punctuation.definition.range.regexp
+       "z" string.quoted.double.proto constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "]" string.quoted.double.proto constant.other.character-class.set.regexp punctuation.definition.character-class.end.regexp
+       "\\\\d" string.quoted.double.proto constant.other.character-class.escape.backslash.regexp
+       "{" string.quoted.double.proto keyword.operator.quantifier.regexp
+       "2" string.quoted.double.proto keyword.operator.quantifier.regexp constant.literal.numeric.regexp
+       "," string.quoted.double.proto keyword.operator.quantifier.regexp punctuation.separator.comma.regexp
+       "}" string.quoted.double.proto keyword.operator.quantifier.regexp
+       "(" string.quoted.double.proto punctuation.definition.group.begin.regexp
+       "?:" string.quoted.double.proto punctuation.definition.group.no-capture.regexp
+       "x" string.quoted.double.proto
+       "|" string.quoted.double.proto keyword.operator.or.regexp
+       "y" string.quoted.double.proto
+       ")" string.quoted.double.proto punctuation.definition.group.end.regexp
+       "*" string.quoted.double.proto keyword.operator.quantifier.regexp
+       "$" string.quoted.double.proto keyword.control.anchor.regexp
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "]" punctuation.section.brackets.proto
+       ";" punctuation.terminator.proto
+  53 |   string name = 2 [(validate.rules).string = { min_len: 1, pattern: '^\\w+' }];
+       "string" support.type.proto
+       "name" variable.other.member.declaration.proto
+       "=" keyword.operator.assignment.proto
+       "2" constant.numeric.integer.proto
+       "[(" punctuation.section.brackets.proto
+       "validate" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "rules" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "." punctuation.accessor.proto
+       "string" variable.annotation.proto
+       "=" keyword.operator.assignment.proto
+       "{" punctuation.definition.block.begin.proto
+       "min_len" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "1" constant.numeric.integer.proto
+       "," punctuation.separator.proto
+       "pattern" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "'" string.quoted.single.proto punctuation.definition.string.begin.proto
+       "^" string.quoted.single.proto keyword.control.anchor.regexp
+       "\\\\w" string.quoted.single.proto constant.other.character-class.escape.backslash.regexp
+       "+" string.quoted.single.proto keyword.operator.quantifier.regexp
+       "'" string.quoted.single.proto punctuation.definition.string.end.proto
+       "}" punctuation.definition.block.end.proto
+       "]" punctuation.section.brackets.proto
+       ";" punctuation.terminator.proto
+  54 |   option (google.api.resource) = { type: "t" pattern: "projects/{project}" };
+       "option" keyword.other.option.proto
+       "(" punctuation.section.brackets.proto
+       "google" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "api" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "resource" variable.annotation.proto
+       ")" punctuation.section.brackets.proto
+       "=" keyword.operator.assignment.proto
+       "{" punctuation.definition.block.begin.proto
+       "type" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "t" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "pattern" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "projects/{project}" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "}" punctuation.definition.block.end.proto
+       ";" punctuation.terminator.proto
+  55 | }
+       "}" punctuation.definition.block.end.proto
+  56 | option open = "open
+       "option" keyword.other.option.proto
+       "open" variable.annotation.proto
+       "=" keyword.operator.assignment.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "open" string.quoted.double.proto
+  57 | message After {}
+       "message" storage.type.class.message.proto
+       "After" entity.name.class.proto
+       "{" punctuation.definition.block.begin.proto
+       "}" punctuation.definition.block.end.proto

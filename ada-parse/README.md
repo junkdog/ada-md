@@ -56,7 +56,8 @@ cargo run -p ada-parse --example incremental
 - **Config and data:** CMake (and its cache, and `configure_file` templates), crontab, diff,
   Dockerfile, `.env`, fstab, Git's own files (config, ignore, attributes, mailmap, link), INI, Java
   properties, JSON, logs, Makefile, nginx, OpenSSH's `ssh_config`, `sshd_config` and
-  `known_hosts`, pkg-config, Terraform, TOML, XML, YAML.
+  `known_hosts`, pkg-config, Protocol Buffers (schemas and the text format), Terraform, TOML, XML,
+  YAML.
 - **Text:** man pages as `man` prints them (`col -bx`'d), C in their synopses; markdown source
   (CommonMark, GitHub's tables, strikethrough and links), a fence's code one raw span.
 

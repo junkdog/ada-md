@@ -175,6 +175,8 @@
 "```conf\x0a"
 "```nix\x0a"
 "```ps1\x0a"
+"```proto\x0a"
+"```textpb\x0a"
 "```rkt\x0a"
 "```scss\x0a"
 "```swift\x0a"
@@ -235,6 +237,11 @@
 "```objc++\x0a"
 "```obj-c++\x0a"
 "```objectivec++\x0a"
+"```proto2\x0a"
+"```proto3\x0a"
+"```protocol-buffer\x0a"
+"```protocol-buffers\x0a"
+"```txtpb\x0a"
 "```c++\x0a"
 # end of the generated fence tags
 

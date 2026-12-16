@@ -87,6 +87,9 @@ LANGS=(
   r 5881 30
   # X-173: Zig, from its cmin after the 300 s smoke and 900 s follow-up (2026-12-13)
   zig 5360 8
+  # X-199: Protocol Buffers' schemas and text format, from their cmins after the 300 s smokes and a 900 s
+  # follow-up on both (2026-12-16)
+  protobuf 2790 2            textproto 2710 2
 )
 typeset -A weight pass
 for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done

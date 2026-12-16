@@ -181,6 +181,11 @@ pub enum Lang {
     R,
     /// bat's `Zig`, ZON with it (X-173).
     Zig,
+    /// bat's `Protocol Buffer`: proto2's, proto3's and editions' schemas (X-199).
+    Protobuf,
+    /// bat's `Protocol Buffer (TEXT)`: Protocol Buffers' text format (X-199). Its `.txtpb`, and
+    /// `x.pb.txt` and `x.proto.text` files, which bat's set doesn't name, are ada's own.
+    TextProto,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).
@@ -247,6 +252,12 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("objc++", "mm"),
     ("obj-c++", "mm"),
     ("objectivec++", "mm"),
+    // Protocol Buffers by its versions, and its text format's `.txtpb` (X-199)
+    ("proto2", "proto"),
+    ("proto3", "proto"),
+    ("protocol-buffer", "proto"),
+    ("protocol-buffers", "proto"),
+    ("txtpb", "textproto"),
 ];
 
 /// Whole file names a syntax of bat's set that none of these is claims, where their extension
@@ -515,6 +526,18 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Perl, &["pl", "pm", "pmc", "pod", "t"]),
     (Lang::R, &["r", "rprofile"]),
     (Lang::Zig, &["zig", "zon"]),
+    (Lang::Protobuf, &["proto", "protobuf", "protodevel"]),
+    (
+        Lang::TextProto,
+        &[
+            "pb.txt",
+            "proto.text",
+            "textpb",
+            "pbtxt",
+            "prototxt",
+            "textproto",
+        ],
+    ),
     (Lang::Haskell, &["hs"]),
     (Lang::LiterateHaskell, &["lhs"]),
     (Lang::Elixir, &["ex", "exs"]),
@@ -695,6 +718,8 @@ impl Lang {
         Lang::Perl,
         Lang::R,
         Lang::Zig,
+        Lang::Protobuf,
+        Lang::TextProto,
         Lang::Haskell,
         Lang::LiterateHaskell,
         Lang::Elixir,
@@ -776,6 +801,8 @@ impl Lang {
             Lang::Perl => "Perl",
             Lang::R => "R",
             Lang::Zig => "Zig",
+            Lang::Protobuf => "Protocol Buffer",
+            Lang::TextProto => "Protocol Buffer (TEXT)",
             Lang::Haskell => "Haskell",
             Lang::LiterateHaskell => "Literate Haskell",
             Lang::Elixir => "Elixir",
@@ -867,6 +894,8 @@ impl Lang {
             Lang::Perl => "source.perl",
             Lang::R => "source.r",
             Lang::Zig => "source.zig",
+            Lang::Protobuf => "source.proto",
+            Lang::TextProto => "text.prototxt",
             Lang::Haskell => "source.haskell",
             Lang::LiterateHaskell => "text.tex.latex.haskell",
             Lang::Elixir => "source.elixir",
@@ -941,6 +970,7 @@ impl Lang {
             Lang::Perl => crate::perl::scopes(kind),
             Lang::R => crate::r::scopes(kind),
             Lang::Zig => crate::zig::scopes(kind),
+            Lang::Protobuf | Lang::TextProto => crate::proto::scopes(kind),
             Lang::Haskell | Lang::LiterateHaskell => crate::haskell::scopes(kind),
             Lang::Elixir => crate::elixir::scopes(kind),
             Lang::Ruby => crate::ruby::scopes(kind),
@@ -1050,6 +1080,9 @@ impl Lang {
         }
         if is_git_config_family(name) {
             return Some(Lang::GitConfig);
+        }
+        if is_text_proto(name) {
+            return Some(Lang::TextProto);
         }
         Lang::strip_ignored_suffix(name).and_then(Lang::from_file_name)
     }
@@ -1534,7 +1567,12 @@ const FIRST_LINES: &[FirstLineRegex] = &[
     // ^#!.*\bls
     may("LiveScript", |t| t.shebang() && t.has("ls")),
     // ^(syntax)\s*(=)\s*("proto\d")\s*(;)\s*$
-    may("Protocol Buffer", |t| t.line.starts_with("syntax")),
+    decided(
+        "Protocol Buffer",
+        Lang::Protobuf,
+        |t| t.line.starts_with("syntax"),
+        |line| Some(is_proto_line(line)),
+    ),
     // (?xi: ^ \#! .* \bpip | ^ \s* \# .*? -\*- .*? \bpip-requirements\b .*? -\*-
     //   | ^ \s* \# (vim?|ex): .*? \brequirements\b)
     may("Requirements.txt", |t| {
@@ -1692,6 +1730,34 @@ fn is_git_config_family(name: &str) -> bool {
     let rest = name.strip_prefix('.').unwrap_or(name);
     rest.strip_prefix("gitconfig")
         .is_some_and(|r| r.len() > 1 && matches!(r.as_bytes()[0], b'.' | b'-' | b'_'))
+}
+
+/// A Protocol Buffers text file named by two extensions (`graph.pb.txt`, TensorFlow's; X-199),
+/// which bat's set knows as whole names only (`pb.txt`).
+fn is_text_proto(name: &str) -> bool {
+    [".pb.txt", ".proto.text"].iter().any(|s| {
+        name.len() > s.len()
+            && name
+                .get(name.len() - s.len()..)
+                .is_some_and(|end| end.eq_ignore_ascii_case(s))
+    })
+}
+
+/// bat's Protocol Buffer first-line regex, `^(syntax)\s*(=)\s*("proto\d")\s*(;)\s*$`.
+fn is_proto_line(line: &str) -> bool {
+    let after = |s: &str, word: &str| {
+        s.trim_start_matches(char::is_whitespace)
+            .strip_prefix(word)
+            .map(str::to_owned)
+    };
+    line.strip_prefix("syntax")
+        .and_then(|s| after(s, "="))
+        .and_then(|s| after(&s, "\"proto"))
+        .and_then(|s| {
+            let rest = s.strip_prefix(crate::prim::is_nd)?;
+            after(rest.strip_prefix('"')?, ";")
+        })
+        .is_some_and(|s| s.chars().all(char::is_whitespace))
 }
 
 /// Whether `word` is one of `words`, ignoring ASCII case. Never inlined: inlined, the compiler
@@ -1988,6 +2054,12 @@ mod tests {
         ] {
             assert_eq!(Lang::from_file_name(name), Some(Lang::GitConfig), "{name}");
         }
+        // the text format's double extensions, and its newest (X-199)
+        for name in ["graph.pb.txt", "x.PB.TXT", "a.proto.text", "a.txtpb"] {
+            assert_eq!(Lang::from_file_name(name), Some(Lang::TextProto), "{name}");
+        }
+        assert_eq!(Lang::from_file_name(".pb.txt"), None);
+        assert_eq!(Lang::from_file_name("apb.txt"), None);
         assert_eq!(Lang::from_file_name("gitconfig.nix"), Some(Lang::Nix));
         assert_eq!(Lang::from_file_name(".gitconfigs"), None);
         assert_eq!(Lang::from_file_name(".gitconfig-"), None);
@@ -2055,6 +2127,17 @@ mod tests {
         ];
         for line in make {
             assert_eq!(Lang::from_first_line(line), Some(Lang::Makefile), "{line}");
+        }
+        for line in ["syntax = \"proto3\";", "syntax=\"proto2\" ; "] {
+            assert_eq!(Lang::from_first_line(line), Some(Lang::Protobuf), "{line}");
+        }
+        for line in [
+            "syntax = \"proto3\"",
+            "syntax = proto3;",
+            "syntax = \"proto3\"; // x",
+            "syntax highlighting",
+        ] {
+            assert_eq!(Lang::from_first_line(line), None, "{line}");
         }
         let python = [
             "#!/usr/bin/python3",

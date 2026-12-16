@@ -1,0 +1,154 @@
+# TextProto: ada-parse/tests/readings.rs, textproto
+   1 | # proto-file: foo.proto
+       "#" comment.line.proto punctuation.definition.comment.proto
+       " proto-file: foo.proto" comment.line.proto
+   2 | # proto-message: Point
+       "#" comment.line.proto punctuation.definition.comment.proto
+       " proto-message: Point" comment.line.proto
+   3 | name: "x" 'y'
+       "name" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "x" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "'" string.quoted.single.proto punctuation.definition.string.begin.proto
+       "y" string.quoted.single.proto
+       "'" string.quoted.single.proto punctuation.definition.string.end.proto
+   4 |   "more\n\q\303\251"
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "more" string.quoted.double.proto
+       "\\n" string.quoted.double.proto constant.character.escape.proto
+       "\\q" string.quoted.double.proto invalid.illegal.character.proto
+       "\\303\\251" string.quoted.double.proto constant.character.escape.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+   5 | value: 1.5f count: -3 hex: 0x1F oct: 017 low: -inf ok: true f: f kind: RED_X
+       "value" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "1.5f" constant.numeric.float.proto
+       "count" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "-3" constant.numeric.integer.proto
+       "hex" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "0x1F" constant.numeric.integer.hexadecimal.proto
+       "oct" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "017" constant.numeric.integer.proto
+       "low" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "-inf" constant.language.proto
+       "ok" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "true" constant.language.proto
+       "f" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "f" constant.language.proto
+       "kind" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "RED_X" constant.other.enum.proto
+   6 | message { option: 1; enum: 2, }
+       "message" variable.other.member.proto
+       "{" punctuation.definition.block.begin.proto
+       "option" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "1" constant.numeric.integer.proto
+       ";" punctuation.terminator.proto
+       "enum" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "2" constant.numeric.integer.proto
+       "," punctuation.separator.proto
+       "}" punctuation.definition.block.end.proto
+   7 | angles < reserved: 3 > angles: < to: 1 >
+       "angles" variable.other.member.proto
+       "<" punctuation.section.brackets.proto
+       "reserved" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "3" constant.numeric.integer.proto
+       ">" punctuation.section.brackets.proto
+       "angles" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "<" punctuation.section.brackets.proto
+       "to" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "1" constant.numeric.integer.proto
+       ">" punctuation.section.brackets.proto
+   8 | list: [1, 2, "s", BLUE] list [{ a: 1 }, < b: 2 >] next: nan
+       "list" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "[" punctuation.section.brackets.proto
+       "1" constant.numeric.integer.proto
+       "," punctuation.separator.proto
+       "2" constant.numeric.integer.proto
+       "," punctuation.separator.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "s" string.quoted.double.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.end.proto
+       "," punctuation.separator.proto
+       "BLUE" constant.other.enum.proto
+       "]" punctuation.section.brackets.proto
+       "list" variable.other.member.proto
+       "[" punctuation.section.brackets.proto
+       "{" punctuation.definition.block.begin.proto
+       "a" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "1" constant.numeric.integer.proto
+       "}" punctuation.definition.block.end.proto
+       "," punctuation.separator.proto
+       "<" punctuation.section.brackets.proto
+       "b" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "2" constant.numeric.integer.proto
+       ">]" punctuation.section.brackets.proto
+       "next" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "nan" constant.language.proto
+   9 | [foo.bar.ext]: 5
+       "[" punctuation.section.brackets.proto
+       "foo" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "bar" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "ext" variable.other.member.proto
+       "]" punctuation.section.brackets.proto
+       ":" punctuation.separator.key-value.proto
+       "5" constant.numeric.integer.proto
+  10 | [ type.googleapis.com/foo.Bar ] { x: 1e-06 }
+       "[" punctuation.section.brackets.proto
+       "type" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "googleapis" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "com" variable.namespace.proto
+       "/" punctuation.accessor.proto
+       "foo" variable.namespace.proto
+       "." punctuation.accessor.proto
+       "Bar" entity.name.type.proto
+       "]" punctuation.section.brackets.proto
+       "{" punctuation.definition.block.begin.proto
+       "x" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "1e-06" constant.numeric.float.proto
+       "}" punctuation.definition.block.end.proto
+  11 | 1: 5 // not a comment
+       "1" constant.numeric.integer.proto
+       ":" punctuation.separator.key-value.proto
+       "5" constant.numeric.integer.proto
+       "not" variable.other.member.proto
+  12 | description: <<END
+       ":" punctuation.separator.key-value.proto
+       "<<END" string.unquoted.heredoc.proto punctuation.definition.string.begin.proto
+  13 | Given `x`, "returns" a { tensor }.
+       "Given `x`, \"returns\" a { tensor }." string.unquoted.heredoc.proto
+  14 |  END
+       " END" string.unquoted.heredoc.proto
+  15 | END
+       "END" string.unquoted.heredoc.proto punctuation.definition.string.end.proto
+  16 | open: "open
+       "open" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "\"" string.quoted.double.proto punctuation.definition.string.begin.proto
+       "open" string.quoted.double.proto
+  17 | after: 1
+       "after" variable.other.member.proto
+       ":" punctuation.separator.key-value.proto
+       "1" constant.numeric.integer.proto

@@ -1330,6 +1330,68 @@ here-string $env:USERNAME
 try { throw [System.IO.IOException]::new("oops") } catch { Write-Error $_ } # comment
 ```
 
+## Protocol Buffer
+
+```proto
+// The station's readings, as it sends them.
+edition = "2023";
+
+package weather.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+
+option java_package = "com.example.weather.v1";
+option features.field_presence = IMPLICIT;
+
+message Reading {
+  reserved 4, 9 to 11;
+  reserved "humidity";
+
+  enum Unit {
+    UNIT_UNSPECIFIED = 0;
+    CELSIUS = 1;
+    KELVIN = 2 [deprecated = true];
+  }
+
+  string station = 1 [(buf.validate.field).string.pattern = "^[A-Z]{3}-\\d+$"];
+  .google.protobuf.Timestamp taken_at = 2;
+  map<string, double> values = 3;
+  oneof source {
+    Sensor sensor = 5;
+    string operator = 6;
+  }
+}
+
+/* What measures. */
+message Sensor {
+  int32 id = 1;
+}
+
+service Weather {
+  rpc Watch(WatchRequest) returns (stream Reading) {
+    option (google.api.http) = {
+      get: "/v1/{station=stations/*}/readings"
+      additional_bindings { post: "/v1/readings:watch" body: "*" }
+    };
+  }
+}
+```
+
+## Protocol Buffer (TEXT)
+
+```textproto
+# proto-file: weather.proto
+# proto-message: Reading
+station: "LHR-27"
+taken_at { seconds: 1766000000 nanos: 500 }
+values { key: "air" value: 21.5 }
+values { key: "ground" value: -3e-1 }
+sensor: < id: 0x1F >
+[weather.v1.calibrated]: true
+tags: ["roof", 'north\tside']
+```
+
 ## Python
 
 ```python

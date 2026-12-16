@@ -396,9 +396,16 @@ fn a_block_lexes_as_its_lines() {
     assert_eq!(st, lines.last().unwrap().1);
 }
 
+/// The scan alone is timed, into one spans' vector: [`of`]'s two strings a token were 95% of the
+/// time, and their allocations under other tests' load failed the ratio.
 #[test]
 #[cfg_attr(miri, ignore)]
 fn long_lines_lex_in_linear_time() {
+    let scan = |line: &str, spans: &mut Vec<crate::Span>| {
+        spans.clear();
+        scss_line(line.as_bytes(), &mut State::default(), &mut Out::new(spans));
+    };
+    let (mut a, mut b) = (Vec::new(), Vec::new());
     for unit in [
         "a-",
         "$a ",
@@ -413,11 +420,9 @@ fn long_lines_lex_in_linear_time() {
         "%a",
     ] {
         let (short, long) = (unit.repeat(2000), unit.repeat(8000));
-        crate::tests::assert_linear(
-            unit,
-            || drop(of(&[short.as_str()])),
-            || drop(of(&[long.as_str()])),
-        );
+        crate::tests::assert_linear(unit, || scan(&short, &mut a), || scan(&long, &mut b));
+        // its spans' order, untimed
+        let _ = of(&[long.as_str()]);
     }
 }
 

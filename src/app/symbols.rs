@@ -137,7 +137,7 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         | "entity.name.type.using"
         | "entity.name.error.set" => Some(Kind::Type),
         // a type's name where it's referred to as well in these: TypeScript's `T` in
-        // `x: T`, Terraform's block types (`dynamic`, `content`), Zig's types
+        // `x: T`, Terraform's block types (`dynamic`, `content`), Zig's types, Protocol Buffers'
         "entity.name.type"
             if !matches!(
                 lang,
@@ -146,6 +146,7 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
                     | Lang::JavaScript
                     | Lang::Terraform
                     | Lang::Zig
+                    | Lang::Protobuf
             ) =>
         {
             Some(Kind::Type)
@@ -156,8 +157,9 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         "entity.name.variable" => Some(Kind::Var),
         // a declaration's only in these; PHP's and C's are accesses (`$this->x`, `n.value`)
         "variable.other.member" if matches!(lang, Lang::Rust | Lang::CSharp) => Some(Kind::Field),
-        // the field declarations of Go, Java, Python, Zig, TypeScript and JavaScript (a scope of the
-        // language's inside some: Java's constants', Python's builtins', TypeScript's property's)
+        // the field declarations of Go, Java, Python, Zig, Protocol Buffers, TypeScript and
+        // JavaScript (a scope of the language's inside some: Java's constants', Python's builtins',
+        // TypeScript's property's)
         "variable.other.member.declaration" => Some(Kind::Field),
         _ => None,
     })
@@ -653,6 +655,30 @@ mod tests {
                 (1, "type", "Err"),
                 (1, "type", "Id"),
                 (1, "fn", "main"),
+            ])
+        );
+    }
+
+    /// What a schema declares, its oneofs among it; the types its fields are of aren't listed,
+    /// nor is its package.
+    #[test]
+    fn protobuf_definitions_not_references() {
+        let text = "syntax = \"proto3\";\npackage a.b;\nimport \"c.proto\";\n\
+                    message Point {\n  .a.b.Kind kind = 1;\n  oneof value {\n    \
+                    string message = 2;\n  }\n  map<string, Point> points = 3;\n}\n\
+                    enum Kind {\n  RED = 0;\n}\n\
+                    service Points {\n  rpc Get(Point) returns (stream Point);\n}\n";
+        assert_eq!(
+            names("proto", text),
+            own(&[
+                (1, "class", "Point"),
+                (2, "field", "kind"),
+                (2, "union", "value"),
+                (3, "field", "message"),
+                (2, "field", "points"),
+                (1, "enum", "Kind"),
+                (1, "interface", "Points"),
+                (2, "fn", "Get"),
             ])
         );
     }

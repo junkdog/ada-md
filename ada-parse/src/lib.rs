@@ -76,6 +76,7 @@ mod pkgconfig;
 mod powershell;
 mod prim;
 mod properties;
+mod proto;
 mod python;
 mod r;
 mod regex;
@@ -664,6 +665,8 @@ fn carried_runs(lang: Lang) -> Option<(RunBlock, LineRuns)> {
         Lang::Perl => (perl::block_runs, perl::line_runs),
         Lang::R => (r::block_runs, r::line_runs),
         Lang::Zig => (zig::block_runs, zig::line_runs),
+        Lang::Protobuf => (proto::block_runs, proto::line_runs),
+        Lang::TextProto => (proto::block_runs_text, proto::line_runs_text),
         Lang::Haskell => (haskell::block_runs, haskell::line_runs),
         Lang::LiterateHaskell => (haskell::lhs::block_runs, haskell::lhs::line_runs),
         Lang::Elixir => (elixir::block_runs, elixir::line_runs),
@@ -720,6 +723,8 @@ fn carried<const SPANS: bool>(lang: Lang) -> Option<Block> {
         Lang::Perl if SPANS => perl::block,
         Lang::R if SPANS => r::block,
         Lang::Zig if SPANS => zig::block,
+        Lang::Protobuf if SPANS => proto::block,
+        Lang::TextProto if SPANS => proto::block_text,
         Lang::Haskell if SPANS => haskell::block,
         Lang::LiterateHaskell if SPANS => haskell::lhs::block,
         Lang::Elixir if SPANS => elixir::block,
@@ -1023,6 +1028,11 @@ fn scanner<const SPANS: bool>(lang: Lang) -> Scanner {
         Lang::R => out!(r::line),
         Lang::Zig if !SPANS => |_, _, _| unreachable!("Zig's runs come from its own scan"),
         Lang::Zig => out!(zig::line),
+        Lang::Protobuf | Lang::TextProto if !SPANS => {
+            |_, _, _| unreachable!("Protocol Buffers' runs come from its own scan")
+        }
+        Lang::Protobuf => out!(proto::line),
+        Lang::TextProto => out!(proto::line_text),
         Lang::Haskell if !SPANS => |_, _, _| unreachable!("Haskell's runs come from its own scan"),
         Lang::Haskell => out!(haskell::line),
         Lang::LiterateHaskell if !SPANS => {

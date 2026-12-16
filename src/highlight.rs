@@ -2658,7 +2658,9 @@ mod tests {
     /// `.pc` and its templates (`x.pc.in`, `x.pc.cmake`) are pkg-config's, where the set says Perl
     /// (its `pc`) or CMake (X-146); RISC-V's, MIPS's, Z80's, 6502's and 68k's assembly are ada's
     /// own, by tokens (```` ```riscv ````, ```` ```z80 ````, ```` ```m68k ````) and names (`.z80`,
-    /// `.a65`, `.x68`) the set has no syntax for (X-181, X-183). A file's
+    /// `.a65`, `.x68`) the set has no syntax for (X-181, X-183); a Protocol Buffers text file
+    /// with two extensions (`x.pb.txt`) is the text format's, where the set says plain text
+    /// (X-199). A file's
     /// name is read as bat reads it: the set's, then, where that names nothing, without a
     /// suffix bat ignores (`x.py.in`, `x.pyx.in`, X-145).
     #[test]
@@ -2682,6 +2684,7 @@ mod tests {
                 .any(|l| ours == Some(l.name()))
                     && full != ours
                 || full == Some("CMake") && file.and_then(Lang::configured_file).is_some()
+                || ours == Some(Lang::TextProto.name()) && file.is_some() && full != ours
         };
         let mut words = words();
         words.extend(["PowerShell", "powershell", "ps1", "PSM1", "psd1"].map(String::from));

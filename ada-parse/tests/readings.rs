@@ -781,6 +781,104 @@ fn zig() {
     readings("zig", Lang::Zig, text);
 }
 
+/// Protocol Buffers' schemas' readings (X-199, a scanner of ada's own): a file's head and its
+/// edition, options' dotted names with extensions' in them, comments, `export` and `local`,
+/// reserved and extension ranges, fields named as keywords, types by their place (a package's
+/// parts, a name over lines, a map's, one named `map`), oneofs, groups, enums, extensions,
+/// services and their methods, the text format in an option's value, escapes, a validation rule's
+/// regex and a resource's pattern that is none, a string open at its line's end. The departures
+/// from bat's grammar are pinned in ada-parse's `proto` tests.
+#[test]
+fn proto() {
+    let text = concat!(
+        "// Schemas' head; a comment's mark apart.\n",
+        "edition = \"2024\";\n",
+        "package foo.bar.v1;\n",
+        "import public \"a/b.proto\";\n",
+        "import option 'c.proto';\n",
+        "option java_package = \"com.example\" \".foo\";\n",
+        "option features.(pb.cpp).string_type = VIEW;\n",
+        "option optimize_for = SPEED;\n",
+        "\n",
+        "/* A message,\n",
+        " * over lines. */\n",
+        "export message Point {\n",
+        "  reserved 2, 15, 9 to 11, 100 to max;\n",
+        "  reserved \"foo\", 'bar';\n",
+        "  reserved baz, message;\n",
+        "  extensions 100 to 199 [\n",
+        "    declaration = { number: 100 full_name: \".foo.ext\" type: \"int32\" repeated: true },\n",
+        "    verification = DECLARATION\n",
+        "  ];\n",
+        "  option (my.opt) = true;\n",
+        "  optional string message = 1 [deprecated = true, (x.y).z = -1.5e3, default = \"v\\n\\x41\\101\\q\"];\n",
+        "  repeated .google.protobuf.Any option = 0x10;\n",
+        "  stringValue s = 4 [json_name = \"S\", features.utf8_validation = NONE];\n",
+        "  map<string, foo.Outer.Inner> to = 5;\n",
+        "  google.ads.OuterEnum\n",
+        "      .Inner long_one = 6;\n",
+        "  map map = 7; export local = 8;\n",
+        "  oneof pick {\n",
+        "    option (o) = { a: 1 };\n",
+        "    sfixed64 a = 9;\n",
+        "    group Old = 10 { required bytes b = 1; }\n",
+        "  }\n",
+        "  optional group Result = 11 [lazy = true] { optional float f = 1 [default = -inf]; }\n",
+        "  local enum Kind { option allow_alias = true; reserved 4; RED = 0; LOW = -1; ALL = 0xfF [(o) = \"x\"]; }\n",
+        "  message Inner {}\n",
+        "}\n",
+        "extend google.protobuf.FieldOptions { optional bool mine = 50000; }\n",
+        "service Points {\n",
+        "  option (svc) = MODE;\n",
+        "  rpc Get(stream Point) returns (stream .foo.Bar) {\n",
+        "    option (google.api.http) = {\n",
+        "      get: \"/v1/{name=points/*}\"\n",
+        "      additional_bindings { post: \"/v2\" body: \"*\" }, // a comment\n",
+        "      list: [1, -2.5, \"s\", True, RED], angles < k: nan >; [foo.ext]: 1\n",
+        "      [type.googleapis.com/foo.Bar] { x: .5 }\n",
+        "    };\n",
+        "  }\n",
+        "  rpc Put (Point)\n",
+        "    returns (Point);\n",
+        "}\n",
+        "message Rules {\n",
+        "  string id = 1 [(buf.validate.field).string.pattern = \"^[a-z]\\\\d{2,}(?:x|y)*$\"];\n",
+        "  string name = 2 [(validate.rules).string = { min_len: 1, pattern: '^\\\\w+' }];\n",
+        "  option (google.api.resource) = { type: \"t\" pattern: \"projects/{project}\" };\n",
+        "}\n",
+        "option open = \"open\n",
+        "message After {}\n",
+    );
+    readings("proto", Lang::Protobuf, text);
+}
+
+/// The text format's readings (X-199): comments, adjacent strings, numbers, values, fields named
+/// as keywords, both brackets of a message, lists, extensions' and types' names, numbers as
+/// fields, TensorFlow's here-documents, a string open at its line's end.
+#[test]
+fn textproto() {
+    let text = concat!(
+        "# proto-file: foo.proto\n",
+        "# proto-message: Point\n",
+        "name: \"x\" 'y'\n",
+        "  \"more\\n\\q\\303\\251\"\n",
+        "value: 1.5f count: -3 hex: 0x1F oct: 017 low: -inf ok: true f: f kind: RED_X\n",
+        "message { option: 1; enum: 2, }\n",
+        "angles < reserved: 3 > angles: < to: 1 >\n",
+        "list: [1, 2, \"s\", BLUE] list [{ a: 1 }, < b: 2 >] next: nan\n",
+        "[foo.bar.ext]: 5\n",
+        "[ type.googleapis.com/foo.Bar ] { x: 1e-06 }\n",
+        "1: 5 // not a comment\n",
+        "description: <<END\n",
+        "Given `x`, \"returns\" a { tensor }.\n",
+        " END\n",
+        "END\n",
+        "open: \"open\n",
+        "after: 1\n",
+    );
+    readings("textproto", Lang::TextProto, text);
+}
+
 /// Elixir's readings (X-138, a scanner of ada's own): a hashbang, a module's head, `@moduledoc`
 /// and `@doc` (a heredoc, a `~S` one, a string, `false`), attributes, `use`/`import`/`alias`,
 /// function heads with guards, defaults and `do:`, a head across lines, a protocol's head without
