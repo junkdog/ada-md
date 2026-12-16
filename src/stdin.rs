@@ -299,9 +299,9 @@ fn step(at: At, b: u8) -> (At, bool) {
 /// control string, a C1 ST of an 8-bit program's: it ends it as U+009C, which [`strip`] drops,
 /// so that text read as UTF-8 reads as the bytes did (PGR-007).
 pub fn text(bytes: Vec<u8>) -> String {
-    let bytes = match String::from_utf8(bytes) {
+    let bytes = match crate::utf8::string(bytes) {
         Ok(text) => return text,
-        Err(e) => e.into_bytes(),
+        Err(bytes) => bytes,
     };
     let mut out = String::with_capacity(bytes.len() + 16);
     let mut strip = Strip::default();

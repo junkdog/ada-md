@@ -26,8 +26,10 @@ use crate::filetype::{self, FileType};
 use crate::highlight::{self, Carrier, CodeSpans, Highlights, Lexer, SyntaxTheme};
 use crate::layout::{self, Layout, LayoutParams, LineNumbers};
 use crate::stdin::{Strip, Stripped};
+use crate::text::Text;
 use crate::theme::Theme;
 use crate::ui::Painter;
+use crate::utf8;
 
 use super::{Overlay, Sgr, end_line, start_line};
 
@@ -265,7 +267,7 @@ fn cut(buf: &[u8], scanned: usize, limits: Limits) -> Option<usize> {
 /// A run of whole lines of the input.
 pub(super) struct Piece {
     pub(super) index: usize,
-    pub(super) text: Arc<str>,
+    pub(super) text: Text,
     /// The file's line number of its first line.
     pub(super) first_line: u32,
     /// The lexer's state at its start: JSON's `/* */` left open, else the default.
@@ -288,7 +290,7 @@ pub(super) struct Paint<'a> {
 impl Paint<'_> {
     /// Paint a piece; `spare` is a layout no longer needed, and comes back for the next piece.
     pub(super) fn piece(&self, piece: Piece, spare: Layout) -> (Vec<u8>, Layout) {
-        let text = Arc::clone(&piece.text);
+        let text = piece.text.clone();
         let doc = doc::file::code_piece(text, self.lang, piece.first_line, piece.index as u64);
         let BlockKind::Code(code) = &doc.blocks[0].kind else {
             unreachable!("a piece is one code block");
@@ -475,9 +477,9 @@ fn read_pieces(
         if text.len() as u64 >= app::MAX_DOC_BYTES {
             return Err(line_too_long());
         }
-        let text: Arc<str> = match std::str::from_utf8(text) {
-            Ok(text) => Arc::from(text),
-            Err(_) => Arc::from(String::from_utf8_lossy(text)),
+        let text = match utf8::str(text) {
+            Some(text) => Text::from(text),
+            None => Text::from(String::from_utf8_lossy(text).into_owned()),
         };
         let p = Piece {
             index,

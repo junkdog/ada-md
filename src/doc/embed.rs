@@ -20,6 +20,8 @@ use super::{
     LinkRef, Run, RunKind, Slots, TextRange,
 };
 use crate::links::{self, LocalTarget, Resolved, Resolver};
+use crate::text::Text;
+use crate::utf8;
 
 /// The most notes deep an embed is transcluded: a note embedding one that embeds another, and so
 /// on. Deeper, an embed is its link. A note is never transcluded inside itself, however deep.
@@ -41,7 +43,7 @@ pub struct Note {
     pub path: PathBuf,
     /// Milliseconds since the epoch, when known: live reload watches it.
     pub mtime: Option<u64>,
-    pub text: Arc<str>,
+    pub text: Text,
 }
 
 /// The notes a note's embeds name, and theirs, as a load read them.
@@ -124,17 +126,15 @@ pub fn gather(path: &Path, text: &str, resolver: &dyn Resolver) -> Embeds {
 }
 
 /// A note's text, if it has at most `left` bytes.
-fn read(path: &Path, left: u64) -> Option<Arc<str>> {
+fn read(path: &Path, left: u64) -> Option<Text> {
     let file = fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
+    let size = file.metadata().map_or(0, |m| m.len());
+    let mut bytes = Vec::with_capacity(size.min(left) as usize);
     file.take(left + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > left {
         return None;
     }
-    Some(match String::from_utf8(bytes) {
-        Ok(text) => text.into(),
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into(),
-    })
+    Some(utf8::lossy(bytes).into())
 }
 
 /// The notes `text` may embed, found by a scan of its text rather than a parse: every wiki embed

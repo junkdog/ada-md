@@ -33,7 +33,7 @@ fuzz_target!(|data: &[u8]| {
     while !text.is_char_boundary(head) {
         head -= 1;
     }
-    let head: std::sync::Arc<str> = text[..head].into();
+    let head: ada::text::Text = text[..head].into();
     let notes = embed::targets(&text).into_iter().flat_map(|target| {
         [("fuzz.md", "n0.md"), ("n0.md", "n1.md")].map(|(from, path)| Note {
             from: from.into(),

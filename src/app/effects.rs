@@ -22,6 +22,7 @@ use crate::images::{self, mtime_of};
 use crate::links::{BuiltinResolver, Resolver};
 use crate::stdin::{Chunk, Chunks};
 use crate::text::{Tail, Text};
+use crate::utf8;
 
 pub struct Effects {
     /// stdin, served for the path `-`: what was read of it at startup, then its lines as
@@ -63,10 +64,10 @@ pub struct Effects {
 }
 
 impl Effects {
-    pub fn new(stdin: Option<Arc<str>>) -> Self {
+    pub fn new(stdin: Option<Text>) -> Self {
         Self {
             stdin: Arc::new(Mutex::new(Feed {
-                text: stdin.map(Text::from),
+                text: stdin,
                 ..Feed::default()
             })),
             rest: None,
@@ -518,11 +519,7 @@ pub(crate) fn read_on(path: &Path, from: u64, tx: Option<&Sender<Msg>>) -> Msg {
                     mtime: None,
                 });
             }
-            let text = match String::from_utf8(bytes) {
-                Ok(text) => text,
-                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-            };
-            appended(from, text)
+            appended(from, utf8::lossy(bytes))
         }
         Ok(None) => appended(u64::MAX, String::new()),
         // gone for a moment, as a file is while it's replaced: the next change reads it
@@ -551,9 +548,9 @@ fn take(feed: &mut Feed, max: usize) -> bool {
     // a newline never falls inside a character, nor inside an escape that it would end; in the
     // room past the text, so that a document that shows it takes the longer text uncopied
     let text = feed.text.get_or_insert_default();
-    match std::str::from_utf8(lines) {
-        Ok(lines) => text.push_str(lines),
-        Err(_) => text.push_str(&crate::stdin::text(lines.to_vec())),
+    match utf8::str(lines) {
+        Some(lines) => text.push_str(lines),
+        None => text.push_str(&crate::stdin::text(lines.to_vec())),
     }
     feed.start += whole;
     if feed.start * 2 >= feed.pending.len() {
@@ -633,10 +630,6 @@ pub fn load_doc_head(path: &Path, stdin: Option<&Text>, head: Option<Head>) -> M
             }
         }
         Ok(bytes) => {
-            let text = match String::from_utf8(bytes) {
-                Ok(text) => text,
-                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-            };
             // only its name or only its text says it's markdown
             let vault = match filetype {
                 Some(FileType::Markdown) | None => Vault::of(path),
@@ -645,7 +638,8 @@ pub fn load_doc_head(path: &Path, stdin: Option<&Text>, head: Option<Head>) -> M
             Msg::DocLoaded {
                 path: path.to_owned(),
                 mtime,
-                text: text.into(),
+                // the bytes read, where they were read to (MEM-028)
+                text: utf8::lossy(bytes).into(),
                 vault,
                 embeds: Default::default(),
                 doc: Computed(None),

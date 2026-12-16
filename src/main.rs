@@ -1,7 +1,6 @@
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs, thread};
 
@@ -17,6 +16,7 @@ use ada::links::{Resolver, RootedResolver};
 use ada::print::stream::Start;
 use ada::record::{self, Recorder, ReplayOptions};
 use ada::stdin::{Chunk, Chunks};
+use ada::text::Text;
 use ada::theme::Theme;
 use ada::{completions, config, print, search, theme};
 
@@ -249,7 +249,7 @@ const PREVIEW_ROWS: usize = 2000;
 
 /// What stdin holds.
 enum Piped {
-    Text(Arc<str>),
+    Text(Text),
     /// A PNG, JPEG or GIF, written to a file: ada's images are read from files.
     Image(PipedImage),
 }
@@ -400,7 +400,7 @@ fn read_stdin_start(
     Ok((Piped::Text(utf8(bytes)), Some((stdin, rest))))
 }
 
-fn text_of(bytes: Vec<u8>, forced: Option<FileType>) -> Result<Arc<str>, String> {
+fn text_of(bytes: Vec<u8>, forced: Option<FileType>) -> Result<Text, String> {
     if forced.is_none() && filetype::is_binary(&bytes) {
         return Err("stdin: binary input (-l names a type to show it anyway)".into());
     }
@@ -409,7 +409,7 @@ fn text_of(bytes: Vec<u8>, forced: Option<FileType>) -> Result<Arc<str>, String>
 
 /// `bytes` as text, what isn't UTF-8 in them replaced, but a C1 ST ending a control string
 /// ([`ada::stdin::text`]).
-fn utf8(bytes: Vec<u8>) -> Arc<str> {
+fn utf8(bytes: Vec<u8>) -> Text {
     ada::stdin::text(bytes).into()
 }
 
@@ -419,7 +419,7 @@ fn print_doc(
     theme: &Theme,
     resolver: &dyn Resolver,
     path: &Path,
-    fit: Option<(&Arc<str>, u16)>,
+    fit: Option<(&Text, u16)>,
 ) -> Result<bool, String> {
     // fzf exports the whole terminal as $COLUMNS, and the preview pane as $FZF_PREVIEW_COLUMNS.
     let env_number = |name| env::var(name).ok()?.trim().parse().ok();
@@ -533,15 +533,15 @@ fn print_doc(
     let mut image = None;
     let piped = path == Path::new("-");
     let (path, text, vault) = if let Some((text, _)) = fit {
-        (path, Arc::clone(text), Vault::of(path))
+        (path, text.clone(), Vault::of(path))
     } else if piped {
         match read_stdin(read, head, forced)? {
             Piped::Text(text) => (path, text, Vault::None),
-            Piped::Image(piped) => (&*image.insert(piped).path, Arc::from(""), Vault::None),
+            Piped::Image(piped) => (&*image.insert(piped).path, Text::default(), Vault::None),
         }
     } else {
         match app::load_doc_head(path, None, head) {
-            Msg::DocLoaded { text, vault, .. } => (path, Arc::from(&text), vault),
+            Msg::DocLoaded { text, vault, .. } => (path, text, vault),
             Msg::DocFailed { path, error } => return Err(format!("{}: {error}", path.display())),
             other => return Err(format!("unexpected {other:?}")),
         }
@@ -568,8 +568,7 @@ fn print_doc(
         true => ada::doc::embed::gather(path, &text, resolver),
         false => Default::default(),
     };
-    let shared = ada::text::Text::from(Arc::clone(&text));
-    let doc = filetype.parse_shared(path, &shared, config.flavor.dialect(vault), &embeds);
+    let doc = filetype.parse_shared(path, &text, config.flavor.dialect(vault), &embeds);
     // fzf redraws its preview pane for every file: its images can replace the last file's
     let reuse_ids = env::var_os("FZF_PREVIEW_LINES").is_some();
     let pictures = proto
@@ -619,7 +618,7 @@ fn print_doc(
 const FIT_BYTES: u64 = 256 * 1024;
 
 /// A file's text when it's small enough that it might fit on a screen ([`FIT_BYTES`]).
-fn small_file(path: &Path) -> Option<Arc<str>> {
+fn small_file(path: &Path) -> Option<Text> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > FIT_BYTES {
         return None;

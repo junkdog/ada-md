@@ -42,6 +42,7 @@ pub mod text;
 pub mod theme;
 mod toml_walk;
 pub mod ui;
+pub mod utf8;
 
 /// The cores to work on, eight at most. Read once a process: `available_parallelism` opens and
 /// reads the cgroup's CPU quota files, ~10 µs, which was 39% of a small note's print (PRN-007).

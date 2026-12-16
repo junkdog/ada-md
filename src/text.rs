@@ -9,11 +9,14 @@
 //! written, and a text whose end isn't the furthest (another grew past it first) copies, as one
 //! that runs out of room does: into a buffer twice as long, so that copies add up to twice the
 //! text at most. The room a buffer doesn't fill is never touched, and so isn't resident.
+//!
+//! A [`String`] becomes a text in its own allocation, whatever room it has left being the
+//! text's, so that a file is read once into the bytes every holder of it shares (MEM-028).
 
-use std::alloc::{self, Layout};
 use std::borrow::Borrow;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -27,15 +30,14 @@ pub struct Text {
     len: usize,
 }
 
-/// Room to grow in: `cap` bytes, the first `end` of them written, and UTF-8. A string read
-/// whole is a buffer with no room, its bytes `kept`'s.
+/// Room to grow in: a `Vec<u8>`'s allocation of `cap` bytes, the first `end` of them written, and
+/// UTF-8.
 struct Buf {
     ptr: NonNull<u8>,
     cap: usize,
     /// The furthest any text of the buffer was grown to. Bytes before it are never written
     /// again; a text that grows claims the bytes past it by moving it on.
     end: AtomicUsize,
-    kept: Option<Arc<str>>,
 }
 
 // SAFETY: a `Buf` is bytes in an allocation of its own. Bytes before `end` are only read, and a
@@ -45,39 +47,14 @@ unsafe impl Send for Buf {}
 unsafe impl Sync for Buf {}
 
 impl Buf {
-    /// A buffer of `cap` bytes, holding `parts` one after the other.
-    fn with(cap: usize, parts: &[&str]) -> Self {
-        let len: usize = parts.iter().map(|p| p.len()).sum();
-        let cap = cap.max(len).max(1);
-        let layout = Layout::array::<u8>(cap).expect("a text under isize::MAX bytes");
-        // SAFETY: `layout` isn't zero-sized, as `cap` is 1 at least
-        let ptr = NonNull::new(unsafe { alloc::alloc(layout) })
-            .unwrap_or_else(|| alloc::handle_alloc_error(layout));
-        let mut at = 0;
-        for part in parts {
-            // SAFETY: the parts add up to `len`, which `cap` holds, and the new allocation
-            // overlaps none of them
-            unsafe {
-                std::ptr::copy_nonoverlapping(part.as_ptr(), ptr.as_ptr().add(at), part.len());
-            }
-            at += part.len();
-        }
+    /// `text`'s allocation, with whatever room it has.
+    fn of(text: String) -> Self {
+        let mut bytes = ManuallyDrop::new(text.into_bytes());
         Buf {
-            ptr,
-            cap,
-            end: AtomicUsize::new(len),
-            kept: None,
-        }
-    }
-
-    /// A buffer with no room, of `text`'s bytes.
-    fn of(text: Arc<str>) -> Self {
-        Buf {
-            // an empty string's pointer dangles, but isn't null
-            ptr: NonNull::from(text.as_bytes()).cast(),
-            cap: text.len(),
-            end: AtomicUsize::new(text.len()),
-            kept: Some(text),
+            // the `Vec`'s own pointer, as a slice's may not be written past its length through
+            ptr: NonNull::new(bytes.as_mut_ptr()).expect("a Vec's pointer is never null"),
+            cap: bytes.capacity(),
+            end: AtomicUsize::new(bytes.len()),
         }
     }
 
@@ -93,12 +70,8 @@ impl Buf {
 
 impl Drop for Buf {
     fn drop(&mut self) {
-        if self.kept.is_some() {
-            return;
-        }
-        let layout = Layout::array::<u8>(self.cap).expect("allocated with this layout");
-        // SAFETY: allocated in `Buf::with` with this layout
-        unsafe { alloc::dealloc(self.ptr.as_ptr(), layout) }
+        // SAFETY: `Buf::of` took the pointer and the capacity from a `Vec<u8>` it didn't drop
+        drop(unsafe { Vec::from_raw_parts(self.ptr.as_ptr(), 0, self.cap) });
     }
 }
 
@@ -119,7 +92,6 @@ impl Text {
             return;
         }
         let (buf, len) = (&self.buf, self.len);
-        // a kept string's buffer has no room
         if buf.cap - len >= more.len()
             && buf
                 .end
@@ -128,8 +100,7 @@ impl Text {
         {
             // SAFETY: moving `end` from this text's length past `more` made those bytes this
             // text's alone: no text reads past its own length, which is `end` at most, and no
-            // other can move `end` from where this one put it back over them; `cap` holds them,
-            // and a buffer with room is its own allocation, no kept string's
+            // other can move `end` from where this one put it back over them; `cap` holds them
             unsafe {
                 let at = buf.ptr.as_ptr().add(len);
                 std::ptr::copy_nonoverlapping(more.as_ptr(), at, more.len());
@@ -137,12 +108,10 @@ impl Text {
             self.len += more.len();
             return;
         }
-        let len = len + more.len();
-        let buf = Buf::with((2 * len).max(MIN_ROOM), &[self.as_str(), more]);
-        *self = Text {
-            buf: Arc::new(buf),
-            len,
-        };
+        let mut text = String::with_capacity((2 * (len + more.len())).max(MIN_ROOM));
+        text.push_str(self);
+        text.push_str(more);
+        *self = Text::from(text);
     }
 }
 
@@ -170,7 +139,7 @@ impl Tail {
 
 impl Default for Text {
     fn default() -> Self {
-        Text::from(Arc::<str>::from(""))
+        Text::from(String::new())
     }
 }
 
@@ -194,8 +163,9 @@ impl Borrow<str> for Text {
     }
 }
 
-impl From<Arc<str>> for Text {
-    fn from(text: Arc<str>) -> Self {
+/// In the string's own allocation.
+impl From<String> for Text {
+    fn from(text: String) -> Self {
         let len = text.len();
         Text {
             buf: Arc::new(Buf::of(text)),
@@ -206,22 +176,7 @@ impl From<Arc<str>> for Text {
 
 impl From<&str> for Text {
     fn from(text: &str) -> Self {
-        Text::from(Arc::<str>::from(text))
-    }
-}
-
-impl From<String> for Text {
-    fn from(text: String) -> Self {
-        Text::from(Arc::<str>::from(text))
-    }
-}
-
-impl From<&Text> for Arc<str> {
-    fn from(text: &Text) -> Self {
-        match &text.buf.kept {
-            Some(kept) if kept.len() == text.len => Arc::clone(kept),
-            _ => Arc::from(text.as_str()),
-        }
+        Text::from(String::from(text))
     }
 }
 
@@ -261,16 +216,17 @@ impl fmt::Display for Text {
 mod tests {
     use super::*;
 
-    fn buf_of(text: &Text) -> Option<*const Buf> {
-        text.buf.kept.is_none().then_some(Arc::as_ptr(&text.buf))
+    fn buf_of(text: &Text) -> *const Buf {
+        Arc::as_ptr(&text.buf)
     }
 
     #[test]
     fn grows_in_place_and_keeps_what_was_read() {
         let mut text = Text::from("one\n");
+        let read = buf_of(&text);
         text.push_str("two\n");
         let first = buf_of(&text);
-        assert!(first.is_some(), "a fixed text moves into a buffer");
+        assert_ne!(first, read, "a text with no room moves into a buffer");
         let before = text.clone();
         text.push_str("three\n");
         assert_eq!(buf_of(&text), first, "room left: no copy");
@@ -306,16 +262,18 @@ mod tests {
     fn out_of_room_doubles() {
         let mut text = Text::default();
         let line = "0123456789abcdef\n";
+        // Miri takes minutes for them all
+        let lines = if cfg!(miri) { 500 } else { 10_000 };
         let mut copies = 0;
-        let mut last = None;
-        for _ in 0..10_000 {
+        let mut last = buf_of(&text);
+        for _ in 0..lines {
             text.push_str(line);
             if buf_of(&text) != last {
                 copies += 1;
                 last = buf_of(&text);
             }
         }
-        assert_eq!(text.len(), 10_000 * line.len());
+        assert_eq!(text.len(), lines * line.len());
         assert!(text.lines().all(|l| l == "0123456789abcdef"));
         // twice the length each time: a handful of copies for 170 KB
         assert!(copies <= 8, "{copies} copies");
@@ -349,15 +307,25 @@ mod tests {
         let mut text = Text::from("grün ");
         text.push_str("✜ ünïcode\n");
         assert_eq!(&*text, "grün ✜ ünïcode\n");
-        assert_eq!(Arc::<str>::from(&text).as_ref(), "grün ✜ ünïcode\n");
     }
 
     #[test]
-    fn a_string_read_whole_is_kept_not_copied() {
-        let read: Arc<str> = "read\n".into();
-        let text = Text::from(Arc::clone(&read));
-        assert!(std::ptr::eq(text.as_ptr(), read.as_ptr()));
-        assert!(Arc::ptr_eq(&Arc::<str>::from(&text), &read));
+    fn a_string_becomes_a_text_uncopied_and_grows_in_its_room() {
+        let mut read = String::with_capacity(64);
+        read.push_str("read\n");
+        let at = read.as_ptr();
+        let mut text = Text::from(read);
+        assert_eq!(text.as_ptr(), at);
+        let before = text.clone();
+        text.push_str("on\n");
+        assert_eq!(
+            (text.as_ptr(), &*text, &*before),
+            (at, "read\non\n", "read\n")
+        );
+        // past its room, a copy
+        text.push_str(&"x".repeat(64));
+        assert_ne!(text.as_ptr(), at);
+        assert_eq!(&*before, "read\n");
         assert_eq!(size_of::<Text>(), size_of::<Arc<str>>());
         assert_eq!(size_of::<Option<Text>>(), size_of::<Text>());
         assert_eq!(&*Text::default(), "");

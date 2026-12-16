@@ -10,7 +10,6 @@
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
@@ -20,6 +19,7 @@ use crate::filetype::FileType;
 use crate::highlight::{self, Highlighter, Kept, Lexer, SyntaxTheme};
 use crate::layout::{Layout, LayoutParams, LineNumbers};
 use crate::stdin::{Chunk, Chunks};
+use crate::text::Text;
 use crate::theme::Theme;
 
 use super::stream::{Paint, Piece};
@@ -337,7 +337,7 @@ impl<'a> Printer<'a> {
                 };
                 let piece = Piece {
                     index: *index,
-                    text: Arc::from(&*shown),
+                    text: Text::from(&*shown),
                     first_line: *line,
                     state: Default::default(),
                     spans,

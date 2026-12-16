@@ -453,7 +453,7 @@ fn answer(
                 _ => Msg::DocLoaded {
                     path,
                     mtime: u.arbitrary()?,
-                    text: doc.clone().into(),
+                    text: (&**doc).into(),
                     vault: ada::doc::Vault::None,
                     embeds: Default::default(),
                     doc: Computed(None),
@@ -1455,7 +1455,7 @@ fuzz_target!(|data: &[u8]| {
     s.send(Msg::DocLoaded {
         path: if stdin { "-".into() } else { doc_path(name) },
         mtime: Some(1),
-        text: doc.into(),
+        text: (&*doc).into(),
         vault: ada::doc::Vault::None,
         embeds: Default::default(),
         doc: Computed(None),

@@ -94,15 +94,14 @@ impl Build<'_> {
                 let at = match parsed.iter().position(|(p, _)| *p == note.path) {
                     Some(at) => at,
                     None => {
-                        let text = Text::from(&*note.text);
-                        let doc = guard::catch(|| markdown(&text, e.dialect, None)).flatten();
+                        let doc = guard::catch(|| markdown(&note.text, e.dialect, None)).flatten();
                         parsed.push((note.path.clone(), doc));
                         parsed.len() - 1
                     }
                 };
-                section(&note.text, parsed[at].1.as_ref()?, frag)?
+                Text::from(&*section(&note.text, parsed[at].1.as_ref()?, frag)?)
             }
-            None => Cow::Borrowed(&*note.text),
+            None => note.text.clone(),
         };
         let spent = e.budget.spent.get() + text.len();
         if spent > embed::MAX_TRANSCLUDED {
@@ -115,7 +114,6 @@ impl Build<'_> {
             depth: e.stack.depth + 1,
         };
         let inner = Embedding { stack: &stack, ..e };
-        let text = Text::from(&*text);
         let parse = std::panic::AssertUnwindSafe(|| markdown(&text, e.dialect, Some(inner)));
         Some((guard::catch(parse).flatten()?, note.path.clone()))
     }

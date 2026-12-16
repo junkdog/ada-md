@@ -8,10 +8,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use ada::doc::embed::{self, Note};
 use ada::doc::{self, Block, BlockKind, Dialect, Doc, Embeds, InlineStyle, LinkKind, Run, RunKind};
+use ada::text::Text;
 
 /// About 4 MB: past every cache but L3, and long enough that a sample isn't a handful of calls.
 pub const SIZE: usize = 4_000_000;
@@ -1628,7 +1628,7 @@ fn embeds() -> Generated {
     }
     let notes: Vec<String> = notes.into_iter().map(Option::unwrap).collect();
     let path = |i: usize| PathBuf::from(format!("n{i}.md"));
-    let shared: Vec<Arc<str>> = notes.iter().map(|t| Arc::from(t.as_str())).collect();
+    let shared: Vec<Text> = notes.iter().map(|t| Text::from(t.as_str())).collect();
     let read = (0..notes.len())
         .map(|i| {
             let from = path(i);

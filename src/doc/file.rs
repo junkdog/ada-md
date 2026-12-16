@@ -1,8 +1,6 @@
 //! Documents that aren't markdown: a code or text file becomes one code block, and an image file
 //! one image block, so that everything downstream treats them the way it treats a note.
 
-use std::sync::Arc;
-
 use crate::text::Text;
 
 use super::lines::{code_line_count, line_starts};
@@ -126,14 +124,14 @@ fn hash_on(prev: u64, text: &str) -> u64 {
 /// first of them line `first_line` of the file. `hash` stands in for a hash of the text, which
 /// only has to tell the pieces apart. As the [whole file](CodeBlock::whole_file) it comes from,
 /// it is its lines alone, so the pieces' rows add up to the file's.
-pub fn code_piece(text: Arc<str>, lang: Option<&str>, first_line: u32, hash: u64) -> Doc {
+pub fn code_piece(text: Text, lang: Option<&str>, first_line: u32, hash: u64) -> Doc {
     let lines = code_line_count(&text) as UnitId;
     Doc {
         blocks: vec![Block {
             kind: BlockKind::Code(Box::new(CodeBlock {
                 id: 0,
                 lang: lang.map(Into::into),
-                text: text.into(),
+                text,
                 hash,
                 first_line,
                 fenced: false,
