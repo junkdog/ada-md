@@ -79,6 +79,8 @@ pub fn append(doc: &mut Doc, (shown, colored): (&str, Option<&str>), shared: &Sh
     if !code.whole_file
         || code.diagram.is_some()
         || !code.text.ends_with('\n')
+        // one blank line counts as none, until the lines after it come
+        || doc.unit_count == 0
         || code.colors.is_some() != colored.is_some()
     {
         return false;
@@ -87,7 +89,8 @@ pub fn append(doc: &mut Doc, (shown, colored): (&str, Option<&str>), shared: &Sh
         return true;
     }
     let at = code.text.len() as u32;
-    let added = code_line_count(shown) as UnitId;
+    // a blank line alone is one here ([`super::more_lines`])
+    let added = code_line_count(shown).max(1) as UnitId;
     match &shared.text {
         Some(text) => code.text = text.clone(),
         None => code.text.push_str(shown),
@@ -125,7 +128,8 @@ fn hash_on(prev: u64, text: &str) -> u64 {
 /// only has to tell the pieces apart. As the [whole file](CodeBlock::whole_file) it comes from,
 /// it is its lines alone, so the pieces' rows add up to the file's.
 pub fn code_piece(text: Text, lang: Option<&str>, first_line: u32, hash: u64) -> Doc {
-    let lines = code_line_count(&text) as UnitId;
+    // a blank line alone is one of the file's
+    let lines = code_line_count(&text).max(usize::from(!text.is_empty())) as UnitId;
     Doc {
         blocks: vec![Block {
             kind: BlockKind::Code(Box::new(CodeBlock {

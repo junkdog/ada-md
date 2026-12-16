@@ -478,7 +478,8 @@ fn mapping_and_width_invariants() {
 /// Every search segment shows exactly its stretch of the unit's text, where it says it does.
 pub(crate) fn check_search_segs(l: &Layout, map: &crate::search::SearchMap, what: &str) {
     let mut last = 0;
-    for (i, seg) in l.search.iter().enumerate() {
+    for (i, seg) in l.segs(0..l.seg_count()) {
+        assert_eq!(l.seg(i), seg, "{what}: segment {i}");
         let r = l.seg_row(i);
         assert!(
             r >= last,
@@ -1266,6 +1267,159 @@ fn shown_code_is_the_code_laid_out() {
     }
 }
 
+/// LAY-016: a whole file's rows, which keep no text, spans or search segments, read as the same
+/// lines do in a block of a note, which keeps them all: whatever the lines hold (tabs, other
+/// control characters, NBSPs, wide and combining characters, CRLF, nothing), however they wrap,
+/// and wherever the file was cut when it grew.
+#[test]
+fn a_whole_files_rows_read_as_a_blocks() {
+    let glyphs = Theme::builtin().glyphs;
+    let pieces = [
+        "a",
+        "bc",
+        " ",
+        "\t",
+        "\u{a0}",
+        "à",
+        "日",
+        "e\u{301}",
+        "\u{85}",
+        "\u{1b}",
+        "\r",
+        "\r\n",
+        "\n",
+        "\n",
+        "\n\n",
+        "word and word",
+        "0123456789abcdefghijklmnopqrstuvwxyz",
+    ];
+    let mut seed = 0x4c41_5931_u32;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    let all = |l: &Layout| l.segs(0..l.seg_count()).collect::<Vec<_>>();
+    for case in 0..3000 {
+        let text: String = (0..next(24)).map(|_| pieces[next(pieces.len())]).collect();
+        let p = LayoutParams {
+            code_wrap: next(3) > 0,
+            bare: next(3) == 0,
+            code_labels: false,
+            ..params([1, 2, 5, 9, 24, 40, 90][next(7)])
+        };
+        let doc = crate::doc::file::code(&text, None);
+        let mut block = crate::doc::file::code(&text, None);
+        let BlockKind::Code(code) = &mut block.blocks[0].kind else {
+            panic!("a code block");
+        };
+        code.whole_file = false;
+        let what = format!("case {case}: {text:?} {p:?}");
+        let (file, note) = (layout(&doc, &glyphs, p), layout(&block, &glyphs, p));
+        assert!(file.is_file() && !note.is_file(), "{what}");
+        assert!(file.spans.is_empty() && file.search.is_empty(), "{what}");
+        // the block's rows between its top and bottom ones
+        assert_eq!(file.rows.len() + 2, note.rows.len(), "{what}");
+        let shown =
+            |(t, s): (&str, super::Span)| (t.to_owned(), s.width, s.key, s.inline, s.link());
+        for r in 0..file.rows.len() {
+            let (a, b) = (&file.rows[r], &note.rows[r + 1]);
+            let at = |k| match k {
+                RowKind::Code { line, from, .. } => (line, from),
+                k => panic!("{what}: {k:?}"),
+            };
+            assert_eq!((a.src, at(a.kind)), (b.src, at(b.kind)), "{what}: row {r}");
+            let a: Vec<_> = file.spans(r).map(shown).collect();
+            let b: Vec<_> = note.spans(r + 1).map(shown).collect();
+            assert_eq!(a, b, "{what}: row {r}");
+            let (a, b) = (r as u32, r as u32 + 1);
+            assert_eq!(
+                file.row_segs(a..a + 1),
+                note.row_segs(b..b + 1),
+                "{what}: row {r}"
+            );
+        }
+        assert_eq!(all(&file), all(&note), "{what}");
+        for (i, seg) in all(&file) {
+            assert_eq!(file.seg(i), seg, "{what}");
+            assert_eq!(file.seg_row(i) + 1, note.seg_row(i), "{what}");
+            assert!(file.unit_segs(seg.unit).contains(&i), "{what}");
+            for near in [0, file.seg_row(i), file.row_count()] {
+                let rows = file.file_unit_rows(seg.unit, near);
+                assert!(rows.contains(&file.seg_row(i)), "{what}");
+            }
+        }
+        assert_eq!(file.code, note.code, "{what}");
+
+        // what a search finds, and what the mouse picks, a row further down in the block
+        let map = crate::search::SearchMap::build(&doc, &glyphs);
+        for pattern in ["[a-z0-9]+", r"\w+ \w+", ".", "(?s)..+"] {
+            let matches = map.find(&crate::search::compile(pattern).unwrap());
+            let found = |l: &Layout, by: u32| {
+                let mut p = crate::search::Projection::new(&map, &matches, l);
+                p.cells.iter_mut().for_each(|c| c.row += by);
+                p
+            };
+            assert_eq!(found(&file, 1), found(&note, 0), "{what} /{pattern}/");
+        }
+        let view = |doc, layout, code_x| crate::select::View {
+            doc,
+            map: &map,
+            layout,
+            code_x,
+        };
+        for _ in 0..6 {
+            let x = next(4) as u16 * 3;
+            let (a, b) = (view(&doc, &file, x), view(&block, &note, x));
+            let rows = file.row_count().max(1) as usize;
+            let (r, c, r2, c2) = (next(rows) as u32, next(45), next(rows) as u32, next(45));
+            let (c, c2) = (c as u16, c2 as u16);
+            let anchor = a.place(r, c, false);
+            assert_eq!(anchor, b.place(r + 1, c, false), "{what}: {r}, {c}");
+            assert_eq!(a.word(r, c), b.word(r + 1, c), "{what}: {r}, {c}");
+            assert_eq!(a.unit(r, c), b.unit(r + 1, c), "{what}: {r}, {c}");
+            let Some(anchor) = anchor else { continue };
+            let head = a.head(anchor, r2, c2);
+            assert_eq!(head, b.head(anchor, r2 + 1, c2), "{what}: {r2}, {c2}");
+            let Some(head) = head else { continue };
+            let sel = crate::select::Selection { anchor, head };
+            let (p, q) = (a.pick(&sel), b.pick(&sel));
+            assert_eq!(p.segs, q.segs, "{what}: {sel:?}");
+            let mut cells = a.cells(&p, 0..file.row_count());
+            cells.iter_mut().for_each(|c| c.0 += 1);
+            assert_eq!(cells, b.cells(&q, 0..note.row_count()), "{what}: {sel:?}");
+        }
+
+        // grown from a cut after any of its lines
+        let cuts: Vec<usize> = text.match_indices('\n').map(|(i, _)| i + 1).collect();
+        let Some(&cut) = cuts.get(next(cuts.len().max(1))) else {
+            continue;
+        };
+        let mut doc = crate::doc::file::code(&text[..cut], None);
+        let measure = Measure::new(&doc, &glyphs);
+        let mut grown = layout_measured(&doc, &measure, &glyphs, p);
+        let from = doc.unit_count;
+        let shared = crate::doc::file::Shared::default();
+        if !crate::doc::file::append(&mut doc, (&text[cut..], None), &shared) {
+            assert_eq!(from, 0, "{what}: cut at {cut}");
+            continue;
+        }
+        assert_eq!(doc.unit_count, block.unit_count, "{what}: cut at {cut}");
+        if cut < text.len() {
+            assert!(super::append_lines(
+                &mut grown,
+                &doc,
+                &measure,
+                &glyphs,
+                (from, cut)
+            ));
+        }
+        assert_eq!(render(&grown), render(&file), "{what}: cut at {cut}");
+        assert_eq!(all(&grown), all(&file), "{what}: cut at {cut}");
+    }
+}
+
 /// FEAT-027: lines a whole file grew by lay out after its rows as the whole file lays out at
 /// once: the same rows, spans and search segments, its block as wide. When the line numbers grow
 /// a digit, the rows before change too, and the lines aren't appended.
@@ -1311,7 +1465,8 @@ fn appended_lines_lay_out_as_the_whole_file() {
         assert_eq!(render(&grown), render(&whole), "{case}");
         assert_eq!(grown.text, whole.text, "{case}");
         assert_eq!(grown.spans, whole.spans, "{case}");
-        assert_eq!(grown.search, whole.search, "{case}");
+        let segs = |l: &Layout| l.segs(0..l.seg_count()).collect::<Vec<_>>();
+        assert_eq!(segs(&grown), segs(&whole), "{case}");
         assert_eq!(grown.block_rows, whole.block_rows, "{case}");
         let kinds = |l: &Layout| {
             (0..l.rows.len())

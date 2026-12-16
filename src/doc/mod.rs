@@ -426,6 +426,17 @@ pub fn code_lines(text: &str) -> impl Iterator<Item = &str> {
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
 }
 
+/// The lines of `more`, which follows a text whose last line has ended, split as [`code_lines`]
+/// splits a whole text but for a blank line alone: there it is no line, here it is one
+/// (FEAT-027: a growing input's blank line that came by itself was lost).
+pub fn more_lines(more: &str) -> impl Iterator<Item = &str> {
+    (!more.is_empty())
+        .then(|| more.strip_suffix('\n').unwrap_or(more))
+        .into_iter()
+        .flat_map(|t| t.split('\n'))
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+}
+
 #[derive(Debug)]
 pub struct Table {
     /// Indexes per-document table data such as column measurements.

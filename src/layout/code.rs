@@ -1,22 +1,22 @@
 //! Code blocks (ADR-20): a background-filled block with the language on its top row, but in a
 //! print ([`LayoutParams::code_labels`](super::LayoutParams::code_labels)), and a row closing
 //! it. Those rows frame a fenced block in a note: a [whole file](crate::doc::CodeBlock::whole_file)
-//! is its lines alone, viewed or printed. With `code_wrap` on, long lines wrap with the theme's
-//! `↪`. With it off, each source line is one row whose code span
-//! is a fixed-width window, sliced at paint time by the shared horizontal offset, so scrolling
+//! is its lines alone, viewed or printed, and its rows keep no text of their own ([`file`]).
+//! With `code_wrap` on, long lines wrap with the theme's `↪`. With it off, each source line is
+//! one row whose code span is a fixed-width window, sliced at paint time by the shared horizontal offset, so scrolling
 //! sideways never relayouts. Highlighting is overlaid at paint, too. A printed file of code, or
 //! a man page viewed ([`LayoutParams::bare`](super::LayoutParams::bare)), has no columns of the
 //! block's own left of its lines, nor right of them when they wrap: a wrapped line's mark takes
 //! its continuation's first column.
 
 use std::borrow::Cow;
-use std::ops::Range;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::file::{self, Place};
 use super::wrap::{cut, text_width};
 use super::{Builder, CodeInfo, RowKind, push_span};
-use crate::doc::{CodeBlock, CodeLink, InlineStyle, LineRange, code_lines};
+use crate::doc::{CodeBlock, InlineStyle, LineRange, code_lines};
 use crate::highlight;
 use crate::theme::StyleKey;
 
@@ -28,99 +28,40 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
     {
         return;
     }
-    layout_from(b, code, src, (0, 0));
-}
-
-/// [`layout`]'s rows of `code`'s lines from line `from` (0-based) on, which starts at byte `at`
-/// of its text: all of them from `(0, 0)`, else those a whole file's text grew by (FEAT-027),
-/// laid out after its rows so far, its info widened to them.
-pub(super) fn layout_from(
-    b: &mut Builder<'_>,
-    code: &CodeBlock,
-    src: LineRange,
-    (from, at): (u32, usize),
-) {
-    let block = code.id;
-    let g = b.g;
-    let avail = b.avail();
-    // a print never scrolls sideways, so a bare block's left clip mark never shows, and its
-    // right one only where lines don't wrap
-    let bare = b.params.bare;
-    let lead = if bare {
-        0
-    } else {
-        [&g.wrap_mark, &g.code_clip[0]]
-            .iter()
-            .map(|s| s.width())
-            .max()
-            .unwrap_or(0)
-            .max(1) as u16
-    };
-    let trail = if bare && b.params.code_wrap {
-        0
-    } else {
-        g.code_clip[1].width().max(1) as u16
-    };
-    let inner = avail.saturating_sub(lead + trail).max(1);
-    // a bare block's continuations start with the mark, so they hold that much less
-    let rest = if bare {
-        inner.saturating_sub(g.wrap_mark.width() as u16).max(1)
-    } else {
-        inner
-    };
-
+    let columns = Columns::of(b);
     // a file of code is its lines alone: nothing around it to set it apart from
-    let framed = !code.whole_file;
-    if framed && from == 0 {
-        b.begin_row();
-        if lead > 0 {
-            b.spaces(lead, StyleKey::CodeBlock);
-        }
-        if let Some(lang) = code.lang.as_ref().filter(|_| b.params.code_labels) {
-            b.text(cut(lang, usize::from(inner)), StyleKey::CodeLabel);
-        }
-        b.fill(avail, StyleKey::CodeBlock);
-        let fence = if code.fenced {
-            LineRange::line(src.start)
-        } else {
-            LineRange::NONE
-        };
-        b.end_row(fence, RowKind::Decor);
+    if code.whole_file {
+        layout_file(b, code, (0, 0), &columns);
+        return;
     }
-
-    let mut count = from;
-    let mut widest = match from {
-        0 => 0,
-        _ => b
-            .out
-            .code
-            .get(block as usize)
-            .map_or(0, |i| usize::from(i.width)),
-    };
-    // a whole file's links, by line: a diff's paths and hunks (FEAT-029, FEAT-030)
-    let doc = b.doc;
-    let all_links: &[CodeLink] = if code.whole_file {
-        &doc.code_links
+    let Columns {
+        avail,
+        lead,
+        inner,
+        rest,
+    } = columns;
+    let g = b.g;
+    let block = code.id;
+    b.begin_row();
+    if lead > 0 {
+        b.spaces(lead, StyleKey::CodeBlock);
+    }
+    if let Some(lang) = code.lang.as_ref().filter(|_| b.params.code_labels) {
+        b.text(cut(lang, usize::from(inner)), StyleKey::CodeLabel);
+    }
+    b.fill(avail, StyleKey::CodeBlock);
+    let fence = if code.fenced {
+        LineRange::line(src.start)
     } else {
-        &[]
+        LineRange::NONE
     };
-    let mut links = &all_links[all_links.partition_point(|l| l.line < from)..];
-    for (n, raw) in code_lines(&code.text[at..]).enumerate() {
-        let n = n + from as usize;
+    b.end_row(fence, RowKind::Decor);
+
+    let mut count = 0;
+    let mut widest = 0;
+    for (n, raw) in code_lines(&code.text).enumerate() {
         count += 1;
         let line = expand_tabs(raw);
-        // the line's links, their bytes in the line as expanded
-        let mut on_line = Vec::new();
-        while let Some((l, rest)) = links.split_first()
-            && l.line as usize <= n
-        {
-            links = rest;
-            if l.line as usize == n
-                && let Some(bytes) = expanded(raw, &line, l.start as usize..l.end as usize)
-            {
-                on_line.push((l.link, bytes));
-            }
-        }
         let unit = code.first_unit + n as u32;
         let line_src = LineRange::line(code.first_line + n as u32);
         if b.params.code_wrap {
@@ -139,15 +80,6 @@ pub(super) fn layout_from(
                     let col = b.col;
                     let range = from..from + chunk.len() as u32;
                     b.search_seg(unit, range, col..col + text_width(chunk) as u16);
-                    let piece = from as usize..from as usize + chunk.len();
-                    for (link, bytes) in &on_line {
-                        let (s, e) = (bytes.start.max(piece.start), bytes.end.min(piece.end));
-                        if s < e {
-                            let at = |i: usize| col + text_width(&chunk[..i - piece.start]) as u16;
-                            let joined = s == piece.start && i > 0;
-                            b.code_hit(at(s)..at(e), *link, joined, None);
-                        }
-                    }
                 }
                 b.text(chunk, StyleKey::CodeText);
                 b.fill(avail, StyleKey::CodeBlock);
@@ -155,6 +87,7 @@ pub(super) fn layout_from(
                     block,
                     line: n as u32,
                     from,
+                    place: Place::Spans,
                 };
                 b.end_row(line_src, kind);
                 from += chunk.len() as u32;
@@ -167,10 +100,6 @@ pub(super) fn layout_from(
             if !line.is_empty() {
                 let col = b.col;
                 b.search_seg(unit, 0..line.len() as u32, col..col + inner);
-                for (link, bytes) in &on_line {
-                    let at = |i: usize| col.saturating_add(text_width(&line[..i]) as u16);
-                    b.code_hit(at(bytes.start)..at(bytes.end), *link, false, Some(col));
-                }
             }
             // The whole line, in a span `inner` columns wide that paint slices.
             let look = (StyleKey::CodeText, InlineStyle::NONE, None);
@@ -180,29 +109,14 @@ pub(super) fn layout_from(
                 block,
                 line: n as u32,
                 from: 0,
+                place: Place::Spans,
             };
             b.end_row(line_src, kind);
         }
         widest = widest.max(text_width(&line));
     }
-    if let Some(info) = b.out.code.get_mut(block as usize) {
-        // grown, the block keeps what it was highlighted as until its new key's comes: the
-        // document sets it (FEAT-027)
-        let was = match from {
-            0 => None,
-            _ => info.was,
-        };
-        *info = CodeInfo {
-            key: highlight::key(code),
-            was,
-            width: widest.min(usize::from(u16::MAX)) as u16,
-            window: inner,
-        };
-    }
+    set_info(b, code, widest, inner, None);
 
-    if !framed {
-        return;
-    }
     b.begin_row();
     b.fill(avail, StyleKey::CodeBlock);
     let last_code = code.first_line + count;
@@ -214,17 +128,88 @@ pub(super) fn layout_from(
     b.end_row(close, RowKind::Decor);
 }
 
-/// Bytes `bytes` of `raw`, a line as read, in `line`, the line with its tabs expanded: where the
-/// expanded text before them ends, as tab stops count from the line's start.
-fn expanded(raw: &str, line: &str, bytes: Range<usize>) -> Option<Range<usize>> {
-    raw.get(bytes.clone())?;
-    // a line with nothing to expand is the line as read
-    if line.as_ptr() == raw.as_ptr() {
-        return Some(bytes);
+/// The rows of whole file `code`'s lines from line `from` (0-based) on, which starts at byte `at`
+/// of its text: all of them from `(0, 0)`, else those its text grew by (FEAT-027), laid out after
+/// its rows so far, its info widened to them.
+pub(super) fn layout_file(
+    b: &mut Builder<'_>,
+    code: &CodeBlock,
+    (from, at): (u32, usize),
+    columns: &Columns,
+) {
+    // grown, the block keeps what it was highlighted as until its new key's comes: the document
+    // sets it (FEAT-027)
+    let was = (b.out.code.get(code.id as usize))
+        .filter(|_| from > 0)
+        .and_then(|info| info.was);
+    let widest = file::layout_from(b, code, (from, at), columns);
+    set_info(b, code, widest, columns.inner, was);
+}
+
+fn set_info(
+    b: &mut Builder<'_>,
+    code: &CodeBlock,
+    widest: usize,
+    window: u16,
+    was: Option<(u64, u32)>,
+) {
+    if let Some(info) = b.out.code.get_mut(code.id as usize) {
+        *info = CodeInfo {
+            key: highlight::key(code),
+            was,
+            width: widest.min(usize::from(u16::MAX)) as u16,
+            window,
+        };
     }
-    let at = |i: usize| expand_tabs(&raw[..i]).len();
-    let range = at(bytes.start)..at(bytes.end);
-    line.get(range.clone()).map(|_| range)
+}
+
+/// How a block of code divides the columns it has.
+pub(super) struct Columns {
+    /// All of them.
+    pub avail: u16,
+    /// Those left of a line, for a wrapped one's mark and the left clip mark.
+    pub lead: u16,
+    /// A line's, or a wrapped line's first row's.
+    pub inner: u16,
+    /// A wrapped line's later rows'.
+    pub rest: u16,
+}
+
+impl Columns {
+    pub fn of(b: &Builder<'_>) -> Self {
+        let (g, avail) = (b.g, b.avail());
+        // a print never scrolls sideways, so a bare block's left clip mark never shows, and its
+        // right one only where lines don't wrap
+        let bare = b.params.bare;
+        let lead = if bare {
+            0
+        } else {
+            [&g.wrap_mark, &g.code_clip[0]]
+                .iter()
+                .map(|s| s.width())
+                .max()
+                .unwrap_or(0)
+                .max(1) as u16
+        };
+        let trail = if bare && b.params.code_wrap {
+            0
+        } else {
+            g.code_clip[1].width().max(1) as u16
+        };
+        let inner = avail.saturating_sub(lead + trail).max(1);
+        // a bare block's continuations start with the mark, so they hold that much less
+        let rest = if bare {
+            inner.saturating_sub(g.wrap_mark.width() as u16).max(1)
+        } else {
+            inner
+        };
+        Columns {
+            avail,
+            lead,
+            inner,
+            rest,
+        }
+    }
 }
 
 /// Tabs to spaces at stops of four, and other control characters to spaces. Layout and the
@@ -710,7 +695,7 @@ fn stops_bytes(c: &[u8; 64]) -> Stops {
 
 /// Split a line into pieces, the first at most `first` columns wide and the rest at most `rest`.
 /// An empty line is one empty chunk.
-fn chunks(line: &str, first: u16, rest: u16) -> Vec<&str> {
+pub(super) fn chunks(line: &str, first: u16, rest: u16) -> Vec<&str> {
     // ASCII past `expand_tabs` has no control characters: a column a byte (LAY-01)
     if line.is_ascii() {
         let len = line.len();

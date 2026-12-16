@@ -10,6 +10,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::LinkState;
 use crate::doc::{CodeId, InlineStyle};
 use crate::highlight::{self, Highlights, Rule, Run, Words};
+pub use crate::layout::file::Cut;
 use crate::layout::{Layout, RowKind, Span};
 use crate::theme::{StyleKey, Theme};
 
@@ -19,15 +20,6 @@ pub fn span_style(theme: &Theme, span: &Span) -> Style {
     let link =
         span.link().is_some() && !matches!(span.key, StyleKey::Image | StyleKey::FootnoteRef);
     theme.span_style(span.key, span.inline, link)
-}
-
-/// A piece of a row's text, and the text after it as far as it goes (the layout's, a line's), so
-/// that a short piece can be copied at a fixed size.
-#[derive(Clone, Copy)]
-pub struct Cut<'a> {
-    pub text: &'a str,
-    /// From the piece's start on.
-    pub rest: &'a [u8],
 }
 
 /// What a row is painted into: any `FnMut(&str, Style)`, which gets every piece in its style.
@@ -70,9 +62,9 @@ pub struct Painter<'a> {
 }
 
 impl Painter<'_> {
-    /// Row `r`'s spans, each with the layout's text from its own on.
+    /// Row `r`'s spans, each with the layout's text from its own on: of a layout that keeps them.
     fn cuts(&self, r: usize) -> impl Iterator<Item = (Cut<'_>, &Span)> {
-        self.layout.spans(r).map(|(text, span)| {
+        self.layout.kept_spans(r).map(|(text, span)| {
             let rest = &self.layout.text.as_bytes()[span.start as usize..];
             (Cut { text, rest }, span)
         })
@@ -116,7 +108,10 @@ impl Painter<'_> {
             self.diagram_row(r, block, x, emit);
             return;
         }
-        let RowKind::Code { block, line, from } = row.kind else {
+        let RowKind::Code {
+            block, line, from, ..
+        } = row.kind
+        else {
             let Some(stripe) = &row.stripe() else {
                 for (piece, span) in self.cuts(r) {
                     emit.span(piece, span, false, || self.style(span));
@@ -169,7 +164,13 @@ impl Painter<'_> {
                 StyleKey::CodeBlock | StyleKey::CodeText | StyleKey::CodeWrapMark
             )
         };
-        let spans: Vec<_> = self.cuts(r).collect();
+        // a whole file's are made here, a block's in a note kept
+        let made = self.layout.file_spans(r);
+        let kept: Vec<_> = match &made {
+            Some(_) => Vec::new(),
+            None => self.cuts(r).map(|(cut, span)| (cut, *span)).collect(),
+        };
+        let spans = made.as_deref().unwrap_or(&kept);
         let code = spans.iter().position(|(_, s)| s.key == StyleKey::CodeText);
         let hl = LineHl {
             runs,
@@ -179,7 +180,7 @@ impl Painter<'_> {
             plain: tint == Style::new()
                 && palette.is_empty()
                 && code.is_some_and(|i| {
-                    let span = spans[i].1;
+                    let span = &spans[i].1;
                     span.inline == InlineStyle::NONE && span.link().is_none()
                 }),
         };
@@ -197,7 +198,8 @@ impl Painter<'_> {
         }
 
         let g = &self.theme.glyphs;
-        for (i, &(piece, span)) in spans.iter().enumerate() {
+        for (i, (piece, span)) in spans.iter().enumerate() {
+            let piece = *piece;
             let mut style = span_style(self.theme, span);
             if boxed(span.key) {
                 style = style.patch(tint);
@@ -244,7 +246,7 @@ impl Painter<'_> {
         let mut col = 0;
         let mut shown: Vec<(String, Style)> = Vec::new();
         for (text, span) in self.layout.spans(r) {
-            let style = self.style(span);
+            let style = self.style(&span);
             let at = usize::from(col);
             col += span.width;
             if at < usize::from(start) {

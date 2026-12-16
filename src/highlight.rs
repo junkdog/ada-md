@@ -1498,6 +1498,12 @@ impl<'a> Lines<'a> {
     fn new(text: &'a str) -> Self {
         Self(Some(text.strip_suffix('\n').unwrap_or(text)).filter(|t| !t.is_empty()))
     }
+
+    /// The lines of `more`, which follows lines already read, as [`crate::doc::more_lines`]
+    /// splits them.
+    fn more(more: &'a str) -> Self {
+        Self((!more.is_empty()).then(|| more.strip_suffix('\n').unwrap_or(more)))
+    }
 }
 
 impl<'a> Lines<'a> {
@@ -1744,7 +1750,7 @@ impl<'a> Highlighter<'a> {
             rules: theme.id,
             theme,
             state: Some(engine),
-            rest: Lines::new(if ansi { ansi::lines_of(more) } else { more }),
+            rest: Lines::more(if ansi { ansi::lines_of(more) } else { more }),
             lines: LineRuns::default(),
             buf: String::new(),
             earlier: base.cloned(),
@@ -4288,8 +4294,12 @@ mod tests {
             let engine = engine.unwrap_or_else(|| panic!("{lang}: a lexer"));
             let mut h = Highlighter::resume(2, Some(&base), engine, more, &theme);
             while h.step(usize::MAX) {}
-            let grown = h.finish();
+            let (grown, engine) = h.finish_keeping();
             assert_eq!(grown.line_count(), at_once.line_count(), "{lang}");
+            // a blank line that comes by itself is one more
+            let mut h = Highlighter::resume(3, None, engine.unwrap(), "\n", &theme);
+            while h.step(usize::MAX) {}
+            assert_eq!(h.finish().line_count(), 1, "{lang}");
             let lines = 0..at_once.line_count();
             assert!(
                 lines.clone().any(|n| at_once.line(n).len() > 1),

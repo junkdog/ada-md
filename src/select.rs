@@ -6,7 +6,7 @@
 //! Cells across a table copy as TSV, or as a GFM table once whole rows and the header are in,
 //! and a record card's as `header: value` lines.
 //!
-//! [`View`] measures a selection against one layout: the segments of [`Layout::search`] it
+//! [`View`] measures a selection against one layout: the search segments ([`Layout::seg`]) it
 //! covers, for paint, and the text, for the clipboard. It relies on those segments being in
 //! screen order.
 
@@ -51,7 +51,7 @@ pub struct View<'a> {
     pub code_x: u16,
 }
 
-/// A [`Pos`] on the layout: a segment of [`Layout::search`], and a byte of its unit.
+/// A [`Pos`] on the layout: a search segment ([`Layout::seg`]), and a byte of its unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct At {
     seg: usize,
@@ -61,7 +61,7 @@ struct At {
 /// What a selection covers on a layout.
 #[derive(Debug, Default)]
 pub struct Picked {
-    /// Segments of [`Layout::search`] by index, with the bytes of their unit that are in, in
+    /// The layout's search segments ([`Layout::seg`]) by index, with the bytes of their unit that are in, in
     /// screen order.
     pub segs: Vec<(usize, Range<u32>)>,
     tables: Vec<TablePick>,
@@ -101,8 +101,8 @@ pub struct Copied {
 }
 
 impl<'a> View<'a> {
-    fn segs(&self) -> &'a [SearchSeg] {
-        &self.layout.search
+    fn seg(&self, i: usize) -> SearchSeg {
+        self.layout.seg(i)
     }
 
     fn seg_text(&self, s: &SearchSeg) -> &'a str {
@@ -121,7 +121,7 @@ impl<'a> View<'a> {
         let row = self.layout.rows.get(self.row(i) as usize)?;
         let (start, block) = match row.kind {
             RowKind::Code { block, .. } if !self.layout.params.code_wrap => {
-                (self.segs()[i].col, block)
+                (self.seg(i).col, block)
             }
             RowKind::Diagram { block, x } => (x, block),
             _ => return None,
@@ -155,37 +155,36 @@ impl<'a> View<'a> {
         if let Some(at) = self.at_cell(row, col, after) {
             return Some(at);
         }
-        let segs = self.segs();
+        let count = self.layout.seg_count();
         let i = self.layout.row_segs(row..row).start;
         let last = |j: usize| At {
             seg: j,
-            off: segs[j].end,
+            off: self.seg(j).end,
         };
         let first = |j: usize| At {
             seg: j,
-            off: segs[j].start,
+            off: self.seg(j).start,
         };
         if after {
             i.checked_sub(1)
                 .map(last)
-                .or_else(|| (!segs.is_empty()).then(|| first(0)))
+                .or_else(|| (count > 0).then(|| first(0)))
         } else {
-            (i < segs.len())
+            (i < count)
                 .then(|| first(i))
-                .or_else(|| segs.len().checked_sub(1).map(last))
+                .or_else(|| count.checked_sub(1).map(last))
         }
     }
 
     /// The place at a cell of a row with text: in the segment under it, or past the end of the
     /// one before it, or at the start of the one after.
     fn at_cell(&self, row: u32, col: u16, after: bool) -> Option<At> {
-        let segs = self.segs();
         let Range { start: first, end } = self.layout.row_segs(row..row + 1);
         if first == end {
             return None;
         }
         for i in first..end {
-            let s = &segs[i];
+            let s = &self.seg(i);
             let c = match self.window(i) {
                 Some((start, x)) if col >= start => col.saturating_add(x),
                 _ => col,
@@ -194,7 +193,7 @@ impl<'a> View<'a> {
                 return Some(match i.checked_sub(1).filter(|&p| after && p >= first) {
                     Some(p) => At {
                         seg: p,
-                        off: segs[p].end,
+                        off: self.seg(p).end,
                     },
                     None => At {
                         seg: i,
@@ -226,7 +225,7 @@ impl<'a> View<'a> {
         let last = end - 1;
         Some(At {
             seg: last,
-            off: segs[last].end,
+            off: self.seg(last).end,
         })
     }
 
@@ -235,9 +234,10 @@ impl<'a> View<'a> {
     }
 
     fn pos(&self, at: At) -> Pos {
-        let s = &self.segs()[at.seg];
-        let nth = (self.segs()[..at.seg].iter())
-            .filter(|t| Self::holds(t, s.unit, at.off))
+        let s = self.seg(at.seg);
+        let first = self.layout.unit_segs(s.unit).start;
+        let nth = (self.layout.segs(first..at.seg))
+            .filter(|(_, t)| Self::holds(t, s.unit, at.off))
             .count();
         Pos {
             unit: s.unit,
@@ -249,7 +249,7 @@ impl<'a> View<'a> {
     /// Where `pos` is on this layout: its `nth` segment holding it, or the last there is.
     fn find(&self, pos: Pos) -> Option<At> {
         let mut found = None;
-        let holding = (self.segs().iter().enumerate())
+        let holding = (self.layout.segs(self.layout.unit_segs(pos.unit)))
             .filter(|(_, s)| Self::holds(s, pos.unit, pos.off))
             .map(|(i, _)| i);
         for (n, i) in holding.enumerate() {
@@ -263,13 +263,13 @@ impl<'a> View<'a> {
 
     /// The place `off` in the unit of segment `near`, in the segment nearest it that holds it.
     fn pos_near(&self, near: usize, off: u32) -> Pos {
-        let segs = self.segs();
-        let unit = segs[near].unit;
-        let after = (near..segs.len()).take_while(|&i| segs[i].unit == unit);
-        let before = (0..near).rev().take_while(|&i| segs[i].unit == unit);
+        let unit = self.seg(near).unit;
+        let of_unit = |&i: &usize| self.seg(i).unit == unit;
+        let after = (near..self.layout.seg_count()).take_while(of_unit);
+        let before = (0..near).rev().take_while(of_unit);
         let seg = after
             .chain(before)
-            .find(|&i| Self::holds(&segs[i], unit, off))
+            .find(|&i| Self::holds(&self.seg(i), unit, off))
             .unwrap_or(near);
         self.pos(At { seg, off })
     }
@@ -278,7 +278,7 @@ impl<'a> View<'a> {
     /// the one other character.
     pub fn word(&self, row: u32, col: u16) -> Option<Selection> {
         let at = self.near(row, col, false)?;
-        let unit = self.segs()[at.seg].unit;
+        let unit = self.seg(at.seg).unit;
         let text = self.map.unit_text(unit);
         let off = (at.off as usize).min(text.len());
         let (i, c) = match text[off..].chars().next() {
@@ -321,7 +321,7 @@ impl<'a> View<'a> {
     /// heading, a code line, a cell.
     pub fn unit(&self, row: u32, col: u16) -> Option<Selection> {
         let at = self.near(row, col, false)?;
-        let len = self.map.unit_text(self.segs()[at.seg].unit).len() as u32;
+        let len = self.map.unit_text(self.seg(at.seg).unit).len() as u32;
         Some(Selection {
             anchor: self.pos_near(at.seg, 0),
             head: self.pos_near(at.seg, len),
@@ -330,7 +330,7 @@ impl<'a> View<'a> {
 
     /// The end of the character at `at`, for an anchor the selection runs back from.
     fn past(&self, at: At) -> At {
-        let s = &self.segs()[at.seg];
+        let s = self.seg(at.seg);
         let text = self.map.unit_text(s.unit);
         let next = text
             .get(at.off as usize..)
@@ -360,9 +360,8 @@ impl<'a> View<'a> {
         if lo == hi {
             return Picked::default();
         }
-        let segs = self.segs();
-        let clip = |i: usize| {
-            let s = &segs[i];
+        let layout = self.layout;
+        let clip = |(i, s): (usize, SearchSeg)| {
             let a = if i == lo.seg {
                 lo.off.max(s.start)
             } else {
@@ -376,23 +375,24 @@ impl<'a> View<'a> {
             (i, a..b.max(a))
         };
         let nonempty = |(_, r): &(usize, Range<u32>)| !r.is_empty();
-        let unit = segs[lo.seg].unit;
+        let unit = self.seg(lo.seg).unit;
         let (tl, th) = (
             self.table_at(self.row(lo.seg)),
             self.table_at(self.row(hi.seg)),
         );
         // one unit: on its own, or a cell that wraps, among its neighbors' rows (a record card's
         // key shows on every card, so both ends must be on one)
-        let within = segs[hi.seg].unit == unit
-            && (segs[lo.seg..=hi.seg].iter().all(|s| s.unit == unit)
+        let covered = || layout.segs(lo.seg..hi.seg + 1);
+        let within = self.seg(hi.seg).unit == unit
+            && (covered().all(|(_, s)| s.unit == unit)
                 || tl
                     .filter(|_| tl == th)
                     .and_then(|t| Shown::of(self, t))
                     .is_some_and(|sh| sh.cell(self, lo.seg).0 == sh.cell(self, hi.seg).0));
         if within {
             return Picked {
-                segs: (lo.seg..=hi.seg)
-                    .filter(|&i| segs[i].unit == unit)
+                segs: covered()
+                    .filter(|(_, s)| s.unit == unit)
                     .map(clip)
                     .filter(nonempty)
                     .collect(),
@@ -416,13 +416,21 @@ impl<'a> View<'a> {
                 within: false,
             };
         }
+        if layout.is_file() {
+            // no tables, and its segments are quicker made in a run
+            return Picked {
+                segs: covered().map(clip).filter(nonempty).collect(),
+                tables: Vec::new(),
+                within: false,
+            };
+        }
         let mut out = Vec::new();
         let mut tables = Vec::new();
         let mut i = lo.seg;
         while i <= hi.seg {
             let shown = self.table_at(self.row(i)).and_then(|t| Shown::of(self, t));
             let Some(shown) = shown else {
-                out.push(clip(i));
+                out.push(clip((i, self.seg(i))));
                 i += 1;
                 continue;
             };
@@ -450,13 +458,12 @@ impl<'a> View<'a> {
     /// The cells `picked` covers on layout rows `rows`: each row with its columns, shifted as
     /// no-wrap code and diagrams are, counted from where rows start.
     pub fn cells(&self, picked: &Picked, rows: Range<u32>) -> Vec<(u32, Range<u16>)> {
-        let segs = self.segs();
         let first = picked
             .segs
             .partition_point(|(i, _)| self.row(*i) < rows.start);
         let mut out: Vec<(u32, Range<u16>, UnitId)> = Vec::new();
         for (i, r) in &picked.segs[first..] {
-            let (s, row) = (&segs[*i], self.row(*i));
+            let (s, row) = (self.seg(*i), self.row(*i));
             if row >= rows.end {
                 break;
             }
@@ -513,7 +520,6 @@ impl<'a> View<'a> {
     }
 
     fn text(&self, picked: &Picked) -> String {
-        let segs = self.segs();
         let roles = Roles::of(self.doc);
         let codes = self.doc.code_blocks();
         let mut drawn = vec![false; codes.len()];
@@ -527,7 +533,7 @@ impl<'a> View<'a> {
         let diagram_of = |i: usize| match self.layout.rows[self.row(i) as usize].kind {
             RowKind::Diagram { block, .. } => Some(block),
             _ => roles
-                .code(segs[i].unit)
+                .code(self.seg(i).unit)
                 .map(|(block, _)| block)
                 .filter(|&b| drawn.get(b as usize).copied().unwrap_or(false)),
         };
@@ -537,7 +543,7 @@ impl<'a> View<'a> {
         let mut k = 0;
         while k < picked.segs.len() {
             let (i, r) = &picked.segs[k];
-            let (s, row) = (&segs[*i], self.row(*i));
+            let (s, row) = (self.seg(*i), self.row(*i));
             let (item, text) = if let Some(t) =
                 (picked.tables.iter()).find(|t| self.layout.tables[t.at].rows.contains(&row))
             {
@@ -565,7 +571,7 @@ impl<'a> View<'a> {
                 let (mut range, mut last) = (r.clone(), row);
                 k += 1;
                 while let Some((j, r)) = picked.segs.get(k)
-                    && segs[*j].unit == unit
+                    && self.seg(*j).unit == unit
                 {
                     range.start = range.start.min(r.start);
                     range.end = range.end.max(r.end);
@@ -884,7 +890,7 @@ impl<'a> Shown<'a> {
 
     /// The position in the order shown of the row segment `i` is in, and its column.
     fn cell(&self, view: &View<'_>, i: usize) -> (usize, u16) {
-        let s = &view.segs()[i];
+        let s = view.seg(i);
         let line = view.layout.rows[view.row(i) as usize].src.start;
         let row = (self.lines.binary_search_by_key(&line, |l| l.0)).map_or(0, |i| self.lines[i].1);
         let col =
@@ -894,14 +900,14 @@ impl<'a> Shown<'a> {
 
     /// The segments of the cells `pick` covers, whole: a card's keys with its values.
     fn segs(&self, view: &View<'_>, pick: &TablePick) -> Vec<(usize, Range<u32>)> {
-        let segs = view.segs();
         let rows = &view.layout.tables[self.at].rows;
-        (view.layout.row_segs(rows.clone()))
-            .filter(|&i| {
+        let segs = view.layout.row_segs(rows.clone());
+        (view.layout.segs(segs))
+            .filter(|&(i, _)| {
                 let (row, col) = self.cell(view, i);
                 pick.rows.contains(&row) && pick.cols.contains(&col)
             })
-            .map(|i| (i, segs[i].start..segs[i].end))
+            .map(|(i, s)| (i, s.start..s.end))
             .collect()
     }
 
@@ -1389,7 +1395,7 @@ mod tests {
         assert_eq!(cut_copy("short".into()), ("short".into(), false));
     }
 
-    /// Everything here leans on [`Layout::search`] being in screen order.
+    /// Everything here leans on the search segments being in screen order.
     #[test]
     fn search_segments_are_in_screen_order() {
         let theme = Theme::builtin();
@@ -1407,7 +1413,7 @@ mod tests {
                         ..params(width)
                     };
                     let layout = crate::layout::layout(&doc, &theme.glyphs, p);
-                    let keys: Vec<_> = (layout.search.iter().enumerate())
+                    let keys: Vec<_> = (layout.segs(0..layout.seg_count()))
                         .map(|(i, s)| (layout.seg_row(i), s.col))
                         .collect();
                     assert!(

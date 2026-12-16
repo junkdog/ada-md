@@ -20,7 +20,7 @@ use crate::doc::{
     Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, RunKind, UnitId, code_lines,
 };
 use crate::geom;
-use crate::layout::{self, Layout, RowKind, expand_tabs, wrap};
+use crate::layout::{self, Layout, RowKind, SearchSeg, expand_tabs, wrap};
 use crate::theme::Glyphs;
 
 /// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI.
@@ -406,8 +406,80 @@ impl Projection {
     }
 }
 
+/// [`cells`] in a whole file (LAY-016): its units are its lines, each on rows of its own one after
+/// the other, and a file's links hide no text, so the matches and the rows they show on are walked
+/// together, with no segment looked up or sorted.
+fn file_cells(
+    map: &SearchMap,
+    matches: &[Match],
+    which: &[Range<u32>],
+    layout: &Layout,
+) -> Vec<Cells> {
+    let nowrap = !layout.params.code_wrap;
+    let mut cells = Vec::new();
+    // the unit of the match before, and its rows
+    let mut on = (UnitId::MAX, 0..0u32);
+    // the row looked at last, with its segment: its line's end is sought once, not for each match
+    // on a line of megabytes
+    let mut held: Option<(u32, SearchSeg)> = None;
+    // that row again, a byte on it, and the columns from the segment's start to the byte: a
+    // no-wrap line of n matches is measured once, not n times (F-012)
+    let mut measured = (u32::MAX, 0, 0);
+    for at in which.iter().cloned().flatten() {
+        let m = &matches[at as usize];
+        debug_assert!(
+            (map.units.get(m.unit as usize)).is_none_or(|u| u.kind == UnitKind::Visible),
+            "a whole file hides no text"
+        );
+        if on.0 != m.unit {
+            on = (m.unit, layout.file_unit_rows(m.unit, on.1.start));
+        }
+        let text = map.unit_text(m.unit);
+        // from the row the match starts on
+        let from = held.map_or(0, |(r, _)| r);
+        for row in layout.file_rows_from(on.1.clone(), m.start, from) {
+            let seg = match held {
+                Some((r, seg)) if r == row => seg,
+                _ => {
+                    let Some(seg) = layout.file_seg(row as usize) else {
+                        break;
+                    };
+                    held = Some((row, seg));
+                    seg
+                }
+            };
+            let (a, b) = (m.start.max(seg.start), m.end.min(seg.end));
+            if a >= b {
+                break;
+            }
+            let mut width = |to: u32| {
+                let (from, cols) = match measured {
+                    (r, from, cols) if r == row && from <= to => (from, cols),
+                    _ => (seg.start, 0),
+                };
+                let piece = text.get(from as usize..to as usize);
+                let cols = cols + piece.map_or(0, wrap::text_width);
+                measured = (row, to, cols);
+                geom::cells(cols)
+            };
+            cells.push(Cells {
+                row,
+                cols: seg.col.saturating_add(width(a))..seg.col.saturating_add(width(b)),
+                at,
+                hidden: false,
+                window: nowrap.then_some(seg.col),
+            });
+        }
+    }
+    debug_assert!(cells.is_sorted_by_key(|c| (c.row, c.cols.start)));
+    cells
+}
+
 /// The cells `matches[r]` show on, for each `r` of `which` (ascending), sorted by row.
 fn cells(map: &SearchMap, matches: &[Match], which: &[Range<u32>], layout: &Layout) -> Vec<Cells> {
+    if layout.is_file() {
+        return file_cells(map, matches, which, layout);
+    }
     let which = || which.iter().cloned().flatten();
     // Segments by unit, then by where they start in it. `reach[k]` is the furthest any
     // segment of `by_unit[..=k]` in the same unit ends, so a match finds its first segment by
@@ -438,14 +510,14 @@ fn cells(map: &SearchMap, matches: &[Match], which: &[Range<u32>], layout: &Layo
     let is_wanted = |unit: UnitId| {
         (wanted.get(unit as usize / 64)).is_some_and(|w| w & (1 << (unit % 64)) != 0)
     };
-    let mut by_unit: Vec<(u64, u32)> = (layout.search.iter().enumerate())
+    let mut by_unit: Vec<(u64, u32)> = (layout.segs(0..layout.seg_count()))
         .filter(|(_, s)| is_wanted(s.unit))
         .map(|(i, s)| (key(s.unit, s.start), i as u32))
         .collect();
     by_unit.sort_unstable();
     let mut reach: Vec<u32> = Vec::with_capacity(by_unit.len());
     for (k, &(at, i)) in by_unit.iter().enumerate() {
-        let end = layout.search[i as usize].end;
+        let end = layout.seg(i as usize).end;
         let same = k > 0 && by_unit[k - 1].0 >> 32 == at >> 32;
         reach.push(if same { reach[k - 1].max(end) } else { end });
     }
@@ -479,7 +551,7 @@ fn cells(map: &SearchMap, matches: &[Match], which: &[Range<u32>], layout: &Layo
                 let end = by_unit.partition_point(|&(k, _)| k < key(m.unit, m.end));
                 let from = first + reach[first..end].partition_point(|&r| r <= m.start);
                 for &(_, i) in &by_unit[from..end] {
-                    let seg = layout.search[i as usize];
+                    let seg = layout.seg(i as usize);
                     let (mut a, mut b) = (m.start.max(seg.start), m.end.min(seg.end));
                     if hidden {
                         // the math as it shows, not the padding that aligns its rows
@@ -673,7 +745,7 @@ mod tests {
                         if map.units[m.unit as usize].kind != UnitKind::Visible {
                             continue;
                         }
-                        for (i, seg) in layout.search.iter().enumerate() {
+                        for (i, seg) in layout.segs(0..layout.seg_count()) {
                             if seg.unit == m.unit && m.start.max(seg.start) < m.end.min(seg.end) {
                                 scanned.push((at as u32, layout.seg_row(i)));
                             }

@@ -353,3 +353,49 @@ impl<'a> Printer<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A blank line that comes by itself prints, and the lines after it are colored as they are
+    /// when they all come at once.
+    #[test]
+    fn a_blank_line_alone_is_printed() {
+        let theme = Theme::builtin();
+        let printed = |lang, batches: &[&str]| {
+            let params = LayoutParams {
+                width: 60,
+                max_width: None,
+                table_mode: Default::default(),
+                code_wrap: true,
+                code_labels: false,
+                bare: true,
+                line_numbers: LineNumbers::Code,
+                glyphs_gen: 0,
+                properties: Default::default(),
+                images: None,
+            };
+            let mut printer = Printer::new(How {
+                path: Path::new("-"),
+                forced: Some(FileType::Text { lang: Some(lang) }),
+                theme: &theme,
+                code_theme: &theme,
+                params,
+                dialect: Dialect::default(),
+            });
+            let mut out = Vec::new();
+            for batch in batches {
+                printer.batch(batch, &mut out).unwrap();
+            }
+            String::from_utf8(out).unwrap()
+        };
+        for lang in ["Rust", crate::highlight::ANSI] {
+            let whole = printed(lang, &["let a = 1; /* x\n\n\n*/ let b = 2;\n"]);
+            assert_eq!(whole.lines().count(), 4);
+            let apart = printed(lang, &["let a = 1; /* x\n", "\n", "\n", "*/ let b = 2;\n"]);
+            assert_eq!(apart, whole, "{lang}");
+        }
+        assert_eq!(printed("Rust", &["\n", "x\n"]), printed("Rust", &["\nx\n"]));
+    }
+}

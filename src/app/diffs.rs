@@ -1,7 +1,7 @@
 //! A diff's files and commits (X-174): where `n`/`N` jump to before any search, and what `o`
 //! lists in place of headings, each file with how it changed.
 
-use crate::doc::{CodeLink, Doc, ImageSize, LinkId, LinkKind, LinkRef, code_lines};
+use crate::doc::{CodeLink, Doc, ImageSize, LinkId, LinkKind, LinkRef, code_lines, more_lines};
 use crate::layout::Layout;
 
 /// A file in a diff, or a commit in `git log -p`.
@@ -604,7 +604,7 @@ impl PathScan {
     pub fn scan(&mut self, text: &str) -> Found {
         let first = self.count;
         let mut found = Found::default();
-        for l in code_lines(text) {
+        for l in more_lines(text) {
             let line = self.line;
             self.line += 1;
             let before = std::mem::take(&mut self.before);

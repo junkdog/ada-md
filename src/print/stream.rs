@@ -578,6 +578,8 @@ fn read_pieces(
             }
             piece(&buf)?
         }
+        // the whole input a blank line, which the whole print has no row for: the fuzzer's only
+        None if buf == b"\n" => piece(b"")?,
         None => piece(&buf)?,
     };
     send(last, &[]);
@@ -740,6 +742,29 @@ mod tests {
         let text = "a line\n\n\n".repeat(LINES * 3);
         same(text.as_bytes(), None, 80, LineNumbers::Code);
         same(format!("{text}\n").as_bytes(), None, 80, LineNumbers::Off);
+    }
+
+    /// Blank lines at the start, the end and alone, wherever the pieces are cut.
+    #[test]
+    fn blank_lines_print_as_the_whole_does() {
+        for text in [
+            "",
+            "\n",
+            "\n\n",
+            "\n\n\n",
+            "a\n\n",
+            "\na",
+            "\n\na\n\n\n",
+            "a\n\n\nb\n",
+            "\r\n",
+        ] {
+            for (piece, lines) in [(1, 1), (1, 9), (2, 1), (3, 2), (64, 1)] {
+                for lang in [None, Some("Rust")] {
+                    let limits = Limits { piece, lines };
+                    same_at(text.as_bytes(), lang, 40, LineNumbers::Code, limits);
+                }
+            }
+        }
     }
 
     #[test]

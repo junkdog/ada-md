@@ -3,6 +3,7 @@
 
 mod code;
 mod diagram;
+pub mod file;
 mod splice;
 mod table;
 pub mod wrap;
@@ -27,6 +28,8 @@ use crate::doc::{
 };
 use crate::images;
 use crate::theme::{Glyphs, StyleKey};
+use file::FileRows;
+pub use file::Place;
 pub use splice::{Cut, splice};
 pub(crate) use splice::{put, reserve};
 use table::ColMeasure;
@@ -248,12 +251,13 @@ pub enum RowKind {
     Blank,
     /// Borders, rules, code-block padding.
     Decor,
-    /// A row of code: the block's [`CodeId`], the line within the block, and the byte offset
-    /// in the (tab-expanded) line where this row's piece of it starts.
+    /// A row of code: the block's [`CodeId`], the line within the block, the byte offset in the
+    /// (tab-expanded) line where this row's piece of it starts, and where that text is.
     Code {
         block: CodeId,
         line: u32,
         from: u32,
+        place: Place,
     },
     /// A row reserved for [`Layout::images`]`[slot]`, which paint draws over it.
     Image {
@@ -278,6 +282,7 @@ pub enum RowKind {
 pub struct Row {
     /// Its first span in [`Layout::spans`]: a row's spans run to the next row's first, the last
     /// row's to the end, so it doesn't keep its end (MEM-019). Read them with [`Layout::spans`].
+    /// A whole file's row has none, and this is the byte its text starts at ([`Place`]).
     pub first_span: u32,
     /// The source lines this row renders; `LineRange::NONE` for decoration.
     pub src: LineRange,
@@ -313,7 +318,8 @@ pub struct Hit {
 /// column `col` of its row (ADR-12). In no-wrap code, `col` is where the code's window starts,
 /// and paint shifts by the horizontal offset. Its row isn't kept here but in
 /// [`Layout::row_segs`] (MEM-019: 20 bytes to 16, XL's layout holds 79k of them): read it with
-/// [`Layout::seg_row`].
+/// [`Layout::seg_row`]. A whole file's aren't kept at all, but made as they're read
+/// ([`Layout::seg`], LAY-016).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchSeg {
     pub unit: UnitId,
@@ -507,9 +513,13 @@ pub struct Layout {
     pub numbers: u16,
     /// Blank columns on each side; the git gutter draws in the left one.
     pub margin: u16,
-    /// The arena all spans point into.
+    /// The arena all spans point into; in a whole file's layout, the lines not shown as they're
+    /// written.
     pub text: String,
     pub spans: Vec<Span>,
+    /// What the rows of a whole file have in common (LAY-016): set when the document is one, and
+    /// the layout then has no spans, search segments or row starts of them.
+    file: Option<FileRows>,
     /// Where the last span ends: the text's length once laid out. While a line is laid out, the
     /// text can run ahead of it ([`Builder::emit_line`] copies a run of segs before their spans).
     spans_end: u32,
@@ -521,8 +531,9 @@ pub struct Layout {
     pub anchor_rows: Vec<u32>,
     pub headings: Vec<HeadingRow>,
     pub hits: Vec<Hit>,
-    /// Search units → rows and columns, in screen order: by row, then column.
-    pub search: Vec<SearchSeg>,
+    /// Search units → rows and columns, in screen order: by row, then column. Read them with
+    /// [`Layout::seg`], which has a whole file's too.
+    search: Vec<SearchSeg>,
     /// Row `r`'s segments in [`Layout::search`] start at `row_segs[r]`, and run to the next
     /// row's start: one past the last row, the segments' end. Empty where `search` is (print).
     row_segs: Vec<u32>,
@@ -548,6 +559,7 @@ impl Layout {
             margin: 0,
             text: String::new(),
             spans: Vec::new(),
+            file: None,
             spans_end: 0,
             rows: Vec::new(),
             block_rows: Vec::new(),
@@ -589,8 +601,11 @@ impl Layout {
         shift(hit.cols.start)..shift(hit.cols.end)
     }
 
-    /// Row `r`'s spans, as indices into [`Layout::spans`].
+    /// Row `r`'s spans, as indices into [`Layout::spans`]: none of a whole file's, which keeps none.
     pub fn row_spans(&self, r: usize) -> Range<usize> {
+        if self.is_file() {
+            return 0..0;
+        }
         let first = self.rows[r].first_span as usize;
         let end = self
             .rows
@@ -600,7 +615,14 @@ impl Layout {
     }
 
     /// Row `r`'s spans with their text.
-    pub fn spans<'a>(&'a self, r: usize) -> impl Iterator<Item = (&'a str, &'a Span)> + 'a {
+    pub fn spans<'a>(&'a self, r: usize) -> impl Iterator<Item = (&'a str, Span)> + 'a {
+        let made = self.file_spans(r);
+        let made = (0..5).map_while(move |i| made.as_ref()?.get(i).map(|(p, s)| (p.text, *s)));
+        made.chain(self.kept_spans(r).map(|(text, s)| (text, *s)))
+    }
+
+    /// [`Layout::spans`] of a layout that keeps them, any but a whole file's.
+    pub fn kept_spans<'a>(&'a self, r: usize) -> impl Iterator<Item = (&'a str, &'a Span)> + 'a {
         let Range { start: first, end } = self.row_spans(r);
         self.spans[first..end]
             .iter()
@@ -630,45 +652,87 @@ impl Layout {
 
     /// The first row of the block whose first search unit is `unit`, which an Obsidian `^id`
     /// names (OBS-009); failing that (a table whose first cell is empty), the first row showing a
-    /// later unit. Sought when a link to it is followed, not at every layout: from
-    /// [`Layout::search`], so on screen only.
+    /// later unit. Sought when a link to it is followed, not at every layout: from the search
+    /// segments ([`Layout::segs`]), so on screen only.
     pub fn block_row(&self, unit: UnitId) -> Option<u32> {
-        let exact = self.search.iter().position(|s| s.unit == unit);
+        // the units of a whole file come in its rows' order
+        let of = self.unit_segs(unit);
+        let exact = self.segs(of.clone()).find(|(_, s)| s.unit == unit);
         exact
-            .or_else(|| self.search.iter().position(|s| s.unit > unit))
-            .map(|i| self.seg_row(i))
+            .or_else(|| {
+                let from = if self.is_file() { of.start } else { 0 };
+                (self.segs(from..self.seg_count())).find(|(_, s)| s.unit > unit)
+            })
+            .map(|(i, _)| self.seg_row(i))
     }
 
-    /// The row segment `i` of [`Layout::search`] is on.
+    /// How many search segments there are.
+    pub fn seg_count(&self) -> usize {
+        match &self.file {
+            Some(file) => file.segs_before(u32::MAX, self.rows.len()),
+            None => self.search.len(),
+        }
+    }
+
+    /// Search segment `i`, counted in screen order: by row, then column.
+    pub fn seg(&self, i: usize) -> SearchSeg {
+        match &self.file {
+            Some(file) => (self.file_seg(file.seg_row(i) as usize)).expect("a row with a segment"),
+            None => self.search[i],
+        }
+    }
+
+    /// Segments `range`, each with its index: a run of them is quicker than [`Layout::seg`] of
+    /// each.
+    pub fn segs(&self, range: Range<usize>) -> impl Iterator<Item = (usize, SearchSeg)> + '_ {
+        let (kept, rows) = match &self.file {
+            Some(_) if range.is_empty() => (0..0, 0..0),
+            Some(file) => (0..0, file.seg_row(range.start) as usize..self.rows.len()),
+            None => (range.clone(), 0..0),
+        };
+        let made = rows.filter_map(|r| self.file_seg(r));
+        let all = self.search[kept].iter().copied().chain(made);
+        range.zip(all)
+    }
+
+    /// Segments that hold all of unit `unit`'s: those on its rows in a whole file, where they're
+    /// easily told, and every one in another layout.
+    pub fn unit_segs(&self, unit: UnitId) -> Range<usize> {
+        if self.is_file() {
+            self.row_segs(self.file_unit_rows(unit, 0))
+        } else {
+            0..self.search.len()
+        }
+    }
+
+    /// The row search segment `i` is on.
     pub fn seg_row(&self, i: usize) -> u32 {
+        if let Some(file) = &self.file {
+            return file.seg_row(i);
+        }
         // the last row starting at or before it: rows without segments start where the next does
         (self.row_segs.partition_point(|&first| first as usize <= i) as u32).saturating_sub(1)
     }
 
-    /// [`Layout::seg_row`], looked for from row `from` on when segment `i` is on it or after it:
-    /// rows 1, 2, 4… past `from` until one starts past it, then halving the last such step. A
-    /// search's matches come in order, so their segments' rows mostly do too, a few rows apart:
-    /// halving the whole map for each, projecting 18k matches on XL took 18% longer (MEM-019).
+    /// [`Layout::seg_row`], looked for from row `from` on when segment `i` is on it or after it,
+    /// in doubling steps and then by halves. A search's matches come in order, so their segments'
+    /// rows mostly do too, a few rows apart: halving the whole map for each, projecting 18k
+    /// matches on XL took 18% longer (MEM-019).
     pub fn seg_row_from(&self, i: usize, from: u32) -> u32 {
-        let from = from as usize;
-        let Some(ahead) = (self.row_segs.get(from))
-            .filter(|&&first| first as usize <= i)
-            .map(|_| &self.row_segs[from + 1..])
-        else {
-            return self.seg_row(i);
-        };
-        // the last row starting at or before it: `from` and the rows after it that do
-        let (mut lo, mut step) = (0, 1);
-        while lo + step <= ahead.len() && ahead[lo + step - 1] as usize <= i {
-            lo += step;
-            step *= 2;
+        if let Some(file) = &self.file {
+            return file.seg_row(i);
         }
-        let window = &ahead[lo..ahead.len().min(lo + step)];
-        (from + lo + window.partition_point(|&first| first as usize <= i)) as u32
+        let past = seek(&self.row_segs, from as usize, |&first| first as usize <= i);
+        (past as u32).saturating_sub(1)
     }
 
-    /// The segments of [`Layout::search`] on `rows`.
+    /// The search segments on `rows`.
     pub fn row_segs(&self, rows: Range<u32>) -> Range<usize> {
+        if let Some(file) = &self.file {
+            let at = |r| file.segs_before(r, self.rows.len());
+            let start = at(rows.start);
+            return start..at(rows.end).max(start);
+        }
         let at = |r: u32| {
             (self.row_segs.get(r as usize)).map_or(self.search.len(), |&first| first as usize)
         };
@@ -692,6 +756,9 @@ impl Layout {
 
     /// End [`Layout::row_segs`] past the last row, once laid out with its search segments.
     fn end_segs(&mut self) {
+        if self.is_file() {
+            return;
+        }
         let end = self.search.len() as u32;
         self.row_segs.resize(self.rows.len() + 1, end);
     }
@@ -703,6 +770,29 @@ impl Layout {
         let prev = row.checked_sub(1).map(|r| self.rows[r as usize].src.start);
         (start != 0 && prev != Some(start)).then_some(start)
     }
+}
+
+/// The first of `items` that isn't `before`, where those that are come first: looked for from
+/// `near` on when it's there or after it, 1, 2, 4… items on until one isn't, then halving the last
+/// such step; anywhere, when it isn't.
+fn seek<T>(items: &[T], near: usize, before: impl Fn(&T) -> bool) -> usize {
+    let Some(ahead) = items
+        .get(near)
+        .filter(|t| before(t))
+        .map(|_| &items[near + 1..])
+    else {
+        return match near.checked_sub(1).and_then(|i| items.get(i)) {
+            Some(last) if before(last) => near,
+            _ => items.partition_point(before),
+        };
+    };
+    let (mut lo, mut step) = (0, 1);
+    while lo + step <= ahead.len() && before(&ahead[lo + step - 1]) {
+        lo += step;
+        step *= 2;
+    }
+    let window = &ahead[lo..ahead.len().min(lo + step)];
+    near + 1 + lo + window.partition_point(before)
 }
 
 /// Lay out a document, measuring it first. Use [`layout_measured`] to reuse a [`Measure`].
@@ -889,7 +979,7 @@ fn lay_out_extent(b: &mut Builder<'_>, from: usize, extent: Extent<'_>) -> Optio
     (to < len).then_some(to)
 }
 
-/// [`layout_measured`] for print, which reads only the rows: without [`Layout::search`] and
+/// [`layout_measured`] for print, which reads only the rows: without the search segments and
 /// [`Layout::hits`], which only the TUI's search and link focus read (MEM-05: 2–3% of a print's
 /// instructions; XL's map is 1.6 MiB, though it sat in heap the peak held anyway). On this thread
 /// alone: a large note prints from its [`Pieces`] (LAY-015), unless it has marks or images.
@@ -1089,27 +1179,27 @@ fn relayout_lines(
         mut tables,
         mut code,
         mut images,
+        file,
         ..
     } = spare;
+    // the text of the file it was of, which may be another's by now
+    drop(file);
     text.clear();
     // A layout's text is 1.0–3.2× its source (median 1.4 over the vault's notes past 20 KB): room
     // for twice that up front, so it seldom grows. Grown by doubling, its capacity landed anywhere
     // up to twice its length, set by how the first bytes came, and a large text held both copies
     // while it moved (XL's print +2.7 MiB at O-24, which copies a line at a time). The room it
-    // doesn't fill is never touched, so it isn't resident. The source is the last line's start, or
-    // a whole file's code when that's longer: a one-line file's last line starts at 0, and its
-    // text grew by doubling from a row's 100 bytes, each copy left resident (huge.json's print
-    // +3.6 MiB, MEM-014).
+    // doesn't fill is never touched, so it isn't resident. The source is the last line's start. A
+    // whole file's layout copies only the lines it can't share, and takes room at the first
+    // ([`file`]); but a mermaid file's drawn diagram has spans and text as a note's does.
     let whole = match doc.blocks.first().map(|b| &b.kind) {
-        Some(BlockKind::Code(code)) if code.whole_file => Some(code.text.len()),
+        Some(BlockKind::Code(code)) if code.whole_file && code.diagram.is_none() => {
+            Some(code.text.len())
+        }
         _ => None,
     };
-    let source = doc
-        .line_starts
-        .last()
-        .map_or(0, |&s| s as usize)
-        .max(whole.unwrap_or(0));
-    let text_room = 2 * source;
+    let source = whole.unwrap_or(doc.line_starts.last().map_or(0, |&s| s as usize));
+    let text_room = if whole.is_some() { 0 } else { 2 * source };
     if text.capacity() < text_room - text_room / 8 {
         // as `room` does
         text = String::new();
@@ -1125,8 +1215,8 @@ fn relayout_lines(
     // 0.036, 0.047). A whole file's, as a printed piece of a log, whose rows run far longer than
     // a note's (by the note's ratios, the 80 MB log's print +0.8–1.0 MiB): a row a line, and
     // when long lines wrap, one more each row's width of its bytes, and an eighth over (a
-    // one-line JSON file is all wrapped rows). A spare's buffers keep their room when it's near
-    // enough ([`room`]).
+    // one-line JSON file is all wrapped rows); it keeps no spans or segments (LAY-016). A spare's
+    // buffers keep their room when it's near enough ([`room`]).
     let doc_lines = doc.line_count() as usize;
     let (span_room, row_room, seg_room) = match whole {
         Some(_) => {
@@ -1134,8 +1224,7 @@ fn relayout_lines(
                 .saturating_sub(2 * usize::from(margin))
                 .max(16);
             let wraps = if params.code_wrap { source / row } else { 0 };
-            let rows = doc_lines + wraps + wraps / 8;
-            (rows, rows, rows)
+            (0, doc_lines + wraps + wraps / 8, 0)
         }
         None => (source / 8, (source / 48).max(doc_lines), source / 20),
     };
@@ -1144,7 +1233,9 @@ fn relayout_lines(
     row_segs.clear();
     if screen {
         room(&mut search, seg_room);
-        room(&mut row_segs, row_room + 1);
+        if whole.is_none() {
+            room(&mut row_segs, row_room + 1);
+        }
     }
     block_rows.clear();
     room(&mut block_rows, doc.blocks.len());
@@ -1163,6 +1254,7 @@ fn relayout_lines(
         margin,
         text,
         spans,
+        file: None,
         spans_end: 0,
         rows,
         block_rows,
@@ -1410,7 +1502,7 @@ impl Layout {
     ) -> Layout {
         let mut out = spare.unwrap_or_else(|| Layout::empty(params));
         (out.params, out.numbers, out.margin) = (params, numbers, margin);
-        (out.spans_end, out.rest) = (0, None);
+        (out.spans_end, out.rest, out.file) = (0, None, None);
         out.text.clear();
         if out.text.capacity() < 2 * bytes - bytes / 4 {
             // as `room` does
@@ -1445,6 +1537,10 @@ impl Layout {
     /// segment or an image slot moved past this one's.
     fn append(&mut self, piece: &Layout) {
         debug_assert!(self.rest.is_none() && piece.rest.is_none());
+        debug_assert!(
+            !self.is_file() && !piece.is_file(),
+            "a whole file in pieces"
+        );
         let text = self.text.len() as u32;
         let spans = self.spans.len() as u32;
         let rows = self.rows.len() as u32;
@@ -1558,13 +1654,14 @@ pub fn append_lines(
     let [
         Block {
             kind: BlockKind::Code(code),
-            src,
+            ..
         },
     ] = &doc.blocks[..]
     else {
         return false;
     };
     if !code.whole_file
+        || !layout.is_file()
         || code.diagram.is_some()
         || number_width(doc.line_count(), params) != layout.numbers
         || layout.block_rows.len() != 1
@@ -1573,7 +1670,8 @@ pub fn append_lines(
     }
     let out = mem::replace(layout, Layout::empty(params));
     let mut b = Builder::new(doc, measure, glyphs, out, true);
-    code::layout_from(&mut b, code, *src, (from, at));
+    let columns = code::Columns::of(&b);
+    code::layout_file(&mut b, code, (from, at), &columns);
     b.out.block_rows[0].end = b.out.row_count();
     b.out.end_segs();
     *layout = b.out;

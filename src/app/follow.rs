@@ -326,6 +326,47 @@ mod tests {
         assert_eq!((state.scroll, state.following, state.below), (0, false, 30));
     }
 
+    /// A blank line that comes by itself is a line: the rows, line numbers and colors after it are
+    /// those of the text read at once.
+    #[test]
+    fn a_blank_line_alone_is_a_line() {
+        // what `update` asks for, and what comes back, until nothing more does
+        fn settle(state: &mut State, mut cmds: Vec<Cmd>) {
+            while let Some(cmd) = cmds.pop() {
+                if let Cmd::Highlight(job) = cmd {
+                    cmds.extend(update(state, job.run()));
+                }
+            }
+        }
+        let shown = |state: &State| {
+            let mut grid = crate::grid::Grid::empty(crate::geom::Rect::new(0, 0, 80, 20));
+            crate::ui::view(state, &mut grid);
+            format!("{grid:?}")
+        };
+        let config = || Config {
+            line_numbers: crate::layout::LineNumbers::Code,
+            ..Config::default()
+        };
+        let batches = [&log(0..3), "\n", &log(3..5), "\n", "\n", &log(5..6)];
+        let mut state = showing("-", batches[0], config());
+        let cmds = state.visible_jobs();
+        settle(&mut state, cmds);
+        for more in &batches[1..] {
+            let cmds = append(&mut state, "-", more);
+            assert!(!is_load(&cmds), "appended, not read again");
+            settle(&mut state, cmds);
+        }
+        let mut whole = showing("-", &batches.concat(), config());
+        let cmds = whole.visible_jobs();
+        settle(&mut whole, cmds);
+        let (a, b) = (state.doc.as_ref().unwrap(), whole.doc.as_ref().unwrap());
+        assert_eq!(a.doc.unit_count, 9);
+        assert_eq!(a.doc.unit_count, b.doc.unit_count);
+        assert_eq!(a.doc.line_starts, b.doc.line_starts);
+        state.below = 0;
+        assert_eq!(shown(&state), shown(&whole));
+    }
+
     #[test]
     fn f_follows_the_end_and_scrolling_up_stops_it() {
         let mut state = showing("-", &log(0..100), Config::default());
