@@ -6,16 +6,21 @@
 //! own. So the build links with a map, `place` maps order.txt onto the map's names, and the build
 //! links again with them (`ADA_SYMBOL_ORDER`, build.rs). The order doesn't change a name, so the
 //! next run links with the last one's and links once more only if it no longer fits: after a code
-//! change. The files go in CARGO_TARGET_DIR (default: target)/order/TARGET (`--target`'s, or
-//! `host`). Exits 1 when the build fails, 2 when it built but matched under 90% of order.txt's
-//! names (`bench/order/trace.zsh` says how many are left after a large change); on a target lld
-//! or ld64 doesn't link (build.rs) the build has no map, and goes unordered.
+//! change. Where lld links, the constants a run reads go first in the same way, by
+//! `bench/order/rodata.txt` (`rodata`, MEM-030). The files go in CARGO_TARGET_DIR (default:
+//! target)/order/TARGET (`--target`'s, or `host`). Exits 1 when the build fails, 2 when it built
+//! but matched under 90% of order.txt's names (`bench/order/trace.zsh` says how many are left after
+//! a large change); on a target lld or ld64 doesn't link (build.rs) the build has no map, and goes
+//! unordered.
 //!
 //! `cargo xtask demangle`: symbol names on stdin, one per line, to the same lines as order.txt
 //! keeps them (`symbols::demangle`); `bench/order/symbols.py` reads names through it.
 //!
-//! `cargo xtask lackey`: a valgrind lackey trace on stdin to the 256-byte lines it touched
+//! `cargo xtask lackey`: a valgrind lackey trace on stdin to the 16-byte lines it touched
 //! (`lackey::filter`), for `bench/order/lackey.zsh`.
+//!
+//! `cargo xtask rodata MAP EXE`: the binary's sections of constants, with the keys rodata.txt keeps
+//! them by, for `bench/order/symbols.py`.
 //!
 //! `cargo xtask names [--check]`: the names, extensions and first-line regexes of bat's syntax
 //! set in `assets/`, from two-face's (`names`, ADR-43); `--check` only compares.
@@ -31,6 +36,7 @@
 mod cover;
 mod lackey;
 mod names;
+mod rodata;
 mod size;
 mod symbols;
 
@@ -52,13 +58,14 @@ fn main() -> ExitCode {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             names::run(root, args.any(|a| a == "--check"))
         }
+        Some("rodata") => list_rodata(&args.collect::<Vec<_>>()),
         Some("cover") => cover::run(&args.collect::<Vec<_>>()),
         Some("size") => size::run(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()),
         Some("lackey") => lackey::filter(io::stdin().lock(), BufWriter::new(io::stdout().lock()))
             .map(|()| ExitCode::SUCCESS)
             .map_err(|e| e.to_string()),
         _ => Err(
-            "usage: cargo ordered [CARGO_ARGS...] | cargo xtask demangle < NAMES | cargo xtask lackey < LOG | cargo xtask names [--check] | cargo xtask size | cargo xtask cover [--covered CONTROL]... (CONTROL... | --new INPUTS FEATURES...)"
+            "usage: cargo ordered [CARGO_ARGS...] | cargo xtask demangle < NAMES | cargo xtask lackey < LOG | cargo xtask rodata MAP EXE | cargo xtask names [--check] | cargo xtask size | cargo xtask cover [--covered CONTROL]... (CONTROL... | --new INPUTS FEATURES...)"
                 .into(),
         ),
     };
@@ -72,20 +79,30 @@ fn ordered(args: &[String]) -> Result<ExitCode, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let target_dir =
         env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    let work = target_dir
-        .join("order")
-        .join(target(args).unwrap_or("host"));
+    let target = target(args);
+    let work = target_dir.join("order").join(target.unwrap_or("host"));
     fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let (order, map) = (work.join("ada.order"), work.join("ada.map"));
-    let order_txt = root.join("bench/order/order.txt");
+    let (order, script, map) = (
+        work.join("ada.order"),
+        work.join("ada.ld"),
+        work.join("ada.map"),
+    );
+    let exe = target
+        .map_or_else(|| target_dir.clone(), |t| target_dir.join(t))
+        .join("release/ada");
+    let (order_txt, rodata_txt) = (
+        root.join("bench/order/order.txt"),
+        root.join("bench/order/rodata.txt"),
+    );
 
     // a build cargo finds fresh doesn't link: the last link's map is still the binary's
-    let build = || -> Result<Option<symbols::Placement>, String> {
+    let build = || -> Result<Option<(symbols::Placement, rodata::Placement)>, String> {
         let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo")))
             .args(["build", "--release", "--manifest-path"])
             .arg(root.join("Cargo.toml"))
             .args(args)
             .env("ADA_SYMBOL_ORDER", &order)
+            .env("ADA_RODATA_ORDER", &script)
             .env("ADA_LINK_MAP", &map)
             .status()
             .map_err(|e| format!("cargo: {e}"))?;
@@ -95,32 +112,62 @@ fn ordered(args: &[String]) -> Result<ExitCode, String> {
         if !map.exists() {
             return Ok(None);
         }
-        symbols::place(&map, &order_txt).map(Some)
+        let functions = symbols::place(&map, &order_txt)?;
+        Ok(Some((functions, rodata::place(&map, &exe, &rodata_txt)?)))
     };
 
-    let last = fs::read_to_string(&order).ok();
-    let Some(placed) = build()? else {
-        println!("symbol order: not linked by lld or ld64 on this target, unordered");
-        return Ok(ExitCode::SUCCESS);
-    };
-    let text: String = placed.names.iter().map(|n| format!("{n}\n")).collect();
-    if last.as_deref() != Some(text.as_str()) {
-        fs::write(&order, &text).map_err(|e| format!("{}: {e}", order.display()))?;
-        if build()?.map(|again| again.names) != Some(placed.names.clone()) {
-            return Err("symbol order: the second link renamed functions".into());
+    // links once more after each change to the files: a fresh build twice in all
+    let mut links = 0;
+    let (functions, constants) = loop {
+        let Some((functions, constants)) = build()? else {
+            println!("symbol order: not linked by lld or ld64 on this target, unordered");
+            return Ok(ExitCode::SUCCESS);
+        };
+        let names: String = functions.names.iter().map(|n| format!("{n}\n")).collect();
+        if !(changed(&order, &names)? | changed(&script, &rodata::script(&constants.names))?) {
+            break (functions, constants);
         }
-    }
-    let (found, total) = (placed.found, placed.total);
+        links += 1;
+        if links == 3 {
+            return Err("symbol order: each link renames what the last one placed".into());
+        }
+    };
+    let (found, total) = (functions.found, functions.total);
     println!(
-        "symbol order: {found} of {total} names ({:.1}%), {} functions",
+        "symbol order: {found} of {total} names ({:.1}%), {} functions; {} of {} constants, {} sections",
         100.0 * found as f64 / total.max(1) as f64,
-        placed.names.len()
+        functions.names.len(),
+        constants.found,
+        constants.total,
+        constants.names.len()
     );
     Ok(if found as f64 >= 0.9 * total as f64 {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
     })
+}
+
+/// Writes `text` to `path` unless it holds it already; whether it had to.
+fn changed(path: &Path, text: &str) -> Result<bool, String> {
+    if fs::read_to_string(path).is_ok_and(|last| last == text) {
+        return Ok(false);
+    }
+    fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// `cargo xtask rodata MAP EXE`: a row per section of constants, `ADDR SIZE KEY`.
+fn list_rodata(args: &[String]) -> Result<ExitCode, String> {
+    let [map, exe] = args else {
+        return Err("usage: cargo xtask rodata MAP EXE".into());
+    };
+    let mut out = BufWriter::new(io::stdout().lock());
+    for s in rodata::sections(Path::new(map), Path::new(exe))? {
+        writeln!(out, "{:x} {:x} {}", s.addr, s.size, s.key).map_err(|e| e.to_string())?;
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The triple `--target` names, as `--target=T` or `--target T`.

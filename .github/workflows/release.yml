@@ -122,8 +122,9 @@ jobs:
             echo "JEMALLOC_SYS_WITH_LG_PAGE=16" >> "$GITHUB_ENV"
             echo "CFLAGS_${target//-/_}=-mno-outline-atomics" >> "$GITHUB_ENV"
           fi
-      # with the hot code first where lld links (MEM-02, MEM-08): two links, the second with order.txt's names
-      # as this build has them; fails when it has under 90% of them (exit 2), and then trace.zsh runs again
+      # with the hot code first where lld links (MEM-02, MEM-08), and the constants it reads (MEM-030): two links, the
+      # second with order.txt's names and rodata.txt's sections as this build has them; fails when it has under 90% of
+      # the names (exit 2), and then trace.zsh runs again
       - name: 🔨 Build
         run: |
           report=$(cargo ordered --locked $TARGET_ARGS) && rc=0 || rc=$?

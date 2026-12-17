@@ -2,7 +2,7 @@
 //! order.txt's names placed onto them. order.txt holds the names demangled (MEM-08): the mangled
 //! names' crate hashes change with the toolchain, the target and ada's version, so `place` maps
 //! the order onto a build's own names, for its second link. `bench/order/symbols.py` reads the
-//! same maps for the traces.
+//! same maps for the traces. `lld_inputs` lists the map's input sections, for `rodata`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -111,7 +111,14 @@ fn text_symbols(map: &[u8]) -> Result<Vec<Symbol>, String> {
 /// lld's map: a header naming the columns, then a row per output section (`.text` under `Out`),
 /// per input section (under `In`) and per symbol (under `Symbol`): address, LMA, size, alignment,
 /// name.
-fn lld_text_symbols(lines: &[&[u8]]) -> Result<Vec<Symbol>, String> {
+enum Row<'a> {
+    Out(&'a [u8]),
+    In(&'a [u8]),
+    Symbol(&'a [u8]),
+}
+
+/// Each row of lld's map: its address, size and name.
+fn lld_rows<'a>(lines: &[&'a [u8]]) -> Result<Vec<(u64, u64, Row<'a>)>, String> {
     let head = lines.first().copied().unwrap_or_default();
     let column = |name: &str| {
         let name = name.as_bytes();
@@ -120,26 +127,79 @@ fn lld_text_symbols(lines: &[&[u8]]) -> Result<Vec<Symbol>, String> {
             .ok_or_else(|| format!("lld map: no {} column", String::from_utf8_lossy(name)))
     };
     let (sym_col, out_col) = (column("Symbol")?, column("Out")?);
-    let mut syms = Vec::new();
-    let mut in_text = false;
-    for line in &lines[1..] {
+    let mut rows = Vec::new();
+    for &line in &lines[1..] {
         let fields = fields(line);
         let Some(&(col, name)) = fields.get(4) else {
             continue;
         };
-        if col <= out_col + 2 {
-            // an output section
-            in_text = name == b".text";
-        } else if in_text && col + 2 >= sym_col && !name.starts_with(b"$") {
+        let row = if col <= out_col + 2 {
+            Row::Out(name)
+        } else if col + 2 >= sym_col {
+            Row::Symbol(name)
+        } else {
+            // to the end of the line: an object's path can hold spaces
+            Row::In(&line[col..])
+        };
+        rows.push((hex(fields[0].1)?, hex(fields[2].1)?, row));
+    }
+    Ok(rows)
+}
+
+fn lld_text_symbols(lines: &[&[u8]]) -> Result<Vec<Symbol>, String> {
+    let mut syms = Vec::new();
+    let mut in_text = false;
+    for (addr, size, row) in lld_rows(lines)? {
+        match row {
+            Row::Out(name) => in_text = name == b".text",
             // not AArch64's `$x`, `$d`: mapping symbols
-            syms.push(Symbol {
-                addr: hex(fields[0].1)?,
-                size: hex(fields[2].1)?,
+            Row::Symbol(name) if in_text && !name.starts_with(b"$") => syms.push(Symbol {
+                addr,
+                size,
                 name: lossy(name),
-            });
+            }),
+            _ => {}
         }
     }
     Ok(syms)
+}
+
+/// An input section, and the output section the linker put it in.
+#[derive(Debug, PartialEq)]
+pub struct Input {
+    pub addr: u64,
+    pub size: u64,
+    pub out: String,
+    pub name: String,
+}
+
+/// The input sections in lld's map; none in ld64's, which doesn't list them.
+pub fn lld_inputs(map: &[u8]) -> Result<Vec<Input>, String> {
+    if is_ld64(map) {
+        return Ok(Vec::new());
+    }
+    let lines: Vec<&[u8]> = map.split(|&b| b == b'\n').collect();
+    let mut inputs = Vec::new();
+    let mut out = String::new();
+    for (addr, size, row) in lld_rows(&lines)? {
+        match row {
+            Row::Out(name) => out = lossy(name),
+            // `ada.o:(.rodata.name)`
+            Row::In(name) => {
+                let name = lossy(name.trim_ascii_end());
+                if let Some((_, name)) = name.rsplit_once(":(") {
+                    inputs.push(Input {
+                        addr,
+                        size,
+                        out: out.clone(),
+                        name: name.strip_suffix(')').unwrap_or(name).to_owned(),
+                    });
+                }
+            }
+            Row::Symbol(_) => {}
+        }
+    }
+    Ok(inputs)
 }
 
 /// ld64's map: `# Sections:` rows (address, size, segment, section), then `# Symbols:` rows
@@ -269,6 +329,19 @@ mod tests {
             [
                 (0x23c600, 0x26, "_start".into()),
                 (0x23c630, 0x60a, "main".into())
+            ]
+        );
+        let inputs: Vec<_> = lld_inputs(map.as_bytes())
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.addr, i.size, i.out, i.name))
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                (0x2e0, 0x1c, ".interp".into(), ".interp".into()),
+                (0x23c630, 0x60a, ".text".into(), ".text.main".into()),
+                (0x23c600, 0x26, ".text".into(), ".text".into()),
             ]
         );
     }

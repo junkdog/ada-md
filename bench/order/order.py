@@ -1,16 +1,24 @@
-# python3 -I order.py MAP TRACE... > order.txt
-# The hot-code order from lackey traces (lackey.zsh): the functions each trace fetched from, demangled (MEM-08:
-# `cargo ordered` maps them onto a build's own names), by the first trace that fetched them, then in address order (keeps the original neighbors together). So the
-# first trace's code is one block at the start of `.text`, and the next trace's what it adds after it: give the
-# smallest run first (print), and a run touches only a prefix (sorted by how many traces fetched a function
-# instead, print S spread over all 1.6 MiB: experiment 34). MAP is the traced build's lld map (symbols.py).
+# python3 -I order.py MAP EXE ORDER RODATA TRACE...
+# The hot order from lackey traces (lackey.zsh) of the build EXE, which MAP maps (symbols.py): into ORDER the functions
+# each trace fetched from, demangled (MEM-08: `cargo ordered` maps them onto a build's own names), into RODATA the
+# sections of constants it read, by key (MEM-030, xtask/src/rodata.rs). Both by the first trace that touched them, then
+# in address order (keeps the original neighbors together). So the first trace's code is one block at the start of
+# `.text`, and the next trace's what it adds after it: give the smallest run first (print), and a run touches only a
+# prefix (sorted by how many traces fetched a function instead, print S spread over all 1.6 MiB: experiment 34).
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's directory out
-from symbols import demangle, fetched
-syms, _, hits = fetched(sys.argv[1], sys.argv[2:])
-names = sorted(hits, key=lambda i: (min(hits[i]), syms[i][0]))
-seen = set()
-for name in demangle([syms[i][2] for i in names]):
-    if name not in seen:
-        seen.add(name); print(name)
-sys.stderr.write(f"{len(seen)} names, {len(names)} functions, {sum(syms[i][1] for i in hits)/1024:.0f} KiB\n")
+from symbols import demangle, hits, rodata, touched
+map_path, exe, order, rodata_order, traces = *sys.argv[1:5], sys.argv[5:]
+syms, code, data = touched(map_path, traces)
+constants = rodata(map_path, exe)
+
+def write(path, ranges, lines, name, what):
+    by = hits(ranges, lines)
+    first = sorted(by, key=lambda i: (min(by[i]), ranges[i][0]))
+    names = list(dict.fromkeys(name([ranges[i][2] for i in first])))
+    with open(path, "w") as f:
+        f.writelines(n + "\n" for n in names)
+    sys.stderr.write(f"{len(names)} names, {len(first)} {what}, {sum(ranges[i][1] for i in by) / 1024:.0f} KiB\n")
+
+write(order, syms, code, demangle, "functions")
+write(rodata_order, constants, data, list, "sections of constants")

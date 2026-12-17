@@ -5,28 +5,44 @@
 import bisect, collections, os, re, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# What lackey traces (lackey.zsh) of the build MAP maps fetched: (syms, lines, hits). syms is text_symbols(MAP),
-# lines each trace's fetched 256-byte lines as addresses in the binary, hits the traces that fetched each function,
-# by its index in syms. Where valgrind loaded the binary isn't in the trace, and differs between versions (0x108000,
-# 0x4000000 in 3.25 for a PIE): the candidate that puts the most fetches inside the binary's `.text` is taken.
-def fetched(map_path, traces):
+# What lackey traces (lackey.zsh) of the build MAP maps touched: (syms, code, data). syms is text_symbols(MAP), code
+# and data each trace's 16-byte lines fetched and read or written, as addresses in the binary. Where valgrind loaded
+# the binary isn't in the trace, and differs between versions (0x108000, 0x4000000 in 3.25 for a PIE): the candidate
+# that puts the most fetches inside the binary's `.text` is taken.
+def touched(map_path, traces):
     syms = text_symbols(map_path)
-    starts = [s[0] for s in syms]
-    raw = [[int(l.split()[1], 16) << 8 for l in open(path) if l.startswith("I ")] for path in traces]
+    raw = {"I": [], "D": []}
+    for path in traces:
+        for kind in raw:
+            raw[kind].append([])
+        for l in open(path):
+            raw[l[0]][-1].append(int(l[2:], 16) << 4)
+    first = raw["I"][0]
     lo, hi = syms[0][0], syms[-1][0] + syms[-1][1]
-    inside = {b: sum(lo <= a - b < hi for a in raw[0]) for b in (0, 0x108000, 0x400000, 0x4000000)}
+    inside = {b: sum(lo <= a - b < hi for a in first) for b in (0, 0x108000, 0x400000, 0x4000000)}
     base = max(inside, key=inside.get)
-    sys.stderr.write(f"base {base:#x}: {inside[base]} of {len(raw[0])} fetched lines in the binary's functions\n")
-    lines = [[a - base for a in t] for t in raw]
-    hits = collections.defaultdict(set)
-    for t, fetched in enumerate(lines):
-        for v in fetched:
-            # a 256-byte line can hold several small functions: take every one it overlaps
-            i = bisect.bisect_right(starts, v + 255) - 1
-            while i >= 0 and syms[i][0] + max(syms[i][1], 1) > v:
-                hits[i].add(t); i -= 1
-                if syms[i + 1][0] <= v: break
-    return syms, lines, hits
+    sys.stderr.write(f"base {base:#x}: {inside[base]} of {len(first)} fetched lines in the binary's functions\n")
+    code, data = ([[a - base for a in t] for t in raw[kind]] for kind in "ID")
+    return syms, code, data
+
+# The traces whose lines touch each range of ranges (address, size, name), sorted: by its index, as {index: {trace}}.
+def hits(ranges, lines):
+    starts = [r[0] for r in ranges]
+    out = collections.defaultdict(set)
+    for t, touched in enumerate(lines):
+        for v in touched:
+            # a line can hold several small ones: take every one it overlaps
+            i = bisect.bisect_right(starts, v + 15) - 1
+            while i >= 0 and ranges[i][0] + max(ranges[i][1], 1) > v:
+                out[i].add(t); i -= 1
+                if ranges[i + 1][0] <= v: break
+    return out
+
+# The sections of constants of the build MAP maps, EXE: (address, size, key), sorted (`cargo xtask rodata`). The key is
+# what rodata.txt keeps a section by: its name demangled, or a hash of its bytes when it has none.
+def rodata(map_path, exe):
+    rows = xtask("rodata", map_path, exe).splitlines()
+    return [(int(a, 16), int(n, 16), key) for a, n, key in (r.split(" ", 2) for r in rows)]
 
 # a map's bytes aren't all UTF-8: ld64's lists C string literals by their contents
 def text_symbols(path):
@@ -75,8 +91,10 @@ def ld64_text_symbols(lines):
 # names demangled without crate hashes or LTO's `.NNN`, as order.txt keeps them (`cargo xtask demangle`); C names
 # as they are
 def demangle(names):
-    out = subprocess.run(["cargo", "run", "-q", "--locked", "--manifest-path", f"{ROOT}/Cargo.toml", "-p", "xtask", "--",
-                          "demangle"], input="".join(n + "\n" for n in names), capture_output=True, text=True,
-                         check=True).stdout.splitlines()
+    out = xtask("demangle", input="".join(n + "\n" for n in names)).splitlines()
     assert len(out) == len(names)
     return out
+
+def xtask(*args, input=None):
+    return subprocess.run(["cargo", "run", "-q", "--locked", "--manifest-path", f"{ROOT}/Cargo.toml", "-p", "xtask", "--",
+                           *args], input=input, stdout=subprocess.PIPE, text=True, check=True).stdout

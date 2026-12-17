@@ -8,6 +8,9 @@
 // rustc does (`-B…/gcc-ld -fuse-ld=lld`), since GNU ld rejects the flag. On macOS it's ld64's
 // `-order_file`, the names with Mach-O's leading `_`. Not when RUSTFLAGS pick a linker. A name the
 // linker doesn't find is skipped, so a stale file costs only the gain.
+// `ADA_RODATA_ORDER=PATH` does the same for the constants a run reads (MEM-030), from
+// `bench/order/rodata.txt`: a linker script of lld's that puts their sections together, as most
+// have no symbol to order by. Not on macOS.
 // `ADA_LINK_MAP=PATH` writes the linker's map of the link, names mangled: the symbols of the
 // binary as built, stripped or not. Tracing reads them there: a build with other profile settings
 // (`strip`) hashes every symbol name differently.
@@ -152,6 +155,14 @@ fn utc(secs: u64) -> String {
     )
 }
 
+/// Links again when `file` changes: the linker's arguments don't change with it, so cargo
+/// wouldn't, but its hash in `var` does.
+fn relink_on(var: &str, file: &str) {
+    let mut h = DefaultHasher::new();
+    fs::read(file).unwrap_or_default().hash(&mut h);
+    println!("cargo:rustc-env={var}={:016x}", h.finish());
+}
+
 enum Linker {
     Lld,
     Ld64,
@@ -160,6 +171,7 @@ enum Linker {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ADA_SYMBOL_ORDER");
+    println!("cargo:rerun-if-env-changed=ADA_RODATA_ORDER");
     println!("cargo:rerun-if-env-changed=ADA_LINK_MAP");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     if let Some(commit) = commit() {
@@ -220,10 +232,16 @@ fn main() {
             }
             Linker::Ld64 => println!("cargo:rustc-link-arg-bins=-Wl,-order_file,{order}"),
         }
-        // the arguments don't change with the file, so cargo wouldn't link again: its hash does
-        let mut h = DefaultHasher::new();
-        fs::read(&order).unwrap_or_default().hash(&mut h);
-        println!("cargo:rustc-env=ADA_SYMBOL_ORDER_HASH={:016x}", h.finish());
+        relink_on("ADA_SYMBOL_ORDER_HASH", &order);
+    }
+    let script = var("ADA_RODATA_ORDER");
+    if !script.is_empty() && matches!(linker, Linker::Lld) {
+        println!("cargo:rerun-if-changed={script}");
+        // empty when the build has none of them
+        if fs::metadata(&script).is_ok_and(|m| m.len() > 0) {
+            println!("cargo:rustc-link-arg-bins=-Wl,{script}");
+            relink_on("ADA_RODATA_ORDER_HASH", &script);
+        }
     }
     let map = var("ADA_LINK_MAP");
     if !map.is_empty() {
