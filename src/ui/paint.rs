@@ -266,10 +266,10 @@ impl Painter<'_> {
         let g = &self.theme.glyphs;
         let mark = self.theme.style(StyleKey::CodeWrapMark);
         if x > 0 && width > x && drop_column(&mut shown, true) {
-            shown.insert(0, (g.code_clip[0].clone(), mark));
+            shown.insert(0, (g.code_clip[0].to_string(), mark));
         }
         if width > x + window && drop_column(&mut shown, false) {
-            shown.push((g.code_clip[1].clone(), mark));
+            shown.push((g.code_clip[1].to_string(), mark));
         }
         for (text, style) in &shown {
             emit.text(text, *style);

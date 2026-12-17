@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
-use std::{mem, panic, thread};
+use std::{mem, thread};
 
 use crate::geom::Size;
 use crate::style::{Color, Kind, Modifier, Style};
@@ -16,7 +16,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::app;
 use crate::doc::{BlockKind, Doc, LineRange, LinkId};
 use crate::git::LineMarks;
-use crate::highlight::{self, Arriving, Highlights, Rule, SyntaxTheme, Words};
+use crate::highlight::{self, Arriving, Highlighting, Highlights, Rule, SyntaxTheme, Words};
 use crate::images::{self, Probe, Proto};
 use crate::kitty;
 use crate::layout::{
@@ -209,21 +209,12 @@ fn write_with(
     };
     // only what shows: front matter shown as rows needs no YAML highlight, nor its thread (PRN-006)
     let blocks = doc.shown_code(|p| params.properties.as_written(p));
-    // the code is highlighted while the rest is laid out; the theme's rules are built only then
-    // (PRN-007: selector parsing and sorting, 24% of a small note's print)
-    let (layout, highlights) = if blocks.iter().any(|&b| highlight::key(b).is_some()) {
-        let syntax = Arc::new(SyntaxTheme::new(&theme.syntax));
-        thread::scope(|s| {
-            let highlights = s.spawn(|| Highlights::compute_all(&blocks, &syntax));
-            let layout = lay_out();
-            let highlights = highlights
-                .join()
-                .unwrap_or_else(|e| panic::resume_unwind(e));
-            (layout, highlights)
-        })
-    } else {
-        (lay_out(), Highlights::default())
-    };
+    // the code is highlighted while the rest is laid out, and waited for after (PRN-011: a thread
+    // to wait on it meanwhile cost 50 µs of CPU); the theme's rules are built only for it (PRN-007)
+    let highlighting = (blocks.iter().any(|&b| highlight::key(b).is_some()))
+        .then(|| Highlighting::start(&blocks, &Arc::new(SyntaxTheme::new(&theme.syntax))));
+    let layout = lay_out();
+    let highlights = highlighting.map_or_else(Highlights::default, Highlighting::finish);
     let (skip, pad) = opts.align.map_or((0, 0), |line| alignment(&layout, line));
     let painter = Painter {
         theme,
@@ -236,7 +227,7 @@ fn write_with(
     let end = skip
         .saturating_add(opts.rows.unwrap_or(usize::MAX))
         .min(layout.row_count() as usize);
-    let painters = crate::cores().min(end.saturating_sub(skip) / BATCH);
+    let painters = crate::threads_for(end.saturating_sub(skip) / BATCH);
     if painters > 1 && opts.images.is_none() {
         w.write_all("\n".repeat(pad).as_bytes())?;
         return paint_on(&painter, &overlay, skip..end, painters, w);
@@ -662,7 +653,7 @@ impl<'a> Overlay<'a> {
                 )
             })
             .filter(|(glyph, _)| !glyph.is_empty())
-            .map(|(glyph, key)| (glyph.as_str(), theme.style(key)));
+            .map(|(glyph, key)| (&**glyph, theme.style(key)));
         if tint.is_none() && patches.is_empty() && glyph.is_none() {
             return painter.row(read, emit);
         }
@@ -1173,8 +1164,9 @@ fn alignment(layout: &Layout, line: u32) -> (usize, usize) {
 /// need one each: on one, XL's 231 blocks took 1.7× the CPU, and M's layout and highlighting
 /// side by side 1.2× (PRN-01; ADR-27 amended).
 pub fn start() {
-    // the main thread, the one waiting on the highlighting, then one a core
-    app::arenas(crate::cores() + 2);
+    // the main thread, a large note's one that waits on the highlighting, then one a core: the most
+    // there may be, as a cap costs nothing unused and reading the cores costs 30 µs (PRN-011)
+    app::arenas(crate::MOST_CORES + 2);
 }
 
 /// `--color-only` (X-174): `text`'s lines, each in `lang`'s colors and a diff's tints and changed

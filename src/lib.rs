@@ -44,9 +44,24 @@ mod toml_walk;
 pub mod ui;
 pub mod utf8;
 
-/// The cores to work on, eight at most. Read once a process: `available_parallelism` opens and
-/// reads the cgroup's CPU quota files, ~10 µs, which was 39% of a small note's print (PRN-007).
+/// The most cores ada works on.
+pub const MOST_CORES: usize = 8;
+
+/// The cores to work on, [`MOST_CORES`] at most. Read once a process: `available_parallelism` opens
+/// and reads the cgroup's CPU quota files, 10 µs warm, which was 39% of a small note's print
+/// (PRN-007), and 30 µs in a new process: [`threads_for`] where there may be work for one thread
+/// alone.
 pub fn cores() -> usize {
     static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8)))
+    *CORES
+        .get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(MOST_CORES)))
+}
+
+/// The threads to work on `parts` pieces of work: one each, up to a core each. The cores are read
+/// only for two or more, so a small note's print never reads them (PRN-011).
+pub fn threads_for(parts: usize) -> usize {
+    match parts {
+        0 | 1 => parts,
+        _ => cores().min(parts),
+    }
 }

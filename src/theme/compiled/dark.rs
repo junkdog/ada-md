@@ -125,6 +125,7 @@ compiled! {
             (Selection, [0, 0x02665c54, 0, 0]),
             (Landed, [0, 0x02504945, 0, 0]),
         ],
+        tints: [0x0246452e, 0x0254532d, 0x02503430, 0x02643630],
         syntax: [
             ("comment", [0x02928374, 0, 0, 0x4]),
             ("constant", [0x02d3869b, 0, 0, 0]),
@@ -295,6 +296,7 @@ compiled! {
             (Selection, [0, 0x02585b70, 0, 0]),
             (Landed, [0, 0x0245475a, 0, 0]),
         ],
+        tints: [0x022d3638, 0x023c4b44, 0x02392939, 0x024f3546],
         syntax: [
             ("comment", [0x029399b2, 0, 0, 0x4]),
             ("constant", [0x02fab387, 0, 0, 0]),
@@ -451,6 +453,7 @@ compiled! {
             (Selection, [0, 0x025b6078, 0, 0]),
             (Landed, [0, 0x02494d64, 0, 0]),
         ],
+        tints: [0x02323c3f, 0x02404f49, 0x023d2f3f, 0x02523a4a],
         syntax: [
             ("comment", [0x02939ab7, 0, 0, 0x4]),
             ("constant", [0x02f5a97f, 0, 0, 0]),
@@ -607,6 +610,7 @@ compiled! {
             (Selection, [0, 0x02626880, 0, 0]),
             (Landed, [0, 0x0251576d, 0, 0]),
         ],
+        tints: [0x023c4548, 0x0248554f, 0x02463947, 0x0259424e],
         syntax: [
             ("comment", [0x02949cbb, 0, 0, 0x4]),
             ("constant", [0x02ef9f76, 0, 0, 0]),
@@ -760,6 +764,7 @@ compiled! {
             (Selection, [0, 0x023b4261, 0, 0]),
             (Landed, [0, 0x02292e42, 0, 0]),
         ],
+        tints: [0x022a3229, 0x02384431, 0x0238242f, 0x024e2e3a],
         syntax: [
             ("comment", [0x02565f89, 0, 0, 0x4]),
             ("constant", [0x02ff9e64, 0, 0, 0]),
@@ -930,6 +935,7 @@ compiled! {
             (Selection, [0, 0x023b4261, 0, 0]),
             (Landed, [0, 0x02343a52, 0, 0]),
         ],
+        tints: [0x02323d3d, 0x023f4e42, 0x023f2f42, 0x0255384b],
         syntax: [
             ("comment", [0x02565f89, 0, 0, 0x4]),
             ("constant", [0x02ff9e64, 0, 0, 0]),
@@ -1099,6 +1105,7 @@ compiled! {
             (Selection, [0, 0x023b4261, 0, 0]),
             (Landed, [0, 0x022f334d, 0, 0]),
         ],
+        tints: [0x02373e3e, 0x02475247, 0x02402d3c, 0x02563544],
         syntax: [
             ("comment", [0x02636da6, 0, 0, 0x4]),
             ("constant", [0x02ff966c, 0, 0, 0]),
@@ -1261,6 +1268,7 @@ compiled! {
             (Selection, [0, 0x02524f67, 0, 0]),
             (Landed, [0, 0x02403d52, 0, 0]),
         ],
+        tints: [0x02323848, 0x023e4a59, 0x023e293d, 0x02523247],
         syntax: [
             ("comment", [0x026e6a86, 0, 0, 0x4]),
             ("constant", [0x02f6c177, 0, 0, 0]),
@@ -1423,6 +1431,7 @@ compiled! {
             (Selection, [0, 0x0256526e, 0, 0]),
             (Landed, [0, 0x0244415a, 0, 0]),
         ],
+        tints: [0x023b4056, 0x02475165, 0x0247324b, 0x025a3954],
         syntax: [
             ("comment", [0x026e6a86, 0, 0, 0x4]),
             ("constant", [0x02f6c177, 0, 0, 0]),
@@ -1582,6 +1591,7 @@ compiled! {
             (Selection, [0, 0x026272a4, 0, 0]),
             (Landed, [0, 0x0244475a, 0, 0]),
         ],
+        tints: [0x02284238, 0x022d5840, 0x02422a32, 0x02592f36],
         syntax: [
             ("comment", [0x026272a4, 0, 0, 0]),
             ("constant", [0x02bd93f9, 0, 0, 0]),

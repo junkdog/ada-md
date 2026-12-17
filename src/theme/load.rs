@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::style::{Color, Modifier, Style};
 use toml::de::{DeTable, DeValue};
 
-use super::{StyleKey, TableBorder, Theme};
+use super::{Str, StyleKey, TableBorder, Theme, compiled};
 use crate::doc::{CalloutKind, Task};
 use crate::toml_walk::{self, Cx, Value, entry};
 
@@ -127,28 +127,22 @@ fn resolve(name: &str, warnings: &mut Vec<String>, depth: u32) -> Result<Theme, 
     }
     let (file, text) = find(name)?;
     // a dark built-in is compiled in, its TOML parsed only by the test that checks it (PRN-008)
-    let compiled = file
-        .strip_prefix("builtin:")
-        .and_then(super::compiled::theme);
-    let mut theme = match compiled {
-        Some(theme) => theme,
-        None => of_text(&file, &text, warnings, depth)?,
-    };
-    if depth == 0 {
-        theme.derive();
+    let compiled = file.strip_prefix("builtin:").and_then(match depth {
+        0 => compiled::whole,
+        _ => compiled::base,
+    });
+    match compiled {
+        Some(theme) => Ok(theme),
+        None => load_str(&file, &text, warnings, depth),
     }
-    Ok(theme)
 }
 
 /// A built-in theme by its name in [`BUILTIN`] and its TOML, as [`load`] gives it.
 pub(crate) fn builtin(name: &str, text: &str) -> Theme {
-    let mut theme = match super::compiled::theme(name) {
-        Some(theme) => theme,
-        None => of_text(&format!("builtin:{name}"), text, &mut Vec::new(), 0)
-            .expect("the built-in themes are valid"),
-    };
-    theme.derive();
-    theme
+    compiled::whole(name).unwrap_or_else(|| {
+        load_str(&format!("builtin:{name}"), text, &mut Vec::new(), 0)
+            .expect("the built-in themes are valid")
+    })
 }
 
 fn find(name: &str) -> Result<(String, Cow<'static, str>), String> {
@@ -225,7 +219,7 @@ fn apply(theme: &mut Theme, root: &DeTable<'_>, cx: &mut Cx<'_>) -> Result<(), S
             let name = k.get_ref().as_ref();
             match theme.palette.iter_mut().find(|(n, _)| n == name) {
                 Some(slot) => slot.1 = color,
-                None => theme.palette.push((name.to_owned(), color)),
+                None => theme.palette.push((name.to_owned().into(), color)),
             }
         }
     }
@@ -276,10 +270,10 @@ fn style_entry(
         let g = &mut theme.glyphs;
         match (name, key.heading_level(), key.gutter_index()) {
             ("margin", ..) if key == StyleKey::Text => g.margin = cx.u16(value)?,
-            ("prefix", Some(level), _) => g.heading[level].0 = cx.string(value)?.to_owned(),
-            ("suffix", Some(level), _) => g.heading[level].1 = cx.string(value)?.to_owned(),
+            ("prefix", Some(level), _) => g.heading[level].0 = text(cx, value)?,
+            ("suffix", Some(level), _) => g.heading[level].1 = text(cx, value)?,
             ("pad", ..) if key == StyleKey::CodeInline => g.code_pad = cx.u16(value)?,
-            ("glyph", _, Some(i)) => g.gutter[i] = cx.glyph(value)?,
+            ("glyph", _, Some(i)) => g.gutter[i] = cx.glyph(value)?.into(),
             _ => cx.warn(
                 span,
                 format_args!("unknown field \"{name}\" in {}", key.path()),
@@ -293,7 +287,7 @@ type Extras<'v, 'i> = Vec<(&'v str, Range<usize>, &'v Value<'i>)>;
 
 /// The style fields of a table, plus the fields that aren't style fields.
 fn parse_style<'v, 'i>(
-    palette: &[(String, Color)],
+    palette: &[(Str, Color)],
     v: &'v Value<'i>,
     cx: &Cx<'_>,
 ) -> Result<(Style, Extras<'v, 'i>), String> {
@@ -328,19 +322,29 @@ fn modifier(style: Style, m: Modifier, on: bool) -> Style {
     }
 }
 
+/// A string of the theme's own.
+fn text(cx: &Cx<'_>, v: &Value<'_>) -> Result<Str, String> {
+    Ok(cx.string(v)?.to_owned().into())
+}
+
+/// An array of them.
+fn texts(cx: &Cx<'_>, v: &Value<'_>) -> Result<Vec<Str>, String> {
+    Ok(cx.strings(v)?.into_iter().map(Str::Owned).collect())
+}
+
 fn glyphs(theme: &mut Theme, v: &Value<'_>, cx: &mut Cx<'_>) -> Result<(), String> {
     for (k, v) in cx.table(v)? {
         let g = &mut theme.glyphs;
         match k.get_ref().as_ref() {
             "bullets" => {
-                let bullets = cx.strings(v)?;
+                let bullets = texts(cx, v)?;
                 if bullets.is_empty() {
                     return Err(cx.at(v.span(), "bullets must not be empty"));
                 }
                 g.bullets = bullets;
             }
-            "quote_bar" => g.quote_bar = cx.string(v)?.to_owned(),
-            "rule" => g.rule = cx.glyph(v)?,
+            "quote_bar" => g.quote_bar = text(cx, v)?,
+            "rule" => g.rule = cx.glyph(v)?.into(),
             "table_border" => {
                 g.table_border = match cx.string(v)? {
                     "rounded" => TableBorder::Rounded,
@@ -356,27 +360,27 @@ fn glyphs(theme: &mut Theme, v: &Value<'_>, cx: &mut Cx<'_>) -> Result<(), Strin
                     }
                 };
             }
-            "task" => match <[String; 2]>::try_from(cx.strings(v)?) {
+            "task" => match <[Str; 2]>::try_from(texts(cx, v)?) {
                 Ok(task) => g.task = task,
                 Err(_) => return Err(cx.at(v.span(), "task needs two glyphs: [done, open]")),
             },
-            "wrap_mark" => g.wrap_mark = cx.glyph(v)?,
-            "code_clip" => match <[String; 2]>::try_from(cx.strings(v)?) {
+            "wrap_mark" => g.wrap_mark = cx.glyph(v)?.into(),
+            "code_clip" => match <[Str; 2]>::try_from(texts(cx, v)?) {
                 Ok(clip) => g.code_clip = clip,
                 Err(_) => return Err(cx.at(v.span(), "code_clip needs two glyphs: [left, right]")),
             },
-            "sort_mark" => match <[String; 2]>::try_from(cx.strings(v)?) {
+            "sort_mark" => match <[Str; 2]>::try_from(texts(cx, v)?) {
                 Ok(mark) => g.sort_mark = mark,
                 Err(_) => return Err(cx.at(v.span(), "sort_mark needs two glyphs: [asc, desc]")),
             },
-            "image" => g.image = cx.string(v)?.to_owned(),
-            "embed" => g.embed = cx.string(v)?.to_owned(),
+            "image" => g.image = text(cx, v)?,
+            "embed" => g.embed = text(cx, v)?,
             "callout" => {
                 for (k, v) in cx.table(v)? {
                     let name: &str = k.get_ref();
                     match CalloutKind::ALL.iter().position(|c| c.name() == name) {
                         // empty: no icon
-                        Some(i) => g.callout[i] = cx.string(v)?.to_owned(),
+                        Some(i) => g.callout[i] = text(cx, v)?,
                         None => cx.warn(k.span(), format_args!("unknown callout kind \"{name}\"")),
                     }
                 }
@@ -391,12 +395,12 @@ fn glyphs(theme: &mut Theme, v: &Value<'_>, cx: &mut Cx<'_>) -> Result<(), Strin
                         _ => None,
                     };
                     match at {
-                        Some(i) => g.task_status[i] = cx.string(v)?.to_owned(),
+                        Some(i) => g.task_status[i] = text(cx, v)?,
                         None => cx.warn(k.span(), format_args!("unknown task status \"{name}\"")),
                     }
                 }
             }
-            "fold" => match <[String; 2]>::try_from(cx.strings(v)?) {
+            "fold" => match <[Str; 2]>::try_from(texts(cx, v)?) {
                 Ok(fold) => g.fold = fold,
                 Err(_) => return Err(cx.at(v.span(), "fold needs two glyphs: [open, folded]")),
             },
@@ -415,13 +419,13 @@ fn syntax(theme: &mut Theme, v: &Value<'_>, cx: &mut Cx<'_>) -> Result<(), Strin
         let scope = k.get_ref().as_ref();
         match theme.syntax.iter_mut().find(|(s, _)| s == scope) {
             Some(slot) => slot.1 = slot.1.patch(style),
-            None => theme.syntax.push((scope.to_owned(), style)),
+            None => theme.syntax.push((scope.to_owned().into(), style)),
         }
     }
     Ok(())
 }
 
-fn parse_color(s: &str, palette: &[(String, Color)]) -> Option<Color> {
+fn parse_color(s: &str, palette: &[(Str, Color)]) -> Option<Color> {
     if let Some(hex) = s.strip_prefix('#') {
         if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
@@ -449,7 +453,7 @@ fn parse_color(s: &str, palette: &[(String, Color)]) -> Option<Color> {
     }
 }
 
-fn color(cx: &Cx<'_>, palette: &[(String, Color)], v: &Value<'_>) -> Result<Color, String> {
+fn color(cx: &Cx<'_>, palette: &[(Str, Color)], v: &Value<'_>) -> Result<Color, String> {
     match v.get_ref() {
         DeValue::String(s) => parse_color(s, palette)
             .ok_or_else(|| cx.at(v.span(), format_args!("unknown palette color \"{s}\""))),
@@ -562,7 +566,7 @@ mod tests {
 
     #[test]
     fn colors() {
-        let palette = [("x".to_owned(), Color::rgb(1, 2, 3))];
+        let palette = [("x".into(), Color::rgb(1, 2, 3))];
         assert_eq!(parse_color("x", &palette), Some(Color::rgb(1, 2, 3)));
         assert_eq!(
             parse_color("#abc", &palette),

@@ -380,5 +380,5 @@ fn per_byte(spans: &CodeSpans, n: usize, len: usize) -> Vec<Rule> {
 /// A rule as the theme names it: its scope selector, or `-` for none.
 fn rule_name(theme: &Theme, rule: Rule) -> String {
     let named = theme.syntax.get(usize::from(rule.0));
-    named.map_or_else(|| "-".to_owned(), |(scope, _)| scope.clone())
+    named.map_or_else(|| "-".to_owned(), |(scope, _)| scope.to_string())
 }

@@ -4,6 +4,7 @@
 mod compiled;
 mod load;
 
+use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::style::{Color, Kind, Modifier, Style};
@@ -258,31 +259,31 @@ pub struct Glyphs {
     /// Columns of blank space left and right of the document.
     pub margin: u16,
     /// `(prefix, suffix)` per heading level.
-    pub heading: [(String, String); 6],
+    pub heading: [(Str, Str); 6],
     /// Padding on each side of inline code.
     pub code_pad: u16,
-    pub bullets: Vec<String>,
-    pub quote_bar: String,
-    pub rule: String,
+    pub bullets: Vec<Str>,
+    pub quote_bar: Str,
+    pub rule: Str,
     pub table_border: TableBorder,
     /// `[done, open]` task boxes.
-    pub task: [String; 2],
+    pub task: [Str; 2],
     /// The boxes of Obsidian's task statuses (OBS-012), by [`Task::STATUSES`]' order.
-    pub task_status: [String; Task::STATUSES.len()],
-    pub wrap_mark: String,
+    pub task_status: [Str; Task::STATUSES.len()],
+    pub wrap_mark: Str,
     /// `[left, right]` marks for code clipped at the edges in no-wrap mode.
-    pub code_clip: [String; 2],
+    pub code_clip: [Str; 2],
     /// `[ascending, descending]` marks on the header of the column a table is sorted by.
-    pub sort_mark: [String; 2],
-    pub image: String,
+    pub sort_mark: [Str; 2],
+    pub image: Str,
     /// Before an embedded note or file, shown as a link to it (`![[note]]`).
-    pub embed: String,
+    pub embed: Str,
     /// Before a callout's title, by [`CalloutKind`] (OBS-002): an emoji, in its own colors.
-    pub callout: [String; CalloutKind::ALL.len()],
+    pub callout: [Str; CalloutKind::ALL.len()],
     /// `[open, folded]` after the title of a callout that folds.
-    pub fold: [String; 2],
+    pub fold: [Str; 2],
     /// Gutter marks, in the order of the `Gutter*` style keys.
-    pub gutter: [String; 6],
+    pub gutter: [Str; 6],
 }
 
 impl Default for Glyphs {
@@ -391,6 +392,10 @@ fn mix(a: Color, b: Color, t: f32) -> Option<Color> {
     Some(Color::rgb(m(ar, br), m(ag, bg), m(ab, bb)))
 }
 
+/// A theme's text: in the binary where it's a built-in's, else read from its TOML. A start copied
+/// some 150 of them for the theme, as many again for the print's (PRN-011).
+pub type Str = Cow<'static, str>;
+
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub name: String,
@@ -398,13 +403,23 @@ pub struct Theme {
     /// writes that and not the name, which wouldn't load; `None` for a built-in or a theme in
     /// `themes/`, asked for by name.
     pub path: Option<String>,
-    pub palette: Vec<(String, Color)>,
+    /// The colors its TOML names, for that of a theme that `extends` it: a compiled theme loaded for
+    /// itself has none.
+    pub palette: Vec<(Str, Color)>,
     pub styles: [Style; StyleKey::COUNT],
     pub glyphs: Glyphs,
     /// TextMate scope selector → style; [`crate::highlight::SyntaxTheme`] matches the selectors
     /// as syntect did (ADR-07, ADR-43).
-    pub syntax: Vec<(String, Style)>,
+    pub syntax: Vec<(Str, Style)>,
 }
+
+/// The styles whose backgrounds are a diff's tints, in the order of [`Theme::tints`].
+const TINTED: [StyleKey; 4] = [
+    StyleKey::CodeInserted,
+    StyleKey::CodeInsertedEmph,
+    StyleKey::CodeDeleted,
+    StyleKey::CodeDeletedEmph,
+];
 
 impl Theme {
     pub fn empty() -> Self {
@@ -545,46 +560,42 @@ impl Theme {
         }
     }
 
-    /// The diff tints a theme leaves unset (X-174, FEAT-023): its `markup.inserted`'s and
-    /// `markup.deleted`'s color [`TINT`] of the way over the code's background, so a changed line
-    /// reads as changed and the language's colors stay legible on it, and [`EMPH`] of the way
-    /// for the words it changed. None where either color isn't RGB, for a terminal's palette
-    /// can't be mixed.
     /// The passes a theme takes as a whole, the one it extends under it (X-174): what it leaves
     /// unset of the diff tints and the marks.
     pub(crate) fn derive(&mut self) {
-        self.derive_tints();
+        self.derive_with(self.tints());
+    }
+
+    /// [`derive`](Self::derive), the theme's [`tints`](Self::tints) known: a compiled theme's are
+    /// in its data.
+    fn derive_with(&mut self, tints: [Option<Color>; 4]) {
+        for (key, tint) in TINTED.into_iter().zip(tints) {
+            let bg = &mut self.styles[key as usize].bg;
+            *bg = bg.or(tint);
+        }
         self.derive_marks();
     }
 
-    fn derive_tints(&mut self) {
+    /// The diff tints for the styles of [`TINTED`] a theme leaves unset (X-174, FEAT-023): its
+    /// `markup.inserted`'s and `markup.deleted`'s color [`TINT`] of the way over the code's
+    /// background, so a changed line reads as changed and the language's colors stay legible on it,
+    /// and [`EMPH`] of the way for the words it changed. None where either color isn't RGB, for a
+    /// terminal's palette can't be mixed.
+    fn tints(&self) -> [Option<Color>; 4] {
         let bg = self.style(StyleKey::CodeBlock).bg;
-        let stacks = [
-            &["source.diff", "markup.inserted.diff"][..],
-            &["source.diff", "markup.deleted.diff"][..],
-        ];
-        // only the rules that may match the two stacks are parsed: a whole `SyntaxTheme` at every
-        // load was 4% of a small note's print (PRN-008)
-        let rules = SyntaxTheme::rules_for(&self.syntax, stacks);
-        let keys = [
-            [
-                (StyleKey::CodeInserted, TINT),
-                (StyleKey::CodeInsertedEmph, EMPH),
-            ],
-            [
-                (StyleKey::CodeDeleted, TINT),
-                (StyleKey::CodeDeletedEmph, EMPH),
-            ],
-        ];
-        for (keys, rule) in keys.into_iter().zip(rules) {
+        let rules = SyntaxTheme::new(&self.syntax);
+        let mixed = |change: &str, t: f32| {
+            let rule = rules.rule(&["source.diff", change]);
             let fg = rule_style(rule, &self.syntax).and_then(|s| s.fg);
-            for (key, t) in keys {
-                let style = &mut self.styles[key as usize];
-                if style.bg.is_none() {
-                    style.bg = fg.zip(bg).and_then(|(fg, bg)| mix(fg, bg, t));
-                }
-            }
-        }
+            fg.zip(bg).and_then(|(fg, bg)| mix(fg, bg, t))
+        };
+        let (inserted, deleted) = ("markup.inserted.diff", "markup.deleted.diff");
+        [
+            mixed(inserted, TINT),
+            mixed(inserted, EMPH),
+            mixed(deleted, TINT),
+            mixed(deleted, EMPH),
+        ]
     }
 
     /// The marks a theme leaves unset, which a theme from before them (1.1's, a user's without
@@ -683,7 +694,7 @@ mod tests {
             [&builtins[..], &["zzz".to_owned()]].concat()
         );
         let dracula = themes.iter().find(|t| t.name == "dracula").unwrap();
-        assert_eq!(dracula.palette, [("mine".to_owned(), Color::RESET)]);
+        assert_eq!(dracula.palette, [("mine".into(), Color::RESET)]);
 
         // a current theme from a path is listed first
         let themes = Theme::with_builtins(&named("mine"), Vec::new());
@@ -821,7 +832,7 @@ mod tests {
             let fgs = theme
                 .syntax
                 .iter()
-                .filter_map(|(sel, s)| Some((sel.as_str(), s.fg?)));
+                .filter_map(|(sel, s)| Some((&**sel, s.fg?)));
             let fgs: Vec<_> = fgs.chain([("block.code_text", text)]).collect();
             for tint in tints {
                 assert!(contrast(tint, code) > 1.1, "{name}: {tint:?} on {code:?}");

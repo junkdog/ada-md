@@ -9,7 +9,7 @@
 use crate::doc::{CalloutKind, Task};
 use crate::style::{Color, Modifier, Style};
 
-use super::{Glyphs, StyleKey, TableBorder, Theme};
+use super::{Glyphs, Str, StyleKey, TableBorder, Theme};
 
 /// A style as the data packs it: foreground, background and underline colors as
 /// [`Color::bits_of`] packs them (0: unset), then the modifiers added, and those taken away
@@ -26,6 +26,9 @@ struct Data {
     palette: &'static [u32],
     /// The styles that aren't [`Theme::empty`]'s.
     styles: &'static [(StyleKey, Packed)],
+    /// [`Theme::tints`]: found by the selectors' rules, 4% of a small note's print at every start
+    /// (PRN-011).
+    tints: [u32; 4],
     selectors: &'static str,
     syntax: &'static [Packed],
     glyphs: &'static GlyphData,
@@ -53,8 +56,8 @@ struct GlyphData {
 }
 
 /// The compiled themes: glyph sets the themes share by name, then each theme as
-/// `"name" (GLYPHS) { palette: [...], styles: [...], syntax: [...] }`, its styles keyed by
-/// [`StyleKey`] variant. Every field of [`GlyphData`] is spelled out, so a glyph ada adds fails
+/// `"name" (GLYPHS) { palette: [...], styles: [...], tints: [...], syntax: [...] }`, its styles keyed
+/// by [`StyleKey`] variant. Every field of [`GlyphData`] is spelled out, so a glyph ada adds fails
 /// the build until the data is generated again.
 macro_rules! compiled {
     (
@@ -62,6 +65,7 @@ macro_rules! compiled {
         $(theme $name:literal ($glyphs:ident) {
             palette: [$(($color:literal, $bits:literal),)*],
             styles: [$(($key:ident, $style:expr),)*],
+            tints: $tints:expr,
             syntax: [$(($scope:literal, $rule:expr),)*],
         })*
     ) => {
@@ -71,6 +75,7 @@ macro_rules! compiled {
             palette_names: concat!($($color, "\n",)*),
             palette: &[$($bits,)*],
             styles: &[$((StyleKey::$key, $style),)*],
+            tints: $tints,
             selectors: concat!($($scope, "\n",)*),
             syntax: &[$($rule,)*],
             glyphs: &$glyphs,
@@ -81,50 +86,70 @@ macro_rules! compiled {
 mod dark;
 use dark::THEMES;
 
-/// The compiled built-in `name`, as [`super::load::of_text`] makes it from its TOML; `None` for a
-/// name that isn't one.
-pub(super) fn theme(name: &str) -> Option<Theme> {
-    THEMES.iter().find(|d| d.name == name).map(build)
+fn data(name: &str) -> Option<&'static Data> {
+    THEMES.iter().find(|d| d.name == name)
 }
 
-fn build(data: &Data) -> Theme {
+/// The compiled built-in `name` as a load of it gives it, the derived passes taken; `None` for a name
+/// that isn't one. Without its palette, which only [`base`] is asked for.
+pub(super) fn whole(name: &str) -> Option<Theme> {
+    let data = data(name)?;
+    let mut theme = build(data);
+    theme.derive_with(data.tints.map(color));
+    Some(theme)
+}
+
+/// The compiled built-in `name` for a theme that `extends` it, as [`super::load::of_text`] makes it
+/// from its TOML; `None` for a name that isn't one.
+pub(super) fn base(name: &str) -> Option<Theme> {
+    let data = data(name)?;
+    let mut theme = build(data);
+    theme.palette = (data.palette.iter().zip(data.palette_names.lines()))
+        .map(|(&bits, name)| (name.into(), Color::from_bits(bits)))
+        .collect();
+    Some(theme)
+}
+
+/// What [`whole`] and [`base`] share.
+fn build(data: &'static Data) -> Theme {
     let mut theme = Theme::empty();
     theme.name = data.name.to_owned();
-    theme.palette = (data.palette.iter().zip(data.palette_names.lines()))
-        .map(|(&bits, name)| (name.to_owned(), Color::from_bits(bits)))
-        .collect();
     for &(key, packed) in data.styles {
         theme.styles[key as usize] = unpack(packed);
     }
     theme.syntax = (data.syntax.iter().zip(data.selectors.lines()))
-        .map(|(&packed, scope)| (scope.to_owned(), unpack(packed)))
+        .map(|(&packed, scope)| (scope.into(), unpack(packed)))
         .collect();
     let g = data.glyphs;
-    let own = |s: &str| s.to_owned();
+    let text = Str::Borrowed;
     theme.glyphs = Glyphs {
         margin: g.margin,
-        heading: g.heading.map(|(a, b)| (own(a), own(b))),
+        heading: g.heading.map(|(a, b)| (text(a), text(b))),
         code_pad: g.code_pad,
-        bullets: g.bullets.iter().copied().map(own).collect(),
-        quote_bar: own(g.quote_bar),
-        rule: own(g.rule),
+        bullets: g.bullets.iter().copied().map(text).collect(),
+        quote_bar: text(g.quote_bar),
+        rule: text(g.rule),
         table_border: g.table_border,
-        task: g.task.map(own),
-        task_status: g.task_status.map(own),
-        wrap_mark: own(g.wrap_mark),
-        code_clip: g.code_clip.map(own),
-        sort_mark: g.sort_mark.map(own),
-        image: own(g.image),
-        embed: own(g.embed),
-        callout: g.callout.map(own),
-        fold: g.fold.map(own),
-        gutter: g.gutter.map(own),
+        task: g.task.map(text),
+        task_status: g.task_status.map(text),
+        wrap_mark: text(g.wrap_mark),
+        code_clip: g.code_clip.map(text),
+        sort_mark: g.sort_mark.map(text),
+        image: text(g.image),
+        embed: text(g.embed),
+        callout: g.callout.map(text),
+        fold: g.fold.map(text),
+        gutter: g.gutter.map(text),
     };
     theme
 }
 
+/// A color as [`Color::bits_of`] packs it.
+fn color(bits: u32) -> Option<Color> {
+    (bits != 0).then(|| Color::from_bits(bits))
+}
+
 fn unpack([fg, bg, underline, modifiers]: Packed) -> Style {
-    let color = |bits: u32| (bits != 0).then(|| Color::from_bits(bits));
     Style {
         fg: color(fg),
         bg: color(bg),
@@ -192,14 +217,14 @@ mod tests {
         let q = |s: &str| format!("{s:?}");
         let list = |items: &[String]| format!("[{}]", items.join(", "));
         for (i, g) in sets.iter().enumerate() {
-            let pairs = |a: &[(String, String)]| {
+            let pairs = |a: &[(Str, Str)]| {
                 list(
                     &a.iter()
                         .map(|(x, y)| format!("({}, {})", q(x), q(y)))
                         .collect::<Vec<_>>(),
                 )
             };
-            let strs = |a: &[String]| list(&a.iter().map(|s| q(s)).collect::<Vec<_>>());
+            let strs = |a: &[Str]| list(&a.iter().map(|s| q(s)).collect::<Vec<_>>());
             let _ = writeln!(out, "    glyphs GLYPHS_{i} {{");
             for (field, value) in [
                 ("margin", g.margin.to_string()),
@@ -238,7 +263,9 @@ mod tests {
                     let _ = writeln!(out, "            ({key:?}, {}),", pack(t.styles[i]));
                 }
             }
-            out.push_str("        ],\n        syntax: [\n");
+            let tints = t.tints().map(|c| format!("{:#010x}", Color::bits_of(c)));
+            let _ = writeln!(out, "        ],\n        tints: {},", list(&tints));
+            out.push_str("        syntax: [\n");
             for (scope, style) in &t.syntax {
                 let _ = writeln!(out, "            ({}, {}),", q(scope), pack(*style));
             }
@@ -264,8 +291,13 @@ mod tests {
             "src/theme/compiled/dark.rs is stale: ADA_REGEN_THEMES=1 and this test write it again"
         );
         assert_eq!(THEMES.len(), themes.len());
-        for t in &themes {
-            let compiled = theme(&t.name).expect("compiled");
+        for mut t in themes {
+            let compiled = base(&t.name).expect("compiled");
+            assert_eq!(format!("{compiled:?}"), format!("{t:?}"), "{}", t.name);
+            // and loaded for itself, as a load of the TOML but for the palette
+            t.derive();
+            t.palette.clear();
+            let compiled = whole(&t.name).expect("compiled");
             assert_eq!(format!("{compiled:?}"), format!("{t:?}"), "{}", t.name);
         }
     }
@@ -273,9 +305,11 @@ mod tests {
     /// The light built-ins stay TOML, and a name that isn't a built-in has no compiled theme.
     #[test]
     fn only_the_dark_built_ins_are_compiled() {
-        assert!(theme("gruvbox-dark").is_some());
-        assert!(theme("gruvbox-light").is_none());
-        assert!(theme("catppuccin-latte").is_none());
-        assert!(theme("nope").is_none());
+        for theme in [whole, base] {
+            assert!(theme("gruvbox-dark").is_some());
+            assert!(theme("gruvbox-light").is_none());
+            assert!(theme("catppuccin-latte").is_none());
+            assert!(theme("nope").is_none());
+        }
     }
 }

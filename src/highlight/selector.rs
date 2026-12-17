@@ -13,30 +13,36 @@
 //! the stack: among singles of equal score, the one with more atoms, then the one first in the
 //! theme; a selector of the others only when it scores higher than everything before it.
 
+use std::borrow::Cow;
+
 use super::Rule;
+use crate::theme::Str;
 
 /// syntect's `ATOM_LEN_BITS`: each scope deeper in the stack weighs 2³ times as much.
 const ATOM_LEN_BITS: u16 = 3;
+
+/// How a selector keeps a scope of its rule's text: as it is where that's in the binary, else a copy.
+type Keep<'a> = fn(&'a str) -> Str;
 
 /// A scope as a selector names it: its atoms, at most eight, split at `.`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Scope {
     /// Without a trailing `.`; empty for the empty scope, a prefix of every scope.
-    text: Box<str>,
+    text: Str,
     atoms: u32,
 }
 
 impl Scope {
     /// syntect's `Scope::new`: trimmed, trailing dots dropped, `None` past eight atoms.
-    fn new(s: &str) -> Option<Self> {
+    fn new<'a>(s: &'a str, keep: Keep<'a>) -> Option<Self> {
         let text = s.trim().trim_end_matches('.');
         let atoms = if text.is_empty() {
             0
         } else {
-            text.split('.').count() as u32
+            1 + text.bytes().filter(|&b| b == b'.').count() as u32
         };
         (atoms <= 8).then(|| Scope {
-            text: text.into(),
+            text: keep(text),
             atoms,
         })
     }
@@ -93,10 +99,10 @@ struct Selector {
 
 impl Selector {
     /// syntect's `ScopeSelector::from_str`.
-    fn parse(s: &str) -> Option<Self> {
+    fn parse<'a>(s: &'a str, keep: Keep<'a>) -> Option<Self> {
         let mut parts = s.split(" -");
-        let path = stack(parts.next().unwrap_or_default())?;
-        let excludes = parts.map(stack).collect::<Option<_>>()?;
+        let path = stack(parts.next().unwrap_or_default(), keep)?;
+        let excludes = parts.map(|s| stack(s, keep)).collect::<Option<_>>()?;
         Some(Selector { path, excludes })
     }
 
@@ -114,8 +120,8 @@ impl Selector {
 }
 
 /// Scopes separated by blanks.
-fn stack(s: &str) -> Option<Vec<Scope>> {
-    s.split_whitespace().map(Scope::new).collect()
+fn stack<'a>(s: &'a str, keep: Keep<'a>) -> Option<Vec<Scope>> {
+    s.split_whitespace().map(|s| Scope::new(s, keep)).collect()
 }
 
 /// A theme's `[syntax]` rules as selectors, and their rules.
@@ -131,50 +137,46 @@ pub struct Selectors {
 impl Selectors {
     /// The selectors of `rules`, rule `i` the `i`th; a rule whose selectors don't parse (a
     /// scope of over eight atoms) is left out.
-    pub fn new<'a>(rules: impl IntoIterator<Item = &'a str>) -> Self {
-        Self::of(rules.into_iter().enumerate())
-    }
-
-    /// [`Selectors::new`] of only the rules that may match a stack whose scopes each begin with
-    /// one of `firsts`' atoms, rule `i` still the `i`th. A selector matches through the scopes of
-    /// its path, each a prefix of one of the stack's, so a rule naming none of `firsts` matches
-    /// only by a path of empty scopes, or of none: the rest are left out unparsed (PRN-008: a
-    /// theme's diff tints look up two stacks).
-    pub fn for_firsts<'a>(rules: impl IntoIterator<Item = &'a str>, firsts: &[&str]) -> Self {
-        let may_match = |rule: &str| {
-            firsts.iter().any(|f| rule.contains(f))
-                || rule.split([',', '|']).any(|sel| {
-                    let path = sel.split(" -").next().unwrap_or_default();
-                    path.chars().all(|c| c == '.' || c.is_whitespace())
-                })
+    pub fn new(rules: &[Str]) -> Self {
+        let mut out = Selectors {
+            singles: Vec::with_capacity(rules.len()),
+            others: Vec::new(),
         };
-        Self::of(rules.into_iter().enumerate().filter(|(_, r)| may_match(r)))
-    }
-
-    /// The selectors of `rules`, each with its index.
-    fn of<'a>(rules: impl IntoIterator<Item = (usize, &'a str)>) -> Self {
-        let mut out = Selectors::default();
-        for (i, rule) in rules {
-            let Some(selectors) = rule
-                .split([',', '|'])
-                .map(Selector::parse)
-                .collect::<Option<Vec<_>>>()
-            else {
-                continue;
-            };
+        for (i, text) in rules.iter().enumerate() {
             let rule = Rule(u16::try_from(i).expect("rules fit a u16"));
-            for mut sel in selectors {
-                if sel.path.len() == 1 && sel.excludes.is_empty() {
-                    out.singles.push((sel.path.remove(0), rule));
-                } else {
-                    out.others.push((sel, rule));
-                }
+            match text {
+                Cow::Borrowed(text) => out.add(text, rule, Cow::Borrowed),
+                Cow::Owned(text) => out.add(text, rule, |s| Cow::Owned(s.to_owned())),
             }
         }
         // stable: equal lengths keep the theme's order
         out.singles
             .sort_by_key(|(scope, _)| std::cmp::Reverse(scope.atoms));
         out
+    }
+
+    /// Add the selectors of `rule`, written `text`, unless one doesn't parse.
+    fn add<'a>(&mut self, text: &'a str, rule: Rule, keep: Keep<'a>) {
+        // four of five are one scope alone, told by its bytes: splitting each at what it hasn't got
+        // was most of a theme's parse (PRN-011)
+        let plain = |b: u8| b.is_ascii_graphic() && !matches!(b, b',' | b'|');
+        if !text.is_empty() && text.bytes().all(plain) {
+            if let Some(scope) = Scope::new(text, keep) {
+                self.singles.push((scope, rule));
+            }
+            return;
+        }
+        let selectors = text.split([',', '|']).map(|s| Selector::parse(s, keep));
+        let Some(selectors) = selectors.collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        for mut sel in selectors {
+            if sel.path.len() == 1 && sel.excludes.is_empty() {
+                self.singles.push((sel.path.remove(0), rule));
+            } else {
+                self.others.push((sel, rule));
+            }
+        }
     }
 
     /// The rule `stack` takes, its outermost scope first; [`Rule::NONE`] when none matches.
@@ -207,7 +209,8 @@ mod tests {
 
     fn rule(rules: &[&str], stack: &str) -> u16 {
         let stack: Vec<&str> = stack.split_whitespace().collect();
-        Selectors::new(rules.iter().copied()).rule(&stack).0
+        let rules: Vec<Str> = rules.iter().map(|r| r.to_string().into()).collect();
+        Selectors::new(&rules).rule(&stack).0
     }
 
     #[test]
@@ -253,7 +256,7 @@ mod tests {
             let stack: Vec<&str> = stack.split_whitespace().collect();
             let sels: Vec<Selector> = sel
                 .split([',', '|'])
-                .map(|s| Selector::parse(s).unwrap())
+                .map(|s| Selector::parse(s, |s| s.to_owned().into()).unwrap())
                 .collect();
             sels.iter().filter_map(|s| s.score(&stack)).reduce(f64::max)
         };
@@ -277,44 +280,42 @@ mod tests {
         assert_eq!(rule(&["string. "], "source string.quoted"), 0);
     }
 
-    /// `for_firsts` leaves out only rules that can't match: on every built-in theme's rules, and
-    /// on selectors of empty scopes or of no path, which match any stack, each stack takes the
-    /// rule it takes among all of them.
+    /// A rule of one plain scope, added by its bytes, is what the split makes of it, which a blank
+    /// after it takes; and a rule kept in the binary's text is one copied. On every built-in
+    /// theme's rules, and on the corners of what's plain.
     #[test]
-    fn rules_for_some_firsts_pick_as_all_rules_do() {
-        let mut themes: Vec<Vec<String>> = crate::theme::Theme::builtins()
+    fn a_plain_scope_parses_as_the_split_reads_it() {
+        let mut themes: Vec<Vec<Str>> = crate::theme::Theme::builtins()
             .iter()
             .map(|t| t.syntax.iter().map(|(s, _)| s.clone()).collect())
             .collect();
         let corners = [
-            "keyword",
-            " - comment",
-            "markup.inserted",
-            "x, . ",
-            "a .",
-            "source",
+            "",
+            ".",
+            "..",
+            "a",
+            "a.",
+            "a..b",
+            ".a",
+            "-a",
+            "a-b",
+            "a -b",
+            "a,b",
+            "a|b",
+            "a\tb",
+            ",",
+            "é",
+            "a.b.c.d.e.f.g.h",
+            "a.b.c.d.e.f.g.h.i",
+            "a.b.c.d.e.f.g.h..",
         ];
-        themes.push(corners.map(String::from).to_vec());
-        themes.push(corners[..3].iter().copied().map(String::from).collect());
-        let stacks = [
-            "source.diff markup.inserted.diff",
-            "source.diff markup.deleted.diff",
-            "source.diff comment.line",
-            "text.plain",
-        ];
+        themes.push(corners.map(Str::from).to_vec());
         for rules in &themes {
-            let all = Selectors::new(rules.iter().map(String::as_str));
-            for stack in stacks {
-                let stack: Vec<&str> = stack.split_whitespace().collect();
-                let firsts: Vec<&str> =
-                    stack.iter().map(|s| s.split('.').next().unwrap()).collect();
-                let some = Selectors::for_firsts(rules.iter().map(String::as_str), &firsts);
-                assert_eq!(
-                    some.rule(&stack),
-                    all.rule(&stack),
-                    "{stack:?} in {rules:?}"
-                );
-            }
+            let read = Selectors::new(rules);
+            let blank: Vec<Str> = rules.iter().map(|r| format!("{r} ").into()).collect();
+            assert_eq!(read, Selectors::new(&blank));
+            let copied: Vec<Str> = rules.iter().map(|r| r.to_string().into()).collect();
+            assert_eq!(read, Selectors::new(&copied));
         }
     }
 }

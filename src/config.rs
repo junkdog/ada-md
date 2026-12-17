@@ -130,13 +130,25 @@ fn load_from(
 }
 
 pub fn parse(file: &str, text: &str, warnings: &mut Vec<String>) -> Result<Settings, String> {
-    // comments alone, as ada first writes it, set nothing: no TOML parse at every start for them
-    // (PRN-008: 0.17 M instructions, 6% of an empty note's print)
-    let set = |line: &str| !line.trim_start().is_empty() && !line.trim_start().starts_with('#');
-    if !text.lines().any(set) {
+    if sets_nothing(text) {
         return Ok(Settings::default());
     }
     parse_toml(file, text, warnings)
+}
+
+/// Whether `text` is comments and the default file's own tables left empty, as ada first writes
+/// it: no TOML parse at every start for that (PRN-008, PRN-011: 0.14 M instructions, 6% of a
+/// small note's print). A table named twice is an error, the parse's to tell.
+fn sets_nothing(text: &str) -> bool {
+    let mut tables = ["[markdown]", "[links]", "[keys]"].map(Some);
+    text.lines().all(|line| {
+        let line = line.trim_start();
+        line.is_empty()
+            || line.starts_with('#')
+            || (tables.iter_mut())
+                .find(|t| **t == Some(line.trim_ascii_end()))
+                .is_some_and(|t| t.take().is_some())
+    })
 }
 
 /// [`parse`], through the TOML parse whatever the text.
@@ -736,7 +748,8 @@ mod tests {
             parse("c.toml", &text, &mut warnings).unwrap(),
             Settings::default()
         );
-        // as the TOML reads, which comments alone skip
+        // as the TOML reads, which a file that sets nothing skips
+        assert!(sets_nothing(&text));
         assert_eq!(
             parse_toml("c.toml", &text, &mut warnings).unwrap(),
             Settings::default()
@@ -756,6 +769,34 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(s.theme.as_deref(), Some("gruvbox-dark"));
         assert_eq!(Settings { theme: None, ..s }, Settings::default());
+    }
+
+    #[test]
+    fn only_a_file_that_sets_nothing_skips_the_toml() {
+        for text in [
+            "",
+            "\n  # a comment\n\t\n",
+            "[keys]\n[links] \t\r\n  [markdown]\n",
+        ] {
+            assert!(sets_nothing(text), "{text:?}");
+            let mut warnings = Vec::new();
+            let read = parse_toml("c.toml", text, &mut warnings);
+            assert_eq!(read, Ok(Settings::default()), "{text:?}");
+            assert!(warnings.is_empty(), "{text:?}: {warnings:?}");
+        }
+        for text in [
+            "mouse = true",
+            "[keys]\nquit = \"x\"",
+            "[links] # none",
+            "[colors]",
+            "[keys",
+            "[[keys]]",
+        ] {
+            assert!(!sets_nothing(text), "{text:?}");
+        }
+        // a table twice is the TOML's error
+        let twice = "[keys]\n[links]\n[keys]\n";
+        assert!(parse("c.toml", twice, &mut Vec::new()).is_err());
     }
 
     #[test]

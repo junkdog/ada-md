@@ -36,7 +36,7 @@ pub fn pieces<T: Send + Sync>(n: usize, piece: impl Fn(usize) -> T + Sync) -> Ve
         }
     };
     // a helper's panic is this thread's here, before its empty slot is read
-    with_help(crate::cores().min(n).saturating_sub(1), &job, job);
+    with_help(crate::threads_for(n).saturating_sub(1), &job, job);
     let made = |slot: OnceLock<T>| slot.into_inner().expect("a piece claimed is made");
     done.into_iter().map(made).collect()
 }

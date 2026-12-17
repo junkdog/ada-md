@@ -34,6 +34,7 @@ use crate::app::{Computed, Msg};
 use crate::doc::{CodeBlock, CodeId};
 use crate::layout::{block_needs_expanding, expand_block, expand_tabs, expand_tabs_in};
 use crate::text::Text;
+use crate::theme::Str;
 use ada_parse::{FirstLine, Lang};
 
 /// Cached blocks before the cache starts over.
@@ -280,24 +281,26 @@ pub fn key_of(lang: Option<&str>, hash: u64) -> Option<u64> {
 pub struct SyntaxTheme {
     selectors: Selectors,
     /// The rules' selectors as the theme writes them, for what checks ada against syntect.
-    scopes: Vec<Box<str>>,
+    scopes: Vec<Str>,
     /// A hash of the rules' scope selectors: spans from another set of rules mean other rules.
     pub id: u64,
 }
 
 impl SyntaxTheme {
-    pub fn new(rules: &[(String, Style)]) -> Self {
+    /// A compiled theme's selectors stay in the binary's text: theirs are read, not copied
+    /// (PRN-011).
+    pub fn new(rules: &[(Str, Style)]) -> Self {
         let mut h = DefaultHasher::new();
         for (scope, _) in rules {
             scope.hash(&mut h);
         }
-        let scopes: Vec<Box<str>> = rules
+        let scopes: Vec<Str> = rules
             .iter()
             .take(usize::from(Rule::NONE))
-            .map(|(scope, _)| scope.as_str().into())
+            .map(|(scope, _)| scope.clone())
             .collect();
         Self {
-            selectors: Selectors::new(scopes.iter().map(|s| &**s)),
+            selectors: Selectors::new(&scopes),
             scopes,
             id: h.finish(),
         }
@@ -314,24 +317,6 @@ impl SyntaxTheme {
     pub fn rule(&self, stack: &[&str]) -> Rule {
         self.selectors.rule(stack)
     }
-
-    /// The rule each of `stacks` takes among `rules`, as [`SyntaxTheme::rule`] picks it, with
-    /// only the rules that may match them parsed (`Selectors::for_firsts`): a theme's load looks
-    /// up its diff tints so, where a whole [`SyntaxTheme`] took 4% of a small note's print
-    /// (PRN-008).
-    pub fn rules_for<const N: usize>(rules: &[(String, Style)], stacks: [&[&str]; N]) -> [Rule; N] {
-        let firsts: Vec<&str> = stacks
-            .iter()
-            .flat_map(|s| s.iter())
-            .map(|scope| scope.split('.').next().unwrap_or(scope))
-            .collect();
-        let scopes = rules
-            .iter()
-            .take(usize::from(Rule::NONE))
-            .map(|(scope, _)| scope.as_str());
-        let selectors = Selectors::for_firsts(scopes, &firsts);
-        stacks.map(|stack| selectors.rule(stack))
-    }
 }
 
 /// An index into the theme's `[syntax]` rules, and a highlighted run: bytes up to `end` of the
@@ -339,13 +324,13 @@ impl SyntaxTheme {
 pub use ada_parse::{Rule, Run};
 
 /// `rule`'s style among the theme's `rules`; none for [`Rule::NONE`].
-pub fn rule_style(rule: Rule, rules: &[(String, Style)]) -> Option<Style> {
+pub fn rule_style(rule: Rule, rules: &[(Str, Style)]) -> Option<Style> {
     rules.get(usize::from(rule.0)).map(|(_, s)| *s)
 }
 
 /// A run's style: its rule's among the theme's `rules`, or its entry in the block's own
 /// `palette` ([`CodeSpans::palette`], FEAT-022).
-pub fn run_style(rule: Rule, rules: &[(String, Style)], palette: &[Style]) -> Option<Style> {
+pub fn run_style(rule: Rule, rules: &[(Str, Style)], palette: &[Style]) -> Option<Style> {
     rule_style(rule, rules).or_else(|| ansi::palette_style(rule, palette))
 }
 
@@ -2012,66 +1997,93 @@ impl Highlights {
         self.done.insert(spans.key, spans);
     }
 
-    /// Highlight every block of a document before returning (print mode). The blocks go on
-    /// threads of their own, one for each `CODE_PER_THREAD` of code up to one a core, each
-    /// taking the next block as it's done with one. When no line gets done for `STALL`, the
-    /// blocks taken and not done are left plain, and their threads left to them, while new ones
-    /// take the rest (F-06). On one malloc arena those threads wait on its lock: give the
-    /// process an arena a thread first ([`print::start`](crate::print::start)).
+    /// Highlight every block of a document before returning: [`Highlighting`], waited for at once.
     pub fn compute_all(blocks: &[&CodeBlock], theme: &Arc<SyntaxTheme>) -> Self {
-        let mut out = Self::default();
-        Self::compute_each(blocks, theme, &mut |spans| {
+        Highlighting::start(blocks, theme).finish()
+    }
+}
+
+/// A block to highlight: its key, its language and its text.
+type ToHighlight = (u64, Box<str>, Text);
+
+/// A document's code being highlighted for a print, on threads of its own: started, then waited for
+/// ([`finish`](Self::finish)) once the thread that prints has laid out the rest.
+///
+/// There is a thread for each `CODE_PER_THREAD` of code up to one a core, each taking the next block
+/// as it's done with one. When no line gets done for `STALL` while they're waited for, the blocks
+/// taken and not done are left plain, and their threads left to them, while new ones take the rest
+/// (F-06). On one malloc arena those threads wait on its lock: give the process an arena a thread
+/// first ([`print::start`](crate::print::start)).
+pub struct Highlighting {
+    theme: Arc<SyntaxTheme>,
+    jobs: Arc<Vec<ToHighlight>>,
+    /// The next of the jobs to take.
+    next: Arc<AtomicUsize>,
+    made: Receiver<CodeSpans>,
+}
+
+impl Highlighting {
+    /// Start on `blocks`, the same text in the same language once.
+    pub fn start(blocks: &[&CodeBlock], theme: &Arc<SyntaxTheme>) -> Self {
+        let mut jobs: Vec<ToHighlight> = Vec::new();
+        for code in blocks {
+            let (Some(key), Some(lang)) = (key(code), &code.lang) else {
+                continue;
+            };
+            if !jobs.iter().any(|t| t.0 == key) {
+                jobs.push((key, lang.clone(), code.highlight_text().clone()));
+            }
+        }
+        Self::on_threads(jobs, Arc::clone(theme))
+    }
+
+    fn on_threads(jobs: Vec<ToHighlight>, theme: Arc<SyntaxTheme>) -> Self {
+        let code: usize = jobs.iter().map(|t| t.2.len()).sum();
+        let threads = crate::threads_for(jobs.len().min(1 + code / CODE_PER_THREAD));
+        let jobs = Arc::new(jobs);
+        let next = Arc::new(AtomicUsize::new(0));
+        let (tx, made) = mpsc::channel();
+        for _ in 0..threads {
+            let (jobs, next, tx, rules) = (
+                Arc::clone(&jobs),
+                Arc::clone(&next),
+                tx.clone(),
+                Arc::clone(&theme),
+            );
+            thread::spawn(move || {
+                while let Some((key, lang, text)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let spans = highlight_parallel(*key, lang, text, &rules);
+                    if tx.send(spans).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        Self {
+            theme,
+            jobs,
+            next,
+            made,
+        }
+    }
+
+    /// Wait for every block.
+    pub fn finish(self) -> Highlights {
+        let mut out = Highlights::default();
+        self.each(&mut |spans| {
             out.done.insert(spans.key, spans);
             true
         });
         out
     }
 
-    /// [`Highlights::compute_all`], each block's highlighting given to `took` as it's done, in no
-    /// order, the same text in the same language once; until `took` says to stop.
-    fn compute_each(
-        blocks: &[&CodeBlock],
-        theme: &Arc<SyntaxTheme>,
-        took: &mut dyn FnMut(Arc<CodeSpans>) -> bool,
-    ) {
+    /// Each block's highlighting given to `took` as it's done, in no order, until `took` says to
+    /// stop.
+    fn each(mut self, took: &mut dyn FnMut(Arc<CodeSpans>) -> bool) {
         let mut done: HashSet<u64, Keyed> = HashSet::default();
-        let mut todo: Vec<(u64, Box<str>, Text)> = Vec::new();
-        for code in blocks {
-            let (Some(key), Some(lang)) = (key(code), &code.lang) else {
-                continue;
-            };
-            if !todo.iter().any(|t| t.0 == key) {
-                todo.push((key, lang.clone(), code.highlight_text().clone()));
-            }
-        }
-        let code: usize = todo.iter().map(|t| t.2.len()).sum();
-        let threads = crate::cores().min(1 + code / CODE_PER_THREAD);
-        while !todo.is_empty() {
-            let jobs = Arc::new(todo);
-            let next = Arc::new(AtomicUsize::new(0));
-            let (tx, rx) = mpsc::channel();
-            for _ in 0..threads.min(jobs.len()) {
-                let (jobs, next, tx, rules) = (
-                    Arc::clone(&jobs),
-                    Arc::clone(&next),
-                    tx.clone(),
-                    Arc::clone(theme),
-                );
-                thread::spawn(move || {
-                    while let Some((key, lang, text)) =
-                        jobs.get(next.fetch_add(1, Ordering::Relaxed))
-                    {
-                        let spans = highlight_parallel(*key, lang, text, &rules);
-                        if tx.send(spans).is_err() {
-                            return;
-                        }
-                    }
-                });
-            }
-            drop(tx);
-            let mut left = jobs.len();
-            while left > 0 {
-                let Some(spans) = recv_watched(&rx) else {
+        loop {
+            for _ in 0..self.jobs.len() {
+                let Some(spans) = recv_watched(&self.made) else {
                     break;
                 };
                 done.insert(spans.key);
@@ -2079,23 +2091,26 @@ impl Highlights {
                     // the threads end at their next block
                     return;
                 }
-                left -= 1;
             }
             // what the stuck threads took goes plain; they take no more
-            let taken = next.swap(jobs.len(), Ordering::Relaxed).min(jobs.len());
-            todo = Vec::new();
-            for (i, job) in jobs.iter().enumerate() {
+            let taken = self.next.swap(self.jobs.len(), Ordering::Relaxed);
+            let mut left = Vec::new();
+            for (i, job) in self.jobs.iter().enumerate() {
                 if done.contains(&job.0) {
                     continue;
                 }
                 if i < taken {
-                    if !took(Arc::new(CodeSpans::plain(job.0, theme.id))) {
+                    if !took(Arc::new(CodeSpans::plain(job.0, self.theme.id))) {
                         return;
                     }
                 } else {
-                    todo.push(job.clone());
+                    left.push(job.clone());
                 }
             }
+            if left.is_empty() {
+                return;
+            }
+            self = Self::on_threads(left, self.theme);
         }
     }
 }
@@ -2127,7 +2142,7 @@ impl Arriving {
             }
         }
         let _ended = Ended(self);
-        Highlights::compute_each(blocks, theme, &mut |spans| {
+        Highlighting::start(blocks, theme).each(&mut |spans| {
             self.lock().0.done.insert(spans.key, spans);
             self.changed.notify_all();
             !self.stopped.load(Ordering::Relaxed)
@@ -3148,7 +3163,7 @@ mod tests {
                 assert_eq!(depth, 0);
                 // without the rules, plain punctuation
                 let mut syntax = theme.syntax.clone();
-                syntax.retain(|(scope, _)| !LISP_DEPTHS.contains(&scope.as_str()));
+                syntax.retain(|(scope, _)| !LISP_DEPTHS.contains(&&**scope));
                 let spans = highlight(1, lang, text, &SyntaxTheme::new(&syntax));
                 let rule = spans.line(0)[0].rule;
                 assert_eq!(
@@ -3222,7 +3237,7 @@ mod tests {
                 let rule = theme
                     .syntax
                     .get(usize::from(r.rule.0))
-                    .map_or("-".to_owned(), |(s, _)| s.clone());
+                    .map_or("-".to_owned(), |(s, _)| s.to_string());
                 (text, rule)
             })
             .collect()
@@ -3988,7 +4003,7 @@ mod tests {
     #[test]
     fn a_new_epoch_drops_the_old_jobs() {
         let theme = Arc::new(SyntaxTheme::new(&[]));
-        let other = Arc::new(SyntaxTheme::new(&[("comment".to_owned(), Style::new())]));
+        let other = Arc::new(SyntaxTheme::new(&[("comment".into(), Style::new())]));
         let mut q = Queue::default();
         q.add(
             (0..3)

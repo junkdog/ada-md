@@ -18,6 +18,7 @@
 
 use std::fmt;
 use std::mem;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
@@ -353,27 +354,36 @@ impl fmt::Display for KeySeq {
     }
 }
 
-/// Every normal-mode action with its keys.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bindings(Vec<(Action, Vec<KeySeq>)>);
+/// Every normal-mode action with its keys: the defaults until [`rebind`](Bindings::rebind), read
+/// when a key is first looked up, as a print looks none up (PRN-011: 3% of a small note's).
+#[derive(Clone, Debug, Default)]
+pub struct Bindings(OnceLock<Vec<(Action, Vec<KeySeq>)>>);
 
-impl Default for Bindings {
-    fn default() -> Self {
-        Self(
-            Action::ALL
-                .iter()
-                .map(|&a| {
-                    let keys = a.default_keys().iter().filter_map(|k| KeySeq::parse(k));
-                    (a, keys.collect())
-                })
-                .collect(),
-        )
+impl PartialEq for Bindings {
+    fn eq(&self, other: &Self) -> bool {
+        (self.0.get().is_none() && other.0.get().is_none()) || self.all() == other.all()
     }
 }
 
+impl Eq for Bindings {}
+
 impl Bindings {
+    fn all(&self) -> &[(Action, Vec<KeySeq>)] {
+        self.0.get_or_init(Self::defaults)
+    }
+
+    fn defaults() -> Vec<(Action, Vec<KeySeq>)> {
+        Action::ALL
+            .iter()
+            .map(|&a| {
+                let keys = a.default_keys().iter().filter_map(|k| KeySeq::parse(k));
+                (a, keys.collect())
+            })
+            .collect()
+    }
+
     pub fn keys(&self, action: Action) -> &[KeySeq] {
-        self.0
+        self.all()
             .iter()
             .find(|(a, _)| *a == action)
             .map_or(&[], |(_, k)| k)
@@ -389,8 +399,9 @@ impl Bindings {
     pub fn rebind(&mut self, set: Vec<(Action, Vec<KeySeq>)>) -> Vec<String> {
         let mut warnings = Vec::new();
         let chosen: Vec<Action> = set.iter().map(|(a, _)| *a).collect();
+        let mut all = self.0.take().unwrap_or_else(Self::defaults);
         for (action, keys) in set {
-            for (other, theirs) in &mut self.0 {
+            for (other, theirs) in &mut all {
                 if *other == action {
                     continue;
                 }
@@ -406,11 +417,12 @@ impl Bindings {
                     theirs.retain(|k| !keys.contains(k));
                 }
             }
-            if let Some(slot) = self.0.iter_mut().find(|(a, _)| *a == action) {
+            if let Some(slot) = all.iter_mut().find(|(a, _)| *a == action) {
                 slot.1 = keys;
             }
         }
-        for (action, keys) in &self.0 {
+        self.0 = OnceLock::from(all);
+        for (action, keys) in self.all() {
             for k in keys
                 .iter()
                 .filter(|k| k.0.len() == 1 && self.is_prefix(k.0[0]))
@@ -425,14 +437,14 @@ impl Bindings {
     }
 
     fn find(&self, keys: &[Key]) -> Option<Action> {
-        self.0
+        self.all()
             .iter()
             .find(|(_, seqs)| seqs.iter().any(|s| s.0 == keys))
             .map(|(a, _)| *a)
     }
 
     fn is_prefix(&self, key: Key) -> bool {
-        self.0
+        self.all()
             .iter()
             .flat_map(|(_, seqs)| seqs)
             .any(|s| s.0.len() == 2 && s.0[0] == key)
@@ -441,7 +453,7 @@ impl Bindings {
     /// What the help shows: each group with its actions, and their keys.
     pub fn help(&self) -> Vec<(&'static str, Vec<(String, &'static str)>)> {
         let mut groups: Vec<(&'static str, Vec<(String, &'static str)>)> = Vec::new();
-        for (action, keys) in &self.0 {
+        for (action, keys) in self.all() {
             let shown = keys
                 .iter()
                 .map(ToString::to_string)
