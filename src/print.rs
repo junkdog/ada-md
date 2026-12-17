@@ -38,7 +38,8 @@ pub struct Options<'a> {
     /// pager or fzf preview that scrolls by source line, as it would for `bat`, then lands on
     /// the right row, which is marked as the viewer marks where a jump landed (FEAT-008).
     pub align: Option<u32>,
-    /// The most rows to write, after the ones `align` drops.
+    /// The most rows to write, from the one `align` lands on when there is one: those above it
+    /// come on top, or a line further down than this would never print.
     pub rows: Option<usize>,
     /// Draw block images, which are otherwise `🖼 alt (path)` lines.
     pub images: Option<&'a Pictures>,
@@ -215,7 +216,11 @@ fn write_with(
         .then(|| Highlighting::start(&blocks, &Arc::new(SyntaxTheme::new(&theme.syntax))));
     let layout = lay_out();
     let highlights = highlighting.map_or_else(Highlights::default, Highlighting::finish);
-    let (skip, pad) = opts.align.map_or((0, 0), |line| alignment(&layout, line));
+    let landed = opts.align.and_then(|line| layout.row_for_line(line));
+    let (skip, pad) = match (opts.align, landed) {
+        (Some(line), Some(row)) => alignment(row, line),
+        _ => (0, 0),
+    };
     let painter = Painter {
         theme,
         layout: &layout,
@@ -224,9 +229,12 @@ fn write_with(
         links: &[],
     };
     let overlay = Overlay::new(doc, &layout, opts);
-    let end = skip
-        .saturating_add(opts.rows.unwrap_or(usize::MAX))
-        .min(layout.row_count() as usize);
+    // the budget counts from the row `align` lands on, not from the top
+    let above = (landed.unwrap_or(0) as usize).saturating_sub(skip);
+    let rows = opts
+        .rows
+        .map_or(usize::MAX, |rows| rows.saturating_add(above));
+    let end = skip.saturating_add(rows).min(layout.row_count() as usize);
     let painters = crate::threads_for(end.saturating_sub(skip) / BATCH);
     if painters > 1 && opts.images.is_none() {
         w.write_all("\n".repeat(pad).as_bytes())?;
@@ -242,7 +250,7 @@ fn write_with(
     if let Some(before) = skip.checked_sub(1) {
         reader.read(before as u32);
     }
-    for row in reader.take(opts.rows.unwrap_or(usize::MAX)) {
+    for row in reader.take(rows) {
         let r = row.r as usize;
         let mut line = start_line(&painter, &overlay, &row, &mut out, &mut sgr);
         if let (RowKind::Image { slot }, Some(pictures)) = (row.row.kind, opts.images)
@@ -1149,12 +1157,9 @@ fn diff(from: Pen, to: Pen, out: &mut Vec<u8>) -> bool {
     off
 }
 
-/// Rows to drop from the top, and blank lines to add, so that the first row rendering `line`
+/// Rows to drop from the top, and blank lines to add, so that `row`, the first rendering `line`,
 /// becomes output line `line`.
-fn alignment(layout: &Layout, line: u32) -> (usize, usize) {
-    let Some(row) = layout.row_for_line(line) else {
-        return (0, 0);
-    };
+fn alignment(row: u32, line: u32) -> (usize, usize) {
     let (row, target) = (row as usize, line.saturating_sub(1) as usize);
     (row.saturating_sub(target), target.saturating_sub(row))
 }
@@ -1565,6 +1570,35 @@ mod tests {
         assert_eq!(out[7], "target");
         // a line past the end leaves the output alone
         assert_eq!(plain("one\n", 50), ["one"]);
+    }
+
+    /// A row budget counts from the row `--line` lands on, so a line further down than the budget
+    /// is printed too, with the rows after it.
+    #[test]
+    fn a_row_budget_counts_from_the_line_asked_for() {
+        let text: String = (1..=50).map(|n| format!("p{n}\n\n")).collect();
+        let printed = |text: &str, line| {
+            let opts = Options {
+                align: line,
+                rows: Some(3),
+                ..Options::default()
+            };
+            let out = marked(text, opts);
+            let lines: Vec<String> = out.iter().map(|l| plain(l).trim().to_owned()).collect();
+            lines
+        };
+        assert_eq!(printed(&text, None), ["p1", "", "p2"]);
+        // line 41 is `p21`, on output line 41
+        let out = printed(&text, Some(41));
+        assert_eq!(out.len(), 43);
+        assert_eq!(out[40..], ["p21", "", "p22"]);
+        // the same where rows are dropped above the line, and where blank lines are added
+        let wrapped = format!("{}\n\ntarget\n\nafter\n\nlast\n", "word ".repeat(40));
+        assert_eq!(printed(&wrapped, Some(3))[2..], ["target", "", "after"]);
+        let fence = "```\nx\n```\n\n\n\n\ntarget\n\nafter\n\nlast\n";
+        assert_eq!(printed(fence, Some(8))[7..], ["target", "", "after"]);
+        // a line past the end moves nothing
+        assert_eq!(printed(&text, Some(500)), ["p1", "", "p2"]);
     }
 
     #[test]
