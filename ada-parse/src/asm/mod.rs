@@ -59,7 +59,7 @@ pub(crate) const M68K: u8 = 6;
 pub(crate) const ARCHES: usize = 7;
 
 /// The leaves: a token's scopes. A kind past [`META`] is its leaf in `meta.preprocessor`.
-static LEAVES: [&str; 49] = [
+const LEAF_LIST: [&str; 49] = [
     "",
     // comments
     "comment.line.asm",
@@ -116,6 +116,8 @@ static LEAVES: [&str; 49] = [
     "entity.name.constant.preprocessor.asm",
     "storage.modifier.directive.asm variable.parameter.directive.asm",
 ];
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 // The leaves by name, in the order of `LEAVES`.
 const COMMENT: u16 = 1;

@@ -40,8 +40,11 @@ use crate::{Out, State, regex};
 
 macro_rules! leaves {
     ($($name:ident = [$($s:literal),*],)*) => {
-        /// The leaves: a token's scopes.
-        static LEAVES: [&[&str]; Leaf::Count as usize] = [$(&[$(concat!($s, ".cs")),*],)*];
+        const LEAF_LISTS: &[&[&str]] = &[$(&[$(concat!($s, ".cs")),*],)*];
+        crate::strs! {
+            /// The leaves: a token's scopes.
+            static LEAVES = joined LEAF_LISTS
+        }
         #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
         #[repr(u16)]
         enum Leaf { $($name,)* Count }
@@ -289,9 +292,9 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
         out.extend(regex::scopes(k));
         return out;
     }
-    LEAVES
-        .get(usize::from(kind))
-        .map_or_else(Vec::new, |l| l.to_vec())
+    LEAVES.get(usize::from(kind)).map_or_else(Vec::new, |l| {
+        l.split(' ').filter(|s| !s.is_empty()).collect()
+    })
 }
 
 // A byte's action ([`ACT`]).

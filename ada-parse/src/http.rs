@@ -41,8 +41,10 @@ const SOL: bool = option_env!("ADA_PARSE_X200_SOL").is_some();
 
 macro_rules! leaves {
     ($($name:ident = $scopes:literal,)*) => {
-        /// The leaves: a token's scopes under `text.http-request-response`.
-        static LEAVES: &[&str] = &[$($scopes),*];
+        crate::strs! {
+            /// The leaves: a token's scopes under `text.http-request-response`.
+            static LEAVES = [$($scopes),*]
+        }
         leaves!(@ids 0; $($name)*);
     };
     (@ids $n:expr; $name:ident $($rest:ident)*) => {

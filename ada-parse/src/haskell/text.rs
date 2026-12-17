@@ -45,11 +45,12 @@ static RE_EMBEDS: [regex::Embed<'static>; 2] = [
 
 /// The ASCII control characters' names an escape may spell, longest first where one starts
 /// another (`SOH` before `SO`).
-static CONTROLS: [&[u8]; 34] = [
+const CONTROL_LIST: [&[u8]; 34] = [
     b"NUL", b"SOH", b"STX", b"ETX", b"EOT", b"ENQ", b"ACK", b"BEL", b"BS", b"HT", b"LF", b"VT",
     b"FF", b"CR", b"SO", b"SI", b"DLE", b"DC1", b"DC2", b"DC3", b"DC4", b"NAK", b"SYN", b"ETB",
     b"CAN", b"EM", b"SUB", b"ESC", b"FS", b"GS", b"RS", b"US", b"SP", b"DEL",
 ];
+crate::strs!(static CONTROLS = bytes CONTROL_LIST);
 
 // An escape's form ([`escape_at`]).
 /// `\n`, `\"`, `\NUL`, `\&`.
@@ -93,7 +94,7 @@ fn escape_at(b: &[u8], p: usize) -> Option<(usize, u8)> {
             Some((q + 2, E_CONTROL))
         }
         b'A'..=b'Z' => CONTROLS
-            .iter()
+            .words()
             .find(|w| b[q..].starts_with(w))
             .map(|w| (q + w.len(), E_CHAR)),
         _ => None,

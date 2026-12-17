@@ -17,7 +17,7 @@ use crate::{Out, State};
 
 /// The leaves: a token's scopes under `source.php`, but [`HTML`]'s; the support functions' and
 /// constants' are [`words::FUNC_GROUPS`]' and [`words::CONST_GROUPS`]'.
-static LEAVES: [&str; SUPPORT_FUNCTION as usize] = [
+const LEAF_LIST: [&str; SUPPORT_FUNCTION as usize] = [
     "",
     // HTML's text outside PHP's tags (no HTML lexed yet)
     "",
@@ -339,6 +339,9 @@ const SUPPORT_FUNCTION: u16 = 153;
 /// The first support constant's kind, by group ([`words::CONST_GROUPS`]).
 const SUPPORT_CONSTANT: u16 = SUPPORT_FUNCTION + words::FUNC_GROUPS.len() as u16;
 const KINDS: u16 = SUPPORT_CONSTANT + words::CONST_GROUPS.len() as u16;
+crate::strs!(static LEAVES = LEAF_LIST);
+crate::strs!(static FUNC_SCOPES = words::FUNC_GROUPS);
+crate::strs!(static CONST_SCOPES = words::CONST_GROUPS);
 // Another language's kinds among PHP's, its own kind added: SQL in a single-quoted string, in
 // a double-quoted one, in a `<<<SQL` here-document; JSON in a `<<<JSON` one.
 const SQL_SINGLE: u16 = 0x1000;
@@ -417,10 +420,8 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     }
     let leaf = match kind {
         HTML => return vec!["text.html.basic"],
-        SUPPORT_FUNCTION..SUPPORT_CONSTANT => {
-            words::FUNC_GROUPS[usize::from(kind - SUPPORT_FUNCTION)]
-        }
-        SUPPORT_CONSTANT..KINDS => words::CONST_GROUPS[usize::from(kind - SUPPORT_CONSTANT)],
+        SUPPORT_FUNCTION..SUPPORT_CONSTANT => &FUNC_SCOPES[usize::from(kind - SUPPORT_FUNCTION)],
+        SUPPORT_CONSTANT..KINDS => &CONST_SCOPES[usize::from(kind - SUPPORT_CONSTANT)],
         _ => match LEAVES.get(usize::from(kind)) {
             Some(l) => l,
             None => return Vec::new(),

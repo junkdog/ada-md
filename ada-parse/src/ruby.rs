@@ -18,7 +18,7 @@ use crate::words::{Words, text_len};
 use crate::{Out, State};
 
 /// The leaves: a token's scopes.
-static LEAVES: &[&str] = &[
+const LEAF_LIST: &[&str] = &[
     "",
     // comments
     "comment.line.number-sign.ruby",
@@ -219,11 +219,13 @@ static LEAVES: &[&str] = &[
     "constant.numeric.imaginary.binary.ruby invalid.illegal.numeric.ruby",
 ];
 
+crate::strs!(static LEAVES = LEAF_LIST);
+
 /// A leaf by its text, at compile time.
 const fn leaf(s: &str) -> u16 {
     let mut i = 0;
-    while i < LEAVES.len() {
-        if eq(LEAVES[i].as_bytes(), s.as_bytes()) {
+    while i < LEAF_LIST.len() {
+        if eq(LEAF_LIST[i].as_bytes(), s.as_bytes()) {
             return i as u16;
         }
         i += 1;

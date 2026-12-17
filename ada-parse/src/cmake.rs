@@ -52,7 +52,7 @@ use crate::words::{Words, text_len};
 use crate::{Out, State};
 
 /// The leaves: a token's scopes.
-static LEAVES: [&str; 104] = [
+const LEAF_LIST: [&str; 104] = [
     "",
     // comments: a line's text and its mark; a bracket comment's text, begin, end
     "comment.line.cmake",
@@ -240,6 +240,8 @@ const RX_BARE: u16 = 22;
 const PRE_STRING: u8 = 9;
 /// … and in a capitalized argument.
 const PRE_CAPS: u8 = 18;
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 /// The scopes under `source.cmake` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {

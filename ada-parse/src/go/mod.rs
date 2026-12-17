@@ -39,7 +39,7 @@ const SOL: bool = option_env!("ADA_PARSE_X168_SOL").is_some();
 
 /// The leaves: a token's scopes (the compiled scanner's, then an invalid escape's in a string and
 /// in a rune).
-static LEAVES: [&str; 107] = [
+const LEAF_LIST: [&str; 107] = [
     "",
     // comments
     "comment.line.go",
@@ -255,6 +255,8 @@ const _: () = assert!(LEAVES.len() <= RE_STRING as usize);
 /// SQL in a `"…"` string, then in a `` `…` `` one: SQL's kinds from each.
 const SQL_STRING: u16 = RE_RAW + regex::KINDS as u16;
 const SQL_RAW: u16 = SQL_STRING + sql::KINDS as u16;
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 /// The scopes under `source.go` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {

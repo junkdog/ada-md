@@ -56,7 +56,7 @@ const SINGLE_BEGIN: u16 = 17;
 const SINGLE_END: u16 = 18;
 
 /// Each kind's scopes under `source.env`, by kind; kind 0 is none.
-static KINDS: [&[Atom]; 19] = [
+const KIND_LISTS: [&[Atom]; 19] = [
     &[],
     &[s::COMMENT],
     &[s::COMMENT, s::COMMENT_MARK],
@@ -78,10 +78,12 @@ static KINDS: [&[Atom]; 19] = [
     &[s::SINGLE, s::STR_END],
 ];
 
+crate::strs!(static KINDS = KIND_LISTS of ATOMS);
+
 /// The scopes under `source.env` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     KINDS.get(usize::from(kind)).map_or_else(Vec::new, |k| {
-        k.iter().map(|&a| ATOMS[usize::from(a)]).collect()
+        k.split(' ').filter(|s| !s.is_empty()).collect()
     })
 }
 

@@ -95,7 +95,7 @@ const W_RE_SINGLE: u16 = 7;
 const W_RE_DOUBLE: u16 = 8;
 
 /// Each wrap's scope.
-static WRAPS: [&str; 7] = [
+const WRAP_LIST: [&str; 7] = [
     "",
     "comment.line.powershell",
     "comment.block.powershell",
@@ -104,6 +104,7 @@ static WRAPS: [&str; 7] = [
     "string.quoted.single.heredoc.powershell",
     "string.quoted.double.heredoc.powershell",
 ];
+crate::strs!(static WRAPS = WRAP_LIST);
 
 /// The wrap each context gives what is in it, `W_NONE` for its parent's.
 static OWN_WRAP: [u8; CONTEXTS] = [
@@ -189,7 +190,7 @@ const RW_BARE_END: u16 = 81;
 const RW_KEYWORD: u16 = 82;
 
 /// Each leaf's scopes under the wrap.
-static LEAVES: [&str; 83] = [
+const LEAF_LIST: [&str; 83] = [
     "",
     "punctuation.definition.comment.block.begin.powershell",
     "punctuation.definition.comment.block.end.powershell",
@@ -276,6 +277,8 @@ static LEAVES: [&str; 83] = [
     "variable.other.readwrite.powershell keyword.other.powershell",
 ];
 
+crate::strs!(static LEAVES = LEAF_LIST);
+
 /// The scopes under `source.powershell` kind `kind` carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     let (wrap, leaf) = (
@@ -288,15 +291,15 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
         } else {
             W_DOUBLE
         };
-        let mut out = vec![WRAPS[usize::from(host)]];
+        let mut out = vec![&WRAPS[usize::from(host)]];
         out.extend(crate::regex::scopes(leaf as u16));
         return out;
     }
     let (Some(w), Some(l)) = (WRAPS.get(wrap), LEAVES.get(leaf)) else {
         return Vec::new();
     };
-    [*w, *l]
-        .iter()
+    [w, l]
+        .into_iter()
         .flat_map(|s| s.split(' '))
         .filter(|s| !s.is_empty())
         .collect()

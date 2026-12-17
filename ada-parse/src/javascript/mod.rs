@@ -41,8 +41,10 @@ macro_rules! leaves {
         #[repr(u16)]
         enum Leaf { $($name,)* }
         $(#[allow(dead_code)] const $name: u16 = Leaf::$name as u16;)*
-        /// Each kind's scopes under `source.js`, outermost first.
-        static LEAVES: &[&str] = &[$($scopes,)*];
+        crate::strs! {
+            /// Each kind's scopes under `source.js`, outermost first.
+            static LEAVES = [$($scopes,)*]
+        }
     };
 }
 

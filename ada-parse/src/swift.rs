@@ -14,7 +14,7 @@ use crate::words::{Words, text_len};
 use crate::{Out, State};
 
 /// The leaves: a token's scopes.
-static LEAVES: [&str; 77] = [
+const LEAF_LIST: [&str; 77] = [
     "",
     // comments: a line's text and its mark; a block's text, begin, end; a documentation
     // block's; a shebang's text and its mark
@@ -207,6 +207,8 @@ const fn re_embed(yields: &'static [bool; 256]) -> regex::Embed<'static> {
         text: REGEX,
     }
 }
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 /// The scopes under `source.swift` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {

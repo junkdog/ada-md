@@ -36,7 +36,7 @@ const CONTINUATION: u16 = 7;
 const IN_VALUE: u16 = 4;
 
 /// Each kind's scopes under `source.java-props`, by kind.
-static KINDS: [&[Atom]; 12] = [
+const KIND_LISTS: [&[Atom]; 12] = [
     &[s::COMMENT],
     &[s::COMMENT, s::COMMENT_MARK],
     &[s::PROPERTY],
@@ -51,11 +51,13 @@ static KINDS: [&[Atom]; 12] = [
     &[s::PROPERTY, s::VALUE, s::CONTINUATION],
 ];
 
+crate::strs!(static KINDS = KIND_LISTS of ATOMS);
+
 /// The scopes under `source.java-props` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
-    KINDS.get(usize::from(kind)).map_or_else(Vec::new, |k| {
-        k.iter().map(|&a| ATOMS[usize::from(a)]).collect()
-    })
+    KINDS
+        .get(usize::from(kind))
+        .map_or_else(Vec::new, |k| k.split(' ').collect())
 }
 
 /// What a line leaves open: nothing, a key or a value that ends in `\`.

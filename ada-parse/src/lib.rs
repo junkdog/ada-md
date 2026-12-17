@@ -89,6 +89,9 @@ mod sql;
 mod ssh;
 mod ssh_config;
 mod stack;
+// public for ada's own tables, not the API
+#[doc(hidden)]
+pub mod strs;
 mod swift;
 mod terraform;
 // the matchers and context ids its scanner shares, from the port it replaced

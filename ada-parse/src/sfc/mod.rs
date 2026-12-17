@@ -55,8 +55,10 @@ const JS: u16 = 0x4000;
 
 macro_rules! leaves {
     ($($name:ident = $scopes:literal,)*) => {
-        /// The leaves: a token's scopes, from [`HOST`].
-        static LEAVES: &[&str] = &[$($scopes),*];
+        crate::strs! {
+            /// The leaves: a token's scopes, from [`HOST`].
+            static LEAVES = [$($scopes),*]
+        }
         leaves!(@ids HOST; $($name)*);
     };
     (@ids $n:expr; $name:ident $($rest:ident)*) => {

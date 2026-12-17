@@ -31,7 +31,7 @@ use crate::words::{Words, text_len};
 use crate::{Out, State};
 
 /// The leaves: a token's scopes.
-static LEAVES: [&str; 53] = [
+const LEAF_LIST: [&str; 53] = [
     "",
     "comment.line.terraform",
     "comment.line.terraform punctuation.definition.comment.terraform",
@@ -139,6 +139,8 @@ const PARENS_END: u16 = 49;
 const BRACKETS_BEGIN: u16 = 50;
 const BRACKETS_END: u16 = 51;
 const HEREDOC_ESCAPE: u16 = 52;
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 /// The scopes under `source.terraform` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {

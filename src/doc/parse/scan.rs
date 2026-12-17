@@ -222,9 +222,7 @@ pub fn html_block(s: &[u8], any: bool) -> Option<Until> {
     let after = &name[len..];
     if len > 0
         && (after.first().is_none_or(|&c| ws(c) || c == b'>') || after.starts_with(b"/>"))
-        && BLOCK_TAGS
-            .iter()
-            .any(|tag| name[..len].eq_ignore_ascii_case(tag.as_bytes()))
+        && BLOCK_TAGS.has_ci(&name[..len])
     {
         return Some(Until::Blank);
     }
@@ -235,7 +233,8 @@ pub fn html_block(s: &[u8], any: bool) -> Option<Until> {
     alone.then_some(Until::Blank)
 }
 
-const BLOCK_TAGS: [&str; 62] = [
+ada_parse::strs!(static BLOCK_TAGS = BLOCK_TAG_LIST);
+const BLOCK_TAG_LIST: [&str; 62] = [
     "address",
     "article",
     "aside",

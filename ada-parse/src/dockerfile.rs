@@ -61,7 +61,7 @@ const DOUBLE_ESCAPED: u16 = DOCKER + 14;
 const IN_SINGLE: u16 = 4;
 
 /// Each kind's scopes under `source.dockerfile`, by kind.
-static KINDS: [&[Atom]; 19] = [
+const KIND_LISTS: [&[Atom]; 19] = [
     &[s::COMMENT_LEADING],
     &[s::COMMENT_S],
     &[s::COMMENT_S, s::COMMENT_MARK],
@@ -83,11 +83,13 @@ static KINDS: [&[Atom]; 19] = [
     &[s::SINGLE, s::ESCAPED],
 ];
 
+crate::strs!(static KINDS = KIND_LISTS of ATOMS);
+
 /// The scopes under `source.dockerfile` a kind carries, outermost first: the format's own, or
 /// bash's.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     match kind.checked_sub(DOCKER).map(usize::from) {
-        Some(i) if i < KINDS.len() => KINDS[i].iter().map(|&a| ATOMS[usize::from(a)]).collect(),
+        Some(i) if i < KINDS.len() => KINDS[i].split(' ').collect(),
         _ => crate::bash::scopes(kind),
     }
 }

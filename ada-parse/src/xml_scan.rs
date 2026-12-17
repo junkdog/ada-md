@@ -34,17 +34,18 @@ use crate::{Out, State, is_space};
 /// The meta scopes a stack can hold below the innermost declaration's: a doctype's, an
 /// internal subset's, a conditional section's. A kind's outer scopes are these flags and one
 /// of [`INNERS`].
-const FLAGS: [&[Atom]; 3] = [
+const FLAG_LISTS: [&[Atom]; 3] = [
     &[s::DOCTYPE_META_S],
     &[s::BRACKETS, s::INTERNAL_SUBSET],
     &[s::SUBSET_META],
 ];
+crate::strs!(static FLAGS = FLAG_LISTS of ATOMS);
 const DOCTYPE: usize = 1;
 const SUBSET: usize = 2;
 const SECTION: usize = 4;
 
 /// The meta scopes of what the innermost markup is.
-const INNERS: [&[Atom]; 14] = [
+const INNER_LISTS: [&[Atom]; 14] = [
     &[],
     &[s::TAG_META],
     &[s::PREPROCESSOR_META],
@@ -60,6 +61,7 @@ const INNERS: [&[Atom]; 14] = [
     &[s::ENTITY_META],
     &[s::NOTATION_META],
 ];
+crate::strs!(static INNERS = INNER_LISTS of ATOMS);
 mod inner {
     pub const NONE: usize = 0;
     pub const TAG: usize = 1;
@@ -78,10 +80,11 @@ mod inner {
 }
 
 /// A string's meta scope, if the innermost context is in one.
-const STRINGS: [&[Atom]; 3] = [&[], &[s::DOUBLE], &[s::SINGLE]];
+const STRING_LISTS: [&[Atom]; 3] = [&[], &[s::DOUBLE], &[s::SINGLE]];
+crate::strs!(static STRINGS = STRING_LISTS of ATOMS);
 
 /// The leaves: a token's scopes under the outer ones.
-static LEAVES: [&[Atom]; 70] = [
+const LEAF_LISTS: [&[Atom]; 70] = [
     &[],
     &[s::TAG_BEGIN],
     &[s::TAG_END],
@@ -218,7 +221,8 @@ mod leaf {
     pub const UNEXPECTED: u16 = 69;
 }
 
-const NLEAVES: u16 = LEAVES.len() as u16;
+crate::strs!(static LEAVES = LEAF_LISTS of ATOMS);
+const NLEAVES: u16 = LEAF_LISTS.len() as u16;
 
 /// A kind: `(outer * 3 + string) * NLEAVES + leaf`, with `outer` the flags times
 /// `INNERS.len()` plus the inner markup, so that the kinds most text has are small numbers.
@@ -233,12 +237,11 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     let rest = usize::from(kind / NLEAVES);
     let (outer, string) = (rest / 3, rest % 3);
     let (flags, inner) = (outer / INNERS.len(), outer % INNERS.len());
-    let flags = (0..3).filter(|i| flags >> i & 1 == 1).map(|i| FLAGS[i]);
+    let flags = (0..3).filter(|i| flags >> i & 1 == 1).map(|i| &FLAGS[i]);
     flags
-        .chain(INNERS.get(inner).copied())
-        .chain([STRINGS[string], LEAVES[usize::from(leaf)]])
-        .flatten()
-        .map(|&a| ATOMS[usize::from(a)])
+        .chain([&INNERS[inner], &STRINGS[string], &LEAVES[usize::from(leaf)]])
+        .flat_map(|s| s.split(' '))
+        .filter(|s| !s.is_empty())
         .collect()
 }
 

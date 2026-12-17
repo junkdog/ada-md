@@ -88,7 +88,7 @@ const FRONT_END: u16 = 58;
 
 /// Each leaf's scopes, bat's where its grammar has the token (front matter's are Sublime's
 /// newer grammar's).
-static LEAVES: [&str; 59] = [
+const LEAF_LIST: [&str; 59] = [
     "",
     "punctuation.definition.heading.begin.markdown",
     "punctuation.definition.heading.end.markdown",
@@ -166,6 +166,8 @@ const I_FIRST: u16 = 1 << 12;
 /// HTML's kinds ([`crate::html::scopes`], all below `0x3000`) with this bit set, under
 /// `text.html.basic`.
 const HTML: u16 = 0x4000;
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 /// The scopes under `text.html.markdown` a kind carries, outermost first: a heading, its text,
 /// bold, italic and strikethrough around the leaf, as bat nests them.
@@ -614,8 +616,9 @@ fn skip_plain(t: &[u8], mut p: usize) -> usize {
     p
 }
 
+crate::strs!(static BLOCK_TAGS = bytes BLOCK_TAG_LIST);
 /// HTML's block-level tag names (CommonMark's sixth kind of HTML block), lowercase.
-static BLOCK_TAGS: &[&[u8]] = &[
+const BLOCK_TAG_LIST: &[&[u8]] = &[
     b"address",
     b"article",
     b"aside",
@@ -1377,7 +1380,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             ];
             match raw.iter().find(|(t, _)| name_at == q && eq_ci(name, t)) {
                 Some(&(_, e)) => Some(e),
-                None if BLOCK_TAGS.iter().any(|t| eq_ci(name, t)) => None,
+                None if BLOCK_TAGS.has_ci(name) => None,
                 None => {
                     // the seventh kind: a whole tag alone on its line, not in a paragraph
                     let Some(te) = self.tag_end(p) else {

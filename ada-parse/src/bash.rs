@@ -53,7 +53,7 @@ macro_rules! kinds {
         mod k {
             $(pub const $k: u16 = super::KindId::$k as u16;)*
         }
-        static KINDS: [&str; KindId::Count as usize] = [$($s,)*];
+        crate::strs!(static KINDS = [$($s,)*]);
     };
 }
 

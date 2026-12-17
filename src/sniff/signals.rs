@@ -10,6 +10,7 @@
 
 use std::sync::LazyLock;
 
+use ada_parse::strs;
 use regex::bytes::{RegexSet, RegexSetBuilder};
 
 /// How many times a signal counts.
@@ -66,7 +67,7 @@ const MD: &str = MARKDOWN;
 /// Every candidate, in the order that breaks a tie: the more common or the more general first
 /// (JavaScript before TypeScript, TypeScript before TSX, Java before Groovy, Groovy before
 /// Kotlin and Scala: a build script that shows neither is more often Gradle's Groovy).
-pub(super) const ORDER: &[&str] = &[
+const ORDER: &[&str] = &[
     MD, PYTHON, JS, TS, TSX, JAVA, CFAM, CSHARP, GO, RUST, BASH, RUBY, GROOVY, KOTLIN, SWIFT,
     SCALA, LUA, PERL, PS, SQL, HASKELL, ELIXIR, NIX, TF, NGINX, CMAKE, MAKE, DOCKER, CSS, SCSS,
     CLOJURE, ELISP, LISP, SCHEME, RACKET, HTML, XML,
@@ -663,10 +664,57 @@ const SIGNALS: &[Signal] = &[
     ),
 ];
 
+// The tables as ada reads them, without a pointer in them (INIT-005)
+strs!(static LABELS = ORDER);
+/// [`SIGNALS`]' regexes.
+const REGEX_LIST: [&str; SIGNALS.len()] = {
+    let mut list = [""; SIGNALS.len()];
+    let mut i = 0;
+    while i < list.len() {
+        list[i] = SIGNALS[i].0;
+        i += 1;
+    }
+    list
+};
+strs!(static REGEXES = REGEX_LIST);
+/// What each signal gives each candidate, by [`ORDER`]'s places: a signal's languages all in
+/// [`ORDER`], or ada doesn't build.
+static WEIGHTS: [[u8; ORDER.len()]; SIGNALS.len()] = {
+    let mut weights = [[0; ORDER.len()]; SIGNALS.len()];
+    let mut i = 0;
+    while i < weights.len() {
+        let langs = SIGNALS[i].1;
+        let mut k = 0;
+        while k < langs.len() {
+            weights[i][place(langs[k].0)] = langs[k].1;
+            k += 1;
+        }
+        i += 1;
+    }
+    weights
+};
+
+/// A candidate's place in [`ORDER`], at compile time.
+const fn place(lang: &str) -> usize {
+    let mut i = 0;
+    while i < ORDER.len() {
+        let (a, b) = (ORDER[i].as_bytes(), lang.as_bytes());
+        let mut k = 0;
+        while k < a.len() && k < b.len() && a[k] == b[k] {
+            k += 1;
+        }
+        if k == a.len() && k == b.len() {
+            return i;
+        }
+        i += 1;
+    }
+    panic!("a signal's language isn't in ORDER")
+}
+
 /// The signals as one set, matched on bytes with ASCII classes (`\w`, `\b`, `\s`): Unicode's
 /// make the lazy DFA give up on a set this size, and a line's signals are ASCII anyway.
 static SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSetBuilder::new(SIGNALS.iter().map(|(re, _)| re))
+    RegexSetBuilder::new(REGEXES.iter())
         .unicode(false)
         .dfa_size_limit(32 << 20)
         .build()
@@ -693,14 +741,18 @@ pub(super) fn scores(
         .iter()
         .map(|l| SET.matches(cut(l).as_bytes()))
         .collect();
-    let only = |i: usize, lang: &str| SIGNALS[i].1.iter().all(|(l, _)| *l == lang);
+    const MD_AT: usize = place(MD);
+    const NIX_AT: usize = place(NIX);
+    let only = |i: usize, lang: usize| {
+        let mut weights = WEIGHTS[i].iter().enumerate();
+        weights.all(|(l, &w)| (w > 0) == (l == lang))
+    };
     // Nix's `''` strings hold shell: once Nix's own signals show, the lines inside count for
     // Nix alone (only then: a Python line can end `= ''` too)
-    let nix = matched.iter().any(|m| {
-        m.iter()
-            .any(|i| SIGNALS[i].1.iter().any(|&(l, w)| l == NIX && w >= 3))
-    });
-    let mut counts = vec![0u32; SIGNALS.len()];
+    let nix = matched
+        .iter()
+        .any(|m| m.iter().any(|i| WEIGHTS[i][NIX_AT] >= 3));
+    let mut counts = [0u32; SIGNALS.len()];
     let (mut fenced, mut nix_string) = (false, false);
     for (line, m) in lines.iter().zip(&matched) {
         let line = cut(line);
@@ -710,15 +762,15 @@ pub(super) fn scores(
         }
         for i in m {
             let counted = if fenced {
-                only(i, MD)
+                only(i, MD_AT)
             } else if nix_string {
-                only(i, NIX)
+                only(i, NIX_AT)
             } else {
                 true
             };
             if counted {
                 counts[i] += 1;
-                hit(SIGNALS[i].0, line);
+                hit(&REGEXES[i], line);
             }
         }
         if nix && trimmed.ends_with("''") && !trimmed.ends_with("'''") && trimmed != "''" {
@@ -729,15 +781,10 @@ pub(super) fn scores(
             fenced = !fenced;
         }
     }
-    let mut scores: Vec<(&str, u32)> = ORDER.iter().map(|&l| (l, 0)).collect();
-    for (i, n) in counts.iter().enumerate() {
-        if *n == 0 {
-            continue;
-        }
-        for &(lang, w) in SIGNALS[i].1 {
-            if let Some(s) = scores.iter_mut().find(|(l, _)| *l == lang) {
-                s.1 += u32::from(w) * (*n).min(CAP);
-            }
+    let mut scores: Vec<(&str, u32)> = LABELS.iter().map(|l| (l, 0)).collect();
+    for (weights, n) in WEIGHTS.iter().zip(counts).filter(|&(_, n)| n > 0) {
+        for (s, &w) in scores.iter_mut().zip(weights) {
+            s.1 += u32::from(w) * n.min(CAP);
         }
     }
     scores

@@ -24,16 +24,17 @@ use crate::{Out, State, is_space};
 
 /// The meta scopes of the innermost flow collection: none, a sequence, a mapping, a pair's
 /// value in either.
-const OUTERS: [&[&str]; 5] = [
-    &[],
-    &["meta.flow-sequence.yaml"],
-    &["meta.flow-mapping.yaml"],
-    &["meta.flow-sequence.yaml", "meta.flow-pair.value.yaml"],
-    &["meta.flow-mapping.yaml", "meta.flow-pair.value.yaml"],
+const OUTER_LIST: [&str; 5] = [
+    "",
+    "meta.flow-sequence.yaml",
+    "meta.flow-mapping.yaml",
+    "meta.flow-sequence.yaml meta.flow-pair.value.yaml",
+    "meta.flow-mapping.yaml meta.flow-pair.value.yaml",
 ];
+crate::strs!(static OUTERS = OUTER_LIST);
 
 /// The leaves: a token's scopes under its outer ones. A kind is `outer * LEAVES.len() + leaf`.
-static LEAVES: [&str; 72] = [
+const LEAF_LIST: [&str; 72] = [
     "",
     "string.unquoted.plain.out.yaml",
     "string.unquoted.plain.out.yaml entity.name.tag.yaml",
@@ -107,6 +108,7 @@ static LEAVES: [&str; 72] = [
     "constant.language.value.yaml",
     "constant.language.merge.yaml",
 ];
+crate::strs!(static LEAVES = LEAF_LIST);
 
 mod leaf {
     pub const PLAIN_OUT: u16 = 1;
@@ -163,15 +165,12 @@ const NLEAVES: u16 = LEAVES.len() as u16;
 
 /// The scopes under `source.yaml` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
-    let outer = OUTERS
-        .get(usize::from(kind / NLEAVES))
-        .copied()
-        .unwrap_or(&[]);
-    let leaf = LEAVES[usize::from(kind % NLEAVES)];
-    outer
-        .iter()
-        .copied()
-        .chain(leaf.split(' ').filter(|s| !s.is_empty()))
+    let outer = OUTERS.get(usize::from(kind / NLEAVES)).unwrap_or("");
+    let leaf = &LEAVES[usize::from(kind % NLEAVES)];
+    [outer, leaf]
+        .into_iter()
+        .flat_map(|s| s.split(' '))
+        .filter(|s| !s.is_empty())
         .collect()
 }
 

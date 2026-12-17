@@ -6,7 +6,7 @@
 
 use std::sync::LazyLock;
 
-use ada_parse::Lang;
+use ada_parse::{Lang, strs};
 use regex::Regex;
 
 fn re(s: &str) -> Regex {
@@ -107,7 +107,10 @@ fn crontab_template(lines: &[&str]) -> bool {
 /// ssh's client config or sshd's: lines of a keyword and its value, commented ones counted too
 /// (a stock config is mostly those), the keywords only one of them takes deciding.
 fn ssh(lines: &[&str]) -> Option<Lang> {
-    const CLIENT: &[&str] = &[
+    strs!(static CLIENT = CLIENT_LIST);
+    strs!(static SERVER = SERVER_LIST);
+    strs!(static BOTH = BOTH_LIST);
+    const CLIENT_LIST: &[&str] = &[
         "host",
         "hostname",
         "user",
@@ -150,7 +153,7 @@ fn ssh(lines: &[&str]) -> Option<Lang> {
         "updatehostkeys",
         "gssapidelegatecredentials",
     ];
-    const SERVER: &[&str] = &[
+    const SERVER_LIST: &[&str] = &[
         "permitrootlogin",
         "challengeresponseauthentication",
         "kbdinteractiveauthentication",
@@ -196,7 +199,7 @@ fn ssh(lines: &[&str]) -> Option<Lang> {
         "permitlisten",
         "hostbasedusesnamefrompacketonly",
     ];
-    const BOTH: &[&str] = &[
+    const BOTH_LIST: &[&str] = &[
         "port",
         "ciphers",
         "macs",
@@ -229,13 +232,12 @@ fn ssh(lines: &[&str]) -> Option<Lang> {
         if word.is_empty() || rest.is_empty() || !word.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return None;
         }
-        let w = word.to_ascii_lowercase();
-        let w = w.as_str();
-        if CLIENT.contains(&w) {
+        let w = word.as_bytes();
+        if CLIENT.has_ci(w) {
             Some(Some(Lang::SshConfig))
-        } else if SERVER.contains(&w) {
+        } else if SERVER.has_ci(w) {
             Some(Some(Lang::SshdConfig))
-        } else if BOTH.contains(&w) {
+        } else if BOTH.has_ci(w) {
             Some(None)
         } else {
             None
@@ -346,7 +348,8 @@ pub(super) fn is_git_config_shaped(lines: &[&str]) -> bool {
 /// INI's have), its value no TOML array, inline table or long string. Taken by INI's and TOML's
 /// headers once (`[log]` with `[log.console]`, `[database "main"]`), by none of them since.
 fn is_git_config(lines: &[&str]) -> bool {
-    const GIT: &[&str] = &[
+    strs!(static GIT = GIT_LIST);
+    const GIT_LIST: &[&str] = &[
         "core",
         "user",
         "alias",
@@ -389,7 +392,7 @@ fn is_git_config(lines: &[&str]) -> bool {
                 return false;
             };
             let name = c[1].to_ascii_lowercase();
-            if GIT.contains(&name.as_str()) {
+            if GIT.has(name.as_bytes()) {
                 quoted |= c.get(2).is_some_and(|s| s.as_str().ends_with('"'));
                 if !names.contains(&name) {
                     names.push(name);

@@ -48,6 +48,8 @@
 
 use crate::heredoc::Label;
 use crate::prim::{WORD, char_len, digit, is_word_starting as is_word, space_len, word_end};
+use crate::strs;
+use crate::strs::Strs;
 use crate::words::{Words, text_len};
 use crate::{Out, State, is_space, skip_spaces, trim_end};
 
@@ -159,7 +161,7 @@ pub(crate) const KINDS: usize = 92;
 
 /// Each kind's scopes under `source.sql`: bat's for the token, with the meta scope of the
 /// pattern that matched it.
-static LEAVES: [&str; KINDS] = [
+const LEAF_LIST: [&str; KINDS] = [
     "",
     "comment.line.double-dash.sql",
     "comment.line.double-dash.sql punctuation.definition.comment.sql",
@@ -259,6 +261,8 @@ static LEAVES: [&str; KINDS] = [
     "meta.preprocessor.client.sql keyword.other.client.sql",
     "meta.preprocessor.client.sql",
 ];
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 /// The scopes under `source.sql` kind `kind` carries.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
@@ -1401,7 +1405,7 @@ fn lookup(w: &[u8]) -> u8 {
 
 /// The objects `drop` and `alter` take, each a whole word (bat's had no `\b` after them, so
 /// `drop tables` colored `table`); bat's, then the dialects' (X-124).
-const OBJECTS: &[&[u8]] = &[
+const OBJECT_LIST: &[&[u8]] = &[
     b"aggregate",
     b"conversion",
     b"database",
@@ -1439,11 +1443,11 @@ const OBJECTS: &[&[u8]] = &[
 
 /// What may stand between `drop` or `alter` and its object (X-124): `materialized view`,
 /// `foreign table`, MySQL's `temporary table`.
-const OBJECT_MODIFIERS: &[&[u8]] = &[b"materialized", b"foreign", b"temporary", b"temp"];
+const OBJECT_MODIFIER_LIST: &[&[u8]] = &[b"materialized", b"foreign", b"temporary", b"temp"];
 
 /// `create`'s, in extended mode (`operator class` is `operatorclass`), each followed by
 /// `\b`; bat's, then the dialects' (X-124).
-const CREATE_OBJECTS: &[&[u8]] = &[
+const CREATE_OBJECT_LIST: &[&[u8]] = &[
     b"aggregate",
     b"conversion",
     b"database",
@@ -1481,7 +1485,7 @@ const CREATE_OBJECTS: &[&[u8]] = &[
 
 /// What may stand between `create` (or `create or replace`) and its object, any number, each
 /// a whole word (X-124; bat's took only `unique` before `index`).
-const CREATE_MODIFIERS: &[&[u8]] = &[
+const CREATE_MODIFIER_LIST: &[&[u8]] = &[
     b"temp",
     b"temporary",
     b"unlogged",
@@ -1502,7 +1506,7 @@ const CREATE_MODIFIERS: &[&[u8]] = &[
 ];
 
 /// `comment on`'s, each followed by `\s+`.
-const COMMENT_OBJECTS: &[&[u8]] = &[
+const COMMENT_OBJECT_LIST: &[&[u8]] = &[
     b"table",
     b"column",
     b"aggregate",
@@ -1521,7 +1525,7 @@ const COMMENT_OBJECTS: &[&[u8]] = &[
 ];
 
 /// sqlcmd's commands, after a `:` at a line's start (X-129).
-const SQLCMD: &[&[u8]] = &[
+const SQLCMD_LIST: &[&[u8]] = &[
     b"connect",
     b"ed",
     b"error",
@@ -1541,9 +1545,18 @@ const SQLCMD: &[&[u8]] = &[
 
 /// The words a T-SQL `#temp` table follows (X-129): there `#` starts a name, not MySQL's
 /// comment.
-const TEMP_BEFORE: &[&[u8]] = &[
+const TEMP_BEFORE_LIST: &[&[u8]] = &[
     b"from", b"into", b"join", b"table", b"update", b"exists", b"insert", b"delete", b"merge",
 ];
+
+// The lists as the scan reads them, without a pointer in them
+strs!(static OBJECTS = bytes OBJECT_LIST);
+strs!(static OBJECT_MODIFIERS = bytes OBJECT_MODIFIER_LIST);
+strs!(static CREATE_OBJECTS = bytes CREATE_OBJECT_LIST);
+strs!(static CREATE_MODIFIERS = bytes CREATE_MODIFIER_LIST);
+strs!(static COMMENT_OBJECTS = bytes COMMENT_OBJECT_LIST);
+strs!(static SQLCMD = bytes SQLCMD_LIST);
+strs!(static TEMP_BEFORE = bytes TEMP_BEFORE_LIST);
 
 /// The bytes `main`'s scan stops at: a word's, past ASCII, or one a pattern starts on (since
 /// X-129 a variable's, a parameter's, a bracketed name's or a client's command's too).
@@ -1997,9 +2010,7 @@ impl Scan<'_, '_, '_, '_> {
                 self.tok(p, e, PLACEHOLDER);
                 return e;
             }
-            if b[..p].iter().all(|&c| matches!(c, b' ' | b'\t'))
-                && SQLCMD.iter().any(|w| b[p + 1..e].eq_ignore_ascii_case(w))
-            {
+            if b[..p].iter().all(|&c| matches!(c, b' ' | b'\t')) && SQLCMD.has_ci(&b[p + 1..e]) {
                 return self.client(p, e);
             }
             self.tok(p, p + 1, VARIABLE_MARK);
@@ -2086,10 +2097,8 @@ impl Scan<'_, '_, '_, '_> {
             w -= 1;
         }
         let before = &b[w..q];
-        (w < q
-            && (w == 0 || !WORD[usize::from(b[w - 1])])
-            && TEMP_BEFORE.iter().any(|x| before.eq_ignore_ascii_case(x)))
-        .then(|| self.name_end(s))
+        (w < q && (w == 0 || !WORD[usize::from(b[w - 1])]) && TEMP_BEFORE.has_ci(before))
+            .then(|| self.name_end(s))
     }
 
     /// A client's command `p..e` (psql's `\set`, sqlcmd's `:setvar`), on its own: the line is
@@ -2418,8 +2427,8 @@ impl Scan<'_, '_, '_, '_> {
             let Some(s) = self.spaces1(c1) else {
                 continue;
             };
-            let m = self.modifiers(s, CREATE_MODIFIERS);
-            if let Some(o) = CREATE_OBJECTS.iter().find_map(|o| self.keyword_at(m, o)) {
+            let m = self.modifiers(s, &CREATE_MODIFIERS);
+            if let Some(o) = CREATE_OBJECTS.words().find_map(|o| self.keyword_at(m, o)) {
                 self.tok(p, c1, CREATE_KEYWORD);
                 self.tok(s, o, CREATE_OBJECT);
                 return Some(self.spaces(o));
@@ -2430,9 +2439,13 @@ impl Scan<'_, '_, '_, '_> {
 
     /// Past the words of `list` from `p`, each a whole word and `\s+` after: where the next
     /// word starts (`p` for none).
-    fn modifiers(&self, mut p: usize, list: &[&[u8]]) -> usize {
+    fn modifiers<const N: usize, const LEN: usize>(
+        &self,
+        mut p: usize,
+        list: &Strs<N, LEN>,
+    ) -> usize {
         while let Some(q) = list
-            .iter()
+            .words()
             .find_map(|w| self.keyword_at(p, w))
             .and_then(|q| self.spaces1(q))
         {
@@ -2447,8 +2460,8 @@ impl Scan<'_, '_, '_, '_> {
     /// (`backdrop table x`); here `drop table` reads its name (X-124).
     fn drop(&mut self, p: usize, e: usize) -> Option<usize> {
         let s = self.spaces1(e)?;
-        let m = self.modifiers(s, OBJECT_MODIFIERS);
-        let o = OBJECTS.iter().find_map(|o| self.keyword_at(m, o))?;
+        let m = self.modifiers(s, &OBJECT_MODIFIERS);
+        let o = OBJECTS.words().find_map(|o| self.keyword_at(m, o))?;
         if m == s
             && o == s + 5
             && at_ci(self.b, s, b"table")
@@ -2495,8 +2508,8 @@ impl Scan<'_, '_, '_, '_> {
     /// `\s*\b(alter)\s+(?:(modifiers)\s+)*(objects)\s+`, `alter` at `p` to `e`: where it ends.
     fn alter(&mut self, p: usize, e: usize) -> Option<usize> {
         let s = self.spaces1(e)?;
-        let m = self.modifiers(s, OBJECT_MODIFIERS);
-        let (o, end) = OBJECTS.iter().find_map(|o| {
+        let m = self.modifiers(s, &OBJECT_MODIFIERS);
+        let (o, end) = OBJECTS.words().find_map(|o| {
             if !at_ci(&self.b[..self.b.len()], m, o) {
                 return None;
             }
@@ -2662,7 +2675,7 @@ impl Scan<'_, '_, '_, '_> {
         let q = self.then_word(e, b"on")?;
         let s = self.spaces1(q)?;
         let o = COMMENT_OBJECTS
-            .iter()
+            .words()
             .find(|o| at_ci(&self.b[..self.b.len()], s, o))
             .map(|o| s + o.len())?;
         let mut starts = Vec::new();

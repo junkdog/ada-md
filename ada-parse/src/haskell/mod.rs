@@ -62,7 +62,7 @@ use crate::{Out, State};
 const SOL: bool = option_env!("ADA_PARSE_X136_SOL").is_some();
 
 /// The leaves: a kind's scopes.
-static LEAVES: [&str; NK as usize] = [
+const LEAF_LIST: [&str; NK as usize] = [
     "",
     "comment.line.double-dash.haskell",
     "comment.line.double-dash.haskell punctuation.definition.comment.haskell",
@@ -209,12 +209,14 @@ const _: () = assert!(RE_Q as usize + regex::KINDS <= RE_S as usize);
 const _: () = assert!(RE_S as usize + regex::KINDS <= SQL_Q as usize);
 const _: () = assert!(sql::KINDS <= 128);
 
+crate::strs!(static LEAVES = LEAF_LIST);
+
 /// The scopes under `source.haskell` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     let split = |s: &'static str| s.split(' ').filter(|s| !s.is_empty());
     // an embedded language's scopes under its host's text: the string's or the quasi-quote's
     let host = |text: u16, inner: Vec<&'static str>| {
-        let mut out: Vec<&str> = split(LEAVES[usize::from(text)]).collect();
+        let mut out: Vec<&str> = split(&LEAVES[usize::from(text)]).collect();
         out.extend(inner);
         out
     };
@@ -231,7 +233,7 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
         k if k >= RE_S => host(STRING, regex::scopes(k - RE_S)),
         k if k >= RE_Q => host(QUASI, regex::scopes(k - RE_Q)),
         k if k >= NK => Vec::new(),
-        k => split(LEAVES[usize::from(k)]).collect(),
+        k => split(&LEAVES[usize::from(k)]).collect(),
     }
 }
 

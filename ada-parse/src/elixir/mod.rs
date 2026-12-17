@@ -30,7 +30,7 @@ use crate::{Out, State};
 const SOL: bool = option_env!("ADA_PARSE_X138_SOL").is_some();
 
 /// The leaves below the strings': a token's scopes, bat's.
-static LEAVES: [&str; STR_BASE as usize] = [
+const LEAF_LIST: [&str; STR_BASE as usize] = [
     "",
     "comment.line.number-sign.elixir",
     "comment.line.number-sign.elixir punctuation.definition.comment.elixir",
@@ -193,7 +193,7 @@ const FL_DOC_STR: u16 = 12;
 const FL_N: u16 = 13;
 
 /// A flavor's string scope, its begin and end marks' scopes.
-const FLAVORS: [(&str, &str, &str); FL_N as usize] = [
+const FLAVOR_LIST: [(&str, &str, &str); FL_N as usize] = [
     (
         "string.quoted.double.elixir",
         "punctuation.definition.string.begin.elixir",
@@ -252,6 +252,18 @@ const FLAVORS: [(&str, &str, &str); FL_N as usize] = [
     ("comment.documentation.heredoc", "", ""),
     ("comment.documentation.string", "", ""),
 ];
+/// The same a row of three a flavor, for [`FLAVORS`].
+const FLAVOR_ROWS: [[&str; 3]; FL_N as usize] = {
+    let mut rows = [[""; 3]; FL_N as usize];
+    let mut i = 0;
+    while i < rows.len() {
+        let (s, b, e) = FLAVOR_LIST[i];
+        rows[i] = [s, b, e];
+        i += 1;
+    }
+    rows
+};
+crate::strs!(static FLAVORS = FLAVOR_ROWS.as_flattened());
 
 /// A string's leaves, after its flavor's base ([`flavor`]).
 const TEXT: u16 = 0;
@@ -281,6 +293,8 @@ const _: () = assert!(regex::KINDS <= 128 && sql::KINDS <= 128);
 const HTML_KIND: u16 = 0x8000;
 const _: () = assert!(RE_BASE + FL_N * 128 <= 0x1000);
 
+crate::strs!(static LEAVES = LEAF_LIST);
+
 /// The scopes under `source.elixir` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind & HTML_KIND != 0 {
@@ -304,13 +318,14 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind >= STR_BASE {
         let i = kind - STR_BASE;
         let (f, off) = (i / STR_LEAVES, i % STR_LEAVES);
-        let Some(&(s, b, e)) = FLAVORS.get(usize::from(f)) else {
+        if f >= FL_N {
             return Vec::new();
-        };
+        }
+        let flavor = 3 * usize::from(f);
         let leaf = match off {
             TEXT => "",
-            BEGIN => b,
-            END => e,
+            BEGIN => &FLAVORS[flavor + 1],
+            END => &FLAVORS[flavor + 2],
             ESC_CHAR => "constant.character.escape.char.elixir",
             ESC_HEX => "constant.character.escape.hex.elixir",
             ESC_HEX_BAD => "constant.character.escape.hex.elixir invalid.illegal.escape.hex.elixir",
@@ -320,7 +335,7 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
             BAD_OPEN => "invalid.illegal.opening-heredoc.elixir",
             _ => "comment.line.number-sign.regexp.elixir",
         };
-        let mut v = vec![s];
+        let mut v = vec![&FLAVORS[flavor]];
         v.extend(leaf.split(' ').filter(|s| !s.is_empty()));
         return v;
     }

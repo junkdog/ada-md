@@ -41,7 +41,7 @@ const N: usize = 59;
 
 /// Every word the frames tell apart, its group, and a control keyword's leaf; its id is its
 /// index plus one.
-static KEYWORDS: [(&[u8], u8, u16); N] = [
+const KEYWORDS: [(&[u8], u8, u16); N] = [
     (b"true", K_LANGUAGE, 0),
     (b"false", K_LANGUAGE, 0),
     (b"null", K_LANGUAGE, 0),
@@ -124,6 +124,16 @@ const WORD_LIST: [&[u8]; N] = {
     w
 };
 static WORDS: Words<128, N, { text_len(&WORD_LIST) }> = Words::new(&WORD_LIST);
+/// Each of [`KEYWORDS`]' group and leaf, by id; none for 0.
+static KEYWORD_OF: [(u8, u16); N + 1] = {
+    let mut of = [(0, 0); N + 1];
+    let mut i = 0;
+    while i < N {
+        of[i + 1] = (KEYWORDS[i].1, KEYWORDS[i].2);
+        i += 1;
+    }
+    of
+};
 
 /// A name read at the scan's place: where it starts and ends, its bytes' classes, its keyword.
 #[derive(Clone, Copy)]
@@ -136,15 +146,11 @@ struct Name {
 
 impl Name {
     fn group(self) -> u8 {
-        if self.id == 0 {
-            0
-        } else {
-            KEYWORDS[usize::from(self.id - 1)].1
-        }
+        KEYWORD_OF[usize::from(self.id)].0
     }
 
     fn leaf(self) -> u16 {
-        KEYWORDS[usize::from(self.id - 1)].2
+        KEYWORD_OF[usize::from(self.id)].1
     }
 
     /// Whether it is ASCII letters, digits and `_` only.

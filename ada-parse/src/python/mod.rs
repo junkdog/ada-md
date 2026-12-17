@@ -36,7 +36,7 @@ use crate::{Out, State};
 const SOL: bool = option_env!("ADA_PARSE_X162_SOL").is_some();
 
 /// The code's leaves: a token's scopes, outermost first (137).
-static LEAVES: [&str; 137] = [
+const LEAF_LIST: [&str; 137] = [
     "",
     "comment.line.number-sign.python",
     "comment.line.number-sign.python punctuation.definition.comment.python",
@@ -315,24 +315,17 @@ const TYPE_NAME: u16 = 136;
 
 /// A name's leaves: by its role ([`R_BARE`]…, eight a role) and its class ([`NC_GENERIC`]…).
 const NAMES: u16 = 160;
-const _: () = assert!(LEAVES.len() <= NAMES as usize);
-static NAME_LEAVES: [[&str; 2]; 14] = [
-    ["", ""],
-    ["variable.function.python", ""],
-    ["variable.annotation.python", ""],
-    ["variable.annotation.function.python", ""],
-    ["entity.name.function.python", ""],
-    ["entity.name.class.python", ""],
-    ["variable.other.member.declaration.python", ""],
-    ["", ""],
-    ["", ""],
-    ["", "support.function.builtin.python"],
-    ["", "support.type.python"],
-    ["", "support.type.exception.python"],
-    ["", "support.function.magic.python"],
-    ["", "support.variable.magic.python"],
+const _: () = assert!(LEAF_LIST.len() <= NAMES as usize);
+const ROLE_LIST: [&str; 7] = [
+    "",
+    "variable.function.python",
+    "variable.annotation.python",
+    "variable.annotation.function.python",
+    "entity.name.function.python",
+    "entity.name.class.python",
+    "variable.other.member.declaration.python",
 ];
-static CLASS_LEAVES: [&str; 8] = [
+const CLASS_LIST: [&str; 8] = [
     "",
     "support.function.builtin.python",
     "support.type.python",
@@ -382,7 +375,7 @@ const S_PH_CONV: u16 = 15;
 const S_PH_SPEC: u16 = 16;
 const S_RE_COMMENT: u16 = 17;
 const S_RE_COMMENT_MARK: u16 = 18;
-static STRING_LEAVES: [&str; 19] = [
+const STRING_LIST: [&str; 19] = [
     "",
     "punctuation.definition.string.begin.python",
     "punctuation.definition.string.end.python",
@@ -405,7 +398,7 @@ static STRING_LEAVES: [&str; 19] = [
 ];
 // A string's text scope: its quotes', or a docstring's.
 const T_DOC: u16 = 4;
-static TEXT_SCOPES: [&str; 5] = [
+const TEXT_LIST: [&str; 5] = [
     "string.quoted.single.python",
     "string.quoted.double.python",
     "string.quoted.single.block.python",
@@ -421,6 +414,12 @@ const _: () = assert!(regex::KINDS <= 128 && sql::KINDS <= 128);
 /// A kind's bit inside a decorator: `meta.annotation`, which a theme colors the plain text under.
 const META: u16 = 2048;
 
+crate::strs!(static LEAVES = LEAF_LIST);
+crate::strs!(static ROLE_LEAVES = ROLE_LIST);
+crate::strs!(static CLASS_LEAVES = CLASS_LIST);
+crate::strs!(static STRING_LEAVES = STRING_LIST);
+crate::strs!(static TEXT_SCOPES = TEXT_LIST);
+
 /// The scopes under `source.python` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     let mut out = Vec::new();
@@ -434,13 +433,13 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind >= SQL {
         let t = usize::from((kind - SQL) / 128);
         if t < 4 && usize::from((kind - SQL) % 128) < sql::KINDS {
-            split(&mut out, TEXT_SCOPES[t]);
+            split(&mut out, &TEXT_SCOPES[t]);
             out.extend(sql::scopes((kind - SQL) % 128));
         }
     } else if kind >= RE {
         let t = usize::from((kind - RE) / 128);
         if t < 4 && usize::from((kind - RE) % 128) < regex::KINDS {
-            split(&mut out, TEXT_SCOPES[t]);
+            split(&mut out, &TEXT_SCOPES[t]);
             // the regex scanner's leaves (bat's JavaScript regex grammar's) as bat's Python regex
             // grammar scopes them, where their colors part
             for sc in regex::scopes((kind - RE) % 128) {
@@ -469,11 +468,11 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
             usize::from((kind - STR) % 32),
         );
         if t < 5 && l < STRING_LEAVES.len() {
-            split(&mut out, TEXT_SCOPES[t]);
+            split(&mut out, &TEXT_SCOPES[t]);
             let leaf = match (t, l) {
                 (4, 1) => "punctuation.definition.comment.begin.python",
                 (4, 2) => "punctuation.definition.comment.end.python",
-                _ => STRING_LEAVES[l],
+                _ => &STRING_LEAVES[l],
             };
             split(&mut out, leaf);
         }
@@ -482,9 +481,9 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
             usize::from((kind - NAMES) / 8),
             usize::from((kind - NAMES) % 8),
         );
-        if role < 7 {
-            split(&mut out, NAME_LEAVES[role][0]);
-            split(&mut out, CLASS_LEAVES[class]);
+        if let Some(leaf) = ROLE_LEAVES.get(role) {
+            split(&mut out, leaf);
+            split(&mut out, &CLASS_LEAVES[class]);
         }
     } else if let Some(l) = LEAVES.get(usize::from(kind)) {
         split(&mut out, l);

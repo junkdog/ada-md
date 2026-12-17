@@ -106,7 +106,7 @@ atoms! {
 }
 
 /// The kinds with a scope list of their own, by kind; `FNMATCH` and `ATTRIBUTE` follow.
-static FIXED: [&[Atom]; 35] = [
+const FIXED_LISTS: [&[Atom]; 35] = [
     &[],
     &[s::COMMENT],
     &[s::COMMENT, s::COMMENT_MARK],
@@ -192,20 +192,23 @@ const LINK_HOME: u16 = 34;
 
 /// An `fnmatch` pattern's scopes, by what it is in: an ignore pattern, a quoted attributes
 /// pattern, an unquoted one.
-static PATTERNS: [&[Atom]; 3] = [
+const PATTERN_LISTS: [&[Atom]; 3] = [
     &[s::IGNORE_STRING, s::IGNORE_PATTERN_S],
     &[s::ATTR_DOUBLE, s::ATTR_PATTERN],
     &[s::ATTR_UNQUOTED, s::ATTR_PATTERN],
 ];
+crate::strs!(static PATTERNS = PATTERN_LISTS of ATOMS);
 const IN_IGNORE: u16 = 0;
 const IN_QUOTED: u16 = 1;
 const IN_UNQUOTED: u16 = 2;
+
+crate::strs!(static FIXED = FIXED_LISTS of ATOMS);
 
 /// The first `fnmatch` kind: `FNMATCH + pattern * F_LEAVES.len() + leaf`.
 const FNMATCH: u16 = FIXED.len() as u16;
 
 /// The leaves under an `fnmatch` pattern's scopes.
-static F_LEAVES: [&[Atom]; 20] = [
+const F_LISTS: [&[Atom]; 20] = [
     &[],
     &[s::IGNORE_NEGATE],
     &[s::DRIVE],
@@ -228,6 +231,7 @@ static F_LEAVES: [&[Atom]; 20] = [
     &[s::CLASS_META, s::CLASS_ESCAPE],
     &[s::CLASS_META, s::CLASS_BAD],
 ];
+crate::strs!(static F_LEAVES = F_LISTS of ATOMS);
 const F_TEXT: u16 = 0;
 const F_NEGATE: u16 = 1;
 const F_DRIVE: u16 = 2;
@@ -252,19 +256,20 @@ const F_CLASS_BAD: u16 = 19;
 /// the meta scope of the attribute's builtin (by `META_DIFF`'s order).
 const ATTRIBUTE: u16 = FNMATCH + (PATTERNS.len() * F_LEAVES.len()) as u16;
 
-static METAS: [Atom; 8] = [
-    s::META_DIFF_S,
-    s::META_ENCODING_S,
-    s::META_EOL_S,
-    s::META_FILTER_S,
-    s::META_MERGE_S,
-    s::META_OTHER_S,
-    s::META_TEXT_S,
-    s::META_WHITESPACE_S,
+const META_LISTS: [&[Atom]; 8] = [
+    &[s::ATTR_LIST, s::META_DIFF_S],
+    &[s::ATTR_LIST, s::META_ENCODING_S],
+    &[s::ATTR_LIST, s::META_EOL_S],
+    &[s::ATTR_LIST, s::META_FILTER_S],
+    &[s::ATTR_LIST, s::META_MERGE_S],
+    &[s::ATTR_LIST, s::META_OTHER_S],
+    &[s::ATTR_LIST, s::META_TEXT_S],
+    &[s::ATTR_LIST, s::META_WHITESPACE_S],
 ];
+crate::strs!(static METAS = META_LISTS of ATOMS);
 
 /// The leaves under an attribute's scopes.
-static A_LEAVES: [&[Atom]; 14] = [
+const A_LISTS: [&[Atom]; 14] = [
     &[],
     &[s::ATTR_KEY, s::ATTR_NAME],
     &[s::ATTR_MAPPING],
@@ -280,6 +285,7 @@ static A_LEAVES: [&[Atom]; 14] = [
     &[s::ATTR_VALUE, s::ATTR_DOUBLE, s::ATTR_STR_END],
     &[s::ATTR_VALUE, s::ATTR_DOUBLE, s::ATTR_ESCAPE],
 ];
+crate::strs!(static A_LEAVES = A_LISTS of ATOMS);
 const A_NONE: u16 = 0;
 const A_KEY: u16 = 1;
 const A_MAPPING: u16 = 2;
@@ -298,31 +304,25 @@ const A_ESCAPE: u16 = 13;
 /// The scopes under the syntax's base scope a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     let k = usize::from(kind);
-    let (outer, leaf): (&[Atom], &[Atom]) = if k < FIXED.len() {
-        (&[], FIXED[k])
+    let (outer, leaf) = if k < FIXED.len() {
+        ("", &FIXED[k])
     } else if kind < ATTRIBUTE {
         let i = k - FIXED.len();
-        let Some(&p) = PATTERNS.get(i / F_LEAVES.len()) else {
+        let Some(p) = PATTERNS.get(i / F_LEAVES.len()) else {
             return Vec::new();
         };
-        (p, F_LEAVES[i % F_LEAVES.len()])
+        (p, &F_LEAVES[i % F_LEAVES.len()])
     } else {
         let i = usize::from(kind - ATTRIBUTE);
         let Some(m) = METAS.get(i / A_LEAVES.len()) else {
             return Vec::new();
         };
-        let (list, meta) = (&[s::ATTR_LIST][..], std::slice::from_ref(m));
-        return list
-            .iter()
-            .chain(meta)
-            .chain(A_LEAVES[i % A_LEAVES.len()])
-            .map(|&a| ATOMS[usize::from(a)])
-            .collect();
+        (m, &A_LEAVES[i % A_LEAVES.len()])
     };
-    outer
-        .iter()
-        .chain(leaf)
-        .map(|&a| ATOMS[usize::from(a)])
+    [outer, leaf]
+        .into_iter()
+        .flat_map(|s| s.split(' '))
+        .filter(|s| !s.is_empty())
         .collect()
 }
 

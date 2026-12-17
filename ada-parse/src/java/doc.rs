@@ -361,15 +361,12 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             self.put(p, s, W_JD | TAG_OPEN);
             return Some(self.token(s, e - s, W_JD | leaf));
         }
-        if !name.is_empty() {
-            let found = HTML_TAGS
-                .iter()
-                .find(|(names, _, _)| names.iter().any(|w| lower(w)));
-            if let Some(&(_, leaf, cx)) = found {
-                self.push(p, cx);
-                self.put(p, s, W_JD | TAG_OPEN);
-                return Some(self.token(s, e - s, W_JD | leaf));
-            }
+        // no name of the list is empty
+        if let Some(i) = TAG_NAMES.words().position(lower) {
+            let (leaf, cx) = TAG_OF[i];
+            self.push(p, cx);
+            self.put(p, s, W_JD | TAG_OPEN);
+            return Some(self.token(s, e - s, W_JD | leaf));
         }
         if b.get(s).is_some_and(u8::is_ascii_alphabetic) {
             let custom = name.contains(&b'-');
@@ -633,9 +630,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 b"id" => Some((ATTR_ID, H_EQ)),
                 b"class" => Some((ATTR_CLASS, H_EQ)),
                 b"style" => Some((ATTR_STYLE, H_EMBED_EQ)),
-                _ if w.starts_with(b"on") && EVENTS.contains(&&w[2..]) => {
-                    Some((ATTR_EVENT, H_EMBED_EQ))
-                }
+                _ if w.starts_with(b"on") && EVENTS.has(&w[2..]) => Some((ATTR_EVENT, H_EMBED_EQ)),
                 _ => None,
             };
             if let Some((leaf, cx)) = found {
@@ -655,7 +650,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
 }
 
 /// HTML's tag names in its `main`, by the leaf of their name and the context their body is.
-static HTML_TAGS: [(&[&[u8]], u16, u8); 8] = [
+const HTML_TAGS: [(&[&[u8]], u16, u8); 8] = [
     (&[b"body", b"head", b"html"], NAME_STRUCTURE, H_TAG),
     (
         &[
@@ -804,8 +799,39 @@ static HTML_TAGS: [(&[&[u8]], u16, u8); 8] = [
     ),
 ];
 
+/// How many names [`HTML_TAGS`] has.
+const TAG_COUNT: usize = {
+    let (mut n, mut i) = (0, 0);
+    while i < HTML_TAGS.len() {
+        n += HTML_TAGS[i].0.len();
+        i += 1;
+    }
+    n
+};
+/// [`HTML_TAGS`]' names in its order, and each one's leaf and context.
+const TAG_LIST: ([&[u8]; TAG_COUNT], [(u16, u8); TAG_COUNT]) = {
+    let mut names: [&[u8]; TAG_COUNT] = [b""; TAG_COUNT];
+    let mut of = [(0, 0); TAG_COUNT];
+    let (mut n, mut i) = (0, 0);
+    while i < HTML_TAGS.len() {
+        let mut k = 0;
+        while k < HTML_TAGS[i].0.len() {
+            names[n] = HTML_TAGS[i].0[k];
+            of[n] = (HTML_TAGS[i].1, HTML_TAGS[i].2);
+            n += 1;
+            k += 1;
+        }
+        i += 1;
+    }
+    (names, of)
+};
+const TAG_NAME_LIST: [&[u8]; TAG_COUNT] = TAG_LIST.0;
+crate::strs!(static TAG_NAMES = bytes TAG_NAME_LIST);
+static TAG_OF: [(u16, u8); TAG_COUNT] = TAG_LIST.1;
+
+crate::strs!(static EVENTS = bytes EVENT_LIST);
 /// The events of `tag-event-attribute`, after `on`.
-static EVENTS: [&[u8]; 64] = [
+const EVENT_LIST: [&[u8]; 64] = [
     b"abort",
     b"autocomplete",
     b"autocompleteerror",

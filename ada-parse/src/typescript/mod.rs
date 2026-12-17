@@ -45,10 +45,16 @@ macro_rules! leaves {
         #[repr(u16)]
         enum Leaf { $($name,)* }
         $(#[allow(dead_code)] const $name: u16 = Leaf::$name as u16;)*
-        /// Each kind's scopes under `source.ts`, outermost first.
-        static TS: &[&[&str]] = &[$(&[$(concat!($s, ".ts"),)* $($($p,)*)?],)*];
-        /// Each kind's scopes under `source.tsx`.
-        static TSX: &[&[&str]] = &[$(&[$(concat!($s, ".tsx"),)* $($($p,)*)?],)*];
+        const TS_LISTS: &[&[&str]] = &[$(&[$(concat!($s, ".ts"),)* $($($p,)*)?],)*];
+        const TSX_LISTS: &[&[&str]] = &[$(&[$(concat!($s, ".tsx"),)* $($($p,)*)?],)*];
+        crate::strs! {
+            /// Each kind's scopes under `source.ts`, outermost first.
+            static TS = joined TS_LISTS
+        }
+        crate::strs! {
+            /// Each kind's scopes under `source.tsx`.
+            static TSX = joined TSX_LISTS
+        }
     };
 }
 
@@ -354,7 +360,10 @@ pub fn scopes(kind: u16, tsx: bool) -> Vec<&'static str> {
         ));
         return v;
     }
-    let table = if tsx { TSX } else { TS };
+    let leaf_of = |k: u16| {
+        let k = usize::from(k);
+        if tsx { TSX.get(k) } else { TS.get(k) }
+    };
     let k = kind & !WRAP;
     let (leaf, re) = if k >= RE_KINDS {
         let n = regex::KINDS as u16;
@@ -362,18 +371,19 @@ pub fn scopes(kind: u16, tsx: bool) -> Vec<&'static str> {
         let Some(&host) = RE_HOSTS.get(usize::from(host)) else {
             return Vec::new();
         };
-        (table[usize::from(host)], Some(re))
+        (leaf_of(host), Some(re))
     } else {
-        let Some(leaf) = table.get(usize::from(k)) else {
-            return Vec::new();
-        };
-        (*leaf, None)
+        (leaf_of(k), None)
     };
-    let mut v = Vec::with_capacity(leaf.len() + 1);
+    let Some(leaf) = leaf else {
+        return Vec::new();
+    };
+    let mut v = Vec::new();
     if kind & WRAP != 0 {
-        v.push(table[usize::from(TPL)][0]);
+        // the template's own scope, its leaf's first
+        v.extend(leaf_of(TPL).and_then(|l| l.split(' ').next()));
     }
-    for &s in leaf.iter() {
+    for s in leaf.split(' ').filter(|s| !s.is_empty()) {
         if v.last() != Some(&s) {
             v.push(s);
         }

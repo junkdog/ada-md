@@ -22,7 +22,7 @@ macro_rules! leaves {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         #[repr(u16)]
         enum L { $($name,)* }
-        static LEAVES: &[&str] = &[$($scope,)*];
+        crate::strs!(static LEAVES = [$($scope,)*]);
     };
 }
 
@@ -99,7 +99,7 @@ const REGEX: u16 = 128;
 /// (an opener, then its closer: parens, brackets, braces), its leaf under `meta.depth-N.clojure`.
 const DEPTH_KINDS: u16 = REGEX + regex::KINDS as u16;
 
-static DEPTH_SCOPES: [&str; DEPTHS as usize] = [
+const DEPTH_LIST: [&str; DEPTHS as usize] = [
     "meta.depth-1.clojure",
     "meta.depth-2.clojure",
     "meta.depth-3.clojure",
@@ -107,15 +107,16 @@ static DEPTH_SCOPES: [&str; DEPTHS as usize] = [
     "meta.depth-5.clojure",
     "meta.depth-6.clojure",
 ];
+crate::strs!(static DEPTH_SCOPES = DEPTH_LIST);
 
 /// The scopes kind `kind` carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind >= DEPTH_KINDS {
         let (depth, i) = ((kind - DEPTH_KINDS) / 6, (kind - DEPTH_KINDS) % 6);
-        let Some(&outer) = DEPTH_SCOPES.get(usize::from(depth)) else {
+        let Some(outer) = DEPTH_SCOPES.get(usize::from(depth)) else {
             return Vec::new();
         };
-        return vec![outer, LEAVES[usize::from(L::ParenBegin as u16 + i)]];
+        return vec![outer, &LEAVES[usize::from(L::ParenBegin as u16 + i)]];
     }
     if kind >= REGEX {
         let mut s = vec!["string.regexp.clojure"];

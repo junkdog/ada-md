@@ -265,8 +265,10 @@ const ANNOT: u16 = 16 * WRAP;
 
 macro_rules! leaves {
     ($($name:ident = $s:literal,)*) => {
-        /// The leaves: a token's scopes, under what [`WRAP`] adds.
-        static LEAVES: &[&str] = &[$($s,)*];
+        crate::strs! {
+            /// The leaves: a token's scopes, under what [`WRAP`] adds.
+            static LEAVES = [$($s,)*]
+        }
         #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
         #[repr(u16)]
         enum Leaf { $($name,)* }
@@ -1313,8 +1315,9 @@ fn lookup(w: &[u8]) -> Word {
     }
 }
 
+crate::strs!(static MODIFIERS = bytes MODIFIER_LIST);
 /// The modifiers, in `(?:public|private|…)` without `\b`.
-static MODIFIERS: [&[u8]; 12] = [
+const MODIFIER_LIST: [&[u8]; 12] = [
     b"public",
     b"private",
     b"protected",
@@ -2171,7 +2174,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             {
                 break true;
             }
-            let Some(m) = MODIFIERS.iter().find(|m| b[q..].starts_with(m)) else {
+            let Some(m) = MODIFIERS.words().find(|m| b[q..].starts_with(m)) else {
                 break false;
             };
             let r = q + m.len();

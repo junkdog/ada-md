@@ -435,7 +435,8 @@ ada::utf8::lossy
 <ada::layout::Layout>::file_spans
 <ada::layout::code::Columns>::of
 ada::layout::code::chunks
-<zune_jpeg::upsampler::choose_v_samp_function::{closure#0} as core::ops::function::FnOnce<(&[i16], &[i16], &[i16], &mut [i16], &mut [i16])>>::call_once
+<ada_parse::lang::Lang>::alias
+compiler_builtins::int::specialized_div_rem::u128_div_rem
 crossterm::terminal::enable_raw_mode
 <std::sys::process::unix::unix::Process>::wait
 <std::process::Command>::output
@@ -832,7 +833,6 @@ ada::app::nav::initial_links
 core::ptr::drop_glue::<[ada::highlight::Job]>
 core::ptr::drop_glue::<[ada::highlight::Request]>
 core::ptr::drop_glue::<alloc::vec::Vec<ada::app::nav::LinkState>>
-<std::sys::sync::mutex::futex::Mutex>::lock_contended
 <ada::layout::Layout>::seg
 <regex_automata::util::iter::Searcher>::advance::<<regex_automata::meta::regex::FindMatches as core::iter::traits::iterator::Iterator>::next::{closure#0}>
 <ada::search::SearchMap>::unit_text
@@ -875,6 +875,9 @@ ada::small::own_lists
 <ada::app::Document>::link_answers
 <ada::app::Document>::keep_answers
 core::ptr::drop_glue::<core::option::Option<ada::doc::parse::Rest>>
+<ada::grid::Grid>::resize
+core::ptr::drop_glue::<alloc::collections::vec_deque::VecDeque<ada::app::Msg>>
+core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::Msg>>
 <std::path::Path>::to_path_buf
 <ada::layout::table::Cells>::measure
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>::initialize<<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>::get_or_init<ada::layout::table::layout::{closure#0}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
@@ -971,10 +974,12 @@ ada::layout::splice::splice
 <ada::search::SearchMap>::splice
 ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
-<ada::grid::Grid>::resize
 ada::search::splice::stays_in_line
-core::ptr::drop_glue::<alloc::collections::vec_deque::VecDeque<ada::app::Msg>>
-core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::Msg>>
+<alloc::collections::vec_deque::VecDeque<crossterm::event::InternalEvent>>::grow
+<alloc::raw_vec::RawVec<crossterm::event::InternalEvent>>::grow_one
+crossterm::event::sys::unix::parse::parse_csi_modifier_key_code
+crossterm::event::sys::unix::parse::parse_csi_primary_device_attributes
+<std::sys::sync::mutex::futex::Mutex>::lock_contended
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
 ada::layout::wrap::hard_cut
@@ -1048,7 +1053,6 @@ ada::ui::paint::drop_column
 ada::layout::code::expand_into
 <alloc::raw_vec::RawVec<ada_parse::Span>>::grow_one
 ada::highlight::names::by_extension
-<ada_parse::lang::Lang>::kinds
 <alloc::vec::Vec<&str>>::extend_desugared::<core::str::iter::Split<char>>
 ada::layout::wrap::wrap_plain
 core::slice::sort::shared::smallsort::insertion_sort_shift_left::<&ada::doc::Footnote, <[&ada::doc::Footnote]>::sort_by_key<u32, <ada::layout::Builder>::footnotes::{closure#1}>::{closure#0}>
@@ -1238,7 +1242,6 @@ ada_parse::typescript::types::annotated_fn
 ada_parse::toml_scan::float::{closure#0}
 ada_parse::toml::time
 ada_parse::typescript::block_runs_of
-<core::option::Option<&&str>>::map_or_else::<alloc::vec::Vec<&str>, <alloc::vec::Vec<&str>>::new, <ada_parse::lang::Lang>::scopes::{closure#0}>
 ada_parse::python::scopes
 ada_parse::regex::scopes
 ada_parse::typescript::scopes
@@ -1259,6 +1262,8 @@ ada::doc::parse::build::first_unit
 <ada::doc::parse::inline::Inline>::label
 core::slice::sort::unstable::ipnsort::<(u32, bool, ada::doc::InlineStyle), <[(u32, bool, ada::doc::InlineStyle)]>::sort_unstable_by_key<u32, ada::doc::parse::inline::style::{closure#1}>::{closure#0}>
 ada::doc::parse::scan::html_block
+<ada_parse::lang::Lang>::listed
+<core::option::Option<&str>>::map_or_else::<alloc::vec::Vec<&str>, <alloc::vec::Vec<&str>>::new, <ada_parse::lang::Lang>::scopes::{closure#0}>
 <ada::highlight::LineRuns>::shrink
 ada::layout::code::layout_file
 core::ptr::drop_glue::<std::sync::mpsc::SyncSender<alloc::vec::Vec<u8>>>
@@ -1285,7 +1290,7 @@ core::ptr::drop_glue::<ada::layout::file::FileRows>
 <ada::layout::Layout>::file_row
 <ada::layout::file::FileSpans>::push
 ada::layout::file::layout_from::{closure#5}
-<std::sync::mpmc::array::Channel<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>::send::{closure#0}
+<std::sync::mpmc::waker::SyncWaker>::unregister
 ada_parse::lines_scanned
 <ada_parse::scanner<false>::{closure#2} as core::ops::function::FnOnce<(&str, &mut ada_parse::State, &mut alloc::vec::Vec<ada_parse::Span>)>>::call_once
 ada_parse::logs::datetime

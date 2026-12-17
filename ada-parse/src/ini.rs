@@ -25,9 +25,10 @@ const VALUE_QUOTE: u16 = 11;
 const VALUE: u16 = 12;
 const COMMENT_AFTER: u16 = 13;
 
+crate::strs!(pub static KINDS = KIND_LIST);
 /// Each kind's scopes under `source.ini`, as bat's grammar names them (a `#` comment takes its
 /// `;` comment's).
-pub const KINDS: &[&str] = &[
+const KIND_LIST: &[&str] = &[
     "comment.line.semicolon.ini",
     "comment.line.semicolon.ini punctuation.definition.comment.ini",
     "meta.tag.section.ini",

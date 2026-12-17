@@ -195,7 +195,7 @@ fn language(syntax: Syntax) -> Option<&'static str> {
 pub(crate) mod names {
     use std::sync::OnceLock;
 
-    use ada_parse::{ALIASES, Lang};
+    use ada_parse::Lang;
     use regex::Regex;
 
     /// A line a syntax, in the set's order: its name, then its extensions, tab-separated.
@@ -204,6 +204,7 @@ pub(crate) mod names {
     /// The set's first-line regexes, `(syntax, regex)` in its order, as the `regex` crate reads
     /// them.
     pub(crate) const FIRST_LINES: &[(&str, &str)] = &include!("../assets/syntax-first-lines.rs");
+    ada_parse::strs!(static REGEXES = ada_parse::strs::seconds::<{ FIRST_LINES.len() }>(FIRST_LINES));
 
     /// [`FIRST_LINES`]' regexes, each compiled the first time it's asked about: `None` for one
     /// the `regex` crate refuses.
@@ -214,7 +215,7 @@ pub(crate) mod names {
     /// `None` for XML's and Dockerfile's, whose lookarounds and back-reference the `regex`
     /// crate refuses and ada-parse's table decides itself.
     pub fn first_line_matches(i: usize, line: &str) -> Option<bool> {
-        let (_, regex) = FIRST_LINES.get(i)?;
+        let regex = REGEXES.get(i)?;
         let compiled = COMPILED[i].get_or_init(|| Regex::new(regex).ok());
         compiled.as_ref().map(|r| r.is_match(line))
     }
@@ -249,12 +250,8 @@ pub(crate) mod names {
         if let Some((name, _)) = syntaxes().find(|&(name, _)| name == lang) {
             return Some(name);
         }
-        let lower = lang.to_ascii_lowercase();
-        let token = ALIASES
-            .iter()
-            .find(|&&(alias, _)| alias == lower)
-            .map_or(lower.as_str(), |&(_, token)| token);
-        by_token(token)
+        // each compared ignoring ASCII case, as an alias is
+        by_token(Lang::alias(lang).unwrap_or(lang))
     }
 
     /// The name ada gives a file in the syntax named `name`: [`super::Syntax::label`].
@@ -943,10 +940,10 @@ pub struct ParseRules {
 }
 
 impl ParseRules {
-    /// Every kind's rule, for a language whose kinds are fixed (`Lang::kinds`).
+    /// Every kind's rule, for a language whose kinds are fixed (`Lang::kind_count`).
     fn new(lang: Lang, theme: &SyntaxTheme) -> Self {
         let mut rules = Self::lazy(lang, theme.id);
-        rules.rules = (0..lang.kinds().len() as u16)
+        rules.rules = (0..lang.kind_count())
             .map(|k| rules.resolve(k, theme))
             .collect();
         rules
@@ -3181,7 +3178,7 @@ mod tests {
     fn selectors_pick_syntects_rules() {
         let mut stacks: Vec<Vec<&str>> = Vec::new();
         for lang in Lang::ALL {
-            for kind in 0..lang.kinds().len() as u16 {
+            for kind in 0..lang.kind_count() {
                 let mut stack = vec![lang.base()];
                 stack.extend(lang.scopes(kind));
                 stacks.push(stack);

@@ -217,7 +217,7 @@ const SASS_AT_FIRST: u16 = SASS_FIRST + SASS_LEAVES.len() as u16;
 const YAML_KIND: u16 = 0x8000;
 
 /// SCSS's leaves from [`SASS_FIRST`].
-static SASS_LEAVES: [&str; 33] = [
+const SASS_LEAF_LIST: [&str; 33] = [
     "comment.line.double-slash.sass",
     "comment.line.double-slash.sass punctuation.definition.comment.css",
     "variable.other.sass punctuation.definition.variable.sass",
@@ -254,7 +254,7 @@ static SASS_LEAVES: [&str; 33] = [
 ];
 
 /// Sass's at-rules' scopes (bat's), each with its `@` under it.
-static SASS_AT_SCOPES: [&str; 11] = [
+const SASS_AT_LIST: [&str; 11] = [
     "keyword.control.at-rule.module.sass",
     "keyword.control.at-rule.sass",
     "variable.function.sass keyword.control.at-rule.sass",
@@ -267,6 +267,9 @@ static SASS_AT_SCOPES: [&str; 11] = [
     "keyword.control.flow.conditional.sass",
     "keyword.control.flow.sass",
 ];
+
+crate::strs!(static SASS_LEAVES = SASS_LEAF_LIST);
+crate::strs!(static SASS_AT_SCOPES = SASS_AT_LIST);
 
 /// The scopes under `source.scss` an SCSS kind carries, outermost first: CSS's leaves, but for
 /// numbers (Sass's `constant.numeric.value`, its unit a `suffix`) and a function no list names
@@ -294,12 +297,12 @@ pub fn scss_scopes(kind: u16) -> Vec<&'static str> {
     }
     let split = |l: &'static str| l.split(' ').collect();
     if kind < SASS_AT_FIRST {
-        return split(SASS_LEAVES[usize::from(kind - SASS_FIRST)]);
+        return split(&SASS_LEAVES[usize::from(kind - SASS_FIRST)]);
     }
     let i = usize::from(kind - SASS_AT_FIRST);
     match SASS_AT_SCOPES.get(i / 2) {
-        Some(&s) if i % 2 == 0 => split(s),
-        Some(&s) => {
+        Some(s) if i % 2 == 0 => split(s),
+        Some(s) => {
             let mut v: Vec<&str> = split(s);
             v.push("punctuation.definition.keyword.sass");
             v
@@ -334,7 +337,7 @@ static FN_GROUPS: [&str; 20] = [
 
 /// The at-rules' scopes, `keyword.control.at-rule.X.css` (bat's names where bat has one: its
 /// `@keyframes` is `keyframe`), the last for an at-rule without a leaf of its own.
-static AT_SCOPES: [&str; 22] = [
+const AT_LIST: [&str; 22] = [
     "keyword.control.at-rule.charset.css",
     "keyword.control.at-rule.counter-style.css",
     "keyword.control.at-rule.custom-media.css",
@@ -360,7 +363,7 @@ static AT_SCOPES: [&str; 22] = [
 ];
 
 /// The leaves below [`FN_GENERIC`].
-static LEAVES: [&str; FN_GENERIC as usize] = [
+const LEAF_LIST: [&str; FN_GENERIC as usize] = [
     "",
     "comment.block.css",
     "comment.block.css punctuation.definition.comment.css",
@@ -440,17 +443,21 @@ static LEAVES: [&str; FN_GENERIC as usize] = [
     "keyword.other.pseudo-class.css",
 ];
 
+crate::strs!(static LEAVES = LEAF_LIST);
+crate::strs!(static AT_SCOPES = AT_LIST);
+crate::strs!(static FN_SCOPES = FN_LIST);
+
 /// The scopes under `source.css` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     let split = |l: &'static str| l.split(' ').filter(|s| !s.is_empty()).collect();
     if kind < FN_GENERIC {
-        return split(LEAVES[usize::from(kind)]);
+        return split(&LEAVES[usize::from(kind)]);
     }
     if kind == FN_GENERIC {
         return vec!["support.function.css"];
     }
     if kind < AT_FIRST {
-        return vec![FN_SCOPES[usize::from(kind - FN_ATTR)]];
+        return vec![&FN_SCOPES[usize::from(kind - FN_ATTR)]];
     }
     if kind == COUNTER_NAME {
         return vec!["entity.other.counter-name.css", "string.unquoted.css"];
@@ -463,14 +470,14 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     }
     let i = usize::from(kind - AT_FIRST);
     match AT_SCOPES.get(i / 2) {
-        Some(&s) if i % 2 == 0 => vec![s],
-        Some(&s) => vec![s, "punctuation.definition.keyword.css"],
+        Some(s) if i % 2 == 0 => vec![s],
+        Some(s) => vec![s, "punctuation.definition.keyword.css"],
         None => Vec::new(),
     }
 }
 
 /// `support.function.X.css` for each group, from [`FN_ATTR`].
-static FN_SCOPES: [&str; 20] = [
+const FN_LIST: [&str; 20] = [
     "support.function.attr.css",
     "support.function.calc.css",
     "support.function.image.css",

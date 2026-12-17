@@ -38,7 +38,7 @@ use crate::{Out, State};
 const SOL: bool = option_env!("ADA_PARSE_X130_SOL").is_some();
 
 /// The leaves: a token's scopes (the compiled scanner's, and `..`'s range).
-static LEAVES: [&str; 50] = [
+const LEAF_LIST: [&str; 50] = [
     "",
     "comment.line.double-slash.kotlin",
     "comment.line.double-slash.kotlin punctuation.definition.comment.kotlin",
@@ -145,6 +145,8 @@ const SQL_STRING: u16 = RE_RAW + 128;
 const SQL_RAW: u16 = SQL_STRING + 128;
 const _: () = assert!(RE_RAW as usize + regex::KINDS <= SQL_STRING as usize);
 const _: () = assert!(sql::KINDS <= 128);
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 /// The scopes under `source.Kotlin` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {

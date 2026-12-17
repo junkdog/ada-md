@@ -29,7 +29,7 @@ use crate::{Out, State};
 const SOL: bool = option_env!("ADA_PARSE_X135_SOL").is_some();
 
 /// The leaves below the strings': a token's scopes, bat's.
-static LEAVES: [&str; STR_BASE as usize] = [
+const LEAF_LIST: [&str; STR_BASE as usize] = [
     "",
     "comment.line.double-slash.groovy",
     "comment.line.double-slash.groovy punctuation.definition.comment.groovy",
@@ -301,7 +301,7 @@ const STR_LEAVES: u16 = 9;
 const _: () = assert!(STR_BASE as usize + (SK_N * STR_LEAVES) as usize <= 256);
 
 /// A flavor's string scope, its begin and end marks' scopes, and its bad `$`'s.
-const FLAVORS: [(&str, &str, &str, &str); SK_N as usize] = [
+const FLAVOR_LIST: [(&str, &str, &str, &str); SK_N as usize] = [
     (
         "string.quoted.double.groovy",
         "punctuation.definition.string.begin.groovy",
@@ -340,6 +340,20 @@ const FLAVORS: [(&str, &str, &str, &str); SK_N as usize] = [
     ),
 ];
 
+/// The same a row of four a flavor, for [`FLAVORS`].
+const FLAVOR_ROWS: [[&str; 4]; SK_N as usize] = {
+    let mut rows = [[""; 4]; SK_N as usize];
+    let mut i = 0;
+    while i < rows.len() {
+        let (s, b, e, bad) = FLAVOR_LIST[i];
+        rows[i] = [s, b, e, bad];
+        i += 1;
+    }
+    rows
+};
+crate::strs!(static FLAVORS = FLAVOR_ROWS.as_flattened());
+crate::strs!(static LEAVES = LEAF_LIST);
+
 /// A string kind's first leaf.
 #[inline(always)]
 fn flavor(sk: u8) -> u16 {
@@ -366,21 +380,22 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind >= STR_BASE {
         let i = kind - STR_BASE;
         let (sk, off) = (i / STR_LEAVES, i % STR_LEAVES);
-        let Some(&(s, b, e, bad)) = FLAVORS.get(usize::from(sk)) else {
+        if sk >= SK_N {
             return Vec::new();
-        };
+        }
+        let flavor = 4 * usize::from(sk);
         let leaf = match off {
             TEXT => "",
-            BEGIN => b,
-            END => e,
+            BEGIN => &FLAVORS[flavor + 1],
+            END => &FLAVORS[flavor + 2],
             ESCAPE => "constant.character.escape.groovy",
             VAR => "variable.other.interpolated.groovy",
             EMBED => "punctuation.section.embedded.groovy",
             VAR_DOT => "punctuation.accessor.dot.groovy",
             BAD_ESCAPE => "invalid.illegal.escape.groovy",
-            _ => bad,
+            _ => &FLAVORS[flavor + 3],
         };
-        let mut v = vec![s];
+        let mut v = vec![&FLAVORS[flavor]];
         if !leaf.is_empty() {
             v.push(leaf);
         }

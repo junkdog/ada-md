@@ -80,7 +80,7 @@ use crate::words::{Words, text_len};
 use crate::{Lang, Out, Span, State};
 
 /// The leaves: a token's scopes.
-static LEAVES: [&str; 39] = [
+const LEAF_LIST: [&str; 39] = [
     "",
     "comment.line.number-sign.nix",
     "comment.line.number-sign.nix markup.bold.comment.nix",
@@ -394,6 +394,8 @@ fn unfold(kind: u16) -> Option<(Lang, u16)> {
         l => (l, k),
     })
 }
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 /// The scopes under `source.nix` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {

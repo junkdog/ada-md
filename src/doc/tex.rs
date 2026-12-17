@@ -21,6 +21,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use ada_parse::strs;
 use unicode_width::UnicodeWidthStr;
 
 /// A space that holds: the wrap neither breaks a line at it nor folds a run of them into one, so
@@ -1233,7 +1234,7 @@ impl<'a> Parser<'a> {
         if let Some((s, class)) = symbol(name) {
             return Some(Some(Atom::text(s, class)));
         }
-        if let Some(&f) = FUNCTIONS.iter().find(|&&f| f == name) {
+        if let Some(f) = FUNCTIONS.iter().find(|&f| f == name) {
             return Some(Some(Atom::text(f, Class::Op)));
         }
         let atom = match name {
@@ -1927,8 +1928,34 @@ fn bold(c: char) -> char {
 /// ASCII's printable characters, for an atom of one without an allocation.
 const PRINTABLE: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 
+// The tables as ada reads them, without a pointer in them (INIT-005)
+strs!(static FUNCTIONS = FUNCTION_LIST);
+strs!(static GREEK_NAMES = strs::firsts::<{ GREEK.len() }>(GREEK));
+strs!(static GREEK_LETTERS = strs::seconds::<{ GREEK.len() }>(GREEK));
+/// [`SYMBOLS`]' names and characters.
+const SYMBOL_PAIRS: [(&str, &str); SYMBOLS.len()] = {
+    let mut pairs = [("", ""); SYMBOLS.len()];
+    let mut i = 0;
+    while i < pairs.len() {
+        pairs[i] = (SYMBOLS[i].0, SYMBOLS[i].1);
+        i += 1;
+    }
+    pairs
+};
+strs!(static SYMBOL_NAMES = strs::firsts::<{ SYMBOLS.len() }>(&SYMBOL_PAIRS));
+strs!(static SYMBOL_TEXTS = strs::seconds::<{ SYMBOLS.len() }>(&SYMBOL_PAIRS));
+static SYMBOL_CLASSES: [Class; SYMBOLS.len()] = {
+    let mut classes = [Ord; SYMBOLS.len()];
+    let mut i = 0;
+    while i < classes.len() {
+        classes[i] = SYMBOLS[i].2;
+        i += 1;
+    }
+    classes
+};
+
 /// Function names, set upright as words: `\sin x` is `sin x`.
-const FUNCTIONS: &[&str] = &[
+const FUNCTION_LIST: &[&str] = &[
     "arccos", "arcsin", "arctan", "arg", "cos", "cosh", "cot", "coth", "csc", "deg", "det", "dim",
     "exp", "gcd", "hom", "inf", "ker", "lg", "lim", "liminf", "limsup", "ln", "log", "max", "min",
     "Pr", "sec", "sin", "sinh", "sup", "tan", "tanh", "lcm", "sgn", "arccot", "sech", "csch",
@@ -1937,15 +1964,13 @@ const FUNCTIONS: &[&str] = &[
 /// `\name`'s character and class, if it's a symbol of [`SYMBOLS`] or a Greek letter (`\up…` of
 /// upgreek too).
 fn symbol(name: &str) -> Option<(&'static str, Class)> {
-    if let Ok(i) = SYMBOLS.binary_search_by(|(n, ..)| n.cmp(&name)) {
-        let (_, s, class) = SYMBOLS[i];
-        return Some((s, class));
+    if let Some(i) = SYMBOL_NAMES.search(name) {
+        return Some((&SYMBOL_TEXTS[i], SYMBOL_CLASSES[i]));
     }
     let greek = name.strip_prefix("up").unwrap_or(name);
-    GREEK
-        .binary_search_by(|(n, _)| n.cmp(&greek))
-        .ok()
-        .map(|i| (GREEK[i].1, Class::Ord))
+    GREEK_NAMES
+        .search(greek)
+        .map(|i| (&GREEK_LETTERS[i], Class::Ord))
 }
 
 /// Greek letters, sorted by name.
@@ -2278,6 +2303,19 @@ mod tests {
         assert!(names.is_sorted(), "SYMBOLS out of order");
         let greek: Vec<&str> = GREEK.iter().map(|(n, _)| *n).collect();
         assert!(greek.is_sorted(), "GREEK out of order");
+    }
+
+    /// Every name finds its own row of the tables made from the lists.
+    #[test]
+    fn every_symbol_is_found() {
+        for &(name, text, class) in SYMBOLS {
+            assert_eq!(symbol(name), Some((text, class)), "{name}");
+        }
+        for &(name, letter) in GREEK {
+            let up = format!("up{name}");
+            assert_eq!(symbol(&up), Some((letter, Class::Ord)), "{up}");
+        }
+        assert_eq!(symbol("nosuchsymbol"), None);
     }
 
     #[test]

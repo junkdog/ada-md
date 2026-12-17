@@ -64,7 +64,7 @@ const NAME: u16 = NGINX + 19;
 const UNSUPPORTED: u16 = NAME + DIRECTIVE_SCOPES.len() as u16;
 
 /// The scopes of the kinds from [`COMMENT`] to [`NAME`].
-static SCOPES: [&str; 19] = [
+const SCOPE_LIST: [&str; 19] = [
     "comment.line.number-sign",
     "storage.type.context.nginx",
     "storage.type.context.location.nginx",
@@ -87,7 +87,7 @@ static SCOPES: [&str; 19] = [
 ];
 
 /// The keyword scopes of bat's directive lists, in the grammar's order.
-static DIRECTIVE_SCOPES: [&str; 34] = [
+const DIRECTIVE_LIST: [&str; 34] = [
     "keyword.directive.nginx",
     "keyword.directive.module.events.nginx",
     "keyword.directive.module.http.nginx",
@@ -129,6 +129,9 @@ const S_REWRITE: u8 = 24;
 const S_UPSTREAM: u8 = 30;
 const S_STUB_STATUS: u8 = 33;
 
+crate::strs!(static SCOPES = SCOPE_LIST);
+crate::strs!(static DIRECTIVE_SCOPES = DIRECTIVE_LIST);
+
 /// The scopes under `source.nginx` a kind carries, outermost first: the format's own, or Lua's.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind < NGINX {
@@ -140,7 +143,7 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
             v.clear();
             v.extend(SCOPES[usize::from(kind - NGINX)].split(' '));
         }
-        _ if kind < UNSUPPORTED => v.push(DIRECTIVE_SCOPES[usize::from(kind - NAME)]),
+        _ if kind < UNSUPPORTED => v.push(&DIRECTIVE_SCOPES[usize::from(kind - NAME)]),
         UNSUPPORTED => v.push("keyword.directive.module.unsupported.nginx"),
         _ => v.clear(),
     }

@@ -11,7 +11,7 @@ use crate::words::{Words, text_len};
 use crate::{Out, State};
 
 /// The leaves: a token's scopes.
-static LEAVES: [&str; 88] = [
+const LEAF_LIST: [&str; 88] = [
     "",
     // comments: the text, its mark; a block's text, its begin, its end
     "comment.line.lua",
@@ -181,6 +181,8 @@ const KEY_LEAF: u16 = 84;
 const KEY_VALUE: u16 = 85;
 const MEMBER_FUNCTION: u16 = 86;
 const MEMBER_CONSTANT: u16 = 87;
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 /// The scopes under `source.lua` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {

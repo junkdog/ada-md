@@ -28,12 +28,13 @@ use crate::{Out, State};
 
 /// The meta scope a span sits in: none, a key's, a table name's, an array of tables' name's.
 /// A kind is `outer << 6 | leaf`.
-const OUTERS: [&[Atom]; 4] = [
+const OUTER_LISTS: [&[Atom]; 4] = [
     &[],
     &[s::META_KEY],
     &[s::META_TABLE],
     &[s::META_TABLE_ARRAY],
 ];
+crate::strs!(static OUTERS = OUTER_LISTS of ATOMS);
 const IN_KEY: u16 = 1 << 6;
 const IN_TABLE: u16 = 2 << 6;
 const IN_TABLE_ARRAY: u16 = 3 << 6;
@@ -85,7 +86,7 @@ const END: u16 = 2;
 const ESCAPE: u16 = 3;
 const BAD_ESCAPE: u16 = 4;
 
-static LEAVES: [&[Atom]; 48] = [
+const LEAF_LISTS: [&[Atom]; 48] = [
     &[],
     &[s::KEY],
     &[s::TABLE_NAME],
@@ -136,14 +137,17 @@ static LEAVES: [&[Atom]; 48] = [
     &[s::ILLEGAL],
 ];
 
+crate::strs!(static LEAVES = LEAF_LISTS of ATOMS);
+
 /// The scopes under `source.toml` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
-    let outer = OUTERS.get(usize::from(kind >> 6)).copied().unwrap_or(&[]);
-    let leaf = LEAVES.get(usize::from(kind & 63)).copied().unwrap_or(&[]);
-    outer
-        .iter()
-        .chain(leaf)
-        .map(|&a| ATOMS[usize::from(a)])
+    let outer = OUTERS.get(usize::from(kind >> 6));
+    let leaf = LEAVES.get(usize::from(kind & 63));
+    [outer, leaf]
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s.split(' '))
+        .filter(|s| !s.is_empty())
         .collect()
 }
 

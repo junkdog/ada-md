@@ -37,7 +37,7 @@ use crate::{Out, State};
 const SOL: bool = option_env!("ADA_PARSE_X137_SOL").is_some();
 
 /// The leaves below the strings': a token's scopes, bat's.
-static LEAVES: [&str; STR_BASE as usize] = [
+const LEAF_LIST: [&str; STR_BASE as usize] = [
     "",
     "comment.line.double-slash.scala",
     "comment.line.double-slash.scala punctuation.definition.comment.scala",
@@ -248,14 +248,14 @@ const VAR: u16 = 6;
 const EXPR: u16 = 7;
 const FUNC: u16 = 8;
 const FORMAT: u16 = 9;
-static FLAVORS: [&str; 5] = [
+const FLAVOR_LIST: [&str; 5] = [
     "string.quoted.double.scala",
     "string.quoted.triple.scala",
     "string.quoted.interpolated.scala",
     "string.quoted.raw.interpolated.scala",
     "string.quoted.triple.interpolated.scala",
 ];
-static PART_SCOPES: [&str; PARTS as usize] = [
+const PART_LIST: [&str; PARTS as usize] = [
     "",
     "punctuation.definition.string.begin.scala",
     "punctuation.definition.string.end.scala",
@@ -287,6 +287,10 @@ const _: () = assert!(STR_BASE as usize == LEAVES.len());
 const _: () = assert!(SQL_END <= META);
 const _: () = assert!(RE_TQ as usize + regex::KINDS <= SQL_DQ as usize);
 const _: () = assert!(sql::KINDS <= 128);
+
+crate::strs!(static LEAVES = LEAF_LIST);
+crate::strs!(static FLAVORS = FLAVOR_LIST);
+crate::strs!(static PART_SCOPES = PART_LIST);
 
 /// The scopes under `source.scala` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
@@ -332,11 +336,11 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind >= STR_BASE {
         let f = (kind - STR_BASE) / PARTS;
         let part = (kind - STR_BASE) % PARTS;
-        let mut out: Vec<&str> = split(FLAVORS[usize::from(f)]).collect();
-        out.extend(split(PART_SCOPES[usize::from(part)]));
+        let mut out: Vec<&str> = split(&FLAVORS[usize::from(f)]).collect();
+        out.extend(split(&PART_SCOPES[usize::from(part)]));
         return out;
     }
-    split(LEAVES[usize::from(kind)]).collect()
+    split(&LEAVES[usize::from(kind)]).collect()
 }
 
 // A byte's action ([`ACT`]).

@@ -8,6 +8,8 @@
 //! hold every `Some` against syntect, a dev-dependency there: every name and extension the set
 //! knows, every alias, and first lines.
 
+use crate::strs;
+
 /// A language ada highlights with a lexer of its own; every other language bat's set names
 /// prints plain (ADR-43).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -610,18 +612,23 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Clojure, &["clj", "cljc", "cljs", "edn"]),
 ];
 
-/// Each language with its [`Lang::name`] and [`Lang::label`], in [`Lang::ALL`]'s order, so that a
+/// Each language's [`Lang::name`] and [`Lang::label`], in [`Lang::ALL`]'s order, so that a
 /// search by name compares strings in a loop, with no call for each language (X-175).
-static NAMES: [(Lang, &str, &str); Lang::ALL.len()] = {
-    let mut names = [(Lang::Json, "", ""); Lang::ALL.len()];
+const NAME_LIST: [(&str, &str); Lang::ALL.len()] = {
+    let mut names = [("", ""); Lang::ALL.len()];
     let mut i = 0;
     while i < names.len() {
         let l = Lang::ALL[i];
-        names[i] = (l, l.name(), l.label());
+        names[i] = (l.name(), l.label());
         i += 1;
     }
     names
 };
+crate::strs!(static NAMES = strs::firsts::<{ Lang::ALL.len() }>(&NAME_LIST));
+crate::strs!(static LABELS = strs::seconds::<{ Lang::ALL.len() }>(&NAME_LIST));
+
+crate::strs!(static ALIAS_NAMES = strs::firsts::<{ ALIASES.len() }>(ALIASES));
+crate::strs!(static ALIAS_TOKENS = strs::seconds::<{ ALIASES.len() }>(ALIASES));
 
 /// How many extensions and names [`EXTENSIONS`] holds.
 const EXTENSION_COUNT: usize = {
@@ -637,8 +644,8 @@ const EXTENSION_COUNT: usize = {
 /// the table's order within a group, and where each byte's group starts (the next byte's start its end): a
 /// lookup compares the names of its first byte's group alone (X-175: a search through the whole
 /// table, and through it again for the extension of a name it didn't find, was 6% of Diff's time in
-/// ada, where each file's header names a language). Built when compiled.
-static BY_FIRST: ([(Lang, &str); EXTENSION_COUNT], [u16; 257]) = {
+/// ada, where each file's header names a language). Built when compiled, and read from the tables after it.
+const BY_FIRST: ([(Lang, &str); EXTENSION_COUNT], [u16; 257]) = {
     // the names of each first byte, then where each group starts
     let mut starts = [0u16; 257];
     let mut t = 0;
@@ -672,6 +679,28 @@ static BY_FIRST: ([(Lang, &str); EXTENSION_COUNT], [u16; 257]) = {
     }
     (names, starts)
 };
+
+/// [`BY_FIRST`]'s names, their languages, and where each first byte's group starts.
+const EXT_LIST: [&str; EXTENSION_COUNT] = {
+    let mut names = [""; EXTENSION_COUNT];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = BY_FIRST.0[i].1;
+        i += 1;
+    }
+    names
+};
+crate::strs!(static EXT_NAMES = EXT_LIST);
+static EXT_LANGS: [Lang; EXTENSION_COUNT] = {
+    let mut langs = [Lang::Json; EXTENSION_COUNT];
+    let mut i = 0;
+    while i < langs.len() {
+        langs[i] = BY_FIRST.0[i].0;
+        i += 1;
+    }
+    langs
+};
+static EXT_STARTS: [u16; 257] = BY_FIRST.1;
 
 impl Lang {
     /// Every language, in no promised order.
@@ -939,22 +968,22 @@ impl Lang {
         }
     }
 
-    /// The scopes under [`Lang::base`] each kind of a line lexer's language carries,
-    /// space-separated, by [`crate::Span::kind`]; empty for the scanners, whose kinds
-    /// [`Lang::scopes`] gives.
+    /// How many kinds a line lexer's language has ([`crate::Span::kind`]), each with scopes
+    /// ([`Lang::scopes`]); 0 for the scanners, whose kinds aren't a list.
     #[doc(hidden)]
-    pub fn kinds(self) -> &'static [&'static str] {
-        match self {
-            Lang::Diff => crate::diff::KINDS,
-            Lang::Ini => crate::ini::KINDS,
-            Lang::Fstab => crate::fstab::KINDS,
-            Lang::PkgConfig => crate::pkgconfig::KINDS,
-            Lang::CMakeCache => crate::cmake_cache::KINDS,
-            Lang::KnownHosts => crate::known_hosts::KINDS,
-            Lang::Json => &crate::json::KINDS,
-            Lang::Log => &crate::logs::KINDS,
-            _ => &[],
-        }
+    pub fn kind_count(self) -> u16 {
+        let n = match self {
+            Lang::Diff => crate::diff::KINDS.len(),
+            Lang::Ini => crate::ini::KINDS.len(),
+            Lang::Fstab => crate::fstab::KINDS.len(),
+            Lang::PkgConfig => crate::pkgconfig::KINDS.len(),
+            Lang::CMakeCache => crate::cmake_cache::KINDS.len(),
+            Lang::KnownHosts => crate::known_hosts::KINDS.len(),
+            Lang::Json => crate::json::KINDS.len(),
+            Lang::Log => crate::logs::KINDS.len(),
+            _ => 0,
+        };
+        n as u16
     }
 
     /// The scopes under [`Lang::base`] a kind of [`crate::lex`]'s spans carries, outermost
@@ -1027,9 +1056,23 @@ impl Lang {
             Lang::Manpage => crate::man::scopes(kind),
             Lang::Markdown => crate::markdown::scopes(kind),
             _ => self
-                .kinds()
-                .get(usize::from(kind))
-                .map_or_else(Vec::new, |k| k.split(' ').collect()),
+                .listed(usize::from(kind))
+                .map_or_else(Vec::new, |s| s.split(' ').collect()),
+        }
+    }
+
+    /// The scopes, space-separated, of a line lexer's kind `k` ([`Lang::kind_count`]).
+    fn listed(self, k: usize) -> Option<&'static str> {
+        match self {
+            Lang::Diff => crate::diff::KINDS.get(k),
+            Lang::Ini => crate::ini::KINDS.get(k),
+            Lang::Fstab => crate::fstab::KINDS.get(k),
+            Lang::PkgConfig => crate::pkgconfig::KINDS.get(k),
+            Lang::CMakeCache => crate::cmake_cache::KINDS.get(k),
+            Lang::KnownHosts => crate::known_hosts::KINDS.get(k),
+            Lang::Json => crate::json::KINDS.get(k),
+            Lang::Log => crate::logs::KINDS.get(k),
+            _ => None,
         }
     }
 
@@ -1051,19 +1094,26 @@ impl Lang {
     /// The language a syntax's own name gives, as `find_syntax_by_name` matches it: exactly.
     #[doc(hidden)]
     pub fn from_name(name: &str) -> Option<Lang> {
-        NAMES.iter().find(|n| n.1 == name).map(|n| n.0)
+        NAMES.iter().position(|n| n == name).map(|i| Lang::ALL[i])
     }
 
     /// The language an extension or a whole file name gives, as `find_syntax_by_extension`
     /// matches it: ignoring ASCII case.
     #[doc(hidden)]
     pub fn from_extension(ext: &str) -> Option<Lang> {
-        let (names, starts) = &BY_FIRST;
         let first = usize::from(ext.as_bytes().first()?.to_ascii_lowercase());
-        names[usize::from(starts[first])..usize::from(starts[first + 1])]
+        (usize::from(EXT_STARTS[first])..usize::from(EXT_STARTS[first + 1]))
+            .find(|&i| EXT_NAMES[i].eq_ignore_ascii_case(ext))
+            .map(|i| EXT_LANGS[i])
+    }
+
+    /// The token a fence language of [`ALIASES`] stands for, ignoring ASCII case.
+    #[doc(hidden)]
+    pub fn alias(lang: &str) -> Option<&'static str> {
+        ALIAS_NAMES
             .iter()
-            .find(|(_, name)| name.eq_ignore_ascii_case(ext))
-            .map(|&(l, _)| l)
+            .position(|alias| alias.eq_ignore_ascii_case(lang))
+            .map(|i| &ALIAS_TOKENS[i])
     }
 
     /// The language a markdown fence's token gives (`json`, `zsh`, `Makefile`): a syntax's own
@@ -1073,15 +1123,15 @@ impl Lang {
         if let Some(l) = Lang::from_name(lang) {
             return Some(l);
         }
-        let token = ALIASES
-            .iter()
-            .find(|(alias, _)| alias.eq_ignore_ascii_case(lang))
-            .map_or(lang, |&(_, token)| token);
+        let token = Lang::alias(lang).unwrap_or(lang);
         Lang::from_extension(token).or_else(|| {
             NAMES
                 .iter()
-                .find(|n| n.1.eq_ignore_ascii_case(token) || n.2.eq_ignore_ascii_case(token))
-                .map(|n| n.0)
+                .zip(LABELS.iter())
+                .position(|(name, label)| {
+                    name.eq_ignore_ascii_case(token) || label.eq_ignore_ascii_case(token)
+                })
+                .map(|i| Lang::ALL[i])
         })
     }
 
@@ -2106,9 +2156,8 @@ mod tests {
         for name in ["", "x", "ÿ", "\u{80}", "README", "rst"] {
             assert_eq!(Lang::from_extension(name), search(name), "{name}");
         }
-        for (&l, n) in Lang::ALL.iter().zip(&NAMES) {
-            assert_eq!(*n, (l, l.name(), l.label()));
-        }
+        assert!(NAMES.iter().eq(Lang::ALL.iter().map(|l| l.name())));
+        assert!(LABELS.iter().eq(Lang::ALL.iter().map(|l| l.label())));
     }
 
     #[test]

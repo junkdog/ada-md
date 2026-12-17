@@ -42,8 +42,10 @@ macro_rules! kinds {
         mod k {
             $(pub const $k: u16 = super::CRON + super::KindId::$k as u16;)*
         }
-        /// Each kind's scopes.
-        static KINDS: [&str; KindId::Count as usize] = [$($s,)*];
+        crate::strs! {
+            /// Each kind's scopes.
+            static KINDS = [$($s,)*]
+        }
     };
 }
 

@@ -48,8 +48,9 @@ const LOGICAL: u16 = 25;
 const WILDCARD: u16 = 26;
 const HOST: u16 = 27;
 
+crate::strs!(pub static KINDS = KIND_LIST);
 /// Each kind's scopes under `text.known_hosts`, as bat's grammar gives them.
-pub const KINDS: &[&str] = &[
+const KIND_LIST: &[&str] = &[
     "comment.line.number-sign.ssh.common punctuation.definition.comment.ssh.common",
     "comment.line.number-sign.ssh.common",
     "meta.line.known-host.known_hosts",

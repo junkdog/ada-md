@@ -27,8 +27,9 @@ const INDEX: u16 = 18;
 const INDEX_SEPARATOR: u16 = 19;
 const INDEX_FILE: u16 = 20;
 
+crate::strs!(pub static KINDS = KIND_LIST);
 /// Each kind's scopes under `source.diff`, as bat's grammar gives them.
-pub const KINDS: &[&str] = &[
+const KIND_LIST: &[&str] = &[
     "meta.separator.diff punctuation.definition.separator.diff",
     "meta.diff.range.normal meta.range.normal.diff",
     "meta.diff.range.unified meta.range.unified.diff",

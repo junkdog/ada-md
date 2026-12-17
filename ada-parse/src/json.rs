@@ -119,8 +119,11 @@ impl Kind {
     }
 }
 
-/// Each kind's scopes, by its number, for [`crate::Lang::kinds`].
-pub const KINDS: [&str; Kind::ALL.len()] = {
+crate::strs! {
+    /// Each kind's scopes, by its number.
+    pub static KINDS = KIND_LIST
+}
+const KIND_LIST: [&str; Kind::ALL.len()] = {
     let mut out = [""; Kind::ALL.len()];
     let mut i = 0;
     while i < out.len() {

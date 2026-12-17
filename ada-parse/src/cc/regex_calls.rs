@@ -19,6 +19,7 @@
 //! default kept); a `"…"` regex continued by a `\` at its line's end (a string on the next).
 
 use crate::regex::Dialect;
+use crate::words::{Words, text_len};
 
 /// The dialects a raw string's state keeps ([`dialect_code`]).
 const DIALECTS: [Dialect; 5] = [
@@ -110,7 +111,7 @@ const N_REGCOMP: u8 = 10;
 /// RE2's matchers, their pattern second.
 const N_RE2_MATCHER: u8 = 11;
 
-static NAMES: [(&[u8], u8); 35] = [
+const NAMES: [(&[u8], u8); 35] = [
     (b"regex", N_REGEX),
     (b"wregex", N_REGEX),
     (b"QRegularExpression", N_QT),
@@ -148,9 +149,30 @@ static NAMES: [(&[u8], u8); 35] = [
     (b"FindAndConsumeN", N_RE2_MATCHER),
 ];
 
+const NAME_LIST: [&[u8]; NAMES.len()] = {
+    let mut w: [&[u8]; NAMES.len()] = [b""; NAMES.len()];
+    let mut i = 0;
+    while i < w.len() {
+        w[i] = NAMES[i].0;
+        i += 1;
+    }
+    w
+};
+static NAME_WORDS: Words<128, { NAMES.len() }, { text_len(&NAME_LIST) }> = Words::new(&NAME_LIST);
+/// What each of [`NAMES`] is, by id; 0 for none.
+static NAME_OF: [u8; NAMES.len() + 1] = {
+    let mut of = [0; NAMES.len() + 1];
+    let mut i = 0;
+    while i < NAMES.len() {
+        of[i + 1] = NAMES[i].1;
+        i += 1;
+    }
+    of
+};
+
 /// What name `w` is to the calls ([`N_REGEX`]…), 0 for none.
 fn name_of(w: &[u8]) -> u8 {
-    NAMES.iter().find(|(n, _)| *n == w).map_or(0, |&(_, r)| r)
+    NAME_WORDS.value(w, &NAME_OF)
 }
 
 /// Whether the qualifier `q` of a name is one of `of`.

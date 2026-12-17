@@ -53,6 +53,7 @@ use std::mem::MaybeUninit;
 use crate::emit::{Push, Runs, Sink};
 use crate::prim::{char_len, find_in};
 use crate::stack::HELD;
+use crate::words::{Words, text_len};
 use crate::{Out, State};
 
 /// No kind: plain text.
@@ -74,7 +75,7 @@ macro_rules! make_kinds {
         mod mk {
             $(pub const $k: u16 = super::MK + super::MkId::$k as u16;)*
         }
-        static MK_KINDS: [&str; MkId::Count as usize] = [$($s,)*];
+        crate::strs!(static MK_KINDS = [$($s,)*]);
     };
 }
 
@@ -405,6 +406,26 @@ const CALLS: [(&[u8], u8); 37] = [
     (b"guile", FCALL),
     (b"shell", CALL_SHELL),
 ];
+const CALL_LIST: [&[u8]; CALLS.len()] = {
+    let mut w: [&[u8]; CALLS.len()] = [b""; CALLS.len()];
+    let mut i = 0;
+    while i < w.len() {
+        w[i] = CALLS[i].0;
+        i += 1;
+    }
+    w
+};
+static CALL_WORDS: Words<128, { CALLS.len() }, { text_len(&CALL_LIST) }> = Words::new(&CALL_LIST);
+/// The frame each of [`CALLS`] opens, in its order.
+static CALL_FRAMES: [u8; CALLS.len()] = {
+    let mut of = [0; CALLS.len()];
+    let mut i = 0;
+    while i < of.len() {
+        of[i] = CALLS[i].1;
+        i += 1;
+    }
+    of
+};
 
 /// `\s`, in ASCII.
 fn ws(c: u8) -> bool {
@@ -2024,10 +2045,11 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 e += 1;
             }
             let word = &self.b[name.min(self.n)..e.max(name.min(self.n))];
-            if let Some(&(_, id)) = (e > name && ws(self.at(e)))
-                .then(|| CALLS.iter().find(|c| c.0 == word))
-                .flatten()
+            if e > name
+                && ws(self.at(e))
+                && let w @ 1.. = CALL_WORDS.get(word)
             {
+                let id = CALL_FRAMES[usize::from(w) - 1];
                 self.fill(i);
                 self.put(i, name, mk::BLOCK_BEGIN);
                 self.put(

@@ -37,7 +37,7 @@ use crate::{Out, State};
 const SOL: bool = option_env!("ADA_PARSE_X169_SOL").is_some();
 
 /// The leaves: a token's scopes.
-static LEAVES: [&str; 61] = [
+const LEAF_LIST: [&str; 61] = [
     "",
     // comments
     "comment.line.double-slash.dart",
@@ -105,6 +105,8 @@ static LEAVES: [&str; 61] = [
     "punctuation.terminator.dart",
     "punctuation.dot.dart",
 ];
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 // The leaves by name, in the order of `LEAVES`.
 const LINE_COMMENT: u16 = 1;

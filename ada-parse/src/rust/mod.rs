@@ -75,7 +75,7 @@ const REGEX: u8 = 0x80;
 const _: () = assert!(SQL_LAST < REGEX);
 
 /// The leaves: a token's scopes. A kind is a leaf, plus [`NLEAVES`] in an attribute.
-static LEAVES: [&str; 107] = [
+const LEAF_LIST: [&str; 107] = [
     "",
     "comment.line.double-slash.rust",
     "comment.line.double-slash.rust punctuation.definition.comment.rust",
@@ -289,7 +289,8 @@ const BINARY: u16 = 104;
 const FLOAT: u16 = 105;
 const INVALID: u16 = 106;
 
-const NLEAVES: u16 = LEAVES.len() as u16;
+crate::strs!(static LEAVES = LEAF_LIST);
+const NLEAVES: u16 = LEAF_LIST.len() as u16;
 
 /// The kinds of a regex in a `"…"` string and in a raw one: the regex's, from each.
 const RE_STRING: u16 = 256;
@@ -328,7 +329,7 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind >= NLEAVES {
         out.push("meta.annotation.rust");
     }
-    let leaf = LEAVES[usize::from(kind % NLEAVES)];
+    let leaf = &LEAVES[usize::from(kind % NLEAVES)];
     out.extend(leaf.split(' ').filter(|s| !s.is_empty()));
     out
 }

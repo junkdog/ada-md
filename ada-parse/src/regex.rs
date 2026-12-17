@@ -138,7 +138,7 @@ macro_rules! leaves {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         #[repr(u16)]
         enum L { $($name,)* }
-        static LEAVES: &[&str] = &[$($scope,)*];
+        crate::strs!(static LEAVES = [$($scope,)*]);
     };
 }
 

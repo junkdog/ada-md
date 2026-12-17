@@ -50,8 +50,14 @@ macro_rules! kinds {
         mod k {
             $(pub const $k: u16 = super::SSH + super::KindId::$k as u16;)*
         }
-        /// Each kind's scopes in the client's config and the server's.
-        static KINDS: [(&str, &str); KindId::Count as usize] = [$(($ssh, $sshd),)*];
+        crate::strs! {
+            /// Each kind's scopes in the client's config.
+            static KINDS = [$($ssh,)*]
+        }
+        crate::strs! {
+            /// Each kind's scopes in the server's.
+            static SSHD_KINDS = [$($sshd,)*]
+        }
     };
 }
 
@@ -114,8 +120,8 @@ kinds! {
 pub fn scopes(kind: u16, sshd: bool) -> Vec<&'static str> {
     match kind.checked_sub(SSH).map(usize::from) {
         Some(i) if i < KINDS.len() => {
-            let (ssh, d) = KINDS[i];
-            if sshd { d } else { ssh }.split(' ').collect()
+            let scopes = if sshd { &SSHD_KINDS[i] } else { &KINDS[i] };
+            scopes.split(' ').collect()
         }
         _ => crate::bash::scopes(kind),
     }

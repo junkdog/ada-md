@@ -43,7 +43,7 @@ const COMMAND: u16 = 24;
 
 /// Each kind's scopes under `source.man`: bat's where its grammar has the reading, ada's own
 /// leaf beside them where it doesn't (a subsection's heading, a synopsis's command).
-const KINDS: &[&str] = &[
+const KIND_LIST: &[&str] = &[
     "meta.preprocessor.man",
     "keyword.operator.man",
     "string.quoted.other.man",
@@ -74,6 +74,8 @@ const KINDS: &[&str] = &[
 /// C's kinds ([`crate::cc::scopes_c`]) with this bit set, under `source.c`.
 const C_KIND: u16 = 0x1000;
 
+crate::strs!(static KINDS = KIND_LIST);
+
 /// The scopes under `source.man` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind & C_KIND != 0 {
@@ -83,7 +85,7 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     }
     KINDS
         .get(usize::from(kind))
-        .map_or_else(Vec::new, |k| vec![*k])
+        .map_or_else(Vec::new, |k| vec![k])
 }
 
 // The sections whose bodies read apart, in [`State`]'s word.

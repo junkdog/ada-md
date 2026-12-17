@@ -16,8 +16,12 @@ use crate::Lang;
 /// How much of a header is read.
 const HEAD: usize = 64 * 1024;
 
+crate::strs!(static OBJC_AT = bytes OBJC_AT_LIST);
+crate::strs!(static NS_WORDS = bytes NS_LIST);
+crate::strs!(static CPP_WORDS = bytes CPP_LIST);
+
 /// The words after `@` that only Objective-C has.
-const OBJC_AT: &[&[u8]] = &[
+const OBJC_AT_LIST: &[&[u8]] = &[
     b"interface",
     b"protocol",
     b"end",
@@ -48,7 +52,7 @@ const OBJC_AT: &[&[u8]] = &[
 
 /// Foundation's words: an Objective-C header that declares only C functions and types still
 /// names them. Not `BOOL` (Windows has it), `YES`, `NO` or `nil` (C macros may).
-const NS_WORDS: &[&[u8]] = &[
+const NS_LIST: &[&[u8]] = &[
     b"NS_ASSUME_NONNULL_BEGIN",
     b"NS_ENUM",
     b"NS_OPTIONS",
@@ -78,7 +82,7 @@ const NS_WORDS: &[&[u8]] = &[
 /// The words only C++ has: not those C has as macros (`static_assert`, `alignas`,
 /// `thread_local`, `char16_t`) nor those C and Objective-C use as names (`new`, `delete`,
 /// `this`, `try`, `catch`, `throw`, `final`, `export`, access words).
-const CPP_WORDS: &[&[u8]] = &[
+const CPP_LIST: &[&[u8]] = &[
     b"class",
     b"namespace",
     b"template",
@@ -194,7 +198,7 @@ pub(crate) fn language(text: &[u8]) -> Lang {
                 while e < n && word_byte(b[e]) {
                     e += 1;
                 }
-                objc |= e > s && OBJC_AT.contains(&&b[s..e]);
+                objc |= e > s && OBJC_AT.has(&b[s..e]);
                 i = e.max(s);
             }
             b':' if b.get(i + 1) == Some(&b':') => {
@@ -216,9 +220,9 @@ pub(crate) fn language(text: &[u8]) -> Lang {
                             .iter()
                             .find(|&&c| c != b' ')
                             .is_some_and(|&c| c == b']'));
-                if !cpp && in_cpp == 0 && !message && CPP_WORDS.contains(&w) {
+                if !cpp && in_cpp == 0 && !message && CPP_WORDS.has(w) {
                     cpp = true;
-                } else if !objc && NS_WORDS.contains(&w) {
+                } else if !objc && NS_WORDS.has(w) {
                     objc = true;
                 }
                 i = e;

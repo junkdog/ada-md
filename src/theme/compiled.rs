@@ -17,13 +17,17 @@ use super::{Glyphs, StyleKey, TableBorder, Theme};
 type Packed = [u32; 4];
 
 /// A built-in theme as [`super::load::of_text`] makes it from the TOML: before the derived tints
-/// and marks, which a load adds to the theme as a whole.
+/// and marks, which a load adds to the theme as a whole. Its colors' and selectors' names are a
+/// text each, a name a line, beside their values: a pointer a name was 24 KB the loader wrote at
+/// every start, whatever the theme (INIT-005).
 struct Data {
     name: &'static str,
-    palette: &'static [(&'static str, u32)],
+    palette_names: &'static str,
+    palette: &'static [u32],
     /// The styles that aren't [`Theme::empty`]'s.
     styles: &'static [(StyleKey, Packed)],
-    syntax: &'static [(&'static str, Packed)],
+    selectors: &'static str,
+    syntax: &'static [Packed],
     glyphs: &'static GlyphData,
 }
 
@@ -64,9 +68,11 @@ macro_rules! compiled {
         $(static $set: GlyphData = GlyphData { $($field: $value,)* };)*
         pub(super) static THEMES: &[Data] = &[$(Data {
             name: $name,
-            palette: &[$(($color, $bits),)*],
+            palette_names: concat!($($color, "\n",)*),
+            palette: &[$($bits,)*],
             styles: &[$((StyleKey::$key, $style),)*],
-            syntax: &[$(($scope, $rule),)*],
+            selectors: concat!($($scope, "\n",)*),
+            syntax: &[$($rule,)*],
             glyphs: &$glyphs,
         },)*];
     };
@@ -84,14 +90,14 @@ pub(super) fn theme(name: &str) -> Option<Theme> {
 fn build(data: &Data) -> Theme {
     let mut theme = Theme::empty();
     theme.name = data.name.to_owned();
-    theme.palette = (data.palette.iter())
-        .map(|&(name, bits)| (name.to_owned(), Color::from_bits(bits)))
+    theme.palette = (data.palette.iter().zip(data.palette_names.lines()))
+        .map(|(&bits, name)| (name.to_owned(), Color::from_bits(bits)))
         .collect();
     for &(key, packed) in data.styles {
         theme.styles[key as usize] = unpack(packed);
     }
-    theme.syntax = (data.syntax.iter())
-        .map(|&(scope, packed)| (scope.to_owned(), unpack(packed)))
+    theme.syntax = (data.syntax.iter().zip(data.selectors.lines()))
+        .map(|(&packed, scope)| (scope.to_owned(), unpack(packed)))
         .collect();
     let g = data.glyphs;
     let own = |s: &str| s.to_owned();

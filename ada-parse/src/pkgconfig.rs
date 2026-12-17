@@ -38,9 +38,10 @@ const ESCAPE: u16 = 15;
 const PLACEHOLDER_MARK: u16 = 16;
 const PLACEHOLDER: u16 = 17;
 
+crate::strs!(pub static KINDS = KIND_LIST);
 /// Each kind's scopes under `source.pkgconfig`: ada's own (no syntax of bat's set reads
 /// pkg-config), the leaves other languages give these tokens, told apart by the themes.
-pub const KINDS: &[&str] = &[
+const KIND_LIST: &[&str] = &[
     "comment.line.number-sign.pkgconfig",
     "comment.line.number-sign.pkgconfig punctuation.definition.comment.pkgconfig",
     "entity.name.variable.pkgconfig",

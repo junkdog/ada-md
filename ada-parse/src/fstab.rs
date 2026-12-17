@@ -28,8 +28,9 @@ const OPTION_VALUE: u16 = 8;
 const SEPARATOR: u16 = 9;
 const NUMBER: u16 = 10;
 
+crate::strs!(pub static KINDS = KIND_LIST);
 /// Each kind's scopes under `source.fstab`, as bat's grammar gives them.
-pub const KINDS: &[&str] = &[
+const KIND_LIST: &[&str] = &[
     "comment.line",
     "punctuation.accessor",
     "keyword.other.device",

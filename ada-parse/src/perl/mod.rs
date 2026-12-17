@@ -56,7 +56,7 @@ use crate::{Out, State};
 pub(super) const SOL: bool = option_env!("ADA_PARSE_X170_SOL").is_some();
 
 /// The leaves below [`STR`]: a token's scopes.
-static HEAD_LEAVES: [&str; 8] = [
+const HEAD_LIST: [&str; 8] = [
     "",
     "comment.line.number-sign.perl",
     "comment.line.number-sign.perl punctuation.definition.comment.perl",
@@ -86,7 +86,7 @@ const PH_DOT: u16 = 6;
 /// The leaves of a string's class.
 const PER_CLASS: u16 = 7;
 /// What a string's text is, by its construct.
-static CLASSES: [&str; 8] = [
+const CLASS_LIST: [&str; 8] = [
     "string.quoted.single.perl",
     "string.quoted.double.perl",
     "string.quoted.backtick.perl",
@@ -106,7 +106,7 @@ const C_UNQ: u8 = 4;
 const C_HEREDOC: u8 = 5;
 const C_REGEX: u8 = 6;
 const C_EMBED: u8 = 7;
-static STR_TAILS: [&str; PER_CLASS as usize] = [
+const TAIL_LIST: [&str; PER_CLASS as usize] = [
     "",
     "constant.character.escape.perl",
     "constant.other.placeholder.perl",
@@ -123,7 +123,7 @@ const fn str_leaf(c: u8) -> u16 {
 }
 
 /// The leaves past the strings', from [`LEAF`].
-static LEAVES: [&str; 101] = [
+const LEAF_LIST: [&str; 101] = [
     // storage and declarations
     "storage.type.variable.perl",
     "storage.type.function.perl keyword.declaration.function.perl",
@@ -339,7 +339,7 @@ const FORMAT_END: u16 = LEAF + 100;
 /// A quote-like construct's delimiters ([`delim_kind`]): braces, brackets, parentheses,
 /// angles, any other character; begin, end.
 const DELIMS: u16 = LEAF + LEAVES.len() as u16;
-static DELIM_LEAVES: [&str; 10] = [
+const DELIM_LIST: [&str; 10] = [
     "punctuation.section.braces.begin.perl",
     "punctuation.section.braces.end.perl",
     "punctuation.section.brackets.begin.perl",
@@ -354,7 +354,7 @@ static DELIM_LEAVES: [&str; 10] = [
 
 /// A here-document's tag by its language ([`HEREDOC_TAGS`]' order), then its quotes.
 const TAGS: u16 = DELIMS + DELIM_LEAVES.len() as u16;
-static HEREDOC_TAGS: [&str; 8] = [
+const HEREDOC_LIST: [&str; 8] = [
     "meta.tag.heredoc.perl entity.name.tag.heredoc.plain.perl",
     "meta.tag.heredoc.perl entity.name.tag.heredoc.sql.perl",
     "meta.tag.heredoc.perl entity.name.tag.heredoc.html.perl",
@@ -377,7 +377,7 @@ const RE_COMMENT: u16 = TAGS + 11;
 const POD_FMT: u16 = TAGS + 12;
 /// The formatting codes' letters, in [`POD_FMT`]'s order.
 pub(super) const POD_LETTERS: &[u8; 8] = b"BCEFILSX";
-static POD_LETTER_TAGS: [&str; 8] = [
+const POD_TAG_LIST: [&str; 8] = [
     "entity.name.tag.bold.perl",
     "entity.name.tag.code.perl",
     "entity.name.tag.escaped.perl",
@@ -387,7 +387,7 @@ static POD_LETTER_TAGS: [&str; 8] = [
     "entity.name.tag.none-braeking.perl",
     "entity.name.tag.index.perl",
 ];
-static POD_LETTER_TEXT: [&str; 8] = [
+const POD_TEXT_LIST: [&str; 8] = [
     "markup.bold.perl",
     "markup.quote.perl",
     "constant.character.escape.perl",
@@ -435,6 +435,15 @@ const fn sql_class(c: u8) -> u16 {
     }
 }
 
+crate::strs!(static HEAD_LEAVES = HEAD_LIST);
+crate::strs!(static CLASSES = CLASS_LIST);
+crate::strs!(static STR_TAILS = TAIL_LIST);
+crate::strs!(static LEAVES = LEAF_LIST);
+crate::strs!(static DELIM_LEAVES = DELIM_LIST);
+crate::strs!(static HEREDOC_TAGS = HEREDOC_LIST);
+crate::strs!(static POD_LETTER_TAGS = POD_TAG_LIST);
+crate::strs!(static POD_LETTER_TEXT = POD_TEXT_LIST);
+
 /// The scopes under `source.perl` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     let split = |s: &'static str| s.split(' ').filter(|s| !s.is_empty());
@@ -447,7 +456,7 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
             3 => C_EMBED,
             _ => return Vec::new(),
         };
-        let mut out: Vec<_> = split(CLASSES[usize::from(class)]).collect();
+        let mut out: Vec<_> = split(&CLASSES[usize::from(class)]).collect();
         out.extend(crate::sql::scopes(
             (kind - SQL_BASE) % crate::sql::KINDS as u16,
         ));
@@ -477,15 +486,14 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
         match i {
             16 => out.push("punctuation.definition.tag.begin.perl"),
             17 => out.push("punctuation.definition.tag.end.perl"),
-            _ if i % 2 == 0 => out.push(POD_LETTER_TAGS[usize::from(i / 2)]),
-            _ => out.extend(split(POD_LETTER_TEXT[usize::from(i / 2)])),
+            _ if i % 2 == 0 => out.push(&POD_LETTER_TAGS[usize::from(i / 2)]),
+            _ => out.extend(split(&POD_LETTER_TEXT[usize::from(i / 2)])),
         }
         return out;
     }
     if kind >= TAGS {
         return match kind - TAGS {
-            i @ 0..7 => split(HEREDOC_TAGS[usize::from(i)]).collect(),
-            7 => split(HEREDOC_TAGS[7]).collect(),
+            i @ 0..8 => split(&HEREDOC_TAGS[usize::from(i)]).collect(),
             8 => vec![
                 "meta.tag.heredoc.perl",
                 "punctuation.definition.tag.end.perl",
@@ -504,15 +512,15 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
         };
     }
     if kind >= DELIMS {
-        return split(DELIM_LEAVES[usize::from(kind - DELIMS)]).collect();
+        return split(&DELIM_LEAVES[usize::from(kind - DELIMS)]).collect();
     }
     if kind >= LEAF {
-        return split(LEAVES[usize::from(kind - LEAF)]).collect();
+        return split(&LEAVES[usize::from(kind - LEAF)]).collect();
     }
     if kind >= STR {
         let v = kind - STR;
-        let mut out: Vec<_> = split(CLASSES[usize::from(v / PER_CLASS)]).collect();
-        out.extend(split(STR_TAILS[usize::from(v % PER_CLASS)]));
+        let mut out: Vec<_> = split(&CLASSES[usize::from(v / PER_CLASS)]).collect();
+        out.extend(split(&STR_TAILS[usize::from(v % PER_CLASS)]));
         return out;
     }
     HEAD_LEAVES

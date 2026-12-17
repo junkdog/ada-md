@@ -67,15 +67,17 @@ use crate::{Out, State, regex, sql};
 
 macro_rules! leaves {
     ($($name:ident = [$($s:literal),*],)*) => {
-        /// The leaves: a token's scopes, C++'s, C's, Objective-C's and Objective-C++'s.
-        static LEAVES: [[&[&str]; 4]; Leaf::Count as usize] = [
-            $([
-                &[$(concat!($s, ".c++")),*],
-                &[$(concat!($s, ".c")),*],
-                &[$(concat!($s, ".objc")),*],
-                &[$(concat!($s, ".objc++")),*],
-            ],)*
-        ];
+        /// The leaves, a list a language: a token's scopes.
+        mod leaves {
+            const CPP_LISTS: &[&[&str]] = &[$(&[$(concat!($s, ".c++")),*],)*];
+            const C_LISTS: &[&[&str]] = &[$(&[$(concat!($s, ".c")),*],)*];
+            const OBJC_LISTS: &[&[&str]] = &[$(&[$(concat!($s, ".objc")),*],)*];
+            const OBJCPP_LISTS: &[&[&str]] = &[$(&[$(concat!($s, ".objc++")),*],)*];
+            crate::strs!(pub static CPP = joined CPP_LISTS);
+            crate::strs!(pub static C = joined C_LISTS);
+            crate::strs!(pub static OBJC = joined OBJC_LISTS);
+            crate::strs!(pub static OBJCPP = joined OBJCPP_LISTS);
+        }
         #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
         #[repr(u16)]
         enum Leaf { $($name,)* Count }
@@ -304,7 +306,7 @@ pub fn scopes_cmake_cpp(kind: u16) -> Vec<&'static str> {
     scopes_in(kind, 0)
 }
 
-/// The languages' rows: [`LEAVES`]' columns, [`words::INFO`]'s rows.
+/// The languages' rows: [`leaves`]' lists, [`words::INFO`]'s rows.
 const L_CPP: usize = 0;
 const L_C: usize = 1;
 const L_OBJC: usize = 2;
@@ -334,9 +336,16 @@ fn scopes_in(kind: u16, lang: usize) -> Vec<&'static str> {
         out.extend(regex::scopes(kind - RE_DQ));
         return out;
     }
-    LEAVES
-        .get(usize::from(kind))
-        .map_or_else(Vec::new, |l| l[lang].to_vec())
+    let kind = usize::from(kind);
+    let leaf = match lang {
+        L_CPP => leaves::CPP.get(kind),
+        L_C => leaves::C.get(kind),
+        L_OBJC => leaves::OBJC.get(kind),
+        _ => leaves::OBJCPP.get(kind),
+    };
+    leaf.map_or_else(Vec::new, |l| {
+        l.split(' ').filter(|s| !s.is_empty()).collect()
+    })
 }
 
 // What a `{` opened, two bits a level ([`Scan::braces`]).

@@ -24,8 +24,9 @@ const ASSIGNMENT: u16 = 7;
 const VALUE: u16 = 8;
 const INVALID: u16 = 9;
 
+crate::strs!(pub static KINDS = KIND_LIST);
 /// Each kind's scopes under `source.cmakecache`, as bat's grammar gives them.
-pub const KINDS: &[&str] = &[
+const KIND_LIST: &[&str] = &[
     "comment.line.number-sign.cmakecache",
     "comment.line.number-sign.cmakecache punctuation.definition.comment.cmakecache",
     "comment.line.double-slash.doc.cmakecache",

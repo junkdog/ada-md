@@ -46,7 +46,7 @@ use crate::{Out, State};
 const SOL: bool = option_env!("ADA_PARSE_X172_SOL").is_some();
 
 /// The leaves: a token's scopes.
-static LEAVES: [&str; 69] = [
+const LEAF_LIST: [&str; 69] = [
     "",
     // comments
     "comment.line.number-sign.r",
@@ -126,6 +126,8 @@ static LEAVES: [&str; 69] = [
     "constant.numeric.integer.hexadecimal.r storage.type.numeric.r",
     "constant.numeric.imaginary.decimal.r storage.type.numeric.r",
 ];
+
+crate::strs!(static LEAVES = LEAF_LIST);
 
 // The leaves by name, in the order of `LEAVES`.
 const COMMENT: u16 = 1;
