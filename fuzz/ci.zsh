@@ -93,6 +93,9 @@ LANGS=(
   # X-198: Vue and Svelte, from their cmins after the 300 s smokes and a 900 s follow-up on both (2026-12-17):
   # 25,351 and 23,957 edges, by those outside their guests' modules (TypeScript's, JavaScript's, CSS's and SCSS's)
   vue 2872 27                svelte 3110 26
+  # X-200: HTTP, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-17): 27,093 edges, by those outside its
+  # guests' modules (TypeScript's, JavaScript's, HTML's, CSS's, XML's and JSON's)
+  http 3871 39
 )
 typeset -A weight pass
 for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done

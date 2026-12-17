@@ -117,7 +117,7 @@ pub(crate) trait Sink: Copy {
     }
 
     /// An embedded language written in place (HTML's CSS and JavaScript, X-161): on the run
-    /// sink, `f` given a run sink at this one's place whose kind `k` is this one's `k | bit`
+    /// sink, `f` given a run sink at this one's place whose kind `k` is this one's `k + bit`
     /// ([`Shifted`]), and `true`; on the span sinks `false`, `f` never called, the embed's spans
     /// pushed to `out` between [`Sink::close`] and [`Sink::reopen`] instead.
     #[inline(always)]
@@ -132,7 +132,7 @@ pub(crate) trait Sink: Copy {
     /// A line's lexemes of an embedded language lexed apart into `side`, for [`Sink::side_write`]
     /// to write range by range among the host's own (PHP's and HEEx's HTML, X-161): on the span
     /// sinks `spans` lexes them from `state` as spans, by the embedded language's kinds; on the
-    /// run sink `runs` lexes them as runs by this sink's rules for kind `k | bit` ([`Shifted`]), the
+    /// run sink `runs` lexes them as runs by this sink's rules for kind `k + bit` ([`Shifted`]), the
     /// spans' vector its scratch. Only one of the two is called, so a host on the run sink
     /// carries no copy of the embedded language's span scan.
     #[inline(always)]
@@ -153,7 +153,7 @@ pub(crate) trait Sink: Copy {
         side.next = 0;
     }
 
-    /// `side`'s lexemes ([`Sink::side_lex`]) in `p..q` written, each kind `k` as `k | bit`, the
+    /// `side`'s lexemes ([`Sink::side_lex`]) in `p..q` written, each kind `k` as `k + bit`, the
     /// bytes between them `gap`'s ([`Side::NO_GAP`]: left plain); `p` at or past the last write's
     /// end, each range past the one before.
     #[inline(always)]
@@ -180,7 +180,7 @@ pub(crate) trait Sink: Copy {
                     self.merge_call(out, at, s, gap);
                 }
                 let e = e.min(q);
-                self.merge_call(out, s, e, sp.kind | bit);
+                self.merge_call(out, s, e, sp.kind + bit);
                 at = e;
             }
             if e > q {
@@ -238,8 +238,9 @@ impl Side {
     const PLAIN: Rule = Rule(Rule::UNSET - 1);
 }
 
-/// A host's rules as an embedded language whose kinds are the host's with `bit` set reads them
-/// (X-161): the host's table from `bit` on, a kind resolved as the host's `kind | bit`. The
+/// A host's rules as an embedded language whose kinds are the host's from `bit` on reads them
+/// (X-161): the host's table from `bit` on, a kind resolved as the host's `kind + bit` (a bit no
+/// kind of the embed's has, or a base, X-200). The
 /// host's table stays one table, so a theme's rules are resolved once for both.
 pub(crate) struct Shifted<'r, 'v> {
     host: *mut (dyn Rules + 'r),
@@ -261,7 +262,7 @@ impl Rules for Shifted<'_, '_> {
     }
 
     fn resolve(&mut self, kind: u16) -> Rule {
-        let k = kind | self.bit;
+        let k = kind + self.bit;
         // SAFETY: as above
         let host = unsafe { &mut *self.host };
         let Some(t) = &mut self.own else {

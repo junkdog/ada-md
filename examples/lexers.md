@@ -759,6 +759,66 @@ banner = "hello, \
 </html>
 ```
 
+## HTTP Request and Response
+
+```http
+### Log in, and keep the token
+# @name login
+@host = https://api.example.com
+
+POST {{host}}/v1/sessions?client=ada%2F1.4&verbose={{debug}} HTTP/1.1
+Content-Type: application/json; charset=utf-8
+Authorization: Basic {{user}} {{password}}
+
+{
+  "device": "{{$random.uuid}}",
+  "scopes": ["read", "write"],
+  "ttl": {{ttl}}
+}
+
+> {%
+  client.test("logged in", () => {
+    client.assert(response.status === 201, `got ${response.status}`);
+  });
+  client.global.set("token", response.body.token.replace(/^Bearer\s+/i, ""));
+%}
+
+HTTP/1.1 201 Created
+Date: Thu, 17 Dec 2026 09:30:00 GMT
+Cache-Control: no-store, max-age=0
+Content-Type: application/json
+
+{"token": "Bearer 8f14e45f", "expires": 3600}
+
+### A missing page
+GET {{host}}/v1/{tenant}/pages/:id
+    ?fields=title,body
+    &limit=10
+Accept: text/html
+
+HTTP/2 404 Not Found
+Content-Type: text/html
+
+<!doctype html>
+<title>Not found</title>
+
+### Upload a file, and a form
+POST {{host}}/v1/files
+Content-Type: multipart/form-data; boundary=part
+
+--part
+Content-Disposition: form-data; name="file"; filename="notes.txt"
+
+< ./notes.txt
+--part--
+
+###
+POST {{host}}/v1/search
+Content-Type: application/x-www-form-urlencoded
+
+q=station&sort=-date
+```
+
 ## INI
 
 ```ini

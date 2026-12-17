@@ -1,10 +1,12 @@
 //! Another language's text among a host's own lexemes, a line of it at a time: Perl's
 //! here-documents and POD regions (X-191), R's strings (X-197). The guest lexes its text with
 //! what's the host's in it blanked, on its run copy by its own rules ([`Sink::side_guest`]), and
-//! the host writes its runs range by range around its own lexemes ([`Sink::side_write`]).
+//! the host writes its runs range by range around its own lexemes ([`Sink::side_write`]). A guest
+//! whose kinds have a place among the host's (an HTTP body's JSON, X-200) is lexed on both sinks
+//! ([`Guest::lex_among`]).
 
 use crate::emit::{Side, Sink};
-use crate::{Lang, Span, State};
+use crate::{Lang, Out, Span, State};
 
 /// The scratch a guest's line is lexed with, a thread's, taken by the line ([`take`]), so a
 /// host's scan, made at every line, holds no field to drop or allocate.
@@ -66,6 +68,32 @@ impl Guest {
             crate::lex_state(lang, text, st);
         }
         kept
+    }
+
+    /// `b`, a line's text in `lang`, whose kinds are the host's from `base` on, lexed from `st`
+    /// with [`Guest::isl`] blanked into [`Guest::side`], on either sink, on a span sink by `spans`.
+    #[inline(never)]
+    pub(crate) fn lex_among<K: Sink>(
+        &mut self,
+        k: &mut K,
+        (lang, base): (Lang, u16),
+        b: &[u8],
+        st: &mut State,
+        spans: fn(Lang, &[u8], &mut State, &mut Out),
+    ) {
+        self.mask(b, 0);
+        let buf = &self.buf;
+        k.side_lex(
+            &mut self.side,
+            (base, Side::NO_GAP),
+            st,
+            |st, out| spans(lang, buf, st, out),
+            |st, out, rules, runs| {
+                // SAFETY: as in [`Guest::lex`]
+                let text = unsafe { std::str::from_utf8_unchecked(buf) };
+                crate::lex_runs(lang, text, st, out.0, rules, runs);
+            },
+        );
     }
 
     /// `b[at..]` as the guest reads it, into the buffer: of each of the host's lexemes, an

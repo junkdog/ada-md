@@ -104,6 +104,9 @@ const LANGS: &[(&str, Lang)] = &[
     // X-198's corpora: 88 repositories' `.vue` files and 45's `.svelte`
     ("vue", Lang::Vue),
     ("svelte", Lang::Svelte),
+    // X-200's corpus: documentation's HTTP fences (MDN, Microsoft Graph, Grafana, Hasura…) and `.http` files
+    // of IntelliJ's and VS Code's clients
+    ("http", Lang::Http),
     // X-138's corpus: 49 Elixir repositories' files (Elixir, Phoenix, Ecto, Livebook, Plausible…)
     ("elixir", Lang::Elixir),
     // X-136's corpus: 42 Haskell repositories' files

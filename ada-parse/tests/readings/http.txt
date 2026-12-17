@@ -1,0 +1,461 @@
+# Http: ada-parse/tests/readings.rs, http
+   1 | \u{feff}### Log in, keep the token
+       "###" comment.line.http-request-response punctuation.definition.comment.http-request-response
+       "Log in, keep the token" comment.line.http-request-response entity.name.section.http-request-response
+   2 | # @name login
+       "#" comment.line.http-request-response punctuation.definition.comment.http-request-response
+       " " comment.line.http-request-response
+       "@name" comment.line.http-request-response keyword.other.directive.http-request-response
+       " " comment.line.http-request-response
+       "login" comment.line.http-request-response entity.name.label.http-request-response
+   3 | // @no-redirect
+       "//" comment.line.http-request-response punctuation.definition.comment.http-request-response
+       " " comment.line.http-request-response
+       "@no-redirect" comment.line.http-request-response keyword.other.directive.http-request-response
+   4 | # A comment.
+       "#" comment.line.http-request-response punctuation.definition.comment.http-request-response
+       " A comment." comment.line.http-request-response
+   5 | @host = https://api.example.com:8443
+       "@" punctuation.definition.variable.http-request-response
+       "host" entity.name.variable.http-request-response
+       "=" keyword.operator.assignment.http-request-response
+       "https://api.example.com:8443" string.unquoted.http-request-response
+   6 | @id={{$random.uuid}}
+       "@" punctuation.definition.variable.http-request-response
+       "id" entity.name.variable.http-request-response
+       "=" keyword.operator.assignment.http-request-response
+       "{{$random.uuid}}" constant.other.placeholder.variable.http-request-response
+   7 | import ../shared.http
+       "import" keyword.control.import.http-request-response
+       "../shared.http" string.unquoted.path.http-request-response
+   8 | run #login
+       "run" keyword.control.import.http-request-response
+       "#login" string.unquoted.path.http-request-response
+   9 | < {% request.variables.set("n", "1"); %}
+       "<" keyword.operator.redirection.http-request-response
+       "{%" punctuation.section.embedded.begin.http-request-response
+       "request" source.ts variable.other.object.ts
+       "." source.ts punctuation.accessor.ts
+       "variables" source.ts variable.other.object.property.ts
+       "." source.ts punctuation.accessor.ts
+       "set" source.ts support.function.dom.ts
+       "\"" source.ts string.quoted.double.ts punctuation.definition.string.begin.ts
+       "n" source.ts string.quoted.double.ts
+       "\"" source.ts string.quoted.double.ts punctuation.definition.string.end.ts
+       "," source.ts punctuation.separator.comma.ts
+       "\"" source.ts string.quoted.double.ts punctuation.definition.string.begin.ts
+       "1" source.ts string.quoted.double.ts
+       "\"" source.ts string.quoted.double.ts punctuation.definition.string.end.ts
+       ";" source.ts punctuation.terminator.statement.ts
+       "%}" punctuation.section.embedded.end.http-request-response
+  10 | POST {{host}}/v1/{tenant}/<name>/:kind?page=2&q=a%20b c&t={{id}}#top HTTP/1.1
+       "POST" keyword.operator.word.http-request-response
+       "{{host}}" constant.other.placeholder.variable.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+       "{tenant}" constant.other.placeholder.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+       "<name>" constant.other.placeholder.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+       ":kind" constant.other.placeholder.http-request-response
+       "?" punctuation.separator.sequence.querystring.http-request-response
+       "page" variable.parameter.http-request-response
+       "=" keyword.operator.querystring.equals.http-request-response
+       "2" string.unquoted.value.http-request-response
+       "&" keyword.operator.querystring.and.http-request-response
+       "q" variable.parameter.http-request-response
+       "=" keyword.operator.querystring.equals.http-request-response
+       "a" string.unquoted.value.http-request-response
+       "%" constant.character.escape.url.html punctuation.definition.escape.html
+       "20" constant.character.escape.url.html
+       "b c" string.unquoted.value.http-request-response
+       "&" keyword.operator.querystring.and.http-request-response
+       "t" variable.parameter.http-request-response
+       "=" keyword.operator.querystring.equals.http-request-response
+       "{{id}}" constant.other.placeholder.variable.http-request-response
+       "HTTP/1.1" constant.language.protocol-version.http-request-response
+  11 | # among headers
+       "#" comment.line.http-request-response punctuation.definition.comment.http-request-response
+       " among headers" comment.line.http-request-response
+  12 | Content-Type: application/json; charset=utf-8
+       "Content-Type" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "application/json" string.unquoted.http-header.value.http-request-response
+       ";" string.unquoted.http-header.value.http-request-response punctuation.separator.mapping.key-value.http-request-response
+       " " string.unquoted.http-header.value.http-request-response
+       "charset" string.unquoted.http-header.value.http-request-response variable.parameter.http-request-response
+       "=" string.unquoted.http-header.value.http-request-response keyword.operator.assignment.http-request-response
+       "utf-8" string.unquoted.http-header.value.http-request-response
+  13 | Content-Length: 348
+       "Content-Length" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "348" constant.numeric.value.http-request-response
+  14 | Authorization: Bearer {{token}}
+       "Authorization" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "Bearer " string.unquoted.http-header.value.http-request-response
+       "{{token}}" constant.other.placeholder.variable.http-request-response
+  15 | Proxy-Authorization: Basic dXNlcg==
+       "Proxy-Authorization" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "Basic dXNlcg==" string.unquoted.http-header.value.http-request-response
+  16 | Cookie: a=b; c=12; d="x; y"
+       "Cookie" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "a" string.unquoted.http-header.value.http-request-response variable.parameter.http-request-response
+       "=" string.unquoted.http-header.value.http-request-response keyword.operator.assignment.http-request-response
+       "b" string.unquoted.http-header.value.http-request-response
+       ";" string.unquoted.http-header.value.http-request-response punctuation.separator.mapping.key-value.http-request-response
+       " " string.unquoted.http-header.value.http-request-response
+       "c" string.unquoted.http-header.value.http-request-response variable.parameter.http-request-response
+       "=" string.unquoted.http-header.value.http-request-response keyword.operator.assignment.http-request-response
+       "12" constant.numeric.value.http-request-response
+       ";" string.unquoted.http-header.value.http-request-response punctuation.separator.mapping.key-value.http-request-response
+       " " string.unquoted.http-header.value.http-request-response
+       "d" string.unquoted.http-header.value.http-request-response variable.parameter.http-request-response
+       "=" string.unquoted.http-header.value.http-request-response keyword.operator.assignment.http-request-response
+       "\"x; y\"" string.unquoted.http-header.value.http-request-response
+  17 | Date: Wed, 21 Oct 2015 07:28:00 GMT
+       "Date" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "Wed, 21 Oct 2015 07:28:00 GMT" string.unquoted.http-header.value.http-request-response
+  18 | Link: <https://example.com/2>; rel="next", <{id}>
+       "Link" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "<https://example.com/2>" string.unquoted.http-header.value.http-request-response
+       ";" string.unquoted.http-header.value.http-request-response punctuation.separator.mapping.key-value.http-request-response
+       " " string.unquoted.http-header.value.http-request-response
+       "rel" string.unquoted.http-header.value.http-request-response variable.parameter.http-request-response
+       "=" string.unquoted.http-header.value.http-request-response keyword.operator.assignment.http-request-response
+       "\"next\"" string.unquoted.http-header.value.http-request-response
+       "," string.unquoted.http-header.value.http-request-response punctuation.separator.mapping.key-value.http-request-response
+       " <" string.unquoted.http-header.value.http-request-response
+       "{id}" constant.other.placeholder.http-request-response
+       ">" string.unquoted.http-header.value.http-request-response
+  19 | X-Folded: one,
+       "X-Folded" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "one" string.unquoted.http-header.value.http-request-response
+       "," string.unquoted.http-header.value.http-request-response punctuation.separator.mapping.key-value.http-request-response
+  20 |   two=2
+       "two" string.unquoted.http-header.value.http-request-response variable.parameter.http-request-response
+       "=" string.unquoted.http-header.value.http-request-response keyword.operator.assignment.http-request-response
+       "2" constant.numeric.value.http-request-response
+  21 | 
+  22 | {
+       "{" source.json meta.mapping.json punctuation.section.mapping.begin.json
+  23 |   "id": {{id}}, "name": "n-{{name}}\n",
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.begin.json
+       "id" source.json meta.mapping.key.json string.quoted.double.json
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.end.json
+       ":" source.json meta.mapping.json punctuation.separator.mapping.key-value.json
+       "{{id}}" constant.other.placeholder.variable.http-request-response
+       "," source.json punctuation.separator.json
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.begin.json
+       "name" source.json meta.mapping.key.json string.quoted.double.json
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.end.json
+       ":" source.json meta.mapping.json punctuation.separator.mapping.key-value.json
+       "\"" source.json string.quoted.double.json punctuation.definition.string.begin.json
+       "n-" source.json string.quoted.double.json
+       "{{name}}" constant.other.placeholder.variable.http-request-response
+       "\\n" source.json string.quoted.double.json constant.character.escape.json
+       "\"" source.json string.quoted.double.json punctuation.definition.string.end.json
+       "," source.json punctuation.separator.json
+  24 |   "ok": [true, -1.5e3]
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.begin.json
+       "ok" source.json meta.mapping.key.json string.quoted.double.json
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.end.json
+       ":" source.json meta.mapping.json punctuation.separator.mapping.key-value.json
+       "[" source.json meta.sequence.json punctuation.section.sequence.begin.json
+       "true" source.json constant.language.json
+       "," source.json punctuation.separator.json
+       "-1" source.json constant.numeric.float.decimal.json
+       "." source.json constant.numeric.float.decimal.json punctuation.separator.decimal.json
+       "5e3" source.json constant.numeric.float.decimal.json
+       "]" source.json meta.sequence.json punctuation.section.sequence.end.json
+  25 | }
+       "}" source.json meta.mapping.json punctuation.section.mapping.end.json
+  26 | 
+  27 | > {%
+       ">" keyword.operator.redirection.http-request-response
+       "{%" punctuation.section.embedded.begin.http-request-response
+  28 |   client.test("ok", () => client.assert(response.status === 200));
+       "client" source.ts variable.other.object.ts
+       "." source.ts punctuation.accessor.ts
+       "test" source.ts support.function.ts
+       "\"" source.ts string.quoted.double.ts punctuation.definition.string.begin.ts
+       "ok" source.ts string.quoted.double.ts
+       "\"" source.ts string.quoted.double.ts punctuation.definition.string.end.ts
+       "," source.ts punctuation.separator.comma.ts
+       "(" source.ts punctuation.definition.parameters.begin.ts
+       ")" source.ts punctuation.definition.parameters.end.ts
+       "=>" source.ts storage.type.function.arrow.ts
+       "client" source.ts variable.other.object.ts
+       "." source.ts punctuation.accessor.ts
+       "assert" source.ts meta.function-call.ts entity.name.function.ts
+       "response" source.ts variable.other.object.ts
+       "." source.ts punctuation.accessor.ts
+       "status" source.ts support.variable.property.dom.ts
+       "===" source.ts keyword.operator.comparison.ts
+       "200" source.ts constant.numeric.decimal.ts
+       ";" source.ts punctuation.terminator.statement.ts
+  29 |   const token: string = `${response.body.token}`;
+       "const" source.ts storage.type.ts
+       "token" source.ts variable.other.constant.ts
+       ":" source.ts keyword.operator.type.annotation.ts
+       "string" source.ts support.type.primitive.ts
+       "=" source.ts keyword.operator.assignment.ts
+       "`" source.ts string.template.ts punctuation.definition.string.template.begin.ts
+       "${" source.ts string.template.ts punctuation.definition.template-expression.begin.ts
+       "response" source.ts variable.other.object.ts
+       "." source.ts punctuation.accessor.ts
+       "body" source.ts string.template.ts support.variable.property.dom.ts
+       "." source.ts punctuation.accessor.ts
+       "token" source.ts variable.other.property.ts
+       "}" source.ts string.template.ts punctuation.definition.template-expression.end.ts
+       "`" source.ts string.template.ts punctuation.definition.string.template.end.ts
+       ";" source.ts punctuation.terminator.statement.ts
+  30 | %}
+       "%}" punctuation.section.embedded.end.http-request-response
+  31 | >>! ./out.json
+       ">>!" keyword.operator.redirection.http-request-response
+       "./out.json" string.unquoted.path.http-request-response
+  32 | <> 2026-12-17.200.json
+       "<>" keyword.operator.redirection.http-request-response
+       "2026-12-17.200.json" string.unquoted.path.http-request-response
+  33 | 
+  34 | HTTP/1.1 200 OK
+       "HTTP/1.1" constant.language.protocol-version.http-request-response
+       "200" constant.numeric.value.http-request-response markup.info.log
+       "OK" string.unquoted.http-request-response
+  35 | content-type: text/html
+       "content-type" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "text/html" string.unquoted.http-header.value.http-request-response
+  36 | 
+  37 | <!doctype html>
+       "<!" text.html.basic punctuation.definition.tag.begin.html
+       "doctype" text.html.basic keyword.declaration.doctype.html
+       "html" text.html.basic constant.language.doctype.html
+       ">" text.html.basic punctuation.definition.tag.end.html
+  38 | <p class="a">hi</p><script>let a = 1;</script>
+       "<" text.html.basic punctuation.definition.tag.begin.html
+       "p" text.html.basic entity.name.tag.block.any.html
+       "class" text.html.basic entity.other.attribute-name.class.html
+       "=" text.html.basic punctuation.separator.key-value.html
+       "\"" text.html.basic string.quoted.double.html punctuation.definition.string.begin.html
+       "a" text.html.basic string.quoted.double.html
+       "\"" text.html.basic string.quoted.double.html punctuation.definition.string.end.html
+       ">" text.html.basic punctuation.definition.tag.end.html
+       "</" text.html.basic punctuation.definition.tag.begin.html
+       "p" text.html.basic entity.name.tag.block.any.html
+       ">" text.html.basic punctuation.definition.tag.end.html
+       "<" text.html.basic punctuation.definition.tag.begin.html
+       "script" text.html.basic entity.name.tag.script.html
+       ">" text.html.basic punctuation.definition.tag.end.html
+       "let" text.html.basic source.js storage.type.js
+       "a" text.html.basic source.js variable.other.readwrite.js
+       "=" text.html.basic source.js keyword.operator.assignment.js
+       "1" text.html.basic source.js constant.numeric.js
+       ";" text.html.basic source.js punctuation.terminator.statement.js
+       "</" text.html.basic punctuation.definition.tag.begin.html
+       "script" text.html.basic entity.name.tag.script.html
+       ">" text.html.basic punctuation.definition.tag.end.html
+  39 | 
+  40 | HTTP/2 404 Not Found
+       "HTTP/2" constant.language.protocol-version.http-request-response
+       "404" constant.numeric.value.http-request-response markup.warning.log
+       "Not Found" string.unquoted.http-request-response
+  41 | HTTP/1.1 503 Service Unavailable
+       "HTTP/1.1" constant.language.protocol-version.http-request-response
+       "503" constant.numeric.value.http-request-response markup.error.log
+       "Service Unavailable" string.unquoted.http-request-response
+  42 | 201 Created
+       "201" constant.numeric.value.http-request-response markup.info.log
+       "Created" string.unquoted.http-request-response
+  43 | 
+  44 | ### 
+       "###" comment.line.http-request-response punctuation.definition.comment.http-request-response
+  45 | GET https://example.com
+       "GET" keyword.operator.word.http-request-response
+       "//" punctuation.separator.path.directory.http-request-response
+  46 |     /api
+       "/" punctuation.separator.path.directory.http-request-response
+  47 |     ?a=1
+       "?" punctuation.separator.sequence.querystring.http-request-response
+       "a" variable.parameter.http-request-response
+       "=" keyword.operator.querystring.equals.http-request-response
+       "1" string.unquoted.value.http-request-response
+  48 |     &b=2
+       "&" keyword.operator.querystring.and.http-request-response
+       "b" variable.parameter.http-request-response
+       "=" keyword.operator.querystring.equals.http-request-response
+       "2" string.unquoted.value.http-request-response
+  49 | Accept: */*
+       "Accept" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "*/*" string.unquoted.http-header.value.http-request-response
+  50 | PROPFIND /dav HTTP/1.1
+       "PROPFIND" keyword.operator.word.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+       "HTTP/1.1" constant.language.protocol-version.http-request-response
+  51 | Depth: 1
+       "Depth" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "1" constant.numeric.value.http-request-response
+  52 | 
+  53 | <?xml version="1.0"?>
+       "<?" text.xml meta.tag.preprocessor.xml punctuation.definition.tag.begin.xml
+       "xml" text.xml meta.tag.preprocessor.xml entity.name.tag.xml
+       " " text.xml meta.tag.preprocessor.xml
+       "version" text.xml meta.tag.preprocessor.xml entity.other.attribute-name.localname.xml
+       "=" text.xml meta.tag.preprocessor.xml punctuation.separator.key-value.xml
+       "\"" text.xml meta.tag.preprocessor.xml string.quoted.double.xml punctuation.definition.string.begin.xml
+       "1.0" text.xml meta.tag.preprocessor.xml string.quoted.double.xml
+       "\"" text.xml meta.tag.preprocessor.xml string.quoted.double.xml punctuation.definition.string.end.xml
+       "?>" text.xml meta.tag.preprocessor.xml punctuation.definition.tag.end.xml
+  54 | <a b="{{c}}">{{d}}</a>
+       "<" text.xml meta.tag.xml punctuation.definition.tag.begin.xml
+       "a" text.xml meta.tag.xml entity.name.tag.localname.xml
+       " " text.xml meta.tag.xml
+       "b" text.xml meta.tag.xml entity.other.attribute-name.localname.xml
+       "=" text.xml meta.tag.xml punctuation.separator.key-value.xml
+       "\"" text.xml meta.tag.xml string.quoted.double.xml punctuation.definition.string.begin.xml
+       "{{c}}" constant.other.placeholder.variable.http-request-response
+       "\"" text.xml meta.tag.xml string.quoted.double.xml punctuation.definition.string.end.xml
+       ">" text.xml meta.tag.xml punctuation.definition.tag.end.xml
+       "{{d}}" constant.other.placeholder.variable.http-request-response
+       "</" text.xml meta.tag.xml punctuation.definition.tag.begin.xml
+       "a" text.xml meta.tag.xml entity.name.tag.localname.xml
+       ">" text.xml meta.tag.xml punctuation.definition.tag.end.xml
+  55 | ###
+       "###" comment.line.http-request-response punctuation.definition.comment.http-request-response
+  56 | POST https://example.com/upload
+       "POST" keyword.operator.word.http-request-response
+       "//" punctuation.separator.path.directory.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+  57 | Content-Type: multipart/mixed; boundary=b
+       "Content-Type" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "multipart/mixed" string.unquoted.http-header.value.http-request-response
+       ";" string.unquoted.http-header.value.http-request-response punctuation.separator.mapping.key-value.http-request-response
+       " " string.unquoted.http-header.value.http-request-response
+       "boundary" string.unquoted.http-header.value.http-request-response variable.parameter.http-request-response
+       "=" string.unquoted.http-header.value.http-request-response keyword.operator.assignment.http-request-response
+       "b" string.unquoted.http-header.value.http-request-response
+  58 | 
+  59 | --b
+       "--b" punctuation.separator.mapping.http-request-response
+  60 | Content-Disposition: form-data; name="file"; filename="a.png"
+       "Content-Disposition" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "form-data" string.unquoted.http-header.value.http-request-response
+       ";" string.unquoted.http-header.value.http-request-response punctuation.separator.mapping.key-value.http-request-response
+       " " string.unquoted.http-header.value.http-request-response
+       "name" string.unquoted.http-header.value.http-request-response variable.parameter.http-request-response
+       "=" string.unquoted.http-header.value.http-request-response keyword.operator.assignment.http-request-response
+       "\"file\"" string.unquoted.http-header.value.http-request-response
+       ";" string.unquoted.http-header.value.http-request-response punctuation.separator.mapping.key-value.http-request-response
+       " " string.unquoted.http-header.value.http-request-response
+       "filename" string.unquoted.http-header.value.http-request-response variable.parameter.http-request-response
+       "=" string.unquoted.http-header.value.http-request-response keyword.operator.assignment.http-request-response
+       "\"a.png\"" string.unquoted.http-header.value.http-request-response
+  61 | 
+  62 | < ./a.png
+       "<" keyword.operator.redirection.http-request-response
+       "./a.png" string.unquoted.path.http-request-response
+  63 | --b
+       "--b" punctuation.separator.mapping.http-request-response
+  64 | Content-Type: application/http
+       "Content-Type" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "application/http" string.unquoted.http-header.value.http-request-response
+  65 | 
+  66 | GET /nested HTTP/1.1
+       "GET" keyword.operator.word.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+       "HTTP/1.1" constant.language.protocol-version.http-request-response
+  67 | 
+  68 | --b--
+       "--b--" punctuation.separator.mapping.http-request-response
+  69 | 
+  70 | > ./handler.js
+       ">" keyword.operator.redirection.http-request-response
+       "./handler.js" string.unquoted.path.http-request-response
+  71 | ###
+       "###" comment.line.http-request-response punctuation.definition.comment.http-request-response
+  72 | GRAPHQL {{host}}/graphql
+       "GRAPHQL" keyword.operator.word.http-request-response
+       "{{host}}" constant.other.placeholder.variable.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+  73 | 
+  74 | query ($n: String!) {
+  75 |   user(name: $n) { id }
+  76 | }
+  77 | 
+  78 | { "n": "x" }
+       "{" source.json meta.mapping.json punctuation.section.mapping.begin.json
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.begin.json
+       "n" source.json meta.mapping.key.json string.quoted.double.json
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.end.json
+       ":" source.json meta.mapping.json punctuation.separator.mapping.key-value.json
+       "\"" source.json string.quoted.double.json punctuation.definition.string.begin.json
+       "x" source.json string.quoted.double.json
+       "\"" source.json string.quoted.double.json punctuation.definition.string.end.json
+       "}" source.json meta.mapping.json punctuation.section.mapping.end.json
+  79 | ###
+       "###" comment.line.http-request-response punctuation.definition.comment.http-request-response
+  80 | POST /login
+       "POST" keyword.operator.word.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+  81 | Content-Type: application/x-www-form-urlencoded
+       "Content-Type" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "application/x-www-form-urlencoded" string.unquoted.http-header.value.http-request-response
+  82 | 
+  83 | user=a%40b&password={{pw}}&
+       "user" variable.parameter.http-request-response
+       "=" keyword.operator.querystring.equals.http-request-response
+       "a" string.unquoted.value.http-request-response
+       "%" constant.character.escape.url.html punctuation.definition.escape.html
+       "40" constant.character.escape.url.html
+       "b" string.unquoted.value.http-request-response
+       "&" keyword.operator.querystring.and.http-request-response
+       "password" variable.parameter.http-request-response
+       "=" keyword.operator.querystring.equals.http-request-response
+       "{{pw}}" constant.other.placeholder.variable.http-request-response
+       "&" keyword.operator.querystring.and.http-request-response
+  84 | remember=1
+       "remember" variable.parameter.http-request-response
+       "=" keyword.operator.querystring.equals.http-request-response
+       "1" string.unquoted.value.http-request-response
+  85 | ###
+       "###" comment.line.http-request-response punctuation.definition.comment.http-request-response
+  86 | :method: GET
+       ":method" keyword.other.http-header.key.http-request-response
+       ":" punctuation.separator.key-value.http-request-response
+       "GET" string.unquoted.http-header.value.http-request-response
+  87 | :path = /a
+       ":path" keyword.other.http-header.key.http-request-response
+       "=" punctuation.separator.key-value.http-request-response
+       "/a" string.unquoted.http-header.value.http-request-response
+  88 | PATCH /no/blank/line
+       "PATCH" keyword.operator.word.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+       "/" punctuation.separator.path.directory.http-request-response
+  89 | {"a": null}
+       "{" source.json meta.mapping.json punctuation.section.mapping.begin.json
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.begin.json
+       "a" source.json meta.mapping.key.json string.quoted.double.json
+       "\"" source.json meta.mapping.key.json string.quoted.double.json punctuation.definition.string.end.json
+       ":" source.json meta.mapping.json punctuation.separator.mapping.key-value.json
+       "null" source.json constant.language.json
+       "}" source.json meta.mapping.json punctuation.section.mapping.end.json
+  90 | ###
+       "###" comment.line.http-request-response punctuation.definition.comment.http-request-response
+  91 | get https://example.com
+       "get" keyword.operator.word.http-request-response
+       "//" punctuation.separator.path.directory.http-request-response
+  92 | 
+  93 | [content of the page]

@@ -31,6 +31,10 @@
        "'" string.quoted.single.html punctuation.definition.string.end.html
        "?>" punctuation.definition.tag.end.html
    3 | <!doctype html><!-- a <!-- b --!> c --> <!--> x --> <![CDATA[ <b> ]]> <>
+       "<!" punctuation.definition.tag.begin.html
+       "doctype" keyword.declaration.doctype.html
+       "html" constant.language.doctype.html
+       ">" punctuation.definition.tag.end.html
        "<!--" comment.block.html punctuation.definition.comment.begin.html
        " a " comment.block.html
        "<!--" comment.block.html invalid.illegal.bad-comments-or-CDATA.html

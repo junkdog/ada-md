@@ -28,10 +28,12 @@ pub enum Kind {
     Macro,
     Field,
     Var,
+    /// A request of a `.http` file (X-200).
+    Request,
 }
 
 impl Kind {
-    const ALL: [Kind; 13] = [
+    const ALL: [Kind; 14] = [
         Kind::Module,
         Kind::Class,
         Kind::Struct,
@@ -45,6 +47,7 @@ impl Kind {
         Kind::Macro,
         Kind::Field,
         Kind::Var,
+        Kind::Request,
     ];
 
     /// How the outline names it, after the definition's name.
@@ -63,12 +66,16 @@ impl Kind {
             Kind::Macro => "macro",
             Kind::Field => "field",
             Kind::Var => "var",
+            Kind::Request => "request",
         }
     }
 
     /// A kind the definitions after it on its line nest under.
     fn holds(self) -> bool {
-        !matches!(self, Kind::Function | Kind::Macro | Kind::Field | Kind::Var)
+        !matches!(
+            self,
+            Kind::Function | Kind::Macro | Kind::Field | Kind::Var | Kind::Request
+        )
     }
 
     /// A field or variable: under a function, a local, and not listed.
@@ -138,7 +145,7 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         | "entity.name.type.using"
         | "entity.name.error.set" => Some(Kind::Type),
         // a type's name where it's referred to as well in these: TypeScript's `T` in
-        // `x: T` (in Vue's and Svelte's scripts too), Terraform's block types (`dynamic`,
+        // `x: T` (in Vue's, Svelte's and HTTP's scripts too), Terraform's block types (`dynamic`,
         // `content`), Zig's types, Protocol Buffers'
         "entity.name.type"
             if !matches!(
@@ -151,11 +158,14 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
                     | Lang::Protobuf
                     | Lang::Vue
                     | Lang::Svelte
+                    | Lang::Http
             ) =>
         {
             Some(Kind::Type)
         }
         "entity.name.macro" => Some(Kind::Macro),
+        // what `###` titles and `# @name` names
+        "entity.name.section" | "entity.name.label" if lang == Lang::Http => Some(Kind::Request),
         // Kotlin's `val` and `var`, a class's properties; Lisp's `defvar`
         "entity.name.variable" if lang == Lang::Kotlin => Some(Kind::Field),
         "entity.name.variable" => Some(Kind::Var),
@@ -721,6 +731,23 @@ mod tests {
                 (1, "enum", "Kind"),
                 (1, "interface", "Points"),
                 (2, "fn", "Get"),
+            ])
+        );
+    }
+
+    /// A `.http` file's requests by their titles and names, and its variables; none of a script's
+    /// calls nor a body's keys.
+    #[test]
+    fn http_requests_and_variables() {
+        let text = "@host = https://x.y\n### Log in\n# @name login\nPOST {{host}}/login\n\n\
+                    {\"name\": 1}\n\n> {%\nclient.test(\"b\", function () {});\n%}\n\
+                    ### ------\nGET {{host}}/me\n";
+        assert_eq!(
+            names("http", text),
+            own(&[
+                (1, "var", "host"),
+                (1, "request", "Log in"),
+                (1, "request", "login"),
             ])
         );
     }

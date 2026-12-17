@@ -190,6 +190,9 @@ pub enum Lang {
     Vue,
     /// bat's `Svelte` (X-198).
     Svelte,
+    /// bat's `HTTP Request and Response`: HTTP messages, and IntelliJ's and VS Code's `.http` files
+    /// of requests (X-200). Their `.rest`, reStructuredText in bat's set, is ada's own.
+    Http,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).
@@ -262,6 +265,12 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("protocol-buffer", "proto"),
     ("protocol-buffers", "proto"),
     ("txtpb", "textproto"),
+    // HTTP messages by RFC 9112's media type's name, and as MDN's and the working group's
+    // fences name them (X-200)
+    ("http-message", "http"),
+    ("http-request", "http"),
+    ("http-response", "http"),
+    ("https", "http"),
 ];
 
 /// Whole file names a syntax of bat's set that none of these is claims, where their extension
@@ -544,6 +553,7 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     ),
     (Lang::Vue, &["vue"]),
     (Lang::Svelte, &["svelte", "svlt"]),
+    (Lang::Http, &["http"]),
     (Lang::Haskell, &["hs"]),
     (Lang::LiterateHaskell, &["lhs"]),
     (Lang::Elixir, &["ex", "exs"]),
@@ -728,6 +738,7 @@ impl Lang {
         Lang::TextProto,
         Lang::Vue,
         Lang::Svelte,
+        Lang::Http,
         Lang::Haskell,
         Lang::LiterateHaskell,
         Lang::Elixir,
@@ -813,6 +824,7 @@ impl Lang {
             Lang::TextProto => "Protocol Buffer (TEXT)",
             Lang::Vue => "Vue Component",
             Lang::Svelte => "Svelte",
+            Lang::Http => "HTTP Request and Response",
             Lang::Haskell => "Haskell",
             Lang::LiterateHaskell => "Literate Haskell",
             Lang::Elixir => "Elixir",
@@ -908,6 +920,7 @@ impl Lang {
             Lang::TextProto => "text.prototxt",
             Lang::Vue => "text.html.vue",
             Lang::Svelte => "text.html.svelte",
+            Lang::Http => "text.http-request-response",
             Lang::Haskell => "source.haskell",
             Lang::LiterateHaskell => "text.tex.latex.haskell",
             Lang::Elixir => "source.elixir",
@@ -984,6 +997,7 @@ impl Lang {
             Lang::Zig => crate::zig::scopes(kind),
             Lang::Protobuf | Lang::TextProto => crate::proto::scopes(kind),
             Lang::Vue | Lang::Svelte => crate::sfc::scopes(kind),
+            Lang::Http => crate::http::scopes(kind),
             Lang::Haskell | Lang::LiterateHaskell => crate::haskell::scopes(kind),
             Lang::Elixir => crate::elixir::scopes(kind),
             Lang::Ruby => crate::ruby::scopes(kind),
@@ -1096,6 +1110,9 @@ impl Lang {
         }
         if is_text_proto(name) {
             return Some(Lang::TextProto);
+        }
+        if is_rest(name) {
+            return Some(Lang::Http);
         }
         Lang::strip_ignored_suffix(name).and_then(Lang::from_file_name)
     }
@@ -1603,14 +1620,17 @@ const FIRST_LINES: &[FirstLineRegex] = &[
     may("Swift", |t| t.shebang() && t.has("swift")),
     // (?x: ^ (?: (?:GET|HEAD|POST|PUT|DELETE|CONNECT|OPTIONS|TRACE|PATCH)\ .+\ HTTP/\d(?:\.\d)?$
     //   | (?:HTTP/\d(?:\.\d)?\ \d{3}\ )))
-    may("HTTP Request and Response", |t| {
-        [
-            "GET ", "HEAD ", "POST ", "PUT ", "DELETE ", "CONNECT ", "OPTIONS ", "TRACE ",
-            "PATCH ", "HTTP/",
-        ]
-        .iter()
-        .any(|p| t.line.starts_with(p))
-    }),
+    decided(
+        "HTTP Request and Response",
+        Lang::Http,
+        |t| {
+            t.line.starts_with("HTTP/")
+                || HTTP_METHODS
+                    .iter()
+                    .any(|m| after_method(t.line, m).is_some())
+        },
+        |line| Some(is_http_line(line)),
+    ),
     // ^-----BEGIN [\w ]+ PRIVATE KEY-----
     may("Private Key", |t| t.line.starts_with("-----BEGIN ")),
     // -[*]-( Mode:)? Odin -[*]-
@@ -1753,6 +1773,53 @@ fn is_text_proto(name: &str) -> bool {
             && name
                 .get(name.len() - s.len()..)
                 .is_some_and(|end| end.eq_ignore_ascii_case(s))
+    })
+}
+
+/// A file of requests named as reStructuredText's `.rest`, the second extension of IntelliJ's HTTP
+/// client and VS Code's REST Client (X-200).
+fn is_rest(name: &str) -> bool {
+    name.len() > 5
+        && name
+            .get(name.len() - 5..)
+            .is_some_and(|end| end.eq_ignore_ascii_case(".rest"))
+}
+
+/// The methods of bat's HTTP first-line regex.
+const HTTP_METHODS: [&str; 9] = [
+    "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH",
+];
+
+/// What comes after `method` and a space at the start of `line`.
+fn after_method<'a>(line: &'a str, method: &str) -> Option<&'a str> {
+    line.strip_prefix(method)?.strip_prefix(' ')
+}
+
+/// bat's HTTP first-line regex: `^(?:GET|…|PATCH) .+ HTTP/\d(?:\.\d)?$`, or
+/// `^HTTP/\d(?:\.\d)? \d{3} `.
+fn is_http_line(line: &str) -> bool {
+    // past `\d(?:\.\d)?`
+    fn version(s: &str) -> Option<&str> {
+        let s = s.strip_prefix(crate::prim::is_nd)?;
+        let minor = s.strip_prefix('.');
+        Some(
+            minor
+                .and_then(|s| s.strip_prefix(crate::prim::is_nd))
+                .unwrap_or(s),
+        )
+    }
+    if let Some(s) = line.strip_prefix("HTTP/") {
+        return version(s)
+            .and_then(|s| s.strip_prefix(' '))
+            .is_some_and(|s| {
+                let mut c = s.chars();
+                (0..3).all(|_| c.next().is_some_and(crate::prim::is_nd)) && c.next() == Some(' ')
+            });
+    }
+    HTTP_METHODS.iter().any(|m| {
+        after_method(line, m)
+            .and_then(|s| s.rsplit_once(" HTTP/"))
+            .is_some_and(|(target, v)| !target.is_empty() && version(v).is_some_and(str::is_empty))
     })
 }
 
@@ -2071,6 +2138,11 @@ mod tests {
         for name in ["graph.pb.txt", "x.PB.TXT", "a.proto.text", "a.txtpb"] {
             assert_eq!(Lang::from_file_name(name), Some(Lang::TextProto), "{name}");
         }
+        // IntelliJ's and VS Code's other extension for requests (X-200)
+        for name in ["api.rest", "API.REST", "api.http"] {
+            assert_eq!(Lang::from_file_name(name), Some(Lang::Http), "{name}");
+        }
+        assert_eq!(Lang::from_file_name(".rest"), None);
         assert_eq!(Lang::from_file_name(".pb.txt"), None);
         assert_eq!(Lang::from_file_name("apb.txt"), None);
         assert_eq!(Lang::from_file_name("gitconfig.nix"), Some(Lang::Nix));
@@ -2143,6 +2215,26 @@ mod tests {
         }
         for line in ["syntax = \"proto3\";", "syntax=\"proto2\" ; "] {
             assert_eq!(Lang::from_first_line(line), Some(Lang::Protobuf), "{line}");
+        }
+        for line in [
+            "GET /a b HTTP/1.1",
+            "PATCH https://x.y HTTP/2",
+            "HTTP/1.1 200 OK",
+            "HTTP/2 404 ",
+        ] {
+            assert_eq!(Lang::from_first_line(line), Some(Lang::Http), "{line}");
+        }
+        for line in [
+            "GET /a",
+            "GET  HTTP/1.1",
+            "GET /a HTTP/1.1 ",
+            "GET /a HTTP/1.10",
+            "PURGE /a HTTP/1.1",
+            "HTTP/1.1 200",
+            "HTTP/1.1 20 OK",
+            "HTTP/x 200 OK",
+        ] {
+            assert_eq!(Lang::from_first_line(line), None, "{line}");
         }
         for line in [
             "syntax = \"proto3\"",

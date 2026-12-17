@@ -1043,7 +1043,8 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
             self.push(CDATA);
             return Some(p + 9);
         }
-        if self.is(p, b"<!DOCTYPE") {
+        // `<!doctype html>` too, as HTML has it and Prettier writes it (X-200)
+        if self.is_ic(p, b"<!doctype") {
             self.tok(p, p + 2, TAG_BEGIN);
             self.tok(p + 2, p + 9, DOCTYPE_KW);
             self.push(DT_META);

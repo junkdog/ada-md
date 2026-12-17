@@ -47,6 +47,7 @@ mod go;
 mod header;
 mod heredoc;
 mod html;
+mod http;
 mod ini;
 mod java;
 mod javascript;
@@ -598,9 +599,68 @@ impl<'t> RunLines<'t, '_> {
         Some(p)
     }
 
+    /// [`RunLines::pass_until`] for a host whose stretches are a few lines (X-200: a message's
+    /// headers between two bodies): each line's end looked for from its start, where
+    /// [`Newlines`] finds 2 KB of them ahead, dropped at the stretch's end (11% of HTTP's
+    /// cycles in ada).
+    #[inline(always)]
+    pub(crate) fn pass_few<C: CarryRuns>(
+        &mut self,
+        c: &mut C,
+        done: impl Fn(&C) -> bool,
+    ) -> Option<usize> {
+        let mut prep = prepped(self.prep);
+        let n = self.text.len();
+        let mut p = 0;
+        for _ in 0..self.max {
+            let e = prim::find_in(self.text.as_bytes(), p, n, *b"\n");
+            let line = line_to(self.text, p, e);
+            let l = if prep(line, self.buf) {
+                self.buf.as_str()
+            } else {
+                line
+            };
+            self.ends.push(run_count(c.next(l.as_bytes())));
+            if e == n {
+                return None;
+            }
+            p = e + 1;
+            if done(c) {
+                break;
+            }
+        }
+        Some(p)
+    }
+
     /// The text the lines are of.
     pub(crate) fn text(&self) -> &'t str {
         self.text
+    }
+
+    /// The lines lexed on `lang`'s run scanner ([`run_lines`]): JSON's or XML's, an HTTP message's
+    /// body's (X-200).
+    pub(crate) fn run_lines(
+        &mut self,
+        lang: Lang,
+        state: &mut State,
+        spans: &mut Vec<Span>,
+        rules: &mut dyn Rules,
+        runs: &mut Vec<Run>,
+    ) -> Option<usize> {
+        let lines = match lang {
+            Lang::Json => lines_run::<json::RunLine>,
+            _ => lines_run::<xml_scan::RunLine>,
+        };
+        lines(
+            self.text,
+            self.max,
+            state,
+            (spans, &mut *self.buf),
+            self.prep,
+            rules,
+            runs,
+            Some(&mut *self.ends),
+        )
     }
 
     /// How many lines are left to lex.
@@ -736,6 +796,7 @@ fn carried_runs(lang: Lang) -> Option<(RunBlock, LineRuns)> {
         Lang::TextProto => (proto::block_runs_text, proto::line_runs_text),
         Lang::Vue => (sfc::block_runs_vue, sfc::line_runs_vue),
         Lang::Svelte => (sfc::block_runs_svelte, sfc::line_runs_svelte),
+        Lang::Http => (http::block_runs, http::line_runs),
         Lang::Haskell => (haskell::block_runs, haskell::line_runs),
         Lang::LiterateHaskell => (haskell::lhs::block_runs, haskell::lhs::line_runs),
         Lang::Elixir => (elixir::block_runs, elixir::line_runs),
@@ -796,6 +857,7 @@ fn carried<const SPANS: bool>(lang: Lang) -> Option<Block> {
         Lang::TextProto if SPANS => proto::block_text,
         Lang::Vue if SPANS => sfc::block_vue,
         Lang::Svelte if SPANS => sfc::block_svelte,
+        Lang::Http if SPANS => http::block,
         Lang::Haskell if SPANS => haskell::block,
         Lang::LiterateHaskell if SPANS => haskell::lhs::block,
         Lang::Elixir if SPANS => elixir::block,
@@ -1109,6 +1171,8 @@ fn scanner<const SPANS: bool>(lang: Lang) -> Scanner {
         }
         Lang::Vue => out!(sfc::line_vue),
         Lang::Svelte => out!(sfc::line_svelte),
+        Lang::Http if !SPANS => |_, _, _| unreachable!("HTTP's runs come from its own scan"),
+        Lang::Http => out!(http::line),
         Lang::Haskell if !SPANS => |_, _, _| unreachable!("Haskell's runs come from its own scan"),
         Lang::Haskell => out!(haskell::line),
         Lang::LiterateHaskell if !SPANS => {
