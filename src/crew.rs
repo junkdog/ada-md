@@ -8,7 +8,8 @@
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 static CREW: Crew = Crew::new();
 
@@ -18,6 +19,26 @@ static CREW: Crew = Crew::new();
 /// `job` is this thread's once all are done.
 pub fn with_help<R>(helpers: usize, job: &(dyn Fn() + Sync), main: impl FnOnce() -> R) -> R {
     CREW.with_help(helpers, job, main)
+}
+
+/// What `piece` makes of 0 to `n`, in that order, on this thread and up to a core each of the crew's:
+/// each thread claims the next that none has.
+pub fn pieces<T: Send + Sync>(n: usize, piece: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let next = AtomicUsize::new(0);
+    let done: Vec<OnceLock<T>> = (0..n).map(|_| OnceLock::new()).collect();
+    let job = || {
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let Some(slot) = done.get(k) else {
+                return;
+            };
+            _ = slot.set(piece(k));
+        }
+    };
+    // a helper's panic is this thread's here, before its empty slot is read
+    with_help(crate::cores().min(n).saturating_sub(1), &job, job);
+    let made = |slot: OnceLock<T>| slot.into_inner().expect("a piece claimed is made");
+    done.into_iter().map(made).collect()
 }
 
 struct Crew {
@@ -170,8 +191,19 @@ impl Crew {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+
+    /// Pieces come in their order, whichever thread made each.
+    #[test]
+    fn pieces_come_in_order() {
+        for n in [0, 1, 2, 50] {
+            let made = pieces(n, |k| {
+                std::thread::sleep(Duration::from_micros(50 * (k % 3) as u64));
+                k * k
+            });
+            assert!(made.into_iter().eq((0..n).map(|k| k * k)), "{n}");
+        }
+    }
 
     /// Wait until `f` holds, for a few seconds at most.
     fn until(f: impl Fn() -> bool) -> bool {

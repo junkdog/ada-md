@@ -14,13 +14,13 @@ use regex::Regex;
 use unicode_width::UnicodeWidthChar;
 
 use crate::app;
-use crate::doc::{Doc, LineRange, LinkId};
+use crate::doc::{BlockKind, Doc, LineRange, LinkId};
 use crate::git::LineMarks;
 use crate::highlight::{self, Arriving, Highlights, Rule, SyntaxTheme, Words};
 use crate::images::{self, Probe, Proto};
 use crate::kitty;
 use crate::layout::{
-    self, ImageSlot, Layout, LayoutParams, Measure, PieceRoom, Pieces, Row, RowKind, Span,
+    self, ImageSlot, Layout, LayoutParams, Measure, PieceRoom, Pieces, ReadRow, RowKind, Span,
 };
 use crate::links::{self, Resolved, Resolver, Target};
 use crate::pixels::{self, HalfBlock};
@@ -192,6 +192,10 @@ fn write_with(
     if !whole && let Some(pieces) = Pieces::plan(doc, &theme.glyphs, params) {
         return write_pieces(doc, theme, &pieces, params, opts.rows, w);
     }
+    // a file too short for several painters, about, and placed by nothing: its rows needn't be counted
+    let in_order = !whole
+        && matches!(doc.blocks.first().map(|b| &b.kind), Some(BlockKind::Code(code))
+            if code.whole_file && doc.line_starts.len() + code.text.len() / 80 < 2 * BATCH);
     let lay_out = || {
         let mut measure = Measure::new(doc, &theme.glyphs);
         for (id, file) in opts.images.map_or(&[][..], |p| &p.files).iter().enumerate() {
@@ -200,7 +204,7 @@ fn write_with(
         // matches are projected through the search segments, which only they need
         match opts.matches {
             Some(_) => layout::layout_marked(doc, &measure, &theme.glyphs, params),
-            None => layout::layout_print(doc, &measure, &theme.glyphs, params),
+            None => layout::layout_print(doc, &measure, &theme.glyphs, params, in_order),
         }
     };
     // only what shows: front matter shown as rows needs no YAML highlight, nor its thread (PRN-006)
@@ -231,7 +235,7 @@ fn write_with(
     let overlay = Overlay::new(doc, &layout, theme, opts);
     let end = skip
         .saturating_add(opts.rows.unwrap_or(usize::MAX))
-        .min(layout.rows.len());
+        .min(layout.row_count() as usize);
     let painters = crate::cores().min(end.saturating_sub(skip) / BATCH);
     if painters > 1 && opts.images.is_none() {
         w.write_all("\n".repeat(pad).as_bytes())?;
@@ -243,10 +247,14 @@ fn write_with(
     let mut image: Option<(u32, Drawn)> = None;
     // the image slot whose rows are being reserved
     let mut held: Option<u32> = None;
-    let rows = layout.rows.iter().enumerate().skip(skip);
-    for (r, row) in rows.take(opts.rows.unwrap_or(usize::MAX)) {
-        let mut line = start_line(&painter, &overlay, r, row, &mut out, &mut sgr);
-        if let (RowKind::Image { slot }, Some(pictures)) = (row.kind, opts.images)
+    let mut reader = layout.reader();
+    if let Some(before) = skip.checked_sub(1) {
+        reader.read(before as u32);
+    }
+    for row in reader.take(opts.rows.unwrap_or(usize::MAX)) {
+        let r = row.r as usize;
+        let mut line = start_line(&painter, &overlay, &row, &mut out, &mut sgr);
+        if let (RowKind::Image { slot }, Some(pictures)) = (row.row.kind, opts.images)
             && let Some(at) = layout.images.get(slot as usize)
         {
             if let Some(reserved) = reserved.as_deref_mut() {
@@ -394,8 +402,8 @@ fn paint_pieces(
             links: &[],
         };
         let overlay = Overlay::default();
-        for (r, row) in layout.rows.iter().enumerate() {
-            let line = start_line(&painter, &overlay, r, row, out, sgr);
+        for row in layout.reader() {
+            let line = start_line(&painter, &overlay, &row, out, sgr);
             end_line(&line, out);
         }
     };
@@ -497,12 +505,13 @@ fn paint_on(
                 let rows = rows.clone();
                 s.spawn(move || {
                     let mut sgr = Sgr::new();
+                    let mut reader = painter.layout.reader();
                     for b in (i..batches).step_by(n) {
                         let from = rows.start + b * BATCH;
                         let mut out = Vec::with_capacity(PIECE * 2);
                         for r in from..(from + BATCH).min(rows.end) {
-                            let row = &painter.layout.rows[r];
-                            let line = start_line(painter, overlay, r, row, &mut out, &mut sgr);
+                            let row = reader.read(r as u32);
+                            let line = start_line(painter, overlay, &row, &mut out, &mut sgr);
                             end_line(&line, &mut out);
                         }
                         if tx.send(out).is_err() {
@@ -524,12 +533,11 @@ fn paint_on(
     })
 }
 
-/// Row `r` of the painter's layout, numbered and marked, as the start of an output line.
+/// `row` of the painter's layout, numbered and marked, as the start of an output line.
 fn start_line(
     painter: &Painter,
     overlay: &Overlay,
-    r: usize,
-    row: &Row,
+    row: &ReadRow,
     out: &mut Vec<u8>,
     sgr: &mut Sgr,
 ) -> Line {
@@ -540,8 +548,8 @@ fn start_line(
         out,
         sgr,
     };
-    painter.number(r as u32, &mut emit);
-    overlay.row(painter, r as u32, row, &mut emit);
+    painter.number(row, &mut emit);
+    overlay.row(painter, row, &mut emit);
     line
 }
 
@@ -589,7 +597,7 @@ impl<'a> Overlay<'a> {
         let landed = opts
             .align
             .and_then(|line| layout.row_for_line(line))
-            .and_then(|r| layout.rows.get(r as usize))
+            .and_then(|r| layout.get_row(r))
             .map(|row| row.src)
             .filter(|&src| src != LineRange::NONE);
         let matches = opts.matches.map_or_else(Projection::default, |re| {
@@ -606,13 +614,14 @@ impl<'a> Overlay<'a> {
         }
     }
 
-    /// Row `r`'s styled pieces from `painter`, with the marks on it patched over them: the
+    /// `read`'s styled pieces from `painter`, with the marks on it patched over them: the
     /// landed tint on the page's background (and a code line's block's), out to the edge, then
     /// matches, then the gutter's glyph in place of the margin's first column.
-    fn row(&self, painter: &Painter, r: u32, row: &Row, emit: &mut impl Emit) {
+    fn row(&self, painter: &Painter, read: &ReadRow, emit: &mut impl Emit) {
         if self.landed.is_none() && self.matches.cells.is_empty() && self.gutter.is_none() {
-            return painter.row(r, emit);
+            return painter.row(read, emit);
         }
+        let (r, row) = (read.r, &read.row);
         let (theme, layout) = (painter.theme, painter.layout);
         let landed = self.landed.is_some_and(|src| row.src == src);
         let tint = landed.then(|| theme.style(StyleKey::Landed).bg).flatten();
@@ -655,7 +664,7 @@ impl<'a> Overlay<'a> {
             .filter(|(glyph, _)| !glyph.is_empty())
             .map(|(glyph, key)| (glyph.as_str(), theme.style(key)));
         if tint.is_none() && patches.is_empty() && glyph.is_none() {
-            return painter.row(r, emit);
+            return painter.row(read, emit);
         }
         // each character's style, patched, in runs of the same
         let mut x = 0u16;
@@ -668,7 +677,7 @@ impl<'a> Overlay<'a> {
                 run.clear();
             }
         };
-        painter.row(r, &mut |text: &str, style: Style| {
+        painter.row(read, &mut |text: &str, style: Style| {
             for c in text.chars() {
                 let w = c.width().unwrap_or(0) as u16;
                 // a zero-width character joins the one before it
@@ -2165,14 +2174,16 @@ mod tests {
                     links: &[],
                 };
                 let mut sgr = Sgr::new();
-                for (r, row) in layout.rows.iter().enumerate() {
-                    striped += usize::from(row.stripe().is_some());
+                let mut reader = layout.reader();
+                for r in 0..layout.row_count() {
+                    let row = reader.read(r);
+                    striped += usize::from(row.row.stripe().is_some());
                     let (mut got, mut want) = (Vec::new(), Vec::new());
                     let overlay = Overlay::default();
-                    let line = start_line(&painter, &overlay, r, row, &mut got, &mut sgr);
+                    let line = start_line(&painter, &overlay, &row, &mut got, &mut sgr);
                     end_line(&line, &mut got);
                     let mut line = Line::default();
-                    painter.row(r as u32, &mut |text: &str, style| {
+                    painter.row(&row, &mut |text: &str, style| {
                         line.span(text, Pen::of(style), &mut want, &mut sgr);
                     });
                     end_line(&line, &mut want);
@@ -2241,7 +2252,7 @@ mod tests {
             code_x: 0,
             links: &[],
         };
-        f(&painter, layout.rows.len());
+        f(&painter, layout.row_count() as usize);
     }
 
     /// Rows painted on several threads are written as one thread writes them (PRN-01), marks
@@ -2252,13 +2263,14 @@ mod tests {
             let rows = 7..len;
             assert!(rows.len() > 3 * BATCH);
             let overlay = Overlay {
-                landed: Some(painter.layout.rows[7 + BATCH].src),
+                landed: Some(painter.layout.row(7 + BATCH as u32).src),
                 ..Overlay::default()
             };
             let (mut one, mut sgr) = (Vec::new(), Sgr::new());
+            let mut reader = painter.layout.reader();
             for r in rows.clone() {
-                let row = &painter.layout.rows[r];
-                let line = start_line(painter, &overlay, r, row, &mut one, &mut sgr);
+                let row = reader.read(r as u32);
+                let line = start_line(painter, &overlay, &row, &mut one, &mut sgr);
                 end_line(&line, &mut one);
             }
             for n in [2, 3, 5] {
@@ -2307,7 +2319,7 @@ mod tests {
             links: &[],
         };
         let mut whole = Vec::new();
-        let rows = 0..layout.rows.len();
+        let rows = 0..layout.row_count() as usize;
         paint_on(&painter, &Overlay::default(), rows, 2, &mut whole).unwrap();
         if crate::cores() > 1 {
             assert!(Pieces::plan(&doc, &theme.glyphs, params).is_some());

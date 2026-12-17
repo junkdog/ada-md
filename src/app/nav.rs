@@ -405,7 +405,7 @@ impl State {
         self.landed = self
             .doc
             .as_ref()
-            .and_then(|d| d.layout.rows.get(row as usize))
+            .and_then(|d| d.layout.get_row(row))
             .map(|r| r.src)
             .filter(|&src| src != LineRange::NONE);
     }

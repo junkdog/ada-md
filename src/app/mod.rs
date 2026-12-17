@@ -1719,7 +1719,7 @@ impl State {
             return Vec::new();
         };
         let mut ids: Vec<CodeId> = Vec::new();
-        let rows = doc.layout.rows.iter().skip(self.scroll as usize);
+        let rows = doc.layout.rows_from(self.scroll);
         for row in rows.take(self.viewport_height() as usize) {
             if let RowKind::Code { block, .. } = row.kind
                 && ids.last() != Some(&block)
@@ -1930,7 +1930,7 @@ impl State {
         let Some(doc) = &self.doc else {
             return Vec::new();
         };
-        let rows = doc.layout.rows.iter().skip(self.scroll as usize);
+        let rows = doc.layout.rows_from(self.scroll);
         let mut ids: Vec<CodeId> = rows
             .take(self.viewport_height() as usize)
             .filter_map(|row| match row.kind {
@@ -2047,15 +2047,14 @@ struct ScrollAnchor {
 
 impl ScrollAnchor {
     fn capture(layout: &Layout, scroll: u32) -> Option<Self> {
-        let rows = &layout.rows;
-        let first = (scroll as usize..rows.len()).find(|&r| !rows[r].src.is_none())?;
-        let line = rows[first].src.start;
-        let group = group_of(layout, first, line);
+        let mut rows = (scroll..).zip(layout.rows_from(scroll));
+        let (first, row) = rows.find(|(_, row)| !row.src.is_none())?;
+        let group = layout.line_rows(first);
         Some(Self {
-            line,
-            nth: (scroll as usize).saturating_sub(group.start) as u32,
+            line: row.src.start,
+            nth: scroll.saturating_sub(group.start),
             of: group.len() as u32,
-            lead: (first - scroll as usize) as u32,
+            lead: first - scroll,
         })
     }
 
@@ -2063,30 +2062,15 @@ impl ScrollAnchor {
         let Some(row) = layout.row_for_line(self.line) else {
             return layout.row_count();
         };
-        let line = layout.rows[row as usize].src.start;
-        let group = group_of(layout, row as usize, line);
+        let line = layout.row(row).src.start;
+        let group = layout.line_rows(row);
         let nth = if line == self.line && self.of > 0 {
             (u64::from(self.nth) * group.len() as u64 / u64::from(self.of)) as u32
         } else {
             0
         };
-        (group.start as u32 + nth).saturating_sub(self.lead)
+        (group.start + nth).saturating_sub(self.lead)
     }
-}
-
-/// The contiguous rows around `row` whose source starts at `line`.
-fn group_of(layout: &Layout, row: usize, line: u32) -> std::ops::Range<usize> {
-    let rows = &layout.rows;
-    let same = |r: usize| rows[r].src.start == line;
-    let mut start = row;
-    while start > 0 && same(start - 1) {
-        start -= 1;
-    }
-    let mut end = row + 1;
-    while end < rows.len() && same(end) {
-        end += 1;
-    }
-    start..end
 }
 
 /// The only place state changes. Deterministic: no clock, environment or filesystem.
@@ -2569,8 +2553,7 @@ mod tests {
 
     fn top_line(state: &State) -> u32 {
         let layout = &state.doc.as_ref().unwrap().layout;
-        layout.rows[state.scroll as usize..]
-            .iter()
+        (layout.rows_from(state.scroll))
             .find(|r| !r.src.is_none())
             .unwrap()
             .src
@@ -2672,7 +2655,7 @@ mod tests {
                 size: Size { w: 50, h: 20 },
             },
         );
-        let ptr = |s: &State| s.doc.as_ref().unwrap().layout.rows.as_ptr();
+        let ptr = |s: &State| s.doc.as_ref().unwrap().layout.spans.as_ptr();
         let narrow = ptr(&state);
         update(
             &mut state,
@@ -2905,7 +2888,7 @@ mod tests {
         let (designed, code_bg) = (bg(&state), code(&state));
         assert!(state.theme_bg && designed.is_some());
         let (layout, rules) = (
-            state.doc.as_ref().unwrap().layout.rows.len(),
+            state.doc.as_ref().unwrap().layout.row_count(),
             state.syntax.id,
         );
 
@@ -2915,7 +2898,7 @@ mod tests {
         assert_eq!(bg(&state), None);
         assert_eq!(code(&state), code_bg);
         assert_eq!(state.status.as_deref(), Some("background: the terminal's"));
-        assert_eq!(state.doc.as_ref().unwrap().layout.rows.len(), layout);
+        assert_eq!(state.doc.as_ref().unwrap().layout.row_count(), layout);
         assert_eq!(state.syntax.id, rules);
 
         // a theme picked meanwhile comes without its background, and still counts as light
@@ -3342,7 +3325,8 @@ mod tests {
         crate::ui::view(&state, &mut grid);
         let layout = &state.doc.as_ref().unwrap().layout;
         let y = |src: u32| {
-            let row = layout.rows.iter().position(|r| r.src.start == src).unwrap() as u32;
+            let mut rows = layout.rows_from(0);
+            let row = rows.position(|r| r.src.start == src).unwrap() as u32;
             (row - state.scroll) as u16
         };
         let style = |key| state.theme.style(key).bg.unwrap();
@@ -4689,7 +4673,7 @@ mod tests {
             let layout = &state.doc.as_ref().unwrap().layout;
             let row = layout.row_for_line(60).unwrap();
             assert_eq!(row - state.scroll, above, "{path}");
-            assert_eq!(state.landed, Some(layout.rows[row as usize].src), "{path}");
+            assert_eq!(state.landed, Some(layout.row(row).src), "{path}");
         }
     }
 
@@ -5423,11 +5407,7 @@ mod tests {
         load_at(&mut state, "a.md", &sample());
         let old = &state.doc.as_ref().unwrap().layout;
         let at = old.text.as_ptr();
-        let room = (
-            old.text.capacity(),
-            old.spans.capacity(),
-            old.rows.capacity(),
-        );
+        let room = (old.text.capacity(), old.spans.capacity());
         let cmds = update(&mut state, Msg::Reload);
         let [Cmd::LoadDoc { prepare: how, .. }] = &cmds[..] else {
             panic!("no reload in {cmds:?}");
@@ -5440,11 +5420,7 @@ mod tests {
         assert!(doc.laid_out && doc.prev.is_none());
         assert_eq!(doc.layout.text.as_ptr(), at, "in the old layout's buffers");
         let new = &doc.layout;
-        let kept = (
-            new.text.capacity(),
-            new.spans.capacity(),
-            new.rows.capacity(),
-        );
+        let kept = (new.text.capacity(), new.spans.capacity());
         assert_eq!(kept, room);
         let mut fresh = loaded("", 80, 20);
         load_at(&mut fresh, "a.md", &edited);
@@ -5518,7 +5494,7 @@ mod tests {
             };
             let top = |state: &State| {
                 let layout = &state.doc.as_ref().unwrap().layout;
-                layout.rows[state.scroll as usize].src.start
+                layout.row(state.scroll).src.start
             };
             state.scroll = state.max_scroll() / 2;
             let was = top(&state);
@@ -5877,7 +5853,7 @@ mod tests {
                 .map(|(_, s)| u32::from(s.width))
                 .sum::<u32>()
         };
-        let widest = (0..doc.layout.rows.len()).map(width).max();
+        let widest = (0..doc.layout.row_count() as usize).map(width).max();
         assert!(widest.unwrap() > 60, "{widest:?}");
         let langs: Vec<&str> = cmds
             .iter()

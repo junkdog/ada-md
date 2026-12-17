@@ -114,7 +114,9 @@ fuzz_target!(|data: &[u8]| {
         let mut measure = layout::Measure::of_head(&doc, glyphs);
         let rows = u32::from(h % 32);
         let mut head = layout::relayout_head(&doc, &measure, glyphs, params, sliced, rows);
-        let shown: Vec<String> = (0..head.rows.len()).map(|r| head.row_text(r)).collect();
+        let shown: Vec<String> = (0..head.row_count() as usize)
+            .map(|r| head.row_text(r))
+            .collect();
         let partial = head.is_partial();
         rest.finish(&mut doc);
         measure.read_on(&doc);

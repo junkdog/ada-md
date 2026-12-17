@@ -300,7 +300,6 @@ core::ptr::drop_glue::<toml::map::Map<serde_spanned::spanned::Spanned<alloc::bor
 <memchr::arch::x86_64::avx2::packedpair::Finder>::with_pair_impl
 <ada::filetype::FileType>::of_plain
 <alloc::raw_vec::RawVec<alloc::boxed::Box<regex_automata::meta::regex::Cache>>>::grow_one
-<alloc::raw_vec::RawVec<alloc::vec::Vec<alloc::string::String>>>::grow_one
 ada::doc::embed::gather
 ada::doc::embed::targets
 <ada::doc::flavor::Vault>::of
@@ -432,10 +431,12 @@ ada::utf8::valid
 ada::utf8::x86::avx2
 <ada::doc::Doc as core::default::Default>::default
 ada::utf8::lossy
-<ada::layout::Layout>::file_spans
 <ada::layout::code::Columns>::of
-ada::layout::code::chunks
 <ada_parse::lang::Lang>::alias
+<ada::layout::file::Reader as core::iter::traits::iterator::Iterator>::next
+<ada::layout::file::ReadRow>::shown
+<ada::layout::Pieces>::plan
+<alloc::raw_vec::RawVec<alloc::vec::Vec<core::ops::range::Range<u32>>>>::grow_one
 compiler_builtins::int::specialized_div_rem::u128_div_rem
 crossterm::terminal::enable_raw_mode
 <std::sys::process::unix::unix::Process>::wait
@@ -520,7 +521,6 @@ alloc::io::error::custom_owner_from_box::drop_box_raw::<core::io::error::Custom>
 <u32 as core::fmt::Display>::fmt
 <crossterm::event::source::unix::tty::UnixInternalEventSource as crossterm::event::source::EventSource>::try_read
 crossterm::event::sys::unix::parse::parse_event
-crossterm::terminal::size
 crossterm::terminal::sys::unix::window_size
 crossterm::event::sys::unix::parse::parse_csi
 crossterm::event::sys::unix::parse::char_code_to_event
@@ -623,9 +623,7 @@ core::slice::sort::shared::smallsort::insertion_sort_shift_left::<regex_syntax::
 <regex_syntax::hir::literal::PreferenceTrie>::minimize::{closure#0}
 <alloc::raw_vec::RawVec<regex_syntax::ast::Span>>::grow_one
 <regex_syntax::utf8::Utf8Sequences as core::iter::traits::iterator::Iterator>::next
-signal_hook_registry::register::<signal_hook::low_level::pipe::register_raw::{closure#0}>::{closure#0}
 <std::sync::once::Once>::call_once::<<signal_hook_registry::GlobalData>::ensure::{closure#0}>::{closure#0}
-signal_hook_registry::handler
 <signal_hook_registry::vec_map::VecMap<signal_hook_registry::ActionId, alloc::sync::Arc<dyn for<'a> core::ops::function::Fn<(&'a libc::new::glibc::sysdeps::unix::linux::bits::types::siginfo_t::siginfo_t,), Output = ()> + core::marker::Send + core::marker::Sync>>>::insert
 <alloc::raw_vec::RawVec<(i32, signal_hook_registry::Slot)>>::grow_one
 <alloc::raw_vec::RawVec<(signal_hook_registry::ActionId, alloc::sync::Arc<dyn for<'a> core::ops::function::Fn<(&'a libc::new::glibc::sysdeps::unix::linux::bits::types::siginfo_t::siginfo_t,), Output = ()> + core::marker::Send + core::marker::Sync>)>>::grow_one
@@ -875,9 +873,13 @@ ada::small::own_lists
 <ada::app::Document>::link_answers
 <ada::app::Document>::keep_answers
 core::ptr::drop_glue::<core::option::Option<ada::doc::parse::Rest>>
-<ada::grid::Grid>::resize
-core::ptr::drop_glue::<alloc::collections::vec_deque::VecDeque<ada::app::Msg>>
-core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::Msg>>
+<ada::layout::file::Reader>::read
+<ada::layout::Layout>::get_row
+core::slice::sort::shared::smallsort::insertion_sort_shift_left::<(u64, u32), <(u64, u32) as core::cmp::PartialOrd>::lt>
+<ada::layout::Layout>::line_rows
+crossterm::terminal::size
+signal_hook_registry::register::<signal_hook::low_level::pipe::register_raw::{closure#0}>::{closure#0}
+signal_hook_registry::handler
 <std::path::Path>::to_path_buf
 <ada::layout::table::Cells>::measure
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>::initialize<<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>::get_or_init<ada::layout::table::layout::{closure#0}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
@@ -975,10 +977,10 @@ ada::layout::splice::splice
 ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
 ada::search::splice::stays_in_line
-<alloc::collections::vec_deque::VecDeque<crossterm::event::InternalEvent>>::grow
-<alloc::raw_vec::RawVec<crossterm::event::InternalEvent>>::grow_one
-crossterm::event::sys::unix::parse::parse_csi_modifier_key_code
-crossterm::event::sys::unix::parse::parse_csi_primary_device_attributes
+<ada::grid::Grid>::resize
+core::ptr::drop_glue::<alloc::collections::vec_deque::VecDeque<ada::app::Msg>>
+ada::app::run::restore_terminal
+core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::Msg>>
 <std::sys::sync::mutex::futex::Mutex>::lock_contended
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
@@ -1264,6 +1266,7 @@ core::slice::sort::unstable::ipnsort::<(u32, bool, ada::doc::InlineStyle), <[(u3
 ada::doc::parse::scan::html_block
 <ada_parse::lang::Lang>::listed
 <core::option::Option<&str>>::map_or_else::<alloc::vec::Vec<&str>, <alloc::vec::Vec<&str>>::new, <ada_parse::lang::Lang>::scopes::{closure#0}>
+<ada::layout::Layout>::spans
 <ada::highlight::LineRuns>::shrink
 ada::layout::code::layout_file
 core::ptr::drop_glue::<std::sync::mpsc::SyncSender<alloc::vec::Vec<u8>>>
@@ -1286,11 +1289,13 @@ ada::highlight::named_language
 ada::doc::file::code_of
 ada::doc::lines::line_starts
 <ada_parse::lang::Lang>::label
-core::ptr::drop_glue::<ada::layout::file::FileRows>
-<ada::layout::Layout>::file_row
 <ada::layout::file::FileSpans>::push
-ada::layout::file::layout_from::{closure#5}
-<std::sync::mpmc::waker::SyncWaker>::unregister
+<ada::layout::file::ReadRow>::spans
+ada::layout::file::plain_run
+<ada::layout::file::FileRows>::read
+ada::layout::file::step_by_chars::<ada::layout::file::step::{closure#0}>
+<ada::layout::file::FileRows>::count
+<std::sync::mpmc::array::Channel<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>::send::{closure#0}
 ada_parse::lines_scanned
 <ada_parse::scanner<false>::{closure#2} as core::ops::function::FnOnce<(&str, &mut ada_parse::State, &mut alloc::vec::Vec<ada_parse::Span>)>>::call_once
 ada_parse::logs::datetime

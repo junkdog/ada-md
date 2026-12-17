@@ -118,7 +118,7 @@ impl<'a> View<'a> {
     /// For segment `i` in no-wrap code or a diagram: the screen column its block's window starts
     /// at, and how far the shared offset shifts the content left.
     fn window(&self, i: usize) -> Option<(u16, u16)> {
-        let row = self.layout.rows.get(self.row(i) as usize)?;
+        let row = self.layout.get_row(self.row(i))?;
         let (start, block) = match row.kind {
             RowKind::Code { block, .. } if !self.layout.params.code_wrap => {
                 (self.seg(i).col, block)
@@ -475,7 +475,7 @@ impl<'a> View<'a> {
             };
             let mut cols = s.col.saturating_add(width(r.start))..s.col.saturating_add(width(r.end));
             if let Some((start, x)) = self.window(*i) {
-                let info = match self.layout.rows[row as usize].kind {
+                let info = match self.layout.row(row).kind {
                     RowKind::Code { block, .. } | RowKind::Diagram { block, .. } => {
                         self.layout.code.get(block as usize).copied()
                     }
@@ -523,14 +523,20 @@ impl<'a> View<'a> {
         let roles = Roles::of(self.doc);
         let codes = self.doc.code_blocks();
         let mut drawn = vec![false; codes.len()];
-        for row in &self.layout.rows {
+        // a file drawn as its diagram keeps its rows as a note does
+        let whole = self.layout.is_file();
+        for row in (!whole)
+            .then(|| self.layout.rows_from(0))
+            .into_iter()
+            .flatten()
+        {
             if let RowKind::Diagram { block, .. } = row.kind
                 && let Some(d) = drawn.get_mut(block as usize)
             {
                 *d = true;
             }
         }
-        let diagram_of = |i: usize| match self.layout.rows[self.row(i) as usize].kind {
+        let diagram_of = |i: usize| match self.layout.row(self.row(i)).kind {
             RowKind::Diagram { block, .. } => Some(block),
             _ => roles
                 .code(self.seg(i).unit)
@@ -651,11 +657,12 @@ impl<'a> View<'a> {
             return "\n".repeat((lb - la) as usize);
         }
         let between = (prev.last + 1)..next.first;
-        let rows = self
-            .layout
-            .rows
-            .get(between.start as usize..between.end as usize);
-        let blank = rows.is_some_and(|rows| rows.iter().any(|r| r.kind == RowKind::Blank));
+        // none of a whole file's, its lines and no more
+        let mut rows = (!self.layout.is_file() && !between.is_empty())
+            .then(|| self.layout.rows_from(between.start).take(between.len()))
+            .into_iter()
+            .flatten();
+        let blank = rows.any(|r| r.kind == RowKind::Blank);
         if blank { "\n\n" } else { "\n" }.to_owned()
     }
 }
@@ -862,7 +869,7 @@ impl<'a> Shown<'a> {
         by_line.sort_unstable_by_key(|l| l.0);
         let mut order: Vec<Option<u32>> = Vec::new();
         let mut lines: Vec<(u32, usize)> = Vec::new();
-        for r in &layout.rows[rows.rows.start as usize..rows.rows.end as usize] {
+        for r in (layout.rows_from(rows.rows.start)).take(rows.rows.len()) {
             let line = r.src.start;
             if r.src.is_none() || lines.last().is_some_and(|l| l.0 == line) {
                 continue;
@@ -891,7 +898,7 @@ impl<'a> Shown<'a> {
     /// The position in the order shown of the row segment `i` is in, and its column.
     fn cell(&self, view: &View<'_>, i: usize) -> (usize, u16) {
         let s = view.seg(i);
-        let line = view.layout.rows[view.row(i) as usize].src.start;
+        let line = view.layout.row(view.row(i)).src.start;
         let row = (self.lines.binary_search_by_key(&line, |l| l.0)).map_or(0, |i| self.lines[i].1);
         let col =
             (self.cells.binary_search_by_key(&s.unit, |c| c.0)).map_or(0, |i| self.cells[i].2);

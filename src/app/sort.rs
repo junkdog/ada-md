@@ -291,7 +291,7 @@ mod tests {
     /// The name on each body row, grid or card, in the order they render.
     fn names(state: &State) -> Vec<String> {
         let layout = &state.doc.as_ref().unwrap().layout;
-        (0..layout.rows.len())
+        (0..layout.row_count() as usize)
             .map(|r| layout.row_text(r))
             .filter_map(|t| {
                 t.split(['│', ' '])
@@ -304,7 +304,7 @@ mod tests {
     /// The header row and the rule under it.
     fn header(state: &State) -> String {
         let layout = &state.doc.as_ref().unwrap().layout;
-        let r = (0..layout.rows.len())
+        let r = (0..layout.row_count() as usize)
             .find(|&r| layout.row_text(r).contains("Name"))
             .unwrap();
         format!("{}\n{}", layout.row_text(r), layout.row_text(r + 1))

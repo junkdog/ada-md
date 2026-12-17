@@ -16,6 +16,7 @@ pub use code::{
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::mem;
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -30,7 +31,7 @@ use crate::doc::{
 use crate::images;
 use crate::theme::{Glyphs, StyleKey};
 use file::FileRows;
-pub use file::Place;
+pub use file::{ReadRow, Reader};
 pub use splice::{Cut, splice};
 pub(crate) use splice::{put, reserve};
 use table::ColMeasure;
@@ -252,13 +253,12 @@ pub enum RowKind {
     Blank,
     /// Borders, rules, code-block padding.
     Decor,
-    /// A row of code: the block's [`CodeId`], the line within the block, the byte offset in the
-    /// (tab-expanded) line where this row's piece of it starts, and where that text is.
+    /// A row of code: the block's [`CodeId`], the line within the block, and the byte offset in
+    /// the (tab-expanded) line where this row's piece of it starts.
     Code {
         block: CodeId,
         line: u32,
         from: u32,
-        place: Place,
     },
     /// A row reserved for [`Layout::images`]`[slot]`, which paint draws over it.
     Image {
@@ -283,7 +283,7 @@ pub enum RowKind {
 pub struct Row {
     /// Its first span in [`Layout::spans`]: a row's spans run to the next row's first, the last
     /// row's to the end, so it doesn't keep its end (MEM-019). Read them with [`Layout::spans`].
-    /// A whole file's row has none, and this is the byte its text starts at ([`Place`]).
+    /// 0 in a whole file's row, which has none ([`mod@file`]).
     pub first_span: u32,
     /// The source lines this row renders; `LineRange::NONE` for decoration.
     pub src: LineRange,
@@ -514,17 +514,18 @@ pub struct Layout {
     pub numbers: u16,
     /// Blank columns on each side; the git gutter draws in the left one.
     pub margin: u16,
-    /// The arena all spans point into; in a whole file's layout, the lines not shown as they're
-    /// written.
+    /// The arena all spans point into.
     pub text: String,
     pub spans: Vec<Span>,
-    /// What the rows of a whole file have in common (LAY-016): set when the document is one, and
-    /// the layout then has no spans, search segments or row starts of them.
+    /// A whole file's rows (LAY-016, LAY-018): set when the document is one, and the layout then
+    /// keeps no text, spans, rows or search segments, which are told from the file's text.
     file: Option<FileRows>,
     /// Where the last span ends: the text's length once laid out. While a line is laid out, the
     /// text can run ahead of it ([`Builder::emit_line`] copies a run of segs before their spans).
     spans_end: u32,
-    pub rows: Vec<Row>,
+    /// The rows, but a whole file's: read them with [`Layout::row`], [`Layout::rows_from`] or a
+    /// [`Reader`].
+    rows: Vec<Row>,
     /// Top-level block index → its rows.
     pub block_rows: Vec<Range<u32>>,
     /// Anchor → first row (`u32::MAX` if it didn't render, or is a block id's, which
@@ -578,7 +579,29 @@ impl Layout {
     }
 
     pub fn row_count(&self) -> u32 {
-        self.rows.len() as u32
+        match &self.file {
+            Some(file) => file.row_count(),
+            None => self.rows.len() as u32,
+        }
+    }
+
+    /// Row `r`, if there is one.
+    pub fn get_row(&self, r: u32) -> Option<Row> {
+        match &self.file {
+            Some(file) => file.get(r),
+            None => self.rows.get(r as usize).copied(),
+        }
+    }
+
+    /// Row `r`, which there is.
+    pub fn row(&self, r: u32) -> Row {
+        self.get_row(r).expect("a row of the layout")
+    }
+
+    /// The rows from `r` on.
+    pub fn rows_from(&self, r: u32) -> impl Iterator<Item = Row> + '_ {
+        let mut reader = self.reader();
+        (r..self.row_count()).map(move |r| reader.read(r).row)
     }
 
     /// Whether only the head is laid out ([`relayout_head`]): what reads past it, or the
@@ -591,7 +614,7 @@ impl Layout {
     /// of code that doesn't wrap moves with it, cut at its block's window, empty when out of it.
     pub fn hit_cols(&self, hit: &Hit, code_x: u16) -> Range<u16> {
         let (Some(start), Some(RowKind::Code { block, .. })) =
-            (hit.window, self.rows.get(hit.row as usize).map(|r| r.kind))
+            (hit.window, self.get_row(hit.row).map(|r| r.kind))
         else {
             return hit.cols.clone();
         };
@@ -616,10 +639,19 @@ impl Layout {
     }
 
     /// Row `r`'s spans with their text.
-    pub fn spans<'a>(&'a self, r: usize) -> impl Iterator<Item = (&'a str, Span)> + 'a {
-        let made = self.file_spans(r);
-        let made = (0..5).map_while(move |i| made.as_ref()?.get(i).map(|(p, s)| (p.text, *s)));
-        made.chain(self.kept_spans(r).map(|(text, s)| (text, *s)))
+    pub fn spans(&self, r: usize) -> impl Iterator<Item = (Cow<'_, str>, Span)> {
+        let mut made = Vec::new();
+        if self.is_file() {
+            let row = self.reader().read(r as u32);
+            if let Some(shown) = row.shown()
+                && let Some(spans) = row.spans(&shown)
+            {
+                made.extend((spans.iter()).map(|(p, s)| (Cow::Owned(p.text.to_owned()), *s)));
+            }
+        }
+        let kept = self.kept_spans(r);
+        made.into_iter()
+            .chain(kept.map(|(text, s)| (Cow::Borrowed(text), *s)))
     }
 
     /// [`Layout::spans`] of a layout that keeps them, any but a whole file's.
@@ -644,6 +676,9 @@ impl Layout {
 
     /// The first row that renders `line`, or failing that the first row after it.
     pub fn row_for_line(&self, line: u32) -> Option<u32> {
+        if self.is_file() {
+            return self.file_row_for_line(line);
+        }
         self.rows
             .iter()
             .position(|r| r.src.contains(line))
@@ -670,7 +705,7 @@ impl Layout {
     /// How many search segments there are.
     pub fn seg_count(&self) -> usize {
         match &self.file {
-            Some(file) => file.segs_before(u32::MAX, self.rows.len()),
+            Some(file) => file.seg_count() as usize,
             None => self.search.len(),
         }
     }
@@ -678,7 +713,10 @@ impl Layout {
     /// Search segment `i`, counted in screen order: by row, then column.
     pub fn seg(&self, i: usize) -> SearchSeg {
         match &self.file {
-            Some(file) => (self.file_seg(file.seg_row(i) as usize)).expect("a row with a segment"),
+            Some(file) => {
+                let row = self.reader().read(file.seg_row(i));
+                row.seg().expect("a row with a segment")
+            }
             None => self.search[i],
         }
     }
@@ -688,10 +726,11 @@ impl Layout {
     pub fn segs(&self, range: Range<usize>) -> impl Iterator<Item = (usize, SearchSeg)> + '_ {
         let (kept, rows) = match &self.file {
             Some(_) if range.is_empty() => (0..0, 0..0),
-            Some(file) => (0..0, file.seg_row(range.start) as usize..self.rows.len()),
+            Some(file) => (0..0, file.seg_row(range.start)..file.row_count()),
             None => (range.clone(), 0..0),
         };
-        let made = rows.filter_map(|r| self.file_seg(r));
+        let mut reader = self.reader();
+        let made = rows.filter_map(move |r| reader.read(r).seg());
         let all = self.search[kept].iter().copied().chain(made);
         range.zip(all)
     }
@@ -700,7 +739,7 @@ impl Layout {
     /// easily told, and every one in another layout.
     pub fn unit_segs(&self, unit: UnitId) -> Range<usize> {
         if self.is_file() {
-            self.row_segs(self.file_unit_rows(unit, 0))
+            self.row_segs(self.file_unit_rows(unit))
         } else {
             0..self.search.len()
         }
@@ -730,7 +769,7 @@ impl Layout {
     /// The search segments on `rows`.
     pub fn row_segs(&self, rows: Range<u32>) -> Range<usize> {
         if let Some(file) = &self.file {
-            let at = |r| file.segs_before(r, self.rows.len());
+            let at = |r| file.segs_before(r) as usize;
             let start = at(rows.start);
             return start..at(rows.end).max(start);
         }
@@ -766,10 +805,24 @@ impl Layout {
 
     /// The line number `row` shows: the first source line it renders, unless the row before
     /// starts on the same line (a wrapped line, a paragraph's later rows).
-    pub fn line_number(&self, row: u32) -> Option<u32> {
-        let start = self.rows.get(row as usize)?.src.start;
-        let prev = row.checked_sub(1).map(|r| self.rows[r as usize].src.start);
-        (start != 0 && prev != Some(start)).then_some(start)
+    pub fn line_number(&self, row: &ReadRow) -> Option<u32> {
+        let start = row.row.src.start;
+        let goes_on = row.later().unwrap_or_else(|| {
+            (row.r.checked_sub(1)).is_some_and(|r| self.rows[r as usize].src.start == start)
+        });
+        (start != 0 && !goes_on).then_some(start)
+    }
+
+    /// The contiguous rows around row `r` whose source starts at the same line.
+    pub fn line_rows(&self, r: u32) -> Range<u32> {
+        let row = self.row(r);
+        if let (true, RowKind::Code { line, .. }) = (self.is_file(), row.kind) {
+            return self.file_line_rows(line);
+        }
+        let (before, after) = self.rows.split_at(r as usize);
+        let same = |other: &&Row| other.src.start == row.src.start;
+        let start = r - before.iter().rev().take_while(same).count() as u32;
+        start..r + after.iter().take_while(same).count() as u32
     }
 }
 
@@ -955,6 +1008,9 @@ enum Extent<'c> {
     /// large note's is painted from its [`Pieces`] instead, never stitched: stitched, print XL
     /// peaked 4.3 MiB higher, as each of print's threads has a malloc arena of its own.
     Alone,
+    /// As [`Extent::Alone`], for a print that reads the rows in order, the [`Reader`] an iterator: a
+    /// whole file's aren't counted first ([`Builder::counts`]), and [`Layout::row_count`] says 0.
+    InOrder,
 }
 
 /// Lay out the top-level blocks from `from` on to `extent`: the first block left, if any is.
@@ -962,7 +1018,7 @@ fn lay_out_extent(b: &mut Builder<'_>, from: usize, extent: Extent<'_>) -> Optio
     let len = b.doc.blocks.len();
     let (to, plan) = match extent {
         Extent::Head(rows) => return lay_out_blocks(b, from, len, Some(rows)),
-        Extent::Alone => return lay_out_blocks(b, from, len, None),
+        Extent::Alone | Extent::InOrder => return lay_out_blocks(b, from, len, None),
         Extent::Whole => (len, plan(b.doc, from..len, PIECE_WEIGHT, crate::cores())),
         Extent::To(to) => (to, plan(b.doc, from..to, PIECE_WEIGHT, crate::cores())),
         Extent::Cut(cuts, to) => {
@@ -983,20 +1039,23 @@ fn lay_out_extent(b: &mut Builder<'_>, from: usize, extent: Extent<'_>) -> Optio
 /// [`layout_measured`] for print, which reads only the rows: without the search segments and
 /// [`Layout::hits`], which only the TUI's search and link focus read (MEM-05: 2–3% of a print's
 /// instructions; XL's map is 1.6 MiB, though it sat in heap the peak held anyway). On this thread
-/// alone: a large note prints from its [`Pieces`] (LAY-015), unless it has marks or images.
-pub fn layout_print(doc: &Doc, measure: &Measure, glyphs: &Glyphs, params: LayoutParams) -> Layout {
+/// alone: a large note prints from its [`Pieces`] (LAY-015), unless it has marks or images. With
+/// `in_order`, the rows are only read in order, and a whole file's aren't counted: they're read from
+/// the first on, the [`Reader`] an iterator, and [`Layout::row_count`] says 0.
+pub fn layout_print(
+    doc: &Doc,
+    measure: &Measure,
+    glyphs: &Glyphs,
+    params: LayoutParams,
+    in_order: bool,
+) -> Layout {
     let spare = Layout::empty(params);
     let lines = doc.line_count();
-    relayout_lines(
-        doc,
-        measure,
-        glyphs,
-        params,
-        spare,
-        lines,
-        false,
-        Extent::Alone,
-    )
+    let extent = match in_order {
+        true => Extent::InOrder,
+        false => Extent::Alone,
+    };
+    relayout_lines(doc, measure, glyphs, params, spare, lines, false, extent)
 }
 
 /// [`layout_measured`] for a print with marks, which projects its matches through the search
@@ -1021,8 +1080,9 @@ pub fn layout_marked(
     )
 }
 
-/// [`layout_print`] for a piece of a longer file printed a piece at a time (O-52): its line
-/// numbers take the width the whole file's `lines` need, as they do in the other pieces.
+/// [`layout_print`] for a piece of a longer file printed a piece at a time (O-52), its rows read in
+/// order: its line numbers take the width the whole file's `lines` need, as they do in the other
+/// pieces.
 pub fn relayout_piece(
     doc: &Doc,
     glyphs: &Glyphs,
@@ -1038,7 +1098,7 @@ pub fn relayout_piece(
         spare,
         lines,
         false,
-        Extent::Alone,
+        Extent::InOrder,
     )
 }
 
@@ -1183,24 +1243,20 @@ fn relayout_lines(
         file,
         ..
     } = spare;
-    // the text of the file it was of, which may be another's by now
-    drop(file);
     text.clear();
     // A layout's text is 1.0–3.2× its source (median 1.4 over the vault's notes past 20 KB): room
     // for twice that up front, so it seldom grows. Grown by doubling, its capacity landed anywhere
     // up to twice its length, set by how the first bytes came, and a large text held both copies
     // while it moved (XL's print +2.7 MiB at O-24, which copies a line at a time). The room it
     // doesn't fill is never touched, so it isn't resident. The source is the last line's start. A
-    // whole file's layout copies only the lines it can't share, and takes room at the first
-    // ([`file`]); but a mermaid file's drawn diagram has spans and text as a note's does.
+    // whole file's layout keeps no text, spans or rows ([`file`]), and takes no room; but a mermaid
+    // file's drawn diagram has them as a note's does.
     let whole = match doc.blocks.first().map(|b| &b.kind) {
-        Some(BlockKind::Code(code)) if code.whole_file && code.diagram.is_none() => {
-            Some(code.text.len())
-        }
-        _ => None,
+        Some(BlockKind::Code(code)) => code.whole_file && code.diagram.is_none(),
+        _ => false,
     };
-    let source = whole.unwrap_or(doc.line_starts.last().map_or(0, |&s| s as usize));
-    let text_room = if whole.is_some() { 0 } else { 2 * source };
+    let source = doc.line_starts.last().map_or(0, |&s| s as usize);
+    let text_room = if whole { 0 } else { 2 * source };
     if text.capacity() < text_room - text_room / 8 {
         // as `room` does
         text = String::new();
@@ -1213,28 +1269,18 @@ fn relayout_lines(
     // step left the last copy in glibc's heap as a hole, XL's layout 15 MiB of them, and the
     // TUI's peak rose by them. A note's by its source, past the 90th percentile over the vault's
     // notes past 20 KB (per byte: spans 0.084, 0.123 at the 90th; rows 0.015, 0.020; segments
-    // 0.036, 0.047). A whole file's, as a printed piece of a log, whose rows run far longer than
-    // a note's (by the note's ratios, the 80 MB log's print +0.8–1.0 MiB): a row a line, and
-    // when long lines wrap, one more each row's width of its bytes, and an eighth over (a
-    // one-line JSON file is all wrapped rows); it keeps no spans or segments (LAY-016). A spare's
-    // buffers keep their room when it's near enough ([`room`]).
+    // 0.036, 0.047). A spare's buffers keep their room when it's near enough ([`room`]).
     let doc_lines = doc.line_count() as usize;
     let (span_room, row_room, seg_room) = match whole {
-        Some(_) => {
-            let row = usize::from(params.width - numbers)
-                .saturating_sub(2 * usize::from(margin))
-                .max(16);
-            let wraps = if params.code_wrap { source / row } else { 0 };
-            (0, doc_lines + wraps + wraps / 8, 0)
-        }
-        None => (source / 8, (source / 48).max(doc_lines), source / 20),
+        true => (0, 0, 0),
+        false => (source / 8, (source / 48).max(doc_lines), source / 20),
     };
     room(&mut spans, span_room);
     room(&mut rows, row_room);
     row_segs.clear();
     if screen {
         room(&mut search, seg_room);
-        if whole.is_none() {
+        if !whole {
             room(&mut row_segs, row_room + 1);
         }
     }
@@ -1255,7 +1301,8 @@ fn relayout_lines(
         margin,
         text,
         spans,
-        file: None,
+        // its buffer, for the next whole file's (`file::layout_from`)
+        file: file.filter(|_| whole).map(FileRows::emptied),
         spans_end: 0,
         rows,
         block_rows,
@@ -1271,6 +1318,7 @@ fn relayout_lines(
         rest: None,
     };
     let mut b = Builder::new(doc, measure, glyphs, out, screen);
+    b.counts = !matches!(extent, Extent::InOrder);
     b.out.rest = lay_out_extent(&mut b, 0, extent);
     if screen {
         b.out.end_segs();
@@ -1756,6 +1804,7 @@ impl<'a> Builder<'a> {
             params: inner,
             out,
             screen,
+            counts: true,
             prefixes: Vec::new(),
             spare,
             prefix_width: 0,
@@ -1849,6 +1898,9 @@ struct Builder<'a> {
     out: Layout,
     /// Whether to record [`Layout::search`] and [`Layout::hits`]: not for print (MEM-05).
     screen: bool,
+    /// Whether to count a whole file's rows: not where they're read in order, which finds the end
+    /// as it comes to it ([`Extent::InOrder`], LAY-018).
+    counts: bool,
     prefixes: Vec<Prefix>,
     /// Prefixes popped, kept for [`Builder::push_prefix_of`] to write over: each quote's bar,
     /// item's bullet and callout's icon took three allocations, and quotes' layout spent 7% of
@@ -2327,11 +2379,17 @@ impl Builder<'_> {
 
     /// A link's cells in a row of code (FEAT-029): in one that doesn't wrap, `window` is the
     /// column its block's window starts at.
-    fn code_hit(&mut self, cols: Range<u16>, link: LinkId, joined: bool, window: Option<u16>) {
+    fn code_hit(
+        &mut self,
+        row: u32,
+        cols: Range<u16>,
+        link: LinkId,
+        joined: bool,
+        window: Option<u16>,
+    ) {
         if !self.screen || cols.is_empty() {
             return;
         }
-        let row = self.out.row_count();
         self.out.hits.push(Hit {
             row,
             cols,

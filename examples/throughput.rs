@@ -492,7 +492,7 @@ mod linux {
                     .collect::<Vec<_>>()
             };
             if self.args.stage("layout") {
-                let rows: usize = lay().iter().map(|l| l.rows.len()).sum();
+                let rows: usize = lay().iter().map(|l| l.row_count() as usize).sum();
                 let extra = format!(",\"rows\":{rows}");
                 self.cell(input, "layout", &extra, lay);
             }

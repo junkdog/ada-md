@@ -11,7 +11,7 @@ use crate::app::LinkState;
 use crate::doc::{CodeId, InlineStyle};
 use crate::highlight::{self, Highlights, Rule, Run, Words};
 pub use crate::layout::file::Cut;
-use crate::layout::{Layout, RowKind, Span};
+use crate::layout::{Layout, ReadRow, RowKind, Span};
 use crate::theme::{StyleKey, Theme};
 
 /// A laid-out span's style.
@@ -73,14 +73,15 @@ impl Painter<'_> {
     /// Paint rows starting at `scroll` into `area`.
     pub fn rows(&self, buf: &mut Grid, area: Rect, scroll: u32) {
         let rows = scroll..self.layout.row_count();
+        let mut reader = self.layout.reader();
         for (y, r) in (area.y..area.bottom()).zip(rows) {
-            self.row_into(buf, area.x, y, area.right(), r);
+            self.row_into(buf, area.x, y, area.right(), &reader.read(r));
         }
     }
 
-    /// Paint row `r` on line `y`, from `x` up to `right`.
-    pub fn row_into(&self, buf: &mut Grid, mut x: u16, y: u16, right: u16, r: u32) {
-        self.row(r, &mut |text: &str, style| {
+    /// Paint `row` on line `y`, from `x` up to `right`.
+    pub fn row_into(&self, buf: &mut Grid, mut x: u16, y: u16, right: u16, row: &ReadRow) {
+        self.row(row, &mut |text: &str, style| {
             if x < right {
                 (x, _) = buf.set_stringn(x, y, text, usize::from(right - x), style);
             }
@@ -89,10 +90,12 @@ impl Painter<'_> {
 
     /// Row `row`'s line number, right-aligned in the [`Layout::numbers`] columns with a space
     /// after it, or blanks.
-    pub fn number(&self, row: u32, emit: &mut impl Emit) {
+    pub fn number(&self, row: &ReadRow, emit: &mut impl Emit) {
         let width = usize::from(self.layout.numbers);
+        if width == 0 {
+            return;
+        }
         match self.layout.line_number(row) {
-            _ if width == 0 => {}
             Some(n) => {
                 let style = self.theme.style(StyleKey::LineNumber);
                 emit.text(&format!("{n:>w$} ", w = width - 1), style);
@@ -102,16 +105,13 @@ impl Painter<'_> {
     }
 
     /// A row's styled pieces, left to right. Their widths add up to the row's.
-    pub fn row(&self, r: u32, emit: &mut impl Emit) {
-        let (row, r) = (&self.layout.rows[r as usize], r as usize);
+    pub fn row(&self, read: &ReadRow, emit: &mut impl Emit) {
+        let (row, r) = (&read.row, read.r as usize);
         if let RowKind::Diagram { block, x } = row.kind {
             self.diagram_row(r, block, x, emit);
             return;
         }
-        let RowKind::Code {
-            block, line, from, ..
-        } = row.kind
-        else {
+        let RowKind::Code { block, line, from } = row.kind else {
             let Some(stripe) = &row.stripe() else {
                 for (piece, span) in self.cuts(r) {
                     emit.span(piece, span, false, || self.style(span));
@@ -165,7 +165,8 @@ impl Painter<'_> {
             )
         };
         // a whole file's are made here, a block's in a note kept
-        let made = self.layout.file_spans(r);
+        let shown = read.shown();
+        let made = shown.as_ref().and_then(|shown| read.spans(shown));
         let kept: Vec<_> = match &made {
             Some(_) => Vec::new(),
             None => self.cuts(r).map(|(cut, span)| (cut, *span)).collect(),
@@ -250,11 +251,11 @@ impl Painter<'_> {
             let at = usize::from(col);
             col += span.width;
             if at < usize::from(start) {
-                emit.text(text, style);
+                emit.text(&text, style);
                 continue;
             }
             let local = at - usize::from(start);
-            let (lead, piece, trail) = slice(text, local, x, x + window);
+            let (lead, piece, trail) = slice(&text, local, x, x + window);
             for part in [" ".repeat(lead), piece.to_owned(), " ".repeat(trail)] {
                 if !part.is_empty() {
                     shown.push((part, style));
@@ -672,10 +673,10 @@ mod tests {
                 links: &[],
             };
             (0..l.row_count())
-                .filter(|&r| matches!(l.rows[r as usize].kind, RowKind::Diagram { .. }))
+                .filter(|&r| matches!(l.row(r).kind, RowKind::Diagram { .. }))
                 .map(|r| {
                     let mut s = String::new();
-                    p.row(r, &mut |t: &str, _| s.push_str(t));
+                    p.row(&l.reader().read(r), &mut |t: &str, _| s.push_str(t));
                     s
                 })
                 .collect()

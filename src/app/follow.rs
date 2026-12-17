@@ -185,11 +185,7 @@ impl State {
         }
         // rows laid out again (the line numbers grew a digit) keep the place by its line
         if doc.layout.row_count() < rows
-            || doc
-                .layout
-                .rows
-                .get(rows as usize)
-                .is_some_and(|r| r.src.start == 0)
+            || (doc.layout.get_row(rows)).is_some_and(|r| r.src.start == 0)
         {
             self.scroll = anchor.map_or(0, |a| a.restore(&doc.layout));
         }

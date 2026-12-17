@@ -169,19 +169,10 @@ pub fn rows(layout: &Layout, files: &[DiffFile]) -> Vec<Option<u32>> {
 }
 
 /// The rows `lines` (from 1, ascending) start on in `layout`, `None` past its end: a diff's
-/// files, a man page's sections (X-188). Its rows run in source order, as a whole file's do,
-/// so one pass finds them all: each is what `Layout::row_for_line` would answer.
+/// files, a man page's sections (X-188). Both are whole files, whose rows are told from the line.
 pub fn rows_of(layout: &Layout, lines: impl IntoIterator<Item = u32>) -> Vec<Option<u32>> {
-    let rows = &layout.rows;
-    let mut r = 0;
-    lines
-        .into_iter()
-        .map(|line| {
-            while r < rows.len() && !(rows[r].src.contains(line) || rows[r].src.start > line) {
-                r += 1;
-            }
-            (r < rows.len()).then_some(r as u32)
-        })
+    (lines.into_iter())
+        .map(|line| layout.row_for_line(line))
         .collect()
 }
 

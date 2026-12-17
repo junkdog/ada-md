@@ -63,15 +63,17 @@ pub fn view(state: &State, buf: &mut Grid) {
             ..doc_area
         };
         // the grid is blank, and the text style is already over it
+        let mut reader = layout.reader();
         for &(y, r) in &lines {
             if r < layout.row_count() {
+                let row = reader.read(r);
                 if numbers > 0 {
                     let mut x = doc_area.x;
-                    painter.number(r, &mut |text: &str, style| {
+                    painter.number(&row, &mut |text: &str, style| {
                         (x, _) = buf.set_stringn(x, y, text, usize::from(numbers), style);
                     });
                 }
-                painter.row_into(buf, rows_area.x, y, rows_area.right(), r);
+                painter.row_into(buf, rows_area.x, y, rows_area.right(), &row);
             }
         }
         overlays(buf, rows_area, state, doc, &lines);
@@ -234,7 +236,7 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
         let page = theme.style(StyleKey::Text).bg.unwrap_or(Color::RESET);
         let block = theme.style(StyleKey::CodeBlock).bg.unwrap_or(Color::RESET);
         for &(y, r) in lines {
-            let Some(row) = layout.rows.get(r as usize).filter(|row| row.src == src) else {
+            let Some(row) = layout.get_row(r).filter(|row| row.src == src) else {
                 continue;
             };
             let line = Rect::new(area.x, y, area.width, 1);
@@ -250,9 +252,7 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
         for &(y, r) in lines {
             let first = layout.hits.partition_point(|h| h.row < r);
             for hit in layout.hits[first..].iter().take_while(|h| h.row == r) {
-                if doc.shows(hit.link)
-                    && matches!(layout.rows[r as usize].kind, RowKind::Code { .. })
-                {
+                if doc.shows(hit.link) && matches!(layout.row(r).kind, RowKind::Code { .. }) {
                     patch(buf, y, layout.hit_cols(hit, state.code_x), StyleKey::Link);
                 }
             }
@@ -268,7 +268,7 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
                 } else {
                     StyleKey::SearchMatch
                 };
-                let cols = match (cells.window, layout.rows[r as usize].kind) {
+                let cols = match (cells.window, layout.row(r).kind) {
                     (Some(start), RowKind::Code { block, .. } | RowKind::Diagram { block, .. }) => {
                         let info = layout.code.get(block as usize).copied().unwrap_or_default();
                         let x = state.code_x.min(info.max_x());

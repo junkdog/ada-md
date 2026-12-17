@@ -164,31 +164,26 @@ impl LineMarks {
     /// borders) bridges the rows around it when both carry the same mark, so a changed run
     /// reads as one bar; never a deletion, which marks a point, not a span.
     pub fn row_mark(&self, layout: &Layout, row: u32) -> Option<Mark> {
-        let rows = &layout.rows;
-        if !rows.get(row as usize)?.src.is_none() {
+        if !layout.get_row(row)?.src.is_none() {
             return self.source_row_mark(layout, row);
         }
-        let (before, after) = rows.split_at(row as usize);
-        let above = before.iter().rposition(|r| !r.src.is_none())?;
-        let below = row as usize + after.iter().position(|r| !r.src.is_none())?;
-        let mark = self.source_row_mark(layout, above as u32)?;
-        (mark.kind != Kind::Deleted && self.source_row_mark(layout, below as u32) == Some(mark))
+        let sourced = |&r: &u32| !layout.row(r).src.is_none();
+        let above = (0..row).rev().find(sourced)?;
+        let below = (row..layout.row_count()).find(sourced)?;
+        let mark = self.source_row_mark(layout, above)?;
+        (mark.kind != Kind::Deleted && self.source_row_mark(layout, below) == Some(mark))
             .then_some(mark)
     }
 
     /// [`Self::row_mark`] for a row that renders source lines.
     fn source_row_mark(&self, layout: &Layout, row: u32) -> Option<Mark> {
-        let rows = &layout.rows;
-        let src = rows.get(row as usize)?.src;
+        let mut rows = layout.rows_from(row).map(|r| r.src);
+        let src = rows.next()?;
         if self.untracked {
             return self.strongest(src);
         }
         // This row owns the deletions after its first line, up to the next row's first line.
-        let next = rows[row as usize + 1..]
-            .iter()
-            .map(|r| r.src)
-            .find(|s| !s.is_none())
-            .map_or(u32::MAX, |s| s.start);
+        let next = rows.find(|s| !s.is_none()).map_or(u32::MAX, |s| s.start);
         let owned = src.start..next.max(src.start);
         let last = src.end.max(owned.end.saturating_sub(1));
         let from = self.marks.partition_point(|&(l, _)| l < src.start);
@@ -400,7 +395,7 @@ mod tests {
             images: None,
         };
         let layout = crate::layout::layout(&doc, &theme.glyphs, params);
-        let rows: Vec<_> = layout.rows.iter().map(|r| r.src).collect();
+        let rows: Vec<_> = layout.rows_from(0).map(|r| r.src).collect();
         // alpha beta gamma / delta / (blank) / next
         let line = LineRange::line;
         assert_eq!(rows, [line(1), line(1), LineRange::NONE, line(3)]);
@@ -437,7 +432,7 @@ mod tests {
         };
         let layout = crate::layout::layout(&doc, &theme.glyphs, params);
         let line = LineRange::line;
-        let rows: Vec<_> = layout.rows.iter().map(|r| r.src).collect();
+        let rows: Vec<_> = layout.rows_from(0).map(|r| r.src).collect();
         assert_eq!(
             rows,
             [line(1), LineRange::NONE, line(3), LineRange::NONE, line(5)]

@@ -50,7 +50,7 @@ fn params(width: u16) -> LayoutParams {
 
 fn render(layout: &Layout) -> String {
     let mut out = String::new();
-    for (i, row) in layout.rows.iter().enumerate() {
+    for (i, row) in layout.rows_from(0).enumerate() {
         let src = if row.src.is_none() {
             "     ".to_owned()
         } else if row.src.start == row.src.end {
@@ -179,7 +179,7 @@ fn a_layout_cut_into_pieces_is_the_whole_layout() {
                 ..params(width)
             };
             let whole = format!("{:?}", layout_measured(&doc, &measure, g, p));
-            let print = format!("{:?}", layout_print(&doc, &measure, g, p));
+            let print = format!("{:?}", layout_print(&doc, &measure, g, p, false));
             let marked = format!("{:?}", layout_marked(&doc, &measure, g, p));
             assert_eq!(marked, whole, "{name} at {width}, marked print");
             for cuts in &sets {
@@ -311,7 +311,7 @@ fn print_layout_is_the_screen_layout_without_search_and_hits() {
         let measure = Measure::new(&doc, &theme.glyphs);
         for width in [24, 80] {
             let mut screen = layout_measured(&doc, &measure, &theme.glyphs, params(width));
-            let print = layout_print(&doc, &measure, &theme.glyphs, params(width));
+            let print = layout_print(&doc, &measure, &theme.glyphs, params(width), false);
             assert!(print.search.is_empty() && print.hits.is_empty(), "{name}");
             assert!(print.row_segs.is_empty(), "{name}");
             screen.search.clear();
@@ -416,9 +416,7 @@ fn a_whole_file_has_no_frame() {
             ..params(40)
         };
         let l = layout(doc, &theme.glyphs, params);
-        let kinds: Vec<_> = l
-            .rows
-            .iter()
+        let kinds: Vec<_> = (l.rows_from(0))
             .map(|r| matches!(r.kind, RowKind::Code { .. }))
             .collect();
         (kinds, l.row_text(0).trim().to_owned())
@@ -497,7 +495,7 @@ pub(crate) fn check_search_segs(l: &Layout, map: &crate::search::SearchMap, what
             );
         }
         last = r;
-        let row = &l.rows[r as usize];
+        let row = l.row(r);
         if !l.params.code_wrap && matches!(row.kind, RowKind::Code { .. }) {
             continue;
         }
@@ -523,9 +521,10 @@ pub(crate) fn check_search_segs(l: &Layout, map: &crate::search::SearchMap, what
 }
 
 pub(crate) fn check_invariants(l: &Layout, footnote_block: Option<usize>, what: &str) {
-    let end = footnote_block.map_or(l.rows.len(), |b| l.block_rows[b].start as usize);
+    let rows = l.row_count() as usize;
+    let end = footnote_block.map_or(rows, |b| l.block_rows[b].start as usize);
     let mut last = 0;
-    for (i, row) in l.rows.iter().enumerate() {
+    for (i, row) in l.rows_from(0).enumerate() {
         let text = l.row_text(i);
         let width: u16 = l.spans(i).map(|(_, s)| s.width).sum();
         // A no-wrap code span is a window onto its whole line, so only its width is fixed.
@@ -811,7 +810,7 @@ fn cells_keep_links_and_styles_when_wrapped() {
     let bold: Vec<_> = (0..l.rows.len())
         .flat_map(|r| l.spans(r))
         .filter(|(_, s)| s.inline.contains(crate::doc::InlineStyle::STRONG))
-        .map(|(t, _)| t.trim())
+        .map(|(t, _)| t.trim().to_owned())
         .collect();
     assert_eq!(bold.join(" "), "bold words here");
 }
@@ -1128,13 +1127,13 @@ fn line_numbers_take_columns_and_number_first_rows() {
     let plain = layout(&doc, &theme.glyphs, params(40));
     assert_eq!((l.numbers, plain.numbers), (3, 0), "two digits and a space");
     assert_eq!(l.params.width, 40, "relayouts compare the width asked for");
-    assert!(l.rows.len() > plain.rows.len(), "the rows have less room");
-    for i in 0..l.rows.len() {
+    assert!(l.row_count() > plain.row_count(), "the rows have less room");
+    for i in 0..l.row_count() as usize {
         let width: u16 = l.spans(i).map(|(_, s)| s.width).sum();
         assert!(width <= 40 - 3, "row {i} is {width} wide");
     }
     let shown: Vec<u32> = (0..l.row_count())
-        .filter_map(|r| l.line_number(r))
+        .filter_map(|r| l.line_number(&l.reader().read(r)))
         .collect();
     assert_eq!(shown, (1..=12).collect::<Vec<_>>());
 
@@ -1151,7 +1150,7 @@ fn pads_and_nbsps_show_as_spaces() {
     let theme = Theme::builtin();
     let md = "# Head `h`\n\nsee `x`  then\u{a0}`y` ok\n\nplain `a`  b  c\n\n| k `v` |\n|---|\n| `w`  z |\n";
     let l = layout(&parse(md), &theme.glyphs, params(40));
-    let rows: Vec<_> = (0..l.rows.len()).map(|i| l.row_text(i)).collect();
+    let rows: Vec<_> = (0..l.row_count() as usize).map(|i| l.row_text(i)).collect();
     assert_eq!(
         rows,
         [
@@ -1267,7 +1266,7 @@ fn shown_code_is_the_code_laid_out() {
     }
 }
 
-/// LAY-016: a whole file's rows, which keep no text, spans or search segments, read as the same
+/// LAY-016, LAY-018: a whole file's rows, told from its text and none of them kept, read as the same
 /// lines do in a block of a note, which keeps them all: whatever the lines hold (tabs, other
 /// control characters, NBSPs, wide and combining characters, CRLF, nothing), however they wrap,
 /// and wherever the file was cut when it grew. A search finds the same in both, though the file's
@@ -1339,12 +1338,40 @@ fn a_whole_files_rows_read_as_a_blocks() {
         let (file, note) = (layout(&doc, &glyphs, p), layout(&block, &glyphs, p));
         assert!(file.is_file() && !note.is_file(), "{what}");
         assert!(file.spans.is_empty() && file.search.is_empty(), "{what}");
+        assert!(file.rows.is_empty() && file.text.is_empty(), "{what}");
         // the block's rows between its top and bottom ones
-        assert_eq!(file.rows.len() + 2, note.rows.len(), "{what}");
-        let shown =
-            |(t, s): (&str, super::Span)| (t.to_owned(), s.width, s.key, s.inline, s.link());
-        for r in 0..file.rows.len() {
-            let (a, b) = (&file.rows[r], &note.rows[r + 1]);
+        let rows = file.row_count() as usize;
+        assert_eq!(rows + 2, note.rows.len(), "{what}");
+        let shown = |(t, s): (std::borrow::Cow<str>, super::Span)| {
+            (t.into_owned(), s.width, s.key, s.inline, s.link())
+        };
+        // read one from the other, and each on its own
+        let in_order: Vec<_> = file.rows_from(0).collect();
+        assert_eq!(in_order.len(), rows, "{what}");
+        // a print reads them in order, and doesn't count them
+        let print = layout_print(&doc, &Measure::new(&doc, &glyphs), &glyphs, p, true);
+        assert_eq!(print.row_count(), 0, "{what}");
+        for print in [&print, &file] {
+            let read = print.reader().map(|r| {
+                let text = r.shown().map(|s| s.text().to_owned());
+                (r.r, r.row.src, r.row.kind, text)
+            });
+            let want = (0..).zip(&in_order).map(|(r, row)| {
+                let spans = file.spans(r as usize);
+                let text = spans.filter(|(_, s)| s.key == crate::theme::StyleKey::CodeText);
+                let text: String = text.map(|(t, _)| t).collect();
+                (r, row.src, row.kind, Some(text))
+            });
+            assert!(read.eq(want), "{what}");
+        }
+        let mut reader = file.reader();
+        for _ in 0..rows.min(8) {
+            let r = next(rows);
+            assert_eq!(reader.read(r as u32).row.kind, in_order[r].kind, "{what}");
+        }
+        for r in 0..rows {
+            let (a, b) = (&file.row(r as u32), &note.rows[r + 1]);
+            assert_eq!((a.src, a.kind), (in_order[r].src, in_order[r].kind));
             let at = |k| match k {
                 RowKind::Code { line, from, .. } => (line, from),
                 k => panic!("{what}: {k:?}"),
@@ -1365,9 +1392,23 @@ fn a_whole_files_rows_read_as_a_blocks() {
             assert_eq!(file.seg(i), seg, "{what}");
             assert_eq!(file.seg_row(i) + 1, note.seg_row(i), "{what}");
             assert!(file.unit_segs(seg.unit).contains(&i), "{what}");
-            for near in [0, file.seg_row(i), file.row_count()] {
-                let rows = file.file_unit_rows(seg.unit, near);
-                assert!(rows.contains(&file.seg_row(i)), "{what}");
+            let on = file.file_unit_rows(seg.unit);
+            assert!(on.contains(&file.seg_row(i)), "{what}");
+        }
+        // the rows of each line, and the first of each source line and of those past the last
+        for line in 0..doc.unit_count + 2 {
+            let on: Vec<u32> = (0..rows as u32)
+                .filter(|&r| in_order[r as usize].src.start == line + 1)
+                .collect();
+            assert_eq!(file.file_line_rows(line).collect::<Vec<_>>(), on, "{what}");
+            let first = in_order.iter().position(|r| r.src.start > line);
+            assert_eq!(
+                file.row_for_line(line + 1),
+                first.map(|r| r as u32),
+                "{what}"
+            );
+            for &r in &on {
+                assert_eq!(file.line_rows(r).collect::<Vec<_>>(), on, "{what}");
             }
         }
         assert_eq!(file.code, note.code, "{what}");
@@ -1520,12 +1561,12 @@ fn appended_lines_lay_out_as_the_whole_file() {
         let segs = |l: &Layout| l.segs(0..l.seg_count()).collect::<Vec<_>>();
         assert_eq!(segs(&grown), segs(&whole), "{case}");
         assert_eq!(grown.block_rows, whole.block_rows, "{case}");
-        let kinds = |l: &Layout| {
-            (0..l.rows.len())
-                .map(|r| (l.rows[r].kind, l.row_spans(r)))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(kinds(&grown), kinds(&whole), "{case}");
+        assert_eq!(grown.row_count(), whole.row_count(), "{case}");
+        for (r, (a, b)) in grown.rows_from(0).zip(whole.rows_from(0)).enumerate() {
+            assert_eq!(a.kind, b.kind, "{case}");
+            let spans: Vec<_> = grown.spans(r).collect();
+            assert_eq!(spans, whole.spans(r).collect::<Vec<_>>(), "{case}");
+        }
         let shape = |l: &Layout| (l.code[0].width, l.code[0].window, l.numbers, l.margin);
         assert_eq!(shape(&grown), shape(&whole), "{case}");
     }

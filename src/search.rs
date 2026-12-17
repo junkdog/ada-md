@@ -22,7 +22,7 @@ use crate::doc::{
     Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, RunKind, UnitId, code_lines,
 };
 use crate::geom;
-use crate::layout::{self, Layout, RowKind, SearchSeg, expand_tabs, wrap};
+use crate::layout::{self, Layout, RowKind, expand_tabs, wrap};
 use crate::theme::Glyphs;
 
 /// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI.
@@ -463,8 +463,45 @@ impl Projection {
 
 /// [`cells`] in a whole file (LAY-016): its units are its lines, each on rows of its own one after
 /// the other, and a file's links hide no text, so the matches and the rows they show on are walked
-/// together, with no segment looked up or sorted.
+/// together, with no segment looked up or sorted: a [`SHARE`] of the matches at a time on the
+/// [crew](crate::crew), when there are several.
 fn file_cells(
+    map: &SearchMap,
+    matches: &[Match],
+    which: &[Range<u32>],
+    layout: &Layout,
+) -> Vec<Cells> {
+    let count: usize = which.iter().map(ExactSizeIterator::len).sum();
+    if count < 2 * SHARE {
+        return walk_cells(map, matches, which, layout);
+    }
+    let (mut shares, mut share) = (Vec::new(), Vec::new());
+    let mut room = SHARE as u32;
+    for range in which {
+        let mut range = range.clone();
+        while !range.is_empty() {
+            let end = range.end.min(range.start.saturating_add(room));
+            room -= end - range.start;
+            share.push(range.start..end);
+            range.start = end;
+            if room == 0 {
+                shares.push(std::mem::take(&mut share));
+                room = SHARE as u32;
+            }
+        }
+    }
+    shares.push(share);
+    let cells = crate::crew::pieces(shares.len(), |k| {
+        walk_cells(map, matches, &shares[k], layout)
+    });
+    cells.concat()
+}
+
+/// Matches whose rows a thread looks up at a time ([`file_cells`]): ~0.2 ms of them.
+const SHARE: usize = if cfg!(test) { 3 } else { 8 << 10 };
+
+/// [`file_cells`] on one thread.
+fn walk_cells(
     map: &SearchMap,
     matches: &[Match],
     which: &[Range<u32>],
@@ -472,13 +509,13 @@ fn file_cells(
 ) -> Vec<Cells> {
     let nowrap = !layout.params.code_wrap;
     let mut cells = Vec::new();
-    // the unit of the match before, its rows and its text
-    let mut on = (UnitId::MAX, 0..0u32, "");
-    // the row looked at last, with its segment: its line's end is sought once, not for each match
-    // on a line of megabytes
-    let mut held: Option<(u32, SearchSeg)> = None;
-    // that row again, a byte on it, and the columns from the segment's start to the byte: a
-    // no-wrap line of n matches is measured once, not n times (F-012)
+    let Some(mut walk) = layout.file_walk() else {
+        return cells;
+    };
+    // the unit of the match before, and its text
+    let mut on = (UnitId::MAX, "");
+    // a row, a byte on it, and the columns from its segment's start to the byte: a no-wrap line of n
+    // matches is measured once, not n times (F-012)
     let mut measured = (u32::MAX, 0, 0);
     for at in which.iter().cloned().flatten() {
         let m = &matches[at as usize];
@@ -487,23 +524,12 @@ fn file_cells(
             "a whole file hides no text"
         );
         if on.0 != m.unit {
-            let rows = layout.file_unit_rows(m.unit, on.1.start);
-            on = (m.unit, rows, map.unit_text(m.unit));
+            on = (m.unit, map.unit_text(m.unit));
         }
-        let text = on.2;
+        let text = on.1;
         // from the row the match starts on
-        let from = held.map_or(0, |(r, _)| r);
-        for row in layout.file_rows_from(on.1.clone(), m.start, from) {
-            let seg = match held {
-                Some((r, seg)) if r == row => seg,
-                _ => {
-                    let Some(seg) = layout.file_seg(row as usize) else {
-                        break;
-                    };
-                    held = Some((row, seg));
-                    seg
-                }
-            };
+        walk.go_to_byte(m.unit, m.start);
+        while let Some((row, seg)) = walk.seg() {
             let (a, b) = (m.start.max(seg.start), m.end.min(seg.end));
             if a >= b {
                 break;
@@ -525,6 +551,9 @@ fn file_cells(
                 hidden: false,
                 window: nowrap.then_some(seg.col),
             });
+            if m.end <= seg.end || !walk.go_on() {
+                break;
+            }
         }
     }
     debug_assert!(cells.is_sorted_by_key(|c| (c.row, c.cols.start)));
@@ -631,7 +660,7 @@ fn cells(map: &SearchMap, matches: &[Match], which: &[Range<u32>], layout: &Layo
                     };
                     let row = layout.seg_row_from(i as usize, near);
                     near = row;
-                    let window = match layout.rows[row as usize].kind {
+                    let window = match layout.row(row).kind {
                         RowKind::Code { .. } if nowrap => Some(seg.col),
                         // a diagram scrolls sideways whether code wraps or not
                         RowKind::Diagram { x, .. } => Some(x),
@@ -973,7 +1002,7 @@ mod tests {
         let layout = crate::layout::layout(&doc, &theme.glyphs, params(80));
         let proj = Projection::new(&map, &matches, &layout);
         let c = &proj.cells[0];
-        let RowKind::Diagram { x, .. } = layout.rows[c.row as usize].kind else {
+        let RowKind::Diagram { x, .. } = layout.row(c.row).kind else {
             panic!("not a diagram row");
         };
         assert!(x > 0, "inside the quote");

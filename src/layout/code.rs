@@ -1,7 +1,7 @@
 //! Code blocks (ADR-20): a background-filled block with the language on its top row, but in a
 //! print ([`LayoutParams::code_labels`](super::LayoutParams::code_labels)), and a row closing
 //! it. Those rows frame a fenced block in a note: a [whole file](crate::doc::CodeBlock::whole_file)
-//! is its lines alone, viewed or printed, and its rows keep no text of their own ([`file`]).
+//! is its lines alone, viewed or printed, and its rows are told from its text, not kept ([`file`]).
 //! With `code_wrap` on, long lines wrap with the theme's `↪`. With it off, each source line is
 //! one row whose code span is a fixed-width window, sliced at paint time by the shared horizontal offset, so scrolling
 //! sideways never relayouts. Highlighting is overlaid at paint, too. A printed file of code, or
@@ -13,7 +13,7 @@ use std::borrow::Cow;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::file::{self, Place};
+use super::file;
 use super::wrap::{cut, text_width};
 use super::{Builder, CodeInfo, RowKind, push_span};
 use crate::doc::{CodeBlock, InlineStyle, LineRange, code_lines};
@@ -87,7 +87,6 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
                     block,
                     line: n as u32,
                     from,
-                    place: Place::Spans,
                 };
                 b.end_row(line_src, kind);
                 from += chunk.len() as u32;
@@ -109,7 +108,6 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
                 block,
                 line: n as u32,
                 from: 0,
-                place: Place::Spans,
             };
             b.end_row(line_src, kind);
         }

@@ -41,7 +41,7 @@ fn main() {
         images: None,
     };
     let t = Instant::now();
-    let rows = layout::layout(&doc, &theme.glyphs, params).rows.len();
+    let rows = layout::layout(&doc, &theme.glyphs, params).row_count();
     time("layout", t);
     let syntax = Arc::new(SyntaxTheme::new(&theme.syntax));
     for name in ["highlight cold", "highlight warm"] {

@@ -315,8 +315,8 @@ impl Paint<'_> {
         };
         let mut out = Vec::with_capacity(piece.text.len() * 2);
         let mut sgr = Sgr::new();
-        for (r, row) in layout.rows.iter().enumerate() {
-            let line = start_line(&painter, &Overlay::default(), r, row, &mut out, &mut sgr);
+        for row in layout.reader() {
+            let line = start_line(&painter, &Overlay::default(), &row, &mut out, &mut sgr);
             end_line(&line, &mut out);
         }
         (out, layout)

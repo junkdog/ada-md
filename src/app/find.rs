@@ -160,7 +160,7 @@ pub(super) fn link_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
             .spans(hit.row as usize)
             .filter(|(_, s)| s.link() == Some(hit.link))
         {
-            text.push_str(t);
+            text.push_str(&t);
         }
     }
     for entry in &mut entries {
@@ -284,7 +284,7 @@ impl State {
         let block = self
             .doc
             .as_ref()
-            .and_then(|d| match d.layout.rows[row as usize].kind {
+            .and_then(|d| match d.layout.row(row).kind {
                 RowKind::Code { block, .. } | RowKind::Diagram { block, .. } => {
                     d.layout.code.get(block as usize).copied()
                 }
