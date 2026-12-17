@@ -284,7 +284,7 @@
        "{" punctuation.definition.block.ts
        "yield" keyword.control.flow.ts
        "*" keyword.generator.asterisk.ts
-       "other" entity.name.function.ts
+       "other" meta.function-call.ts entity.name.function.ts
        "<" punctuation.definition.typeparameters.begin.ts
        "U" entity.name.type.ts
        ">" punctuation.definition.typeparameters.end.ts
@@ -772,7 +772,7 @@
        "=" keyword.operator.assignment.ts
        "styled" variable.other.object.ts
        "." punctuation.accessor.ts
-       "button" entity.name.function.ts
+       "button" meta.function-call.ts entity.name.function.ts
        "<" punctuation.definition.typeparameters.begin.ts
        "{" punctuation.definition.block.ts
        "$on" variable.object.property.ts

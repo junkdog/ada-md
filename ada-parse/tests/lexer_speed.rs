@@ -101,6 +101,9 @@ const LANGS: &[(&str, Lang)] = &[
     // 27's text format files (TensorFlow, Google Fonts, Apollo, MediaPipe…)
     ("proto", Lang::Protobuf),
     ("textproto", Lang::TextProto),
+    // X-198's corpora: 88 repositories' `.vue` files and 45's `.svelte`
+    ("vue", Lang::Vue),
+    ("svelte", Lang::Svelte),
     // X-138's corpus: 49 Elixir repositories' files (Elixir, Phoenix, Ecto, Livebook, Plausible…)
     ("elixir", Lang::Elixir),
     // X-136's corpus: 42 Haskell repositories' files

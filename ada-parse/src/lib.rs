@@ -83,6 +83,7 @@ mod regex;
 mod ruby;
 mod rust;
 mod scala;
+mod sfc;
 mod sql;
 mod ssh;
 mod ssh_config;
@@ -563,6 +564,72 @@ impl RunLines<'_, '_> {
     }
 }
 
+/// A block's lines as a host of other languages' whole lines takes them (X-198: a `.vue` file's
+/// `<script>`): a stretch on the host's scan, then one on another scanner's own block.
+impl<'t> RunLines<'t, '_> {
+    /// [`RunLines::pass`] to the line after which `done` says the next ones are another scan's:
+    /// where the lines left start.
+    #[inline(always)]
+    pub(crate) fn pass_until<C: CarryRuns>(
+        &mut self,
+        c: &mut C,
+        done: impl Fn(&C) -> bool,
+    ) -> Option<usize> {
+        let mut nl = Newlines::new(self.text.as_bytes());
+        let mut prep = prepped(self.prep);
+        let mut p = 0;
+        for _ in 0..self.max {
+            let e = nl.next();
+            let line = line_to(self.text, p, e);
+            let l = if prep(line, self.buf) {
+                self.buf.as_str()
+            } else {
+                line
+            };
+            self.ends.push(run_count(c.next(l.as_bytes())));
+            if e == self.text.len() {
+                return None;
+            }
+            p = e + 1;
+            if done(c) {
+                break;
+            }
+        }
+        Some(p)
+    }
+
+    /// The text the lines are of.
+    pub(crate) fn text(&self) -> &'t str {
+        self.text
+    }
+
+    /// How many lines are left to lex.
+    pub(crate) fn left(&self) -> usize {
+        self.max
+    }
+
+    /// The lines of `at..to` of the text alone (`to` a line's end), up to as many as are left to
+    /// lex, handed to `f` as a block of their own; where the lines left start in the text, `None`
+    /// once those lines are done.
+    pub(crate) fn part(
+        &mut self,
+        (at, to): (usize, usize),
+        f: impl FnOnce(&mut RunLines) -> Option<usize>,
+    ) -> Option<usize> {
+        let before = self.ends.len();
+        let mut part = RunLines {
+            text: &self.text[at..to],
+            max: self.max,
+            buf: &mut *self.buf,
+            prep: self.prep,
+            ends: &mut *self.ends,
+        };
+        let rest = f(&mut part);
+        self.max -= self.ends.len() - before;
+        rest.map(|p| at + p)
+    }
+}
+
 /// [`lex_lines`]' loop: each of up to `max` lines split, `prep`'d and handed to `lex`.
 #[inline(always)]
 fn split_lines(
@@ -667,6 +734,8 @@ fn carried_runs(lang: Lang) -> Option<(RunBlock, LineRuns)> {
         Lang::Zig => (zig::block_runs, zig::line_runs),
         Lang::Protobuf => (proto::block_runs, proto::line_runs),
         Lang::TextProto => (proto::block_runs_text, proto::line_runs_text),
+        Lang::Vue => (sfc::block_runs_vue, sfc::line_runs_vue),
+        Lang::Svelte => (sfc::block_runs_svelte, sfc::line_runs_svelte),
         Lang::Haskell => (haskell::block_runs, haskell::line_runs),
         Lang::LiterateHaskell => (haskell::lhs::block_runs, haskell::lhs::line_runs),
         Lang::Elixir => (elixir::block_runs, elixir::line_runs),
@@ -725,6 +794,8 @@ fn carried<const SPANS: bool>(lang: Lang) -> Option<Block> {
         Lang::Zig if SPANS => zig::block,
         Lang::Protobuf if SPANS => proto::block,
         Lang::TextProto if SPANS => proto::block_text,
+        Lang::Vue if SPANS => sfc::block_vue,
+        Lang::Svelte if SPANS => sfc::block_svelte,
         Lang::Haskell if SPANS => haskell::block,
         Lang::LiterateHaskell if SPANS => haskell::lhs::block,
         Lang::Elixir if SPANS => elixir::block,
@@ -1033,6 +1104,11 @@ fn scanner<const SPANS: bool>(lang: Lang) -> Scanner {
         }
         Lang::Protobuf => out!(proto::line),
         Lang::TextProto => out!(proto::line_text),
+        Lang::Vue | Lang::Svelte if !SPANS => {
+            |_, _, _| unreachable!("Vue's and Svelte's runs come from their own scan")
+        }
+        Lang::Vue => out!(sfc::line_vue),
+        Lang::Svelte => out!(sfc::line_svelte),
         Lang::Haskell if !SPANS => |_, _, _| unreachable!("Haskell's runs come from its own scan"),
         Lang::Haskell => out!(haskell::line),
         Lang::LiterateHaskell if !SPANS => {

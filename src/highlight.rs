@@ -179,6 +179,8 @@ pub(crate) fn named_language(path: &Path) -> Option<Option<&'static str>> {
 pub fn first_line_language(line: &str) -> Option<&'static str> {
     match Lang::first_line_asking(line, &mut names::first_line_matches) {
         FirstLine::Lang(lang) => Some(lang.label()),
+        // an HTML document's doctype, whose regex the set's Svelte has too, after HTML's
+        FirstLine::Syntax("Svelte") => Some(Lang::Html.label()),
         FirstLine::Syntax(name) => language(Syntax::named(name)),
         FirstLine::None | FirstLine::Ask => None,
     }
@@ -2783,6 +2785,9 @@ mod tests {
             let found = reference::syntaxes().find_syntax_by_first_line(l);
             found.map(|s| &*s.name).filter(|&n| n != "Plain Text")
         };
+        // the set's Svelte has HTML's regex, and comes after it: ada takes a doctype for HTML's
+        let ours =
+            |name: Option<&'static str>| name.map(|n| if n == "Svelte" { "HTML" } else { n });
         let (mut claimed, mut asked) = (0, 0);
         for l in lines {
             let want = full(l);
@@ -2795,7 +2800,7 @@ mod tests {
                 FirstLine::Syntax(name) => panic!("{l:?}: {name} without asking"),
                 FirstLine::Ask => asked += 1,
             }
-            assert_eq!(first_line_language(l), want, "{l:?}");
+            assert_eq!(first_line_language(l), ours(want), "{l:?}");
         }
         (claimed, asked)
     }

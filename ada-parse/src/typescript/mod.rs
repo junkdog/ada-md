@@ -251,6 +251,8 @@ leaves! {
     DECORATOR = ["punctuation.decorator"],
     // names
     ENTITY_FN = ["entity.name.function"],
+    // a call's, so the outline can tell it from a definition
+    CALL_FN = ["meta.function-call", "entity.name.function"],
     THIS_FN = ["entity.name.function", "variable.language.this"],
     CONST_FN = ["variable.other.constant", "entity.name.function"],
     LABEL = ["entity.name.label"],
@@ -498,6 +500,9 @@ const T_DOC_INLINE: u8 = 73;
 /// A CSS template's text (X-126: ``css`…` ``, ``styled.div`…` ``, …) on CSS's scanner, its CSS state
 /// the [`RECORD`] bytes under this frame.
 const T_TPL_CSS: u8 = 74;
+/// The bottom of another language's expression read here (Vue's and Svelte's, X-198): reached once
+/// the expression's own `}` closes the [`F_J_EXPR`] above it, where the scan stops ([`hosted`]).
+const T_HOST: u8 = 75;
 /// How many stack bytes a CSS template's state takes, under its frame.
 const RECORD: usize = crate::css::own::hosted::RECORD;
 // a CSS template's kinds (X-126) above every other but the substitution's bit
@@ -1273,7 +1278,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let start = self.prev == P_START;
         self.prev = P_VALUE;
         let kind = match b.get(e).copied() {
-            Some(b'(') => ENTITY_FN,
+            Some(b'(') => CALL_FN,
             Some(b'.') => {
                 if b.get(e + 1) == Some(&b'.') {
                     var_kind(b[p], bits)
@@ -1330,14 +1335,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.prev = P_START;
                 return s + 1;
             }
-            Some(b'(') if s == e => ENTITY_FN,
+            Some(b'(') if s == e => CALL_FN,
             Some(b'?') if b.get(s + 1) == Some(&b'.') => match b.get(s + 2) {
-                Some(b'(') => ENTITY_FN,
+                Some(b'(') => CALL_FN,
                 Some(b'0'..=b'9') => var_kind(b[p], bits),
                 _ if s == e => OBJECT,
                 _ => var_kind(b[p], bits),
             },
-            Some(b'!') if b.get(s + 1) == Some(&b'(') => ENTITY_FN,
+            Some(b'!') if b.get(s + 1) == Some(&b'(') => CALL_FN,
             Some(b'`') => TPL_TAG,
             _ => var_kind(b[p], bits),
         };
@@ -1354,7 +1359,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             F_CLASS_BODY => Some(self.class_member(p, e, id)),
             F_OBJECT if matches!(self.prev, P_KEY | P_ACCESSOR) => Some(self.key(p, e, id, bits)),
-            F_BIND | F_BIND_ARR => Some(self.bound(p, e, top, bits)),
+            F_BIND | F_BIND_ARR => Some(self.bound(p, e, top, id)),
             F_ENUM if matches!(self.prev, P_START | P_OP) => {
                 self.prev = P_VALUE;
                 Some(self.tok_far(p, e, ENUM_MEMBER))
@@ -1671,11 +1676,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     self.prev = P_IMPORT;
                     return Some(e);
                 }
-                if self.prev != P_VALUE || id == ID_SATISFIES && !named {
-                    return None;
-                }
-                if id == ID_SATISFIES {
-                    // bat's grammar doesn't know `satisfies`: a name, and a name after it
+                if self.prev != P_VALUE {
                     return None;
                 }
                 if has(b, s, b"const") && !b.get(s + 5).is_some_and(|&c| NAME[usize::from(c)]) {
@@ -1798,7 +1799,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 if dot.call != NO_LEAF {
                     dot.call
                 } else {
-                    ENTITY_FN
+                    CALL_FN
                 }
             }
             Some(b'.') if b.get(e + 1) != Some(&b'.') => {
@@ -1862,19 +1863,19 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 if call != NO_LEAF {
                     call
                 } else {
-                    ENTITY_FN
+                    CALL_FN
                 }
             }
             Some(b'<') if s == e => {
                 if self.generic_call(e) {
-                    self.tok_far(p, e, ENTITY_FN);
+                    self.tok_far(p, e, CALL_FN);
                     return self.type_args(e);
                 }
                 prop(b)
             }
             Some(b'`') => TPL_TAG,
-            Some(b'?') if b.get(s + 1) == Some(&b'.') && b.get(s + 2) == Some(&b'(') => ENTITY_FN,
-            Some(b'!') if b.get(s + 1) == Some(&b'(') => ENTITY_FN,
+            Some(b'?') if b.get(s + 1) == Some(&b'.') && b.get(s + 2) == Some(&b'(') => CALL_FN,
+            Some(b'!') if b.get(s + 1) == Some(&b'(') => CALL_FN,
             Some(b'=') if !matches!(b.get(s + 1), Some(b'=' | b'>')) => {
                 self.assigned(p, e, s, A_NAMED);
                 prop(b)
@@ -2021,26 +2022,23 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.tok(p, e, leaf)
     }
 
-    /// A name `p..e` in a declaration's destructuring (`top`): a key before `:` a property's,
-    /// else a declared name.
+    /// A name `p..e` (`id` its word) in a declaration's destructuring (`top`): a key before `:`
+    /// a property's, a declared name, or, in a default after its `=`, code's.
     #[inline(never)]
-    fn bound(&mut self, p: usize, e: usize, top: u8, bits: u8) -> usize {
+    fn bound(&mut self, p: usize, e: usize, top: u8, id: u16) -> usize {
+        if self.prev != P_BIND {
+            return self.unplaced(p, e, top, id);
+        }
         let b = self.b;
-        let _ = bits;
-        if matches!(self.prev, P_BIND | P_OP | P_KEY) {
-            let s = skip_blanks(b, e);
-            if top == F_BIND && b.get(s) == Some(&b':') {
-                self.tok_far(p, e, OBJ_PROPERTY);
-                self.tok_far(s, s + 1, DESTRUCTURING);
-                self.prev = P_BIND;
-                return s + 1;
-            }
-            self.prev = P_VALUE;
-            let leaf = if self.bind_const { CONSTANT } else { READWRITE };
-            return self.tok_far(p, e, leaf);
+        let s = skip_blanks(b, e);
+        if top == F_BIND && b.get(s) == Some(&b':') {
+            self.tok_far(p, e, OBJ_PROPERTY);
+            self.tok_far(s, s + 1, DESTRUCTURING);
+            return s + 1;
         }
         self.prev = P_VALUE;
-        self.tok_far(p, e, READWRITE)
+        let leaf = if self.bind_const { CONSTANT } else { READWRITE };
+        self.tok_far(p, e, leaf)
     }
 
     /// A name `p..e` in an import's or an export's `{ … }` (`id` its word).
@@ -2082,13 +2080,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             // `extends mixin(A)`, `extends mock<T>()`)
             let leaf = match b.get(e) {
                 Some(b'.') => TYPE_MODULE,
-                Some(b'(') => ENTITY_FN,
+                Some(b'(') => CALL_FN,
                 Some(b'<')
                     if self
                         .args_end(e, false)
                         .is_some_and(|q| b.get(q) == Some(&b'(')) =>
                 {
-                    ENTITY_FN
+                    CALL_FN
                 }
                 _ => INHERITED,
             };
@@ -3487,6 +3485,59 @@ fn line_runs_of(
     s.k.end_line(b.len());
 }
 
+/// The state another language's expression starts from ([`hosted`], X-198): after an opener, so a
+/// `{` is an object's; with `params`, after a function's name, so its `(` opens parameters.
+pub(crate) fn host_state(params: bool) -> State {
+    let mut s = State {
+        depth: 2 + u8::from(params),
+        arg: u16::from(if params { P_START } else { P_OP }),
+        ..State::default()
+    };
+    s.levels[0] = T_HOST;
+    s.levels[1] = F_J_EXPR;
+    if params {
+        s.levels[2] = F_FUNC_HEAD;
+    }
+    s
+}
+
+/// The state a list of type parameters starts from where another language holds one without its
+/// `<…>` (X-198: a Vue script's `generic="…"`, a Svelte one's `generics="…"`).
+pub(crate) fn host_types() -> State {
+    let mut s = State {
+        depth: 2,
+        arg: u16::from(P_OP),
+        ..State::default()
+    };
+    s.levels[0] = T_HOST;
+    s.levels[1] = F_T_TPARAMS;
+    s
+}
+
+/// Another language's expression in `b` from `from` (X-198: Vue's `{{ … }}` and directives'
+/// values, `b` cut at their end; Svelte's `{…}`), from `state` and left in it, on the host's sink
+/// `k` (copied in, and back as the result): its kinds are TypeScript's. Where its own `}` closed
+/// it on the line, past that `}` (a [`JSX_EMBED_END`]), and the state is nothing's.
+pub(crate) fn hosted<K: Sink>(
+    b: &[u8],
+    from: usize,
+    state: &mut State,
+    out: &mut Out,
+    k: K,
+) -> (K, Option<usize>) {
+    let mut s = Scan::fresh(b, false, out, k);
+    s.load(state);
+    if from == 0 {
+        s.lex();
+    } else {
+        s.at = from;
+        s.run(from);
+    }
+    let stop = (s.cur == T_HOST).then_some(s.at);
+    *state = s.keep();
+    (s.k, stop)
+}
+
 /// A block of TypeScript on one scan opened from `state` ([`crate::Carry`], X-067), `state`
 /// left as the last line leaves it.
 pub fn block(
@@ -3709,6 +3760,9 @@ mod tests {
     fn has(m: &[(&str, &str)], text: &str, scopes: &str) {
         assert!(m.contains(&(text, scopes)), "{text:?} {scopes:?} in {m:?}");
     }
+
+    /// A call's name.
+    const CALL: &str = "meta.function-call.ts entity.name.function.ts";
 
     /// styled-components', emotion's and Lit's templates on CSS's scanner (X-126) in TypeScript and
     /// TSX: tags read back from the `` ` ``, `styled` chains with type arguments, `${…}` code.
@@ -3986,8 +4040,8 @@ mod tests {
     #[test]
     fn generics_and_comparisons() {
         let m = ts(&["const v = config.get<T>(k), lt = a < b && c > d, g = f<string>(x);"]);
-        has(&m, "get", "entity.name.function.ts");
-        has(&m, "f", "entity.name.function.ts");
+        has(&m, "get", CALL);
+        has(&m, "f", CALL);
         has(&m, "<", "keyword.operator.relational.ts");
         has(&m, "<", "punctuation.definition.typeparameters.begin.ts");
     }
@@ -4126,8 +4180,8 @@ mod tests {
         has(&m, "import", "keyword.operator.expression.import.ts");
         has(&m, "new", "keyword.control.new.ts");
         has(&m, "require", "keyword.control.require.ts");
-        has(&m, "mock", "entity.name.function.ts");
-        has(&m, "mix", "entity.name.function.ts");
+        has(&m, "mock", CALL);
+        has(&m, "mix", CALL);
         has(&m, "|", "keyword.operator.type.ts");
         has(&m, "undefined", "support.type.builtin.ts");
     }
@@ -4173,7 +4227,7 @@ mod tests {
         has(&m, "AfterComment", "entity.name.type.ts");
         has(&m, "if", "keyword.control.conditional.ts");
         has(&m, "StyledProps", "entity.name.type.ts");
-        has(&m, "useState", "entity.name.function.ts");
+        has(&m, "useState", CALL);
         has(
             &m,
             "Btn",
@@ -4321,6 +4375,50 @@ mod tests {
             );
             assert_eq!(state, State::default(), "{lang:?}");
         }
+    }
+
+    /// A default in a declaration's destructuring is code, not a name declared (X-198: Svelte's
+    /// `let { … } = $props()`), and the name after its `,` is one again.
+    #[test]
+    fn defaults_in_a_destructuring_are_code() {
+        for (open, close) in [("{", "}"), ("[", "]")] {
+            let first = format!("const {open} A = false, B = f(C, null), D = e as T, ...G");
+            let second = format!("  , H = this, {{ I = 1 }} = {{ j: true }} {close} = k;");
+            let m = marked(Lang::TypeScript, &[&first, &second]);
+            for name in ["A", "B", "D", "G", "H", "I"] {
+                has(&m, name, "variable.other.constant.ts");
+            }
+            has(&m, "false", "constant.language.boolean.false.ts");
+            has(&m, "true", "constant.language.boolean.true.ts");
+            has(&m, "null", "constant.language.null.ts");
+            has(&m, "this", "variable.language.this.ts");
+            has(&m, "as", "keyword.control.as.ts");
+            has(&m, "T", "entity.name.type.ts");
+            has(&m, "f", CALL);
+            has(&m, "e", "variable.other.readwrite.ts");
+            has(&m, "k", "variable.other.readwrite.ts");
+        }
+    }
+
+    /// `satisfies` after a value is an operator, a type after it, which bat's grammar doesn't
+    /// know; a name anywhere else.
+    #[test]
+    fn satisfies_is_an_operator() {
+        let m = crate::tests::marked(
+            Lang::TypeScript,
+            &[
+                "let a = { b: 1 } satisfies T;",
+                "let c = d satisfies { e: U };",
+                "f(g satisfies V[], h);",
+            ],
+        );
+        has(&m, "satisfies", "keyword.control.as.ts");
+        for t in ["T", "U", "V"] {
+            has(&m, t, "entity.name.type.ts");
+        }
+        has(&m, "h", "variable.other.readwrite.ts");
+        let m = crate::tests::marked(Lang::TypeScript, &["let satisfies = 1;", "g(satisfies);"]);
+        has(&m, "satisfies", "variable.other.readwrite.ts");
     }
 
     /// A literal's body is the regex scanner's, in ECMAScript's dialect (phase 4), as

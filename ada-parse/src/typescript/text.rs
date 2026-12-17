@@ -101,6 +101,11 @@ impl<K: Sink> Scan<'_, '_, K> {
             T_JSX_TAG => self.jsx_tag(p),
             T_JSX_CHILD => self.jsx_children(p),
             T_JSX_STR_D | T_JSX_STR_S => self.jsx_string_text(p, top),
+            T_HOST => {
+                // a host's expression closed: the scan stops, its place kept
+                self.at = p;
+                self.b.len()
+            }
             T_RE_STR..=T_RE_STR_LAST => self.regex_string(p, top),
             T_RE_LIT..=T_RE_LIT_LAST => {
                 // a literal whose group or class the line before left open

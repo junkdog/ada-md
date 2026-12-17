@@ -1317,6 +1317,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 };
                 Some(e)
             }
+            // before a `,` or a `}`, a name an export gives (`export { x as class }`)
+            W_FUNCTION | W_CLASS
+                if matches!(self.b.get(skip_blanks(self.b, e)), Some(b',' | b'}')) =>
+            {
+                None
+            }
             W_FUNCTION => Some(self.function(p, e)),
             W_CLASS => {
                 self.tok(p, e, leaf);
@@ -2677,6 +2683,23 @@ mod tests {
 
     fn has(m: &[(&str, &str)], text: &str, scopes: &str) {
         assert!(m.contains(&(text, scopes)), "{text:?} {scopes:?} in {m:?}");
+    }
+
+    /// `class` and `function` as names an export gives (X-198: Svelte's `class` property) open no
+    /// head: the next statement is one.
+    #[test]
+    fn an_export_named_class() {
+        for l in [
+            "export { a as class };",
+            "export { a as class, b as function }",
+        ] {
+            let m = js(&[l, "let c = 1;", "class D extends E {}"]);
+            has(&m, "class", "variable.other.readwrite.js");
+            has(&m, "let", "storage.type.js");
+            has(&m, "c", "variable.other.readwrite.js");
+            has(&m, "class", "storage.type.class.js");
+            has(&m, "D", "entity.name.class.js");
+        }
     }
 
     /// styled-components', emotion's and Lit's templates on CSS's scanner (X-126), their `${…}`

@@ -1,0 +1,463 @@
+# Svelte: ada-parse/tests/readings.rs, svelte
+   1 | <script lang="ts" module generics="T extends { id: string }">
+       "<" punctuation.definition.tag.begin.html
+       "script" entity.name.tag.script.html
+       "lang" entity.other.attribute-name.html
+       "=" punctuation.separator.key-value.html
+       "\"" string.quoted.double.html punctuation.definition.string.begin.html
+       "ts" string.quoted.double.html
+       "\"" string.quoted.double.html punctuation.definition.string.end.html
+       "module" entity.other.attribute-name.html
+       "generics" entity.other.attribute-name.html
+       "=" punctuation.separator.key-value.html
+       "\"" punctuation.definition.string.begin.html
+       "T" source.ts entity.name.type.ts
+       "extends" source.ts storage.modifier.ts
+       "{" source.ts punctuation.definition.block.ts
+       "id" source.ts variable.object.property.ts
+       ":" source.ts keyword.operator.type.annotation.ts
+       "string" source.ts support.type.primitive.ts
+       "}" source.ts punctuation.definition.block.ts
+       "\"" punctuation.definition.string.end.html
+       ">" punctuation.definition.tag.end.html
+   2 |   export const a: T = 1;
+       "export" source.ts keyword.control.export.ts
+       "const" source.ts storage.type.ts
+       "a" source.ts variable.other.constant.ts
+       ":" source.ts keyword.operator.type.annotation.ts
+       "T" source.ts entity.name.type.ts
+       "=" source.ts keyword.operator.assignment.ts
+       "1" source.ts constant.numeric.decimal.ts
+       ";" source.ts punctuation.terminator.statement.ts
+   3 | </script>
+       "</" punctuation.definition.tag.begin.html
+       "script" entity.name.tag.script.html
+       ">" punctuation.definition.tag.end.html
+   4 | <script>
+       "<" punctuation.definition.tag.begin.html
+       "script" entity.name.tag.script.html
+       ">" punctuation.definition.tag.end.html
+   5 |   let { x = false, ...rest } = $props();
+       "let" source.js storage.type.js
+       "{" source.js meta.brace.curly.begin.js
+       "x" source.js variable.other.readwrite.js
+       "=" source.js keyword.operator.assignment.js
+       "false" source.js constant.language.boolean.false.js
+       "," source.js meta.delimiter.comma.js
+       "..." source.js keyword.operator.spread.js
+       "rest" source.js variable.other.readwrite.js
+       "}" source.js meta.brace.curly.end.js
+       "=" source.js keyword.operator.assignment.js
+       "$props" source.js variable.function.js
+       "(" source.js meta.brace.round.begin.js
+       ")" source.js meta.brace.round.end.js
+       ";" source.js punctuation.terminator.statement.js
+   6 |   let count = $state(0);
+       "let" source.js storage.type.js
+       "count" source.js variable.other.readwrite.js
+       "=" source.js keyword.operator.assignment.js
+       "$state" source.js variable.function.js
+       "(" source.js meta.brace.round.begin.js
+       "0" source.js constant.numeric.js
+       ")" source.js meta.brace.round.end.js
+       ";" source.js punctuation.terminator.statement.js
+   7 |   export { x as class };
+       "export" source.js keyword.operator.module.js
+       "{" source.js meta.brace.curly.begin.js
+       "x" source.js variable.other.readwrite.js
+       "as" source.js keyword.operator.module.js
+       "class" source.js variable.other.readwrite.js
+       "}" source.js meta.brace.curly.end.js
+       ";" source.js punctuation.terminator.statement.js
+   8 |   let y;
+       "let" source.js storage.type.js
+       "y" source.js variable.other.readwrite.js
+       ";" source.js punctuation.terminator.statement.js
+   9 | </script>
+       "</" punctuation.definition.tag.begin.html
+       "script" entity.name.tag.script.html
+       ">" punctuation.definition.tag.end.html
+  10 | 
+  11 | <svelte:head><title>{x}</title></svelte:head>
+       "<" punctuation.definition.tag.begin.html
+       "svelte:head" entity.name.tag.other.html
+       ">" punctuation.definition.tag.end.html
+       "<" punctuation.definition.tag.begin.html
+       "title" entity.name.tag.inline.any.html
+       ">" punctuation.definition.tag.end.html
+       "{" punctuation.section.embedded.begin.svelte
+       "x" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "</" punctuation.definition.tag.begin.html
+       "title" entity.name.tag.inline.any.html
+       ">" punctuation.definition.tag.end.html
+       "</" punctuation.definition.tag.begin.html
+       "svelte:head" entity.name.tag.other.html
+       ">" punctuation.definition.tag.end.html
+  12 | {#if count > 1 && "}" !== x}
+       "{" punctuation.section.embedded.begin.svelte
+       "#if" keyword.control.conditional.svelte
+       "count" source.ts variable.other.readwrite.ts
+       ">" source.ts keyword.operator.relational.ts
+       "1" source.ts constant.numeric.decimal.ts
+       "&&" source.ts keyword.operator.logical.ts
+       "\"" source.ts string.quoted.double.ts punctuation.definition.string.begin.ts
+       "}" source.ts string.quoted.double.ts
+       "\"" source.ts string.quoted.double.ts punctuation.definition.string.end.ts
+       "!==" source.ts keyword.operator.comparison.ts
+       "x" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+  13 |   <p class="a {count ? 'b' : 'c'} d" {x} {...rest} on:click|once={() => go({ a: 1 })}>{count} &nbsp;</p>
+       "<" punctuation.definition.tag.begin.html
+       "p" entity.name.tag.block.any.html
+       "class" entity.other.attribute-name.class.html
+       "=" punctuation.separator.key-value.html
+       "\"" string.quoted.double.html punctuation.definition.string.begin.html
+       "a " string.quoted.double.html
+       "{" punctuation.section.embedded.begin.svelte
+       "count" source.ts variable.other.readwrite.ts
+       "?" source.ts keyword.operator.ternary.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.begin.ts
+       "b" source.ts string.quoted.single.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.end.ts
+       ":" source.ts keyword.operator.ternary.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.begin.ts
+       "c" source.ts string.quoted.single.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.end.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       " d" string.quoted.double.html
+       "\"" string.quoted.double.html punctuation.definition.string.end.html
+       "{" punctuation.section.embedded.begin.svelte
+       "x" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "..." source.ts keyword.operator.spread.ts
+       "rest" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "on" entity.other.attribute-name.svelte support.function.svelte
+       ":" entity.other.attribute-name.svelte punctuation.separator.svelte
+       "click" entity.other.attribute-name.svelte string.unquoted.svelte
+       "|" entity.other.attribute-name.svelte punctuation.separator.svelte
+       "once" entity.other.attribute-name.svelte support.constant.svelte
+       "=" punctuation.separator.key-value.html
+       "{" punctuation.section.embedded.begin.svelte
+       "(" source.ts punctuation.definition.parameters.begin.ts
+       ")" source.ts punctuation.definition.parameters.end.ts
+       "=>" source.ts storage.type.function.arrow.ts
+       "go" source.ts meta.function-call.ts entity.name.function.ts
+       "{" source.ts punctuation.definition.block.ts
+       ":" source.ts punctuation.separator.key-value.ts
+       "1" source.ts constant.numeric.decimal.ts
+       "}" source.ts punctuation.definition.block.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       ">" punctuation.definition.tag.end.html
+       "{" punctuation.section.embedded.begin.svelte
+       "count" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "&" constant.character.entity.html punctuation.definition.entity.html
+       "nbsp" constant.character.entity.html
+       ";" constant.character.entity.html punctuation.definition.entity.html
+       "</" punctuation.definition.tag.begin.html
+       "p" entity.name.tag.block.any.html
+       ">" punctuation.definition.tag.end.html
+  14 | {:else if x}
+       "{" punctuation.section.embedded.begin.svelte
+       ":else if" keyword.control.conditional.svelte
+       "x" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+  15 |   <Foo.Bar bind:value class:active={on} use:action={p} style:color="red" --c="red" a:b />
+       "<" punctuation.definition.tag.begin.html
+       "Foo.Bar" entity.name.tag.other.html support.class.component.html
+       "bind" entity.other.attribute-name.svelte support.function.svelte
+       ":" entity.other.attribute-name.svelte punctuation.separator.svelte
+       "value" entity.other.attribute-name.svelte string.unquoted.svelte
+       "class" entity.other.attribute-name.svelte support.function.svelte
+       ":" entity.other.attribute-name.svelte punctuation.separator.svelte
+       "active" entity.other.attribute-name.svelte string.unquoted.svelte
+       "=" punctuation.separator.key-value.html
+       "{" punctuation.section.embedded.begin.svelte
+       "on" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "use" entity.other.attribute-name.svelte support.function.svelte
+       ":" entity.other.attribute-name.svelte punctuation.separator.svelte
+       "action" entity.other.attribute-name.svelte variable.other.readwrite.svelte
+       "=" punctuation.separator.key-value.html
+       "{" punctuation.section.embedded.begin.svelte
+       "p" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "style" entity.other.attribute-name.svelte support.function.svelte
+       ":" entity.other.attribute-name.svelte punctuation.separator.svelte
+       "color" entity.other.attribute-name.html
+       "=" punctuation.separator.key-value.html
+       "\"" string.quoted.double.html punctuation.definition.string.begin.html
+       "red" string.quoted.double.html
+       "\"" string.quoted.double.html punctuation.definition.string.end.html
+       "--c" entity.other.attribute-name.html
+       "=" punctuation.separator.key-value.html
+       "\"" string.quoted.double.html punctuation.definition.string.begin.html
+       "red" string.quoted.double.html
+       "\"" string.quoted.double.html punctuation.definition.string.end.html
+       "a:b" entity.other.attribute-name.html
+       "/>" punctuation.definition.tag.end.html
+  16 | {:else}
+       "{" punctuation.section.embedded.begin.svelte
+       ":else" keyword.control.conditional.svelte
+       "}" punctuation.section.embedded.end.svelte
+  17 |   no
+  18 | {/if}
+       "{" punctuation.section.embedded.begin.svelte
+       "/if" keyword.control.conditional.svelte
+       "}" punctuation.section.embedded.end.svelte
+  19 | {#each items as item, i (item.id)}{item}{:else}none{/each}
+       "{" punctuation.section.embedded.begin.svelte
+       "#each" keyword.control.loop.svelte
+       "items" source.ts variable.other.readwrite.ts
+       "as" keyword.control.loop.svelte
+       "item" source.ts variable.other.readwrite.ts
+       "," source.ts punctuation.separator.comma.ts
+       "i" source.ts variable.other.readwrite.ts
+       "item" source.ts variable.other.object.ts
+       "." source.ts punctuation.accessor.ts
+       "id" source.ts support.variable.property.dom.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "item" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       ":else" keyword.control.conditional.svelte
+       "}" punctuation.section.embedded.end.svelte
+       "{" punctuation.section.embedded.begin.svelte
+       "/each" keyword.control.loop.svelte
+       "}" punctuation.section.embedded.end.svelte
+  20 | {#each [
+       "{" punctuation.section.embedded.begin.svelte
+       "#each" keyword.control.loop.svelte
+  21 |   a as string,
+       "a" source.ts variable.other.readwrite.ts
+       "as" source.ts keyword.control.as.ts
+       "string" source.ts support.type.primitive.ts
+       "," source.ts punctuation.separator.comma.ts
+  22 | ] as { id, name = 'x' }}{id}{/each}
+       "as" keyword.control.loop.svelte
+       "{" source.ts punctuation.definition.block.ts
+       "id" source.ts variable.other.readwrite.ts
+       "," source.ts punctuation.separator.comma.ts
+       "name" source.ts variable.other.readwrite.ts
+       "=" source.ts keyword.operator.assignment.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.begin.ts
+       "x" source.ts string.quoted.single.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.end.ts
+       "}" source.ts punctuation.definition.block.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "id" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "/each" keyword.control.loop.svelte
+       "}" punctuation.section.embedded.end.svelte
+  23 | {#await import('./x') then { default: C }}<C/>{:catch e}{e}{/await}
+       "{" punctuation.section.embedded.begin.svelte
+       "#await" keyword.control.await.svelte
+       "import" source.ts keyword.operator.expression.import.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.begin.ts
+       "./x" source.ts string.quoted.single.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.end.ts
+       "then" keyword.control.await.svelte
+       "{" source.ts punctuation.definition.block.ts
+       ":" source.ts punctuation.separator.key-value.ts
+       "C" source.ts variable.other.constant.ts
+       "}" source.ts punctuation.definition.block.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "<" punctuation.definition.tag.begin.html
+       "C" entity.name.tag.other.html support.class.component.html
+       "/>" punctuation.definition.tag.end.html
+       "{" punctuation.section.embedded.begin.svelte
+       ":catch" keyword.control.await.svelte
+       "e" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "e" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "/await" keyword.control.await.svelte
+       "}" punctuation.section.embedded.end.svelte
+  24 | {#snippet row<U>(a: string, { b } = {}, c = 1)}{a}{/snippet}
+       "{" punctuation.section.embedded.begin.svelte
+       "#snippet" storage.type.function.svelte
+       "row" entity.name.function.svelte
+       "<" source.ts punctuation.definition.typeparameters.begin.ts
+       "U" source.ts entity.name.type.ts
+       ">" source.ts punctuation.definition.typeparameters.end.ts
+       "(" source.ts punctuation.definition.parameters.begin.ts
+       "a" source.ts variable.parameter.ts
+       ":" source.ts keyword.operator.type.annotation.ts
+       "string" source.ts support.type.primitive.ts
+       "," source.ts punctuation.separator.parameter.ts
+       "{" source.ts punctuation.definition.binding-pattern.object.ts
+       "b" source.ts variable.parameter.ts
+       "}" source.ts punctuation.definition.binding-pattern.object.ts
+       "=" source.ts keyword.operator.assignment.ts
+       "{}" source.ts punctuation.definition.block.ts
+       "," source.ts punctuation.separator.parameter.ts
+       "c" source.ts variable.parameter.ts
+       "=" source.ts keyword.operator.assignment.ts
+       "1" source.ts constant.numeric.decimal.ts
+       ")" source.ts punctuation.definition.parameters.end.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "a" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "/snippet" storage.type.function.svelte
+       "}" punctuation.section.embedded.end.svelte
+  25 | {@render row('x', y)} {@html `<b>${raw}</b>`} {@const z = x * 2} {@debug x} {#key v}k{/key}
+       "{" punctuation.section.embedded.begin.svelte
+       "@render" keyword.other.svelte
+       "row" source.ts meta.function-call.ts entity.name.function.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.begin.ts
+       "x" source.ts string.quoted.single.ts
+       "'" source.ts string.quoted.single.ts punctuation.definition.string.end.ts
+       "," source.ts punctuation.separator.comma.ts
+       "y" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "@html" keyword.other.svelte
+       "`" source.ts string.template.ts punctuation.definition.string.template.begin.ts
+       "<b>" source.ts string.template.ts
+       "${" source.ts string.template.ts punctuation.definition.template-expression.begin.ts
+       "raw" source.ts variable.other.readwrite.ts
+       "}" source.ts string.template.ts punctuation.definition.template-expression.end.ts
+       "</b>" source.ts string.template.ts
+       "`" source.ts string.template.ts punctuation.definition.string.template.end.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "@const" storage.type.svelte
+       "z" source.ts variable.other.readwrite.ts
+       "=" source.ts keyword.operator.assignment.ts
+       "x" source.ts variable.other.readwrite.ts
+       "*" source.ts keyword.operator.arithmetic.ts
+       "2" source.ts constant.numeric.decimal.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "@debug" keyword.other.svelte
+       "x" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "#key" keyword.other.svelte
+       "v" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "/key" keyword.other.svelte
+       "}" punctuation.section.embedded.end.svelte
+  26 | {/* a comment */ a} { /re}/.test(b) } &amp;
+       "{" punctuation.section.embedded.begin.svelte
+       "/*" source.ts comment.block.ts punctuation.definition.comment.ts
+       " a comment " source.ts comment.block.ts
+       "*/" source.ts comment.block.ts punctuation.definition.comment.ts
+       "a" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "{" punctuation.section.embedded.begin.svelte
+       "/re" keyword.other.svelte
+       "}" punctuation.section.embedded.end.svelte
+       "&" constant.character.entity.html punctuation.definition.entity.html
+       "amp" constant.character.entity.html
+       ";" constant.character.entity.html punctuation.definition.entity.html
+  27 | <input style="color: {c}; top: 1px" value={v} name=foo{v}bar // note
+       "<" punctuation.definition.tag.begin.html
+       "input" entity.name.tag.inline.form.html
+       "style" entity.other.attribute-name.style.html
+       "=" punctuation.separator.key-value.html
+       "\"" string.quoted.double.html punctuation.definition.string.begin.html
+       "color" source.ts source.css support.type.property-name.css
+       ":" source.ts source.css punctuation.separator.key-value.css
+       "{" punctuation.section.embedded.begin.svelte
+       "c" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       ";" source.ts source.css punctuation.terminator.rule.css
+       "top" source.ts source.css support.type.property-name.css
+       ":" source.ts source.css punctuation.separator.key-value.css
+       "1" source.ts source.css constant.numeric.integer.decimal.css
+       "px" source.ts source.css constant.numeric.integer.decimal.css keyword.other.unit.css
+       "\"" string.quoted.double.html punctuation.definition.string.end.html
+       "value" entity.other.attribute-name.html
+       "=" punctuation.separator.key-value.html
+       "{" punctuation.section.embedded.begin.svelte
+       "v" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "name" entity.other.attribute-name.html
+       "=" punctuation.separator.key-value.html
+       "foo" string.unquoted.html
+       "{" punctuation.section.embedded.begin.svelte
+       "v" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       "bar" string.unquoted.html
+       "// note" comment.block.html
+  28 |   /* c
+       "/*" comment.block.html punctuation.definition.comment.begin.html
+       " c" comment.block.html
+  29 |   d */ type="text" {@attach tip}>
+       "  d " comment.block.html
+       "*/" comment.block.html punctuation.definition.comment.end.html
+       "type" entity.other.attribute-name.html
+       "=" punctuation.separator.key-value.html
+       "\"" string.quoted.double.html punctuation.definition.string.begin.html
+       "text" string.quoted.double.html
+       "\"" string.quoted.double.html punctuation.definition.string.end.html
+       "{" punctuation.section.embedded.begin.svelte
+       "@attach" keyword.other.svelte
+       "tip" source.ts variable.other.readwrite.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       ">" punctuation.definition.tag.end.html
+  30 | <button onclick={() => {
+       "<" punctuation.definition.tag.begin.html
+       "button" entity.name.tag.inline.form.html
+       "onclick" entity.other.attribute-name.html
+       "=" punctuation.separator.key-value.html
+       "{" punctuation.section.embedded.begin.svelte
+       "(" source.ts punctuation.definition.parameters.begin.ts
+       ")" source.ts punctuation.definition.parameters.end.ts
+       "=>" source.ts storage.type.function.arrow.ts
+       "{" source.ts punctuation.definition.block.ts
+  31 |   count += 1;
+       "count" source.ts variable.other.readwrite.ts
+       "+=" source.ts keyword.operator.assignment.compound.ts
+       "1" source.ts constant.numeric.decimal.ts
+       ";" source.ts punctuation.terminator.statement.ts
+  32 | }}>b</button>
+       "}" source.ts punctuation.definition.block.ts
+       "}" source.ts punctuation.section.embedded.end.ts
+       ">" punctuation.definition.tag.end.html
+       "</" punctuation.definition.tag.begin.html
+       "button" entity.name.tag.inline.form.html
+       ">" punctuation.definition.tag.end.html
+  33 | <!-- over
+       "<!--" comment.block.html punctuation.definition.comment.begin.html
+       " over" comment.block.html
+  34 |   {lines} -->
+       "  {lines} " comment.block.html
+       "-->" comment.block.html punctuation.definition.comment.end.html
+  35 | 
+  36 | <style lang="postcss">
+       "<" punctuation.definition.tag.begin.html
+       "style" entity.name.tag.style.html
+       "lang" entity.other.attribute-name.html
+       "=" punctuation.separator.key-value.html
+       "\"" string.quoted.double.html punctuation.definition.string.begin.html
+       "postcss" string.quoted.double.html
+       "\"" string.quoted.double.html punctuation.definition.string.end.html
+       ">" punctuation.definition.tag.end.html
+  37 |   p { color: red; } /* <p> */
+       "p" source.css entity.name.tag.css
+       "{" source.css punctuation.section.property-list.css
+       "color" source.css support.type.property-name.css
+       ":" source.css punctuation.separator.key-value.css
+       "red" source.css support.constant.color.w3c-standard-color-name.css
+       ";" source.css punctuation.terminator.rule.css
+       "}" source.css punctuation.section.property-list.css
+       "/*" source.css comment.block.css punctuation.definition.comment.css
+       " <p> " source.css comment.block.css
+       "*/" source.css comment.block.css punctuation.definition.comment.css
+  38 | </style>
+       "</" punctuation.definition.tag.begin.html
+       "style" entity.name.tag.style.html
+       ">" punctuation.definition.tag.end.html

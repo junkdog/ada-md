@@ -1767,6 +1767,39 @@ Match Group sftp Address 10.0.0.0/8
   ForceCommand internal-sftp
 ```
 
+## Svelte
+
+```svelte
+<script lang="ts" generics="T extends { id: string }">
+  import { fade } from 'svelte/transition';
+
+  let { readings, title = 'Station', row }: Props<T> = $props();
+  let open = $state(false);
+  const warmest = $derived(Math.max(...readings.map((r) => r.celsius)));
+</script>
+
+<svelte:head><title>{title}</title></svelte:head>
+
+{#snippet degrees(value: number, unit = '°C')}
+  <b class="degrees {value > 30 ? 'hot' : ''}">{value.toFixed(1)}&nbsp;{unit}</b>
+{/snippet}
+
+<button onclick={() => (open = !open)} aria-expanded={open}>{title}</button>
+{#if open}
+  <ul transition:fade|local={{ duration: 150 }} style:--max={warmest}>
+    {#each readings as { id, celsius }, i (id)}
+      <li class:first={i === 0} style="order: {i}">{@render degrees(celsius)}</li>
+    {:else}
+      <li>No readings yet</li>
+    {/each}
+  </ul>
+{/if}
+
+<style>
+  .degrees { font-variant-numeric: tabular-nums; }
+</style>
+```
+
 ## Swift
 
 ```swift
@@ -1926,6 +1959,36 @@ export const Card: FC<Props> = ({ title, words = 0 }) => {
     </div>
   );
 };
+```
+
+## Vue Component
+
+```vue
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+
+const { readings = [], title = 'Station' } = defineProps<{ readings?: Reading[]; title?: string }>()
+const open = ref(false)
+const warmest = computed(() => Math.max(...readings.map((r) => r.celsius)))
+</script>
+
+<template>
+  <section :class="{ open }" :style="{ '--max': warmest }">
+    <button type="button" @click.prevent="open = !open">{{ title.toUpperCase() }} &middot; {{ readings.length }}</button>
+    <ul v-if="open">
+      <li v-for="({ id, celsius }, i) in readings" :key="id" style="color: teal">
+        <StationLink :to="`/readings/${id}`" #default="{ href }">{{ i + 1 }}. {{ href }}</StationLink>
+        <b v-html="celsius > 30 ? '<i>hot</i>' : `${celsius} °C`" />
+      </li>
+    </ul>
+    <p v-else>Closed</p>
+  </section>
+</template>
+
+<style scoped lang="scss">
+$gap: 4px;
+section { &.open { gap: $gap * 2; } }
+</style>
 ```
 
 ## x86_64 Assembly

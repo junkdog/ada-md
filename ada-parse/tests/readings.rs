@@ -879,6 +879,100 @@ fn textproto() {
     readings("textproto", Lang::TextProto, text);
 }
 
+/// Vue's readings (X-198): the blocks by their `lang` (a tool's and one no lexer reads plain), a
+/// script's type parameters, directives and what their values hold, mustaches on a line and over
+/// some, entities, a `style`'s CSS, text that only looks like a tag or an expression.
+#[test]
+fn vue() {
+    let text = concat!(
+        "<!-- a comment -->\n",
+        "<script setup lang=\"ts\" generic=\"T extends string | number, U\">\n",
+        "import { ref } from 'vue'\n",
+        "const { a = false, b = f() } = defineProps<{ items: T[] }>()\n",
+        "const c = { d: 1 } satisfies U\n",
+        "</script>\n",
+        "\n",
+        "<template>\n",
+        "  <div id=\"app\" class=\"a b\" :class=\"{ on, 'x': n > 1 }\" @click.prevent=\"go($event); n = 1\">\n",
+        "    Hello {{ name.toUpperCase() }} &amp; {{ a ? 'b' : `c${d}` }} }} { done }\n",
+        "    <li v-for=\"(item, i) of items\" :key=\"item.id\" v-if='i < 3'>{{ item as T }}</li>\n",
+        "    <my-comp v-model:title.trim=\"title\" #default=\"{ row }\" disabled style=\"color: red; top: 1px\" />\n",
+        "    <MyComp v-else-if=\"x\" v-slot:head=\"slotProps\" :[key]=\"v\"></MyComp>\n",
+        "    <p>{{\n",
+        "      multi\n",
+        "        .line()\n",
+        "    }} after <!doctype html> &#x1F; &no 1 < 2</p>\n",
+        "    <p :style=\"{\n",
+        "      color: 'red',\n",
+        "    }\" title=\"{{ x }} &lt; y\" data-a=b>t</p>\n",
+        "    <template #foo>inner</template>\n",
+        "  </div>\n",
+        "</template>\n",
+        "\n",
+        "<style scoped lang=\"scss\">\n",
+        "$c: red;\n",
+        ".a { &:hover { color: $c; } } // d\n",
+        "</style>\n",
+        "<style>.b { color: blue }</style>\n",
+        "<style lang=\"less\">\n",
+        "@a: 1px;\n",
+        "</style>\n",
+        "<i18n>\n",
+        "{ \"a\": \"<b>{{ c }}</b>\" }\n",
+        "</i18n>\n",
+        "<script>export default { name: 'x' }</script>\n",
+    );
+    readings("vue", Lang::Vue, text);
+}
+
+/// Svelte's readings (X-198): its scripts, runes, every block's tag, an `{#each}`'s own `as` after
+/// TypeScript's, a snippet's parameters, expressions in text, tags, values and a `style`'s CSS,
+/// directives, comments in a tag.
+#[test]
+fn svelte() {
+    let text = concat!(
+        "<script lang=\"ts\" module generics=\"T extends { id: string }\">\n",
+        "  export const a: T = 1;\n",
+        "</script>\n",
+        "<script>\n",
+        "  let { x = false, ...rest } = $props();\n",
+        "  let count = $state(0);\n",
+        "  export { x as class };\n",
+        "  let y;\n",
+        "</script>\n",
+        "\n",
+        "<svelte:head><title>{x}</title></svelte:head>\n",
+        "{#if count > 1 && \"}\" !== x}\n",
+        "  <p class=\"a {count ? 'b' : 'c'} d\" {x} {...rest} on:click|once={() => go({ a: 1 })}>{count} &nbsp;</p>\n",
+        "{:else if x}\n",
+        "  <Foo.Bar bind:value class:active={on} use:action={p} style:color=\"red\" --c=\"red\" a:b />\n",
+        "{:else}\n",
+        "  no\n",
+        "{/if}\n",
+        "{#each items as item, i (item.id)}{item}{:else}none{/each}\n",
+        "{#each [\n",
+        "  a as string,\n",
+        "] as { id, name = 'x' }}{id}{/each}\n",
+        "{#await import('./x') then { default: C }}<C/>{:catch e}{e}{/await}\n",
+        "{#snippet row<U>(a: string, { b } = {}, c = 1)}{a}{/snippet}\n",
+        "{@render row('x', y)} {@html `<b>${raw}</b>`} {@const z = x * 2} {@debug x} {#key v}k{/key}\n",
+        "{/* a comment */ a} { /re}/.test(b) } &amp;\n",
+        "<input style=\"color: {c}; top: 1px\" value={v} name=foo{v}bar // note\n",
+        "  /* c\n",
+        "  d */ type=\"text\" {@attach tip}>\n",
+        "<button onclick={() => {\n",
+        "  count += 1;\n",
+        "}}>b</button>\n",
+        "<!-- over\n",
+        "  {lines} -->\n",
+        "\n",
+        "<style lang=\"postcss\">\n",
+        "  p { color: red; } /* <p> */\n",
+        "</style>\n",
+    );
+    readings("svelte", Lang::Svelte, text);
+}
+
 /// Elixir's readings (X-138, a scanner of ada's own): a hashbang, a module's head, `@moduledoc`
 /// and `@doc` (a heredoc, a `~S` one, a string, `false`), attributes, `use`/`import`/`alias`,
 /// function heads with guards, defaults and `do:`, a head across lines, a protocol's head without

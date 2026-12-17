@@ -520,7 +520,7 @@ impl<K: Sink> Scan<'_, '_, K> {
     pub(super) fn maybe_generic_call(&mut self, p: usize, e: usize, bits: u8) -> usize {
         let b = self.b;
         if self.generic_call(e) {
-            self.tok_far(p, e, ENTITY_FN);
+            self.tok_far(p, e, CALL_FN);
             return self.type_args(e);
         }
         self.tok_far(p, e, var_kind(b[p], bits))

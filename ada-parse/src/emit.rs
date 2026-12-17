@@ -289,9 +289,9 @@ impl Rules for Shifted<'_, '_> {
 /// A host's rules for a guest's kinds, `base` below the host's ([`Sink::host`]): its table from
 /// `base` on, read again by the guest's run sink after a kind is resolved. A guest's kind is
 /// added to `base`, where an embed's has a bit set ([`Shifted`]).
-struct Guest<'a> {
-    rules: &'a mut dyn Rules,
-    base: u16,
+pub(crate) struct Guest<'a> {
+    pub(crate) rules: &'a mut dyn Rules,
+    pub(crate) base: u16,
 }
 
 impl Rules for Guest<'_> {

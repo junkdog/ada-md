@@ -186,6 +186,10 @@ pub enum Lang {
     /// bat's `Protocol Buffer (TEXT)`: Protocol Buffers' text format (X-199). Its `.txtpb`, and
     /// `x.pb.txt` and `x.proto.text` files, which bat's set doesn't name, are ada's own.
     TextProto,
+    /// bat's `Vue Component`: single-file components (X-198).
+    Vue,
+    /// bat's `Svelte` (X-198).
+    Svelte,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).
@@ -538,6 +542,8 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
             "textproto",
         ],
     ),
+    (Lang::Vue, &["vue"]),
+    (Lang::Svelte, &["svelte", "svlt"]),
     (Lang::Haskell, &["hs"]),
     (Lang::LiterateHaskell, &["lhs"]),
     (Lang::Elixir, &["ex", "exs"]),
@@ -720,6 +726,8 @@ impl Lang {
         Lang::Zig,
         Lang::Protobuf,
         Lang::TextProto,
+        Lang::Vue,
+        Lang::Svelte,
         Lang::Haskell,
         Lang::LiterateHaskell,
         Lang::Elixir,
@@ -803,6 +811,8 @@ impl Lang {
             Lang::Zig => "Zig",
             Lang::Protobuf => "Protocol Buffer",
             Lang::TextProto => "Protocol Buffer (TEXT)",
+            Lang::Vue => "Vue Component",
+            Lang::Svelte => "Svelte",
             Lang::Haskell => "Haskell",
             Lang::LiterateHaskell => "Literate Haskell",
             Lang::Elixir => "Elixir",
@@ -896,6 +906,8 @@ impl Lang {
             Lang::Zig => "source.zig",
             Lang::Protobuf => "source.proto",
             Lang::TextProto => "text.prototxt",
+            Lang::Vue => "text.html.vue",
+            Lang::Svelte => "text.html.svelte",
             Lang::Haskell => "source.haskell",
             Lang::LiterateHaskell => "text.tex.latex.haskell",
             Lang::Elixir => "source.elixir",
@@ -971,6 +983,7 @@ impl Lang {
             Lang::R => crate::r::scopes(kind),
             Lang::Zig => crate::zig::scopes(kind),
             Lang::Protobuf | Lang::TextProto => crate::proto::scopes(kind),
+            Lang::Vue | Lang::Svelte => crate::sfc::scopes(kind),
             Lang::Haskell | Lang::LiterateHaskell => crate::haskell::scopes(kind),
             Lang::Elixir => crate::elixir::scopes(kind),
             Lang::Ruby => crate::ruby::scopes(kind),

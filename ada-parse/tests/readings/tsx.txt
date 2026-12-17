@@ -49,7 +49,7 @@
        "{" punctuation.section.embedded.begin.tsx
        "items" variable.other.object.tsx
        "." punctuation.accessor.tsx
-       "map" entity.name.function.tsx
+       "map" meta.function-call.tsx entity.name.function.tsx
        "(" punctuation.definition.parameters.begin.tsx
        "item" variable.parameter.tsx
        "," punctuation.separator.parameter.tsx

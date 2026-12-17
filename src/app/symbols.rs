@@ -100,12 +100,13 @@ pub fn lists(lang: Lang) -> bool {
 /// What a scope (under the language's base) says a name defines, if it is a definition's.
 fn classify(lang: Lang, scope: &str) -> Option<Kind> {
     // not a definition the outline lists: C's `#define f(x)`, a parameter named as a function,
-    // Clojure's `(fn name …)`, Scala's `package`, JSDoc's types
+    // Clojure's `(fn name …)`, a template's tag, Scala's `package`, JSDoc's types
     const LEFT_OUT: &[&str] = &[
         "entity.name.function.preprocessor",
         "entity.name.function.prepocessor",
         "entity.name.function.name-of-parameter",
         "entity.name.function.fn",
+        "entity.name.function.tagged-template",
         "entity.name.namespace.header",
         "entity.name.type.instance",
     ];
@@ -137,7 +138,8 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         | "entity.name.type.using"
         | "entity.name.error.set" => Some(Kind::Type),
         // a type's name where it's referred to as well in these: TypeScript's `T` in
-        // `x: T`, Terraform's block types (`dynamic`, `content`), Zig's types, Protocol Buffers'
+        // `x: T` (in Vue's and Svelte's scripts too), Terraform's block types (`dynamic`,
+        // `content`), Zig's types, Protocol Buffers'
         "entity.name.type"
             if !matches!(
                 lang,
@@ -147,6 +149,8 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
                     | Lang::Terraform
                     | Lang::Zig
                     | Lang::Protobuf
+                    | Lang::Vue
+                    | Lang::Svelte
             ) =>
         {
             Some(Kind::Type)
@@ -196,7 +200,13 @@ impl Rules for Definitions {
 
     fn resolve(&mut self, kind: u16) -> Rule {
         let scopes = self.lang.scopes(kind);
-        let defines = scopes.iter().rev().find_map(|s| classify(self.lang, s));
+        // TypeScript's calls are a function's name under a call's scope
+        let call = scopes.iter().any(|s| in_family(s, "meta.function-call"));
+        let defines = scopes
+            .iter()
+            .rev()
+            .filter(|_| !call)
+            .find_map(|s| classify(self.lang, s));
         let rule = Rule(match defines {
             Some(kind) => kind as u16,
             None if is_comment(self.lang, &scopes) => COMMENT,
@@ -249,7 +259,7 @@ pub fn symbols(lang: Lang, text: &str) -> Vec<Symbol> {
             line_no = line_no.saturating_add(1);
             let end = end as usize;
             let runs = &mut runs[from..end];
-            if matches!(lang, Lang::TypeScript | Lang::TypeScriptReact) {
+            if typescript(lang) {
                 drop_decorators(line, runs);
             }
             let doc = above.start.unwrap_or(line_no);
@@ -300,6 +310,14 @@ impl Above {
             *self = Above::default();
         }
     }
+}
+
+/// Whether `lang`'s code is on TypeScript's lexer, Vue's and Svelte's in their scripts.
+fn typescript(lang: Lang) -> bool {
+    matches!(
+        lang,
+        Lang::TypeScript | Lang::TypeScriptReact | Lang::Vue | Lang::Svelte
+    )
 }
 
 /// Give a decorator's name no rule: TypeScript's lexer marks the one in `@Component(…)` as a
@@ -377,6 +395,8 @@ fn heads(lang: Lang, text: &str) -> bool {
         | Lang::TypeScript
         | Lang::TypeScriptReact
         | Lang::JavaScript
+        | Lang::Vue
+        | Lang::Svelte
         | Lang::Dart
         | Lang::Swift
         | Lang::Elixir => text.starts_with('@'),
@@ -656,6 +676,28 @@ mod tests {
                 (1, "type", "Id"),
                 (1, "fn", "main"),
             ])
+        );
+    }
+
+    /// What a component's script and template define: no call, no type referred to.
+    #[test]
+    fn components_definitions_not_calls() {
+        let ts = "function a(x: T) {\n  b(x);\n}\nconst c = () => d();\n";
+        assert_eq!(names("ts", ts), own(&[(1, "fn", "a"), (1, "fn", "c")]));
+        let vue = format!(
+            "<script setup lang=\"ts\">\n{ts}</script>\n<template>\n  <p @click=\"e(1)\">{{{{ f(g) }}}}</p>\n</template>\n\
+             <script>\nfunction h() {{ i() }}\n</script>\n"
+        );
+        assert_eq!(
+            names("vue", &vue),
+            own(&[(1, "fn", "a"), (1, "fn", "c"), (1, "fn", "h")])
+        );
+        let svelte = format!(
+            "<script lang=\"ts\">\n{ts}</script>\n{{#snippet row(j: K)}}{{l(j)}}{{/snippet}}\n<p onclick={{() => m()}}>\n"
+        );
+        assert_eq!(
+            names("svelte", &svelte),
+            own(&[(1, "fn", "a"), (1, "fn", "c"), (1, "fn", "row")])
         );
     }
 
