@@ -16,7 +16,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::app;
 use crate::doc::{BlockKind, Doc, LineRange, LinkId};
 use crate::git::LineMarks;
-use crate::highlight::{self, Arriving, Highlighting, Highlights, Rule, SyntaxTheme, Words};
+use crate::highlight::{self, Arriving, Highlighting, Highlights, Rule, SyntaxTheme};
 use crate::images::{self, Probe, Proto};
 use crate::kitty;
 use crate::layout::{
@@ -1199,14 +1199,13 @@ pub fn write_color_only(
     let spans = lang.map(|lang| highlight::highlight(1, lang, text, &syntax));
     let base = theme.style(StyleKey::CodeText);
     let palette = spans.as_ref().map_or(&[][..], |s| s.palette());
-    let (mut out, mut sgr) = (Vec::new(), Sgr::new());
+    let (mut out, mut sgr, mut buf) = (Vec::new(), Sgr::new(), Vec::new());
     for (n, line) in crate::doc::code_lines(text).enumerate() {
-        let n = n as u32;
         let line = layout::expand_tabs(line);
-        let runs = spans.as_ref().map_or(&[][..], |s| s.line(n));
-        let tint = spans.as_ref().and_then(|s| s.tint(n));
-        let words = spans.as_ref().map_or(Words::default(), |s| s.words(n));
-        let base = tint.map_or(base, |t| base.patch(theme.tint(t)));
+        let spans = spans.as_ref().map(|s| s.line_spans(n as u32, &mut buf));
+        let spans = spans.unwrap_or_default();
+        let (runs, words) = (spans.runs(), spans.words());
+        let base = (spans.tint()).map_or(base, |t| base.patch(theme.tint(t)));
         let mut written = Line::default();
         let mut span = |text: &str, style: Style| {
             written.span(text, Pen::of(style), &mut out, &mut sgr);

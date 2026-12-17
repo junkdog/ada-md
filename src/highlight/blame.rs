@@ -368,11 +368,11 @@ mod tests {
         let rust = super::super::highlight(1, "Rust", "/* open\nstill */ fn x() {}\n", &st);
         let fresh = super::super::highlight(1, "Rust", "still */ fn x() {}\nlet s = \"a\";\n", &st);
         let at = 40; // past `7401e68 (A 2026-11-13 16:17:54 +0100 1) `
-        assert_eq!(past(spans.line(0), at), rust.line(0));
-        assert_eq!(past(spans.line(1), at), rust.line(1));
-        assert_eq!(past(spans.line(2), at), fresh.line(1));
+        assert_eq!(past(&spans.line(0), at), rust.line(0));
+        assert_eq!(past(&spans.line(1), at), rust.line(1));
+        assert_eq!(past(&spans.line(2), at), fresh.line(1));
         assert_eq!(
-            past(spans.line(3), at),
+            past(&spans.line(3), at),
             fresh.line(0),
             "a jump starts fresh"
         );
@@ -404,7 +404,7 @@ mod tests {
         let rust = super::super::highlight(1, "Rust", "fn x() {}", &st);
         let expanded = crate::layout::expand_tabs(text.lines().next().unwrap());
         let at = expanded.find(')').unwrap() as u32 + 1;
-        assert_eq!(past(spans.line(0), at), rust.line(0));
+        assert_eq!(past(&spans.line(0), at), rust.line(0));
     }
 
     /// Blame printed a piece at a time reads as the whole does, cut at each line in turn: the

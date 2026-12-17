@@ -29,7 +29,7 @@ use crate::style::{Color, Kind, Modifier, Style};
 
 /// The rule of palette entry 0; entry `i` is `PALETTE + i`. Past any theme's rules, below the
 /// tints' ([`super::Tint`]).
-const PALETTE: u16 = 0x8000;
+pub(super) const PALETTE: u16 = 0x8000;
 
 /// The most styles a block's palette holds; text in a style past them shows plain. Past
 /// [`EXACT`] styles, a new one's colors are taken to the nearest of 256, past [`NEAR`] to the
@@ -959,7 +959,7 @@ mod tests {
             .map(|(n, line)| {
                 let mut start = 0;
                 let mut out = Vec::new();
-                for run in lines.line(n).unwrap() {
+                for run in lines.line(n, &mut Vec::new()).unwrap() {
                     let end = run.end as usize;
                     assert!(end <= line.len() && start < end, "{run:?} on {line:?}");
                     out.push((

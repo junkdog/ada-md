@@ -1,6 +1,7 @@
 //! Probe: what a line-per-box layout of the highlight runs (`Vec<Box<[Run]>>`, `CodeSpans`'
 //! until HL-002) costs next to a flat one (one `Vec<Run>` plus a `u32` start per line, which
-//! `CodeSpans` holds since).
+//! `CodeSpans` held since, and holds for a small block: a large one's lines are packed in shared
+//! chunks, HL-013, which the heap of the finished `CodeSpans` below shows).
 //!
 //! For each input it highlights the way the TUI does (`highlight::highlight`, the first built-in
 //! theme), then reports:
@@ -260,7 +261,10 @@ fn measure(blocks: &[Block], syntax: &SyntaxTheme, reps: usize) -> Totals {
         t.blocks_held += held.blocks;
         t.hl_allocs += held.allocs;
 
-        let lines: Vec<&[Run]> = (0..spans.line_count()).map(|n| spans.line(n)).collect();
+        // a large block's lines are kept packed (HL-013): unpacked, as both layouts here hold them
+        let read = |n| spans.line_spans(n, &mut Vec::new()).runs().to_vec();
+        let lines: Vec<Vec<Run>> = (0..spans.line_count()).map(read).collect();
+        let lines: Vec<&[Run]> = lines.iter().map(|l| &**l).collect();
         t.lines += lines.len() as u64;
         t.nonempty += lines.iter().filter(|l| !l.is_empty()).count() as u64;
         t.runs += lines.iter().map(|l| l.len() as u64).sum::<u64>();

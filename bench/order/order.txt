@@ -232,10 +232,8 @@ core::ptr::drop_glue::<alloc::vec::Vec<std::sync::once_lock::OnceLock<alloc::box
 <ada_parse::lang::Lang>::scopes
 <core::iter::adapters::chain::Chain<core::option::IntoIter<&str>, core::str::iter::Split<char>> as core::iter::traits::iterator::Iterator>::next
 ada::highlight::lex_block
-<ada::highlight::LineRuns>::done
 <ada::highlight::Resolving as ada_parse::emit::Rules>::table
 <ada::highlight::Resolving as ada_parse::emit::Rules>::resolve
-<alloc::sync::Arc<[ada_parse::emit::Rule]>>::drop_slow
 <alloc::raw_vec::RawVec<(ada_parse::lang::Lang, u64, alloc::sync::Arc<[ada_parse::emit::Rule]>)>>::grow_one
 ada::layout::push_text
 std::sys::thread_local::native::eager::destroy::<core::cell::Cell<ada::highlight::BlockScratch>>
@@ -266,8 +264,6 @@ core::ptr::drop_glue::<ada::layout::table::Cells>
 ada::layout::wrap::push_run
 core::ptr::drop_glue::<ada::highlight::ParseRules>
 ada::filetype::header_by_text
-<ada::highlight::CodeSpans>::line
-<ada::highlight::CodeSpans>::words
 <ada::layout::Builder>::push_prefix_of
 ada::layout::push_spaced
 ada::layout::wrap::fill_lines
@@ -417,6 +413,12 @@ ada::theme::compiled::whole
 ada::theme::compiled::data
 ada::theme::compiled::build
 <ada::highlight::Highlighting>::finish::{closure#0}
+core::ptr::drop_glue::<ada::highlight::runs::LineRuns>
+<alloc::sync::Arc<[[u8; 2]]>>::drop_slow
+<ada::highlight::runs::LineRuns>::done
+std::sys::thread_local::native::eager::destroy::<core::cell::Cell<ada::highlight::Unpacked>>
+<ada::highlight::CodeSpans>::line_spans_in
+<ada::highlight::runs::LineRuns>::read
 compiler_builtins::int::specialized_div_rem::u128_div_rem
 <alloc::string::String as core::fmt::Display>::fmt
 <&std::fs::File as alloc::io::read::Read>::read_to_string
@@ -877,8 +879,8 @@ ada::search::seg_cells
 <ada::layout::Layout>::row_segs
 <std::sync::mpmc::Receiver<ada::app::Msg>>::try_recv
 ada::app::run::event_loop::{closure#9}
-<ada::search::SearchMap>::push
 crossterm::terminal::size
+<ada::search::SearchMap>::push
 <std::path::Path>::to_path_buf
 <ada::layout::table::Cells>::measure
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>::initialize<<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>::get_or_init<ada::layout::table::layout::{closure#0}::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
@@ -976,8 +978,6 @@ ada::layout::splice::splice
 ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
 ada::search::splice::stays_in_line
-<std::sys::sync::mutex::futex::Mutex>::lock_contended
-<std::sync::mpmc::waker::SyncWaker>::unregister
 <ada::grid::Grid>::resize
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
@@ -1029,9 +1029,6 @@ ada_parse::java::regex_string
 ada_parse::java::scopes
 <ada::doc::parse::out::Out>::highlight
 <alloc::vec::Vec<ada::doc::LinkRef> as alloc::vec::spec_extend::SpecExtend<ada::doc::LinkRef, &mut core::iter::adapters::map::Map<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<ada::doc::LinkRef>>, ada::doc::reparse::apply::{closure#8}>>>::spec_extend
-core::ptr::drop_glue::<alloc::collections::vec_deque::VecDeque<ada::app::Msg>>
-ada::app::run::restore_terminal
-core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::Msg>>
 <alloc::sync::Arc<std::thread::scoped::ScopeData>>::drop_slow
 <alloc::raw_vec::RawVec<usize>>::grow_one
 std::sys::backtrace::__rust_begin_short_backtrace::<<ada::crew::Crew>::with_help<core::result::Result<(), core::io::error::Error>, ada::print::paint_pieces::{closure#5}>::{closure#0}, ()>
@@ -1268,10 +1265,8 @@ ada::doc::parse::scan::html_block
 <ada_parse::lang::Lang>::listed
 <core::option::Option<&str>>::map_or_else::<alloc::vec::Vec<&str>, <alloc::vec::Vec<&str>>::new, <ada_parse::lang::Lang>::scopes::{closure#0}>
 <ada::layout::Layout>::spans
-<ada::highlight::LineRuns>::shrink
 ada::layout::code::layout_file
 core::ptr::drop_glue::<std::sync::mpsc::SyncSender<alloc::vec::Vec<u8>>>
-<std::sync::mpmc::array::Channel<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>::recv::{closure#1}
 ada_parse::rust::colon_paren
 <ada_parse::rust::Scan<ada_parse::emit::Runs>>::number::{closure#2}
 ada::ui::paint::spaces::<ada::print::Painted>
@@ -1297,6 +1292,8 @@ ada::layout::file::plain_run
 ada::layout::file::step_by_chars::<ada::layout::file::step::{closure#0}>
 <ada::layout::file::FileRows>::count
 <std::sync::mpmc::array::Channel<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>::send::{closure#0}
+<ada::highlight::runs::Flat>::shrink
+<std::sync::mpmc::array::Channel<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>::recv::{closure#1}
 ada_parse::lines_scanned
 <ada_parse::scanner<false>::{closure#2} as core::ops::function::FnOnce<(&str, &mut ada_parse::State, &mut alloc::vec::Vec<ada_parse::Span>)>>::call_once
 ada_parse::logs::datetime

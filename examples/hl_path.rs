@@ -132,16 +132,18 @@ fn main() {
             let rule = SyntaxTheme::new(&theme.syntax);
             for text in &texts {
                 let spans = highlight::highlight(1, &lang, text, &rule);
+                let mut buf = Vec::new();
                 for n in 0..spans.line_count() {
-                    for run in spans.line(n) {
+                    let line = spans.line_spans(n, &mut buf);
+                    for run in line.runs() {
                         (run.end, run.rule.0).hash(&mut h);
                     }
                     // a diff's changed line's tint (X-174); no other line's digest changes
-                    if let Some(tint) = spans.tint(n) {
+                    if let Some(tint) = line.tint() {
                         tint.hash(&mut h);
                     }
                     // and its changed words (FEAT-023, X-175); none on any other line
-                    let words = spans.words(n);
+                    let words = line.words();
                     if !words.is_empty() {
                         format!("{words:?}").hash(&mut h);
                     }
@@ -195,8 +197,9 @@ fn main() {
                 lines += 1;
             }
             let out = highlight::highlight(1, &lang, text, &rule);
+            let mut buf = Vec::new();
             runs += (0..out.line_count())
-                .map(|n| out.line(n).len())
+                .map(|n| out.line_spans(n, &mut buf).runs().len())
                 .sum::<usize>();
         }
         let tabbed = texts.iter().filter(|t| t.contains('\t')).count();

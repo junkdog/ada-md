@@ -2,6 +2,8 @@
 //! real work: syntax colors are overlaid on the code span, and in no-wrap mode the span is a
 //! window into its line, shifted by the shared offset (ADR-20).
 
+use std::cell::Cell;
+
 use crate::geom::Rect;
 use crate::grid::Grid;
 use crate::style::Style;
@@ -9,7 +11,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::LinkState;
 use crate::doc::{CodeId, InlineStyle};
-use crate::highlight::{self, Highlights, Rule, Run, Words};
+use crate::highlight::{self, Highlights, Rule, Run, Unpacked, Words};
 pub use crate::layout::file::Cut;
 use crate::layout::{Layout, ReadRow, RowKind, Span};
 use crate::theme::{StyleKey, Theme};
@@ -59,6 +61,13 @@ pub struct Painter<'a> {
     pub code_x: u16,
     /// Where each link leads, so broken ones look it; empty when unknown.
     pub links: &'a [LinkState],
+}
+
+thread_local! {
+    /// Where a large code block's line is unpacked to be read (HL-013), kept from row to row:
+    /// allocated anew for each, a frame of a log took 12% longer, and the rows of a wrapped line
+    /// unpacked it each.
+    static UNPACKED: Cell<Unpacked> = const { Cell::new(Unpacked::EMPTY) };
 }
 
 impl Painter<'_> {
@@ -145,17 +154,17 @@ impl Painter<'_> {
             };
             get(i.key).or_else(|| get(i.was.map(|(k, _)| k)))
         });
-        let runs = highlighted.map_or(&[][..], |s| s.line(line));
+        let mut buf = UNPACKED.take();
+        let line_spans = highlighted.map(|s| s.line_spans_in(line, &mut buf));
+        let line_spans = line_spans.unwrap_or_default();
         // text in its own colors' styles (FEAT-022)
         let palette = highlighted.map_or(&[][..], |s| s.palette());
         // a diff's changed line, its code box on its tint (X-174), its changed words on theirs
         // (FEAT-023)
-        let words = highlighted.map_or(Words::default(), |s| s.words(line));
-        let mut tint = highlighted
-            .and_then(|s| s.tint(line))
-            .map_or(Style::new(), |t| self.theme.tint(t));
+        let (runs, words) = (line_spans.runs(), line_spans.words());
+        let mut tint = (line_spans.tint()).map_or(Style::new(), |t| self.theme.tint(t));
         // text in its own colors: the background its `ESC [ K` filled the row with (PGR-007)
-        if let Some(bg) = highlighted.and_then(|s| s.fill(line)) {
+        if let Some(bg) = line_spans.fill(palette) {
             tint.bg = Some(bg);
         }
         let boxed = |key: StyleKey| {
@@ -231,6 +240,7 @@ impl Painter<'_> {
                 emit.text(piece.text, style);
             }
         }
+        UNPACKED.set(buf);
     }
 
     /// A diagram row (ADR-35): what's left of column `start` as it is, the diagram through its

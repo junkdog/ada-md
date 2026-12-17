@@ -15,6 +15,7 @@ mod diff;
 #[cfg(test)]
 #[allow(dead_code)]
 mod reference;
+mod runs;
 mod selector;
 
 use std::cell::{Cell, RefCell};
@@ -28,6 +29,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::style::Style;
+use runs::{Flat, LineRuns, OpenLine};
 use selector::Selectors;
 
 use crate::app::{Computed, Msg};
@@ -345,7 +347,7 @@ pub use ansi::{keeps_own_colors, shown as ansi_shown};
 /// The background a diff's changed line is drawn on, under its language's colors (X-174), and
 /// the stronger one under the words it changed (FEAT-023). Both are a line's first runs, in rules no
 /// theme has: the tint an empty run, then the changed words' runs from the line's start, the
-/// bytes up to each one's end changed or not ([`CodeSpans::words`]). [`CodeSpans::line`] leaves
+/// bytes up to each one's end changed or not ([`LineSpans::words`]). [`LineSpans::runs`] leaves
 /// them out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tint {
@@ -477,54 +479,43 @@ impl CodeSpans {
         n < self.line_count()
     }
 
-    /// Line `n`'s runs, wherever in the chain they are.
-    fn runs(&self, n: u32) -> Option<&[Run]> {
+    /// All line `n`'s runs, wherever in the chain they are, in `buf` where they're packed
+    /// ([`LineRuns::line`]).
+    fn all_runs<'a>(&'a self, n: u32, buf: &'a mut Vec<Run>) -> Option<&'a [Run]> {
+        self.read(n, buf).map(|(runs, _)| runs)
+    }
+
+    /// [`CodeSpans::all_runs`], and whether they were unpacked into `buf`.
+    fn read<'a>(&'a self, n: u32, buf: &'a mut Vec<Run>) -> Option<(&'a [Run], bool)> {
         let mut spans = self;
         while n < spans.first {
             spans = spans.earlier.as_deref()?;
         }
-        spans.lines.line((n - spans.first) as usize)
+        spans.lines.read((n - spans.first) as usize, buf)
     }
 
-    /// Line `n`'s runs; empty when the line is plain.
-    pub fn line(&self, n: u32) -> &[Run] {
-        let runs = self.runs(n).unwrap_or_default();
-        let runs = &runs[marks(runs)..];
-        match runs.len().checked_sub(2) {
-            Some(i) if runs[i].rule.0 == ansi::FILL => &runs[..i],
-            _ => runs,
+    /// Line `n`'s highlighting, read through `buf`: a large block's lines are kept packed
+    /// (HL-013) and unpacked there, in place of what it holds.
+    pub fn line_spans<'a>(&'a self, n: u32, buf: &'a mut Vec<Run>) -> LineSpans<'a> {
+        LineSpans::new(self.all_runs(n, buf).unwrap_or_default())
+    }
+
+    /// [`CodeSpans::line_spans`] through `last`, which keeps the line it unpacked: the rows of a
+    /// wrapped line read it once, where each unpacked it again (print of a 300 KB Rust file
+    /// +6.6% instructions).
+    pub fn line_spans_in<'a>(&'a self, n: u32, last: &'a mut Unpacked) -> LineSpans<'a> {
+        // what a line's runs are follows from these: the block's text and language, the theme
+        let at = Some((self.key, self.rules, n));
+        if last.line == at {
+            return LineSpans::new(&last.runs);
         }
-    }
-
-    /// The background line `n`'s row takes past its text, text in its own colors' (PGR-007:
-    /// an `ESC [ K` with a background set).
-    pub fn fill(&self, n: u32) -> Option<crate::style::Color> {
-        let runs = self.runs(n)?;
-        let [fill, color] = runs.last_chunk()?;
-        if fill.rule.0 != ansi::FILL {
-            return None;
+        last.line = None;
+        let read = self.read(n, &mut last.runs);
+        let (runs, unpacked) = read.unwrap_or_default();
+        if unpacked {
+            last.line = at;
         }
-        ansi::palette_style(color.rule, &self.palette)?.bg
-    }
-
-    /// Line `n`'s tint, if it's a diff's changed line (X-174).
-    pub fn tint(&self, n: u32) -> Option<Tint> {
-        let first = self.runs(n)?.first()?;
-        match first.rule.0 {
-            Tint::INSERTED => Some(Tint::Inserted),
-            Tint::DELETED => Some(Tint::Deleted),
-            _ => None,
-        }
-    }
-
-    /// Line `n`'s changed words, if it's a diff's changed line paired with another (FEAT-023).
-    pub fn words(&self, n: u32) -> Words<'_> {
-        let runs = self.runs(n).unwrap_or_default();
-        let runs = &runs[..marks(runs)];
-        let tinted = runs
-            .first()
-            .is_some_and(|r| matches!(r.rule.0, Tint::INSERTED | Tint::DELETED));
-        Words(&runs[usize::from(tinted)..])
+        LineSpans::new(runs)
     }
 
     /// How many lines are highlighted.
@@ -534,8 +525,8 @@ impl CodeSpans {
 
     /// Spans of a block that grew (FEAT-027): `lines`, those it grew by, after `earlier`'s.
     /// An earlier link shorter than [`LINK`] lines is joined into them, so that a block grown a
-    /// line at a time copies a link's lines at most each time, and one grown a batch at a time
-    /// copies none.
+    /// line at a time copies a link's open lines at most each time ([`LineRuns`]), and one
+    /// grown a batch at a time copies none.
     fn grown(mut self, earlier: Arc<CodeSpans>) -> Self {
         let mut earlier = Some(earlier);
         while let Some(prev) = earlier.take() {
@@ -545,7 +536,7 @@ impl CodeSpans {
                 break;
             }
             let mut lines = prev.lines.clone();
-            lines.append(std::mem::take(&mut self.lines), 0);
+            lines.append(std::mem::take(&mut self.lines));
             self.lines = lines;
             self.first = prev.first;
             earlier = prev.earlier.clone();
@@ -570,7 +561,7 @@ impl CodeSpans {
         Self {
             key: 0,
             rules,
-            lines: runs.shrink(),
+            lines: runs.done(),
             ..Self::default()
         }
     }
@@ -585,81 +576,99 @@ impl CodeSpans {
     }
 }
 
-/// How many of `runs`, a line's, are its tint and words runs ([`Tint`]) before its highlighting.
-fn marks(runs: &[Run]) -> usize {
-    runs.iter().take_while(|r| Tint::marks(r.rule)).count()
+/// What the tests read of a line, with no buffer to hand over.
+#[cfg(test)]
+impl CodeSpans {
+    /// All line `n`'s runs, its marks' too.
+    fn runs(&self, n: u32) -> Option<Vec<Run>> {
+        self.all_runs(n, &mut Vec::new()).map(<[Run]>::to_vec)
+    }
+
+    pub(crate) fn line(&self, n: u32) -> Vec<Run> {
+        self.line_spans(n, &mut Vec::new()).runs().to_vec()
+    }
+
+    fn fill(&self, n: u32) -> Option<crate::style::Color> {
+        self.line_spans(n, &mut Vec::new()).fill(&self.palette)
+    }
+
+    fn tint(&self, n: u32) -> Option<Tint> {
+        self.line_spans(n, &mut Vec::new()).tint()
+    }
+
+    /// Of a block too small to be packed, whose words are read where they lie.
+    fn words(&self, n: u32) -> Words<'_> {
+        LineSpans::new(self.lines.open_runs(n as usize)).words()
+    }
 }
 
-/// Lines' runs end to end: line `n`'s are `runs[ends[n - 1]..ends[n]]`, from the first run for
-/// line 0. One heap block for all of them, not one a line (HL-002: a box per line held 2–3×
-/// the runs on code, and each partial result copied every box).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct LineRuns {
+/// The line a reader unpacked last ([`CodeSpans::line_spans_in`]).
+#[derive(Debug, Default)]
+pub struct Unpacked {
+    /// The block's key and rules, and the line's number, while `runs` hold its runs.
+    line: Option<(u64, u64, u32)>,
     runs: Vec<Run>,
-    ends: Vec<u32>,
 }
 
-impl LineRuns {
-    fn len(&self) -> usize {
-        self.ends.len()
-    }
+impl Unpacked {
+    pub const EMPTY: Self = Self {
+        line: None,
+        runs: Vec::new(),
+    };
+}
 
-    /// Where line `n`'s runs start: where the line before it ended.
-    fn start(&self, n: usize) -> usize {
-        n.checked_sub(1).map_or(0, |p| self.ends[p] as usize)
-    }
+/// A line's highlighting ([`CodeSpans::line_spans`]); the default is a plain line's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineSpans<'a> {
+    /// The tint and words runs before its highlighting ([`Tint`]).
+    marks: &'a [Run],
+    runs: &'a [Run],
+    /// The palette entry its row is filled with past its text.
+    fill: Option<Rule>,
+}
 
-    fn line(&self, n: usize) -> Option<&[Run]> {
-        let end = *self.ends.get(n)? as usize;
-        Some(&self.runs[self.start(n)..end])
-    }
-
-    /// A new line after the last, to push runs to until it ends.
-    fn open_line(&mut self) -> OpenLine<'_> {
-        OpenLine {
-            open: self.runs.len(),
-            runs: &mut self.runs,
-            ends: &mut self.ends,
+impl<'a> LineSpans<'a> {
+    /// What `runs`, all a line's, hold.
+    fn new(runs: &'a [Run]) -> Self {
+        let marked = runs.iter().take_while(|r| Tint::marks(r.rule)).count();
+        let (marks, runs) = runs.split_at(marked);
+        match runs.split_last_chunk() {
+            Some((runs, [fill, color])) if fill.rule.0 == ansi::FILL => Self {
+                marks,
+                runs,
+                fill: Some(color.rule),
+            },
+            _ => Self {
+                marks,
+                runs,
+                fill: None,
+            },
         }
     }
 
-    fn clear(&mut self) {
-        self.runs.clear();
-        self.ends.clear();
+    /// Its syntax runs; none when the line is plain.
+    pub fn runs(self) -> &'a [Run] {
+        self.runs
     }
 
-    /// Append `other`'s lines from line `from` on.
-    fn append(&mut self, other: LineRuns, from: usize) {
-        if self.ends.is_empty() && from == 0 {
-            *self = other;
-            return;
+    /// The background its row takes past its text, text in its own colors' (PGR-007: an
+    /// `ESC [ K` with a background set), by the block's [`CodeSpans::palette`].
+    pub fn fill(self, palette: &[Style]) -> Option<crate::style::Color> {
+        ansi::palette_style(self.fill?, palette)?.bg
+    }
+
+    /// Its tint, if it's a diff's changed line (X-174).
+    pub fn tint(self) -> Option<Tint> {
+        match self.marks.first()?.rule.0 {
+            Tint::INSERTED => Some(Tint::Inserted),
+            Tint::DELETED => Some(Tint::Deleted),
+            _ => None,
         }
-        let (skip, base) = (other.start(from), self.runs.len());
-        self.runs.extend_from_slice(&other.runs[skip..]);
-        let ends = other.ends[from..].iter().map(|&e| e as usize - skip + base);
-        self.ends
-            .extend(ends.map(|e| u32::try_from(e).expect("a block of under 2³² runs")));
     }
 
-    /// Give back what the vectors grew by beyond their length.
-    fn shrink(mut self) -> Self {
-        self.runs.shrink_to_fit();
-        self.ends.shrink_to_fit();
-        self
-    }
-
-    /// The lines as a finished block keeps them, at their size, leaving these empty: copied
-    /// out of a vector [`BlockScratch`] keeps for the next block, else moved and shrunk.
-    fn done(&mut self) -> Self {
-        if self.runs.capacity() > RUNS_KEPT || self.ends.capacity() > ENDS_KEPT {
-            return std::mem::take(self).shrink();
-        }
-        let done = Self {
-            runs: self.runs.as_slice().to_vec(),
-            ends: self.ends.as_slice().to_vec(),
-        };
-        self.clear();
-        done
+    /// Its changed words, if it's a diff's changed line paired with another (FEAT-023).
+    pub fn words(self) -> Words<'a> {
+        Words(&self.marks[usize::from(self.tint().is_some())..])
     }
 }
 
@@ -687,10 +696,7 @@ thread_local! {
 impl BlockScratch {
     const EMPTY: Self = Self {
         spans: Vec::new(),
-        lines: LineRuns {
-            runs: Vec::new(),
-            ends: Vec::new(),
-        },
+        lines: LineRuns::EMPTY,
         buf: String::new(),
     };
 
@@ -711,39 +717,17 @@ impl BlockScratch {
             }
         }
         keep(&mut self.spans, SPANS_KEPT);
-        keep(&mut self.lines.runs, RUNS_KEPT);
-        keep(&mut self.lines.ends, ENDS_KEPT);
+        // without the chunks of a block stopped before its end
+        let mut open = std::mem::take(&mut self.lines).open;
+        keep(&mut open.runs, RUNS_KEPT);
+        keep(&mut open.ends, ENDS_KEPT);
+        self.lines.open = open;
         if self.buf.capacity() > BUF_KEPT {
             self.buf = String::new();
         } else {
             self.buf.clear();
         }
         let _ = SCRATCH.try_with(|s| s.set(self));
-    }
-}
-
-/// A line of [`LineRuns`] being written: its runs are those from `open` on. Where the line
-/// starts is read once, not for each run from `ends` through `&mut LineRuns`, which highlighted
-/// the one-line 3.75 MB JSON (906,077 runs) ~10% slower than the box per line had.
-struct OpenLine<'a> {
-    runs: &'a mut Vec<Run>,
-    ends: &'a mut Vec<u32>,
-    open: usize,
-}
-
-impl OpenLine<'_> {
-    /// Add a run, or stretch the line's last run when the rule is the same.
-    fn push(&mut self, end: u32, rule: Rule) {
-        let n = self.runs.len();
-        if n > self.open && self.runs[n - 1].rule == rule {
-            self.runs[n - 1].end = end;
-        } else {
-            self.runs.push(Run { end, rule });
-        }
-    }
-
-    fn end(self) {
-        self.ends.push(run_count(self.runs.len()));
     }
 }
 
@@ -838,9 +822,9 @@ fn parse_lines<'t>(
     const BATCH: usize = 1024;
     let mut left = n;
     loop {
-        let (max, done) = (left.min(BATCH), out.ends.len());
+        let (max, done) = (left.min(BATCH), out.len());
         let next = rules.lines_resolving(text, max, state, (spans, buf, expand), theme, out);
-        LINES.fetch_add((out.ends.len() - done) as u64, Ordering::Relaxed);
+        LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
         left -= max;
         match next {
             Some(p) if left > 0 => text = &text[p..],
@@ -1061,8 +1045,9 @@ impl ParseRules {
     ) {
         let line = expand_tabs_in(line, buf);
         let rules = &mut AllResolved(&self.rules);
-        ada_parse::lex_runs(self.lang, line, state, spans, rules, &mut out.runs);
-        out.ends.push(run_count(out.runs.len()));
+        let Flat { runs, ends } = &mut out.open;
+        ada_parse::lex_runs(self.lang, line, state, spans, rules, runs);
+        ends.push(run_count(runs.len()));
     }
 
     /// Highlight up to `max` of `text`'s lines into `out`, after the lines before them left
@@ -1115,7 +1100,7 @@ fn lex_block(
     rules: &mut dyn ada_parse::Rules,
     out: &mut LineRuns,
 ) -> Option<usize> {
-    let LineRuns { runs, ends } = out;
+    let Flat { runs, ends } = &mut out.open;
     if !expand {
         return ada_parse::lex_lines_runs(
             lang,
@@ -1148,7 +1133,7 @@ fn lex_block(
     next
 }
 
-/// Where a line's runs end, as [`LineRuns::ends`] holds it.
+/// Where a line's runs end, as [`Flat::ends`] holds it.
 #[inline(always)]
 fn run_count(n: usize) -> u32 {
     // a run is a byte or more of the text, so this takes a block of over 4 GiB
@@ -1527,6 +1512,8 @@ pub struct Highlighter<'a> {
     buf: String,
     /// A grown block's highlighting before it grew, which its lines come after (FEAT-027).
     earlier: Option<Arc<CodeSpans>>,
+    /// Whether each step seals what it highlighted ([`Highlighter::sealing`]).
+    seals: bool,
 }
 
 impl<'a> Highlighter<'a> {
@@ -1569,6 +1556,7 @@ impl<'a> Highlighter<'a> {
             lines,
             buf,
             earlier: None,
+            seals: false,
         }
     }
 
@@ -1594,10 +1582,10 @@ impl<'a> Highlighter<'a> {
                 };
                 let mut left = n;
                 loop {
-                    let (max, done) = (left.min(BATCH), out.ends.len());
+                    let (max, done) = (left.min(BATCH), out.len());
                     let buf = (&mut self.buf, *expand);
                     let next = diff.lines(text, max, buf, &[], self.theme, out);
-                    LINES.fetch_add((out.ends.len() - done) as u64, Ordering::Relaxed);
+                    LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
                     left -= max;
                     match next {
                         Some(p) if left > 0 => text = &text[p..],
@@ -1616,10 +1604,10 @@ impl<'a> Highlighter<'a> {
                 };
                 let mut left = n;
                 loop {
-                    let (max, done) = (left.min(BATCH), out.ends.len());
+                    let (max, done) = (left.min(BATCH), out.len());
                     let buf = (&mut self.buf, *expand);
                     let next = blame.lines(text, max, buf, self.theme, out);
-                    LINES.fetch_add((out.ends.len() - done) as u64, Ordering::Relaxed);
+                    LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
                     left -= max;
                     match next {
                         Some(p) if left > 0 => text = &text[p..],
@@ -1631,18 +1619,30 @@ impl<'a> Highlighter<'a> {
                 }
             }
             Engine::Ansi(ansi) => {
-                let done = out.ends.len();
+                let done = out.len();
                 for line in self.rest.by_ref().take(n) {
                     ansi.line(line, out.open_line());
                 }
-                LINES.fetch_add((out.ends.len() - done) as u64, Ordering::Relaxed);
+                LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
             }
             #[cfg(test)]
             Engine::Stuck => loop {
                 thread::park();
             },
         }
+        if self.seals {
+            self.lines.seal();
+        }
         self.rest.0.is_some()
+    }
+
+    /// Seal the lines a chunk at a time as they're highlighted ([`LineRuns::seal`], HL-013): for
+    /// the viewer's worker, which keeps a block's highlighting and posts its first lines, a step
+    /// of `STEP` lines at a time. A print drops a block's soon after painting it, and packing and
+    /// unpacking its lines cost a 300 KB Rust file's +6.6% instructions for 0.2 MiB.
+    fn sealing(mut self) -> Self {
+        self.seals = true;
+        self
     }
 
     /// The block's own styles so far: text in its own colors' (FEAT-022).
@@ -1658,7 +1658,8 @@ impl<'a> Highlighter<'a> {
         self.lines.len() as u32
     }
 
-    /// The lines done so far, as a partial result.
+    /// The lines done so far, as a partial result: all but the last few are shared with it, not
+    /// copied (HL-003).
     pub fn partial(&self) -> CodeSpans {
         CodeSpans {
             key: self.key,
@@ -1738,6 +1739,7 @@ impl<'a> Highlighter<'a> {
             lines: LineRuns::default(),
             buf: String::new(),
             earlier: base.cloned(),
+            seals: false,
         }
     }
 
@@ -1863,7 +1865,7 @@ fn lines_on(
                 s.spawn(move || {
                     let mut scratch = Scratch::default();
                     let mut lines = LineRuns::default();
-                    lines.ends.reserve_exact(chunk.len());
+                    lines.open.ends.reserve_exact(chunk.len());
                     // the watch in print mode sees progress (F-06)
                     for part in chunk.chunks(4096) {
                         for l in part {
@@ -1880,13 +1882,13 @@ fn lines_on(
             .map(|h| h.join().expect("highlight thread"))
             .collect()
     });
+    // a print's, so its lines are kept as written, never sealed (`Highlighter::sealing`)
     let mut lines = LineRuns::default();
-    lines
-        .runs
-        .reserve_exact(chunks.iter().map(|c| c.runs.len()).sum());
-    lines.ends.reserve_exact(all.len());
+    let runs = chunks.iter().map(|c| c.open.runs.len()).sum();
+    lines.open.runs.reserve_exact(runs);
+    lines.open.ends.reserve_exact(all.len());
     for chunk in chunks {
-        lines.append(chunk, 0);
+        lines.append(chunk);
     }
     CodeSpans {
         key,
@@ -1894,7 +1896,7 @@ fn lines_on(
         partial: false,
         earlier: None,
         first: 0,
-        lines: lines.shrink(),
+        lines: lines.done(),
         palette: Vec::new(),
     }
 }
@@ -2217,7 +2219,13 @@ impl Job {
     pub fn run(&self) -> Msg {
         let spans = match self.first {
             Some(n) => highlight_first(self.key, &self.lang, &self.text, &self.theme, n),
-            None => highlight(self.key, &self.lang, &self.text, &self.theme),
+            // as the worker's, a step at a time and sealed
+            None => {
+                let h = Highlighter::new(self.key, &self.lang, &self.text, &self.theme);
+                let mut h = h.sealing();
+                while h.step(STEP) {}
+                h.finish()
+            }
         };
         Msg::Highlighted {
             doc_gen: self.doc_gen,
@@ -2348,11 +2356,11 @@ impl Worker {
                 && let Some((_, engine)) = kept.remove(i)
             {
                 let h = Highlighter::resume(job.key, Some(base), engine, more, &job.theme);
-                return (h, true);
+                return (h.sealing(), true);
             }
         }
         let h = Highlighter::new(job.key, &job.lang, &job.text, &job.theme);
-        (h, false)
+        (h.sealing(), false)
     }
 
     /// Keep `engine`, the lexer `key`'s block finished with, in place of the oldest kept.
@@ -2598,16 +2606,19 @@ mod tests {
             s.spawn(|| {
                 let first = highlight(1, "rust", small, &theme);
                 let large = highlight(2, "rust", &big, &theme);
-                assert!(large.lines.runs.len() > RUNS_KEPT);
-                assert_eq!(large.lines.runs.len(), large.lines.runs.capacity());
+                let open = &large.lines.open;
+                assert!(open.runs.len() > RUNS_KEPT);
+                assert_eq!(open.runs.len(), open.runs.capacity());
                 let kept = SCRATCH.replace(BlockScratch::EMPTY);
-                assert!(kept.lines.runs.capacity() <= RUNS_KEPT);
+                assert_eq!(kept.lines.len(), 0);
+                assert!(kept.lines.open.runs.capacity() <= RUNS_KEPT);
                 SCRATCH.set(kept);
                 let again = highlight(1, "rust", small, &theme);
                 for spans in [&first, &again] {
                     assert_eq!(spans, &fresh);
-                    assert_eq!(spans.lines.runs.capacity(), spans.lines.runs.len());
-                    assert_eq!(spans.lines.ends.capacity(), spans.lines.ends.len());
+                    let open = &spans.lines.open;
+                    assert_eq!(open.runs.capacity(), open.runs.len());
+                    assert_eq!(open.ends.capacity(), open.ends.len());
                 }
             });
         });
@@ -3070,8 +3081,8 @@ mod tests {
             ("html", "<p>&amp;</p>", 7, 4),
         ];
         let at = |spans: &CodeSpans, byte: u32| {
-            let run = spans.line(0).iter().find(|r| r.end > byte).unwrap();
-            run.rule
+            let mut runs = spans.line(0).into_iter();
+            runs.find(|r| r.end > byte).unwrap().rule
         };
         for theme in Theme::builtins() {
             let rules = SyntaxTheme::new(&theme.syntax);
@@ -3148,7 +3159,7 @@ mod tests {
                         depth -= usize::from(closes);
                         let run = spans
                             .line(n as u32)
-                            .iter()
+                            .into_iter()
                             .find(|r| r.end as usize > i)
                             .unwrap();
                         assert_eq!(
@@ -3287,7 +3298,7 @@ mod tests {
         let text = "diff --git a/m.c b/m.c\n--- a/m.c\n+++ b/m.c\n\
                     @@ -1,2 +1,2 @@ int main(void)\n-/* gone\n+int x; // kept\n still */ int y;\n";
         let spans = highlight(1, "diff", text, &st);
-        let c = |line: &str| highlight(1, "c", line, &st).line(0).to_vec();
+        let c = |line: &str| highlight(1, "c", line, &st).line(0);
         let tints: Vec<_> = (0..7).map(|n| spans.tint(n)).collect();
         assert_eq!(
             tints,
@@ -3302,9 +3313,9 @@ mod tests {
             ]
         );
         // the old side opens a comment the new side never sees
-        assert_eq!(past_mark(spans.line(4)), c("/* gone"));
-        assert_eq!(past_mark(spans.line(5)), c("int x; // kept"));
-        assert_eq!(past_mark(spans.line(6)), c("still */ int y;"));
+        assert_eq!(past_mark(&spans.line(4)), c("/* gone"));
+        assert_eq!(past_mark(&spans.line(5)), c("int x; // kept"));
+        assert_eq!(past_mark(&spans.line(6)), c("still */ int y;"));
         // a context line's mark is plain
         assert_eq!(spans.line(6)[0].rule, Rule(Rule::NONE));
         // the mark keeps Diff's rule
@@ -3312,7 +3323,9 @@ mod tests {
         assert_eq!(spans.line(4)[0], diff_mark("-x"));
         // the section text in C, the rest of the hunk header as Diff has it
         let section = text.lines().nth(3).unwrap().find("int").unwrap() as u32;
-        let shifted: Vec<_> = spans.line(3).iter().filter(|r| r.end > section).collect();
+        let shifted: Vec<_> = (spans.line(3).into_iter())
+            .filter(|r| r.end > section)
+            .collect();
         let main = c("int main(void)");
         assert_eq!(shifted.len(), main.len());
         for (a, b) in shifted.iter().zip(&main) {
@@ -3324,7 +3337,7 @@ mod tests {
         let text = "--- m.c\t2026-11-20 10:00:00\n+++ m.c\t2026-11-20 10:00:00\n@@ -1 +1 @@\n\
                     -int a;\n+int b;\n";
         let spans = highlight(1, "diff", text, &st);
-        assert_eq!(past_mark(spans.line(4)), c("int b;"));
+        assert_eq!(past_mark(&spans.line(4)), c("int b;"));
     }
 
     /// X-174: a hunk's lines are its lines whatever they start with, the hunk's end where its
@@ -3335,7 +3348,7 @@ mod tests {
         let text = "--- a/notes.rst\n+++ b/notes.rst\n@@ -1,2 +1,2 @@\n--- a rule\n+++ a rule\n \
                     context\n+past the hunk\n";
         let spans = highlight(1, "diff", text, &st);
-        let alone = |line: &str| highlight(1, "diff", line, &st).line(0).to_vec();
+        let alone = |line: &str| highlight(1, "diff", line, &st).line(0);
         let tints: Vec<_> = (0..7).map(|n| spans.tint(n)).collect();
         let (del, ins) = (Some(Tint::Deleted), Some(Tint::Inserted));
         assert_eq!(tints, [None, None, None, del, ins, None, None]);
@@ -3366,7 +3379,7 @@ mod tests {
                     ! int x; // kept\n  int b;\n***************\n*** 9 ****\n- int z;\n--- 8 ----\n\
                     - past the hunk\n";
         let spans = highlight(1, "diff", text, &st);
-        let c = |text: &str, n: u32| highlight(1, "c", text, &st).line(n).to_vec();
+        let c = |text: &str, n: u32| highlight(1, "c", text, &st).line(n);
         let past = |runs: &[Run]| -> Vec<Run> {
             let runs = runs.iter().filter(|r| r.end > 2);
             runs.map(|r| Run {
@@ -3385,17 +3398,17 @@ mod tests {
             ]
         );
         // the old section's comment goes on in its context line; the new one never opens it
-        assert_eq!(past(spans.line(5)), c("/* gone", 0));
-        assert_eq!(past(spans.line(6)), c("/* gone\nint b;", 1));
-        assert_eq!(past(spans.line(9)), c("int x; // kept", 0));
-        assert_eq!(past(spans.line(10)), c("int b;", 0));
+        assert_eq!(past(&spans.line(5)), c("/* gone", 0));
+        assert_eq!(past(&spans.line(6)), c("/* gone\nint b;", 1));
+        assert_eq!(past(&spans.line(9)), c("int x; // kept", 0));
+        assert_eq!(past(&spans.line(10)), c("int b;", 0));
         // `!` keeps Diff's rule; a range and the stars too
-        let diff = |line: &str| highlight(1, "diff", line, &st).line(0).to_vec();
+        let diff = |line: &str| highlight(1, "diff", line, &st).line(0);
         assert_eq!(spans.line(9)[0].rule, diff("! x")[0].rule);
         assert_eq!(spans.line(2), diff("***************").as_slice());
         assert_eq!(spans.line(7), diff("--- 1,3 ----").as_slice());
         // a section with no change left out, and past the hunk Diff's line alone
-        assert_eq!(past(spans.line(13)), c("int z;", 0));
+        assert_eq!(past(&spans.line(13)), c("int z;", 0));
         assert_eq!(spans.line(15), diff("- past the hunk").as_slice());
         streams_as_whole(text, &st);
 
@@ -3404,10 +3417,10 @@ mod tests {
         let text = "*** m.py\n--- m.c\n*************** int main(void)\n*** 1 ****\n! # py\n\
                     --- 1 ----\n! x; // c\n";
         let spans = highlight(1, "diff", text, &st);
-        let py = highlight(1, "python", "# py", &st).line(0).to_vec();
-        assert_eq!(past(spans.line(4)), py);
-        assert_eq!(past(spans.line(6)), c("x; // c", 0));
-        let section: Vec<_> = spans.line(2).iter().filter(|r| r.end > 16).collect();
+        let py = highlight(1, "python", "# py", &st).line(0);
+        assert_eq!(past(&spans.line(4)), py);
+        assert_eq!(past(&spans.line(6)), c("x; // c", 0));
+        let section: Vec<_> = (spans.line(2).into_iter()).filter(|r| r.end > 16).collect();
         let main = c("int main(void)", 0);
         assert_eq!(section.len(), main.len());
         assert_eq!(
@@ -3426,7 +3439,7 @@ mod tests {
                     @@@ -1,4 -1,2 +1,4 @@@ int main(void)\n  int a;\n- /* ours\n +int b; // theirs\n\
                     ++int c;\n  int d */;\n +past the hunk\n";
         let spans = highlight(1, "diff", text, &st);
-        let c = |text: &str| highlight(1, "c", text, &st).line(0).to_vec();
+        let c = |text: &str| highlight(1, "c", text, &st).line(0);
         let past = |runs: &[Run]| -> Vec<Run> {
             let runs = runs.iter().filter(|r| r.end > 2);
             runs.map(|r| Run {
@@ -3439,11 +3452,11 @@ mod tests {
         let tints: Vec<_> = (0..9).map(|n| spans.tint(n)).collect();
         assert_eq!(tints, [None, None, None, None, del, ins, ins, None, None]);
         // the first parent's comment is the old side's: the result's lines never see it
-        assert_eq!(past(spans.line(4)), c("/* ours"));
-        assert_eq!(past(spans.line(5)), c("int b; // theirs"));
-        assert_eq!(past(spans.line(7)), c("int d */;"));
+        assert_eq!(past(&spans.line(4)), c("/* ours"));
+        assert_eq!(past(&spans.line(5)), c("int b; // theirs"));
+        assert_eq!(past(&spans.line(7)), c("int d */;"));
         // the marks Diff's `-` and `+`, two columns wide; past the hunk, Diff's line alone
-        let diff = |line: &str| highlight(1, "diff", line, &st).line(0).to_vec();
+        let diff = |line: &str| highlight(1, "diff", line, &st).line(0);
         assert_eq!(spans.line(4)[0].rule, diff("-x")[0].rule);
         assert_eq!(spans.line(5)[0].rule, diff("+x")[0].rule);
         assert_eq!(spans.line(4)[0].end, 2);
@@ -3507,11 +3520,11 @@ mod tests {
                     rename to m.rs\n--- a/m.py\n+++ b/m.rs\n@@ -1,2 +1,2 @@\n-# gone\n\
                     +// kept\n let x = 1;\n";
         let spans = highlight(1, "diff", text, &st);
-        let lang = |lang: &str, line: &str| highlight(1, lang, line, &st).line(0).to_vec();
-        assert_eq!(past_mark(spans.line(7)), lang("python", "# gone"));
+        let lang = |lang: &str, line: &str| highlight(1, lang, line, &st).line(0);
+        assert_eq!(past_mark(&spans.line(7)), lang("python", "# gone"));
         assert_ne!(lang("python", "# gone"), lang("rust", "# gone"));
-        assert_eq!(past_mark(spans.line(8)), lang("rust", "// kept"));
-        assert_eq!(past_mark(spans.line(9)), lang("rust", "let x = 1;"));
+        assert_eq!(past_mark(&spans.line(8)), lang("rust", "// kept"));
+        assert_eq!(past_mark(&spans.line(9)), lang("rust", "let x = 1;"));
         assert_eq!(spans.tint(7), Some(Tint::Deleted));
         streams_as_whole(text, &st);
 
@@ -3530,8 +3543,8 @@ mod tests {
         let text = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n\
                     @@ -1,3 +1,3 @@\n # Title\n-**old**\n+*new*\n";
         let spans = highlight(1, "diff", text, &st);
-        assert_eq!(past_mark(spans.line(4)), lang("markdown", "# Title"));
-        assert_eq!(past_mark(spans.line(6)), lang("markdown", "*new*"));
+        assert_eq!(past_mark(&spans.line(4)), lang("markdown", "# Title"));
+        assert_eq!(past_mark(&spans.line(6)), lang("markdown", "*new*"));
         assert!(lang("markdown", "*new*").len() > 1, "markdown's colors");
     }
 
@@ -3544,11 +3557,11 @@ mod tests {
         let text = "--- a/x.c\n+++ b/x.c\n@@ -1,5 +1,5 @@\n-int a;\n+int b;\n--- a/y.rs\n\
                     +++ b/y.rs\n@@ -1 +1 @@\n-let x = 1;\n+let x = 2;\n";
         let spans = highlight(1, "diff", text, &st);
-        let alone = |line: &str| highlight(1, "diff", line, &st).line(0).to_vec();
-        let rust = |line: &str| highlight(1, "rust", line, &st).line(0).to_vec();
+        let alone = |line: &str| highlight(1, "diff", line, &st).line(0);
+        let rust = |line: &str| highlight(1, "rust", line, &st).line(0);
         assert_eq!(spans.line(5), alone("--- a/y.rs").as_slice());
         assert_eq!(spans.tint(5), None);
-        assert_eq!(past_mark(spans.line(9)), rust("let x = 2;"));
+        assert_eq!(past_mark(&spans.line(9)), rust("let x = 2;"));
         assert_eq!(changed(spans.words(9)), [(9, 10)]);
         streams_as_whole(text, &st);
         // with no `@@` after them, they're the hunk's
@@ -3590,7 +3603,7 @@ mod tests {
         for n in [6, 7, 8, 9, 10, 11, 18, 19, 20] {
             assert!(runs(n).is_empty(), "line {n}: {:?}", runs(n));
         }
-        let alone = |line: &str| highlight(1, "diff", line, &st).line(0).to_vec();
+        let alone = |line: &str| highlight(1, "diff", line, &st).line(0);
         assert_eq!(spans.line(12), alone("diff --git a/x.c b/x.c").as_slice());
         assert_eq!(spans.tint(17), Some(Tint::Inserted));
         assert_eq!(runs(21), runs(0));
@@ -3720,7 +3733,7 @@ mod tests {
             assert!(runs(n).is_empty(), "line {n}");
         }
         // past the header, Diff's lexer: `Author:` is no field
-        let alone = |line: &str| highlight(1, "diff", line, &st).line(0).to_vec();
+        let alone = |line: &str| highlight(1, "diff", line, &st).line(0);
         assert_eq!(spans.line(7), alone("diff --git a/x b/x"));
         assert_eq!(spans.line(8), alone("Author: x"));
 
@@ -3886,11 +3899,11 @@ mod tests {
             |name: &str| format!("--- a/{name}\n+++ b/{name}\n@@ -0,0 +1 @@\n+class A {{ }};\n");
         let text = format!("{}{}", file("a.cpp"), file("a.h"));
         let spans = highlight(1, "diff", &text, &st);
-        let alone = |lang: &str| highlight(1, lang, "class A { };", &st).line(0).to_vec();
+        let alone = |lang: &str| highlight(1, lang, "class A { };", &st).line(0);
         assert_ne!(alone("cpp"), alone("c"), "C++ and C tell `class` apart");
-        assert_eq!(past_mark(spans.line(7)), alone("cpp"));
+        assert_eq!(past_mark(&spans.line(7)), alone("cpp"));
         let spans = highlight(1, "diff", &file("a.h"), &st);
-        assert_eq!(past_mark(spans.line(3)), alone("c"));
+        assert_eq!(past_mark(&spans.line(3)), alone("c"));
     }
 
     /// X-180: a diff's `.S`, `.s` or `.asm` hunk is in the architecture its lines name, else the
@@ -3903,25 +3916,25 @@ mod tests {
             format!("--- a/{name}\n+++ b/{name}\n@@ -1 +1,2 @@\n {line}\n+{line}\n")
         };
         let att = "    movq %rsp, %rbp";
-        let alone = |lang: &str, line: &str| highlight(1, lang, line, &st).line(0).to_vec();
+        let alone = |lang: &str, line: &str| highlight(1, lang, line, &st).line(0);
         assert_ne!(alone("x86asm", att), alone("armasm", att));
         let spans = highlight(1, "diff", &file("entry_64.S", att), &st);
-        assert_eq!(past_mark(spans.line(3)), alone("x86asm", att));
-        assert_eq!(past_mark(spans.line(4)), alone("x86asm", att));
+        assert_eq!(past_mark(&spans.line(3)), alone("x86asm", att));
+        assert_eq!(past_mark(&spans.line(4)), alone("x86asm", att));
         // no register in the next file's hunk: the last assembly file's architecture
         // `#` a comment on x86, after a blank; nothing on ARM
         let label = "    ret # done";
         assert_ne!(alone("x86asm", label), alone("armasm", label));
         let text = format!("{}{}", file("entry_64.S", att), file("ret.S", label));
         let spans = highlight(1, "diff", &text, &st);
-        assert_eq!(past_mark(spans.line(8)), alone("x86asm", label));
+        assert_eq!(past_mark(&spans.line(8)), alone("x86asm", label));
         let spans = highlight(1, "diff", &file("ret.S", label), &st);
-        assert_eq!(past_mark(spans.line(3)), alone("armasm", label));
+        assert_eq!(past_mark(&spans.line(3)), alone("armasm", label));
         let a64 = "    stp x29, x30, [sp, #-16]!";
         let spans = highlight(1, "diff", &file("f.asm", a64), &st);
-        assert_eq!(past_mark(spans.line(3)), alone("armasm", a64));
+        assert_eq!(past_mark(&spans.line(3)), alone("armasm", a64));
         let spans = highlight(1, "diff", &file("arch/x86/lib/ret.S", label), &st);
-        assert_eq!(past_mark(spans.line(3)), alone("x86asm", label));
+        assert_eq!(past_mark(&spans.line(3)), alone("x86asm", label));
         // a later hunk's registers decide it, and the next's that don't
         let hunk = |at: u32, line: &str| format!("@@ -{at} +{at},2 @@\n {line}\n+{line}\n");
         let text = format!(
@@ -3931,9 +3944,9 @@ mod tests {
             hunk(20, label)
         );
         let spans = highlight(1, "diff", &text, &st);
-        assert_eq!(past_mark(spans.line(3)), alone("armasm", label));
-        assert_eq!(past_mark(spans.line(6)), alone("x86asm", att));
-        assert_eq!(past_mark(spans.line(9)), alone("x86asm", label));
+        assert_eq!(past_mark(&spans.line(3)), alone("armasm", label));
+        assert_eq!(past_mark(&spans.line(6)), alone("x86asm", att));
+        assert_eq!(past_mark(&spans.line(9)), alone("x86asm", label));
         // a `.i` plain until a hunk's lines are 68k's (X-186), then 68k's
         let ndk = "    STRUCTURE LN,0";
         let swig = "%module example";
@@ -3943,11 +3956,11 @@ mod tests {
             hunk(9, ndk)
         );
         let spans = highlight(1, "diff", &text, &st);
-        assert!(past_mark(spans.line(3)).is_empty());
-        assert_eq!(past_mark(spans.line(6)), alone("m68k", ndk));
+        assert!(past_mark(&spans.line(3)).is_empty());
+        assert_eq!(past_mark(&spans.line(6)), alone("m68k", ndk));
         assert!(!alone("m68k", ndk).is_empty());
         let spans = highlight(1, "diff", &file("example.i", swig), &st);
-        assert!(past_mark(spans.line(3)).is_empty());
+        assert!(past_mark(&spans.line(3)).is_empty());
     }
 
     #[test]
@@ -4152,8 +4165,8 @@ mod tests {
         }
     }
 
-    /// A run never stretches into the line before it, and appending
-    /// from a line on shifts that line's ends to the runs already there (HL-002).
+    /// A run never stretches into the line before it, and appended lines' ends are shifted to
+    /// the runs already there (HL-002).
     #[test]
     fn line_runs_keep_their_lines_apart() {
         let (a, b) = (Rule(3), Rule(5));
@@ -4180,18 +4193,21 @@ mod tests {
             vec![],
             vec![run(1, none), run(3, a), run(5, none)],
         ];
-        let got: Vec<_> = (0..lines.len()).map(|n| lines.line(n).unwrap()).collect();
-        assert_eq!(got, want);
-        assert_eq!(lines.line(4), None);
+        let read = |lines: &LineRuns| -> Vec<Vec<Run>> {
+            let line = |n| lines.line(n, &mut Vec::new()).unwrap().to_vec();
+            (0..lines.len()).map(line).collect()
+        };
+        assert_eq!(read(&lines), want);
+        assert_eq!(lines.line(4, &mut Vec::new()), None);
 
         let mut joined = LineRuns::default();
         let mut line = joined.open_line();
         line.push(9, b);
         line.end();
-        joined.append(lines, 1);
-        let got: Vec<_> = (0..joined.len()).map(|n| joined.line(n).unwrap()).collect();
+        joined.append(lines);
+        let got = read(&joined);
         assert_eq!(got[0], [run(9, b)]);
-        assert_eq!(got[1..], want[1..]);
+        assert_eq!(got[1..], want);
     }
 
     /// A block a lexer gets stuck on prints plain, and the blocks after it still highlight
@@ -4272,6 +4288,66 @@ mod tests {
             posted.push((block, spans.0.unwrap().line_count()));
         }
         assert_eq!(posted, [(0, 0), (1, 1)]);
+    }
+
+    /// HL-013: a large block on the worker's path, a step at a time and sealed, reads as it
+    /// does highlighted whole, and so do its partial results' lines, read through the cache of
+    /// the last line unpacked; a print's is never sealed. Each engine, a palette's and a diff's
+    /// marks among them.
+    #[test]
+    fn sealed_blocks_read_as_whole_ones() {
+        let theme = SyntaxTheme::new(&Theme::builtin().syntax);
+        let diff = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,2 @@\n\
+                    -fn a() { let x = 1; }\n+fn b() { let x = 2; }\n";
+        let cases = [
+            (
+                "rust",
+                "fn a() { let x = \"s\"; } // c\n/* open\nstill */ x\n".repeat(900),
+            ),
+            (
+                "log",
+                "2026-12-05T12:00:00Z INFO GET /a 200 1.2ms\n".repeat(3000),
+            ),
+            ("Diff", diff.repeat(600)),
+            (
+                ANSI,
+                "\x1b[31mred \x1b[1;38;5;208mbold\x1b[0m plain\x1b[42m\x1b[K\n".repeat(2000),
+            ),
+        ];
+        for (lang, text) in &cases {
+            let whole = highlight(1, lang, text, &theme);
+            assert_eq!(
+                whole.lines.chunks_len(),
+                0,
+                "{lang}: a print's isn't sealed"
+            );
+            let mut h = Highlighter::new(1, lang, text, &theme).sealing();
+            let mut partials = Vec::new();
+            while h.step(STEP) {
+                partials.push(h.partial());
+            }
+            let sealed = h.finish();
+            assert!(sealed.lines.chunks_len() > 1, "{lang}: sealed");
+            assert_eq!(sealed, whole, "{lang}");
+            let mut last = Unpacked::default();
+            for spans in partials.iter().chain([&sealed]) {
+                for n in 0..spans.line_count() {
+                    let read = spans.line_spans_in(n, &mut last);
+                    assert_eq!(
+                        read,
+                        whole.line_spans(n, &mut Vec::new()),
+                        "{lang} line {n}"
+                    );
+                    // the same line again, from the cache
+                    let again = spans.line_spans_in(n, &mut last);
+                    assert_eq!(
+                        again,
+                        whole.line_spans(n, &mut Vec::new()),
+                        "{lang} line {n}"
+                    );
+                }
+            }
+        }
     }
 
     /// FEAT-027: a block that grows is highlighted on from where its lexer stopped, and reads

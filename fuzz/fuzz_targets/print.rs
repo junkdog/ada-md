@@ -402,12 +402,13 @@ fn colored_runs(doc: &ada::doc::Doc, theme: &Theme) {
     );
     for (n, line) in lines.iter().enumerate() {
         let mut start = 0;
-        for run in spans.line(n as u32) {
+        let mut buf = Vec::new();
+        let runs = spans.line_spans(n as u32, &mut buf).runs();
+        for run in runs {
             let end = run.end as usize;
             assert!(
                 start < end && end <= line.len() && line.is_char_boundary(end),
-                "line {n} {line:?}: {:?}",
-                spans.line(n as u32)
+                "line {n} {line:?}: {runs:?}"
             );
             assert!(
                 run.rule.0 == u16::MAX

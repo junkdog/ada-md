@@ -367,7 +367,7 @@ fn compare(
 fn per_byte(spans: &CodeSpans, n: usize, len: usize) -> Vec<Rule> {
     let mut out = vec![Rule(Rule::NONE); len];
     let mut start = 0;
-    for run in spans.line(n as u32) {
+    for run in spans.line_spans(n as u32, &mut Vec::new()).runs() {
         let end = (run.end as usize).min(len);
         for r in &mut out[start.min(end)..end] {
             *r = run.rule;
