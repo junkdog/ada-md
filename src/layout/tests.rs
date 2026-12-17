@@ -454,7 +454,7 @@ fn mapping_and_width_invariants() {
             .blocks
             .iter()
             .position(|b| matches!(b.kind, BlockKind::FootnoteDefs));
-        let map = crate::search::SearchMap::build(&doc, &theme.glyphs);
+        let map = crate::search::SearchMap::build(&doc);
         for width in [12, 20, 40, 80, 135, 200] {
             for table_mode in MODES {
                 for code_wrap in [true, false] {
@@ -1010,7 +1010,7 @@ fn corpus_invariants() {
                     .blocks
                     .iter()
                     .position(|b| matches!(b.kind, BlockKind::FootnoteDefs));
-                let map = crate::search::SearchMap::build(&doc, &theme.glyphs);
+                let map = crate::search::SearchMap::build(&doc);
                 for width in [40, 80, 135] {
                     for (table_mode, code_wrap) in
                         MODES.iter().flat_map(|&m| [(m, true), (m, false)])
@@ -1415,8 +1415,8 @@ fn a_whole_files_rows_read_as_a_blocks() {
 
         // what a search finds, and what the mouse picks, a row further down in the block: the file
         // searched in its own text, the block in its lines copied out (SRCH-006)
-        let map = SearchMap::build(&doc, &glyphs);
-        let block_map = SearchMap::build(&block, &glyphs);
+        let map = SearchMap::build(&doc);
+        let block_map = SearchMap::build(&block);
         assert!(map.text.is_empty() && map.units.is_empty(), "{what}");
         for unit in 0..doc.unit_count + 1 {
             assert_eq!(map.unit_text(unit), block_map.unit_text(unit), "{what}");
@@ -1470,7 +1470,7 @@ fn a_whole_files_rows_read_as_a_blocks() {
         let mut grown = layout_measured(&doc, &measure, &glyphs, p);
         let from = doc.unit_count;
         // a search on before it grew (SRCH-004)
-        let mut grown_map = SearchMap::build(&doc, &glyphs);
+        let mut grown_map = SearchMap::build(&doc);
         let searches = PATTERNS.map(|pattern| {
             let re = search::compile(pattern).unwrap();
             let matches = grown_map.find(&re);

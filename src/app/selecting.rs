@@ -55,7 +55,7 @@ impl State {
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
-        let view = doc.select_view(&self.theme, self.code_x);
+        let view = doc.select_view(self.code_x);
         match count {
             1 => {
                 let anchor = view.place(r, c, false);
@@ -108,9 +108,7 @@ impl State {
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
-        let head = doc
-            .select_view(&self.theme, self.code_x)
-            .head(drag.anchor, r, c);
+        let head = doc.select_view(self.code_x).head(drag.anchor, r, c);
         self.selection = head.map(|head| Selection {
             anchor: drag.anchor,
             head,
@@ -158,7 +156,7 @@ impl State {
     pub(super) fn copy_selection(&mut self) -> Option<Vec<Cmd>> {
         let sel = self.selection?;
         let doc = self.doc.as_mut()?;
-        let copied = doc.select_view(&self.theme, self.code_x).copy(&sel);
+        let copied = doc.select_view(self.code_x).copy(&sel);
         if copied.text.is_empty() {
             self.status = Some("nothing selected to copy".into());
             return Some(Vec::new());

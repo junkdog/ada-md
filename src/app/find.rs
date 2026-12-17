@@ -185,7 +185,7 @@ impl State {
         let (Some(search), Some(doc)) = (&mut self.search, &mut self.doc) else {
             return;
         };
-        search.matches = doc.search_map(&self.theme).find(&search.regex);
+        search.matches = doc.search_map().find(&search.regex);
         search.current = None;
         self.reproject();
     }
@@ -249,13 +249,13 @@ impl State {
         let (Some(search), Some(doc)) = (&mut self.search, &mut self.doc) else {
             return;
         };
-        let (map, layout) = doc.search_view(&self.theme);
+        let (map, layout) = doc.search_view();
         search.projection = Projection::new(map, &search.matches, layout);
     }
 
     fn new_search(&mut self, pattern: String, regex: Regex) -> Option<Search> {
         let doc = self.doc.as_mut()?;
-        let (map, layout) = doc.search_view(&self.theme);
+        let (map, layout) = doc.search_view();
         let matches = map.find(&regex);
         let projection = Projection::new(map, &matches, layout);
         Some(Search {
@@ -299,6 +299,19 @@ impl State {
             if a < x || b > x + info.window {
                 self.code_x = a.saturating_sub(info.window / 3).min(info.max_x());
             }
+        }
+    }
+
+    /// Build the searchable text of the document on screen, if the prompt is open and it isn't
+    /// built yet: the first letter typed needs it. For the event loop, once the prompt's frame is
+    /// out and nothing waits (SRCH-007); without it, that letter builds it, so a replay finds the
+    /// same. Not while a document loads, which takes this one's place.
+    pub(super) fn ready_search(&mut self) {
+        if self.prompt.is_none() || self.loading() {
+            return;
+        }
+        if let Some(doc) = &mut self.doc {
+            doc.search_map();
         }
     }
 
@@ -417,13 +430,14 @@ impl State {
             (Some(_), Dir::Next) => (0, true),
             (Some(r), Dir::Prev) if r > 0 => (r - 1, false),
             (Some(_), Dir::Prev) => (last, true),
-            (None, Dir::Next) => (0..=last)
-                .find(|&r| row(r) >= top)
-                .map_or((0, true), |r| (r, false)),
-            (None, Dir::Prev) => (0..=last)
-                .rev()
-                .find(|&r| row(r) < bottom)
-                .map_or((last, true), |r| (r, false)),
+            (None, Dir::Next) => match p.above(top) {
+                r if r <= last => (r, false),
+                _ => (0, true),
+            },
+            (None, Dir::Prev) => match p.above(bottom).checked_sub(1) {
+                Some(r) => (r, false),
+                None => (last, true),
+            },
         };
         let at = p.order[next];
         if wrapped && from_current {

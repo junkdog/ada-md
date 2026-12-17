@@ -1073,7 +1073,7 @@ mod tests {
         let theme = crate::theme::Theme::builtin();
         let g = &theme.glyphs;
         let mut doc = parse_as(old, dialect);
-        let mut map = SearchMap::build(&doc, g);
+        let mut map = SearchMap::build(&doc);
         let res = COMPILED.with(Clone::clone);
         let found = res.each_ref().map(|re| map.find(re));
         let laid_out = screens().map(|p| {
@@ -1089,9 +1089,9 @@ mod tests {
                 false => Err("declined, but changed the IR".into()),
             };
         };
-        let units = map.splice(&doc, g, &spliced);
+        let units = map.splice(&doc, &spliced);
         // compared as they are: written out, a large note's took 25 GB over the corpus test's threads
-        let whole = SearchMap::build(&doc, g);
+        let whole = SearchMap::build(&doc);
         if map != whole {
             same(&map, &whole).map_err(|e| format!("the search map:\n{e}"))?;
         }

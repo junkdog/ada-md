@@ -422,7 +422,12 @@ fn event_loop(
             continue;
         }
 
-        let Ok(msg) = rx.recv() else {
+        let waiting = rx.try_recv().or_else(|_| {
+            // nothing to do until a key comes: the prompt's first needs the searchable text
+            state.ready_search();
+            rx.recv()
+        });
+        let Ok(msg) = waiting else {
             return Ok(());
         };
         for msg in std::iter::once(msg).chain(rx.try_iter()) {

@@ -15,7 +15,6 @@ use super::{
 };
 use crate::doc::{Doc, Spliced};
 use crate::layout::{Cut, Layout, put, reserve};
-use crate::theme::Glyphs;
 
 /// What a [`SearchMap::splice`] replaced: of the units in text, of the TeX behind math and of the
 /// links' hidden text, the old ones and how many took their place, each in the old map's indices.
@@ -29,11 +28,11 @@ pub struct NewUnits {
 impl SearchMap {
     /// The map of a document before the reparse `s` made it `doc`, made the one
     /// [`SearchMap::build`] makes of `doc`, by reading only the new blocks.
-    pub fn splice(&mut self, doc: &Doc, glyphs: &Glyphs, s: &Spliced) -> NewUnits {
+    pub fn splice(&mut self, doc: &Doc, s: &Spliced) -> NewUnits {
         let (from, to, by) = (s.from, s.to, s.after);
-        let mut texts = Texts::new(from.units..to.units.wrapping_add(by.units));
+        let mut texts = Texts::new(from.units..to.units.wrapping_add(by.units), 0);
         let blocks = &doc.blocks[s.blocks.start..][..s.new];
-        collect(blocks, doc, glyphs, &mut texts);
+        collect(blocks, doc, &mut texts);
         let links = from.links as usize..to.links.wrapping_add(by.links) as usize;
         let new = SearchMap::of(texts, doc, links);
 

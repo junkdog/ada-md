@@ -449,53 +449,44 @@ impl Flat {
     }
 }
 
-/// The text of a search unit made of `runs`: the bodies [`wrap`] gives them, in order.
-pub fn unit_text(runs: &[Run], doc: &Doc, glyphs: &Glyphs) -> String {
-    let mut w = Wrapped::default();
-    flatten(
-        runs,
-        StyleKey::Text,
-        (doc, None),
-        glyphs,
-        (&mut w, &mut Vec::new()),
-    );
-    w.pieces
-        .iter()
-        .map(|p| &w.buf[p.body_start as usize..p.body_end as usize])
-        .collect()
-}
-
-/// [`unit_text`], and the bytes of it each run of typeset math takes (OBS-003): consecutive
-/// runs of one [`MathId`], the rows of a matrix, as one stretch.
-pub fn unit_text_math(
+/// Append to `out` the text of a search unit made of `runs`: the bodies `flatten` gives them, in
+/// order, written without the pieces around them (SRCH-007). The bytes of the unit each run of
+/// typeset math takes (OBS-003) go to `math`: consecutive runs of one [`MathId`], the rows of a
+/// matrix, as one stretch.
+pub fn unit_text(
     runs: &[Run],
     doc: &Doc,
-    glyphs: &Glyphs,
-) -> (String, Vec<(MathId, Range<u32>)>) {
-    let mut w = Wrapped::default();
-    let mut src = Vec::new();
-    let mut math: Vec<(MathId, Range<u32>)> = Vec::new();
-    // a run at a time, into one buffer: as one call would, but for where each run ends
+    out: &mut String,
+    mut math: impl FnMut(MathId, Range<u32>),
+) {
+    let start = out.len();
+    let mut open: Option<(MathId, Range<u32>)> = None;
     for run in runs {
-        let at = w.unit_len;
-        flatten(
-            std::slice::from_ref(run),
-            StyleKey::Text,
-            (doc, None),
-            glyphs,
-            (&mut w, &mut src),
-        );
+        let at = (out.len() - start) as u32;
+        match run.kind() {
+            RunKind::Text | RunKind::Math(_) | RunKind::InlineImage(_) | RunKind::Embed(_) => {
+                push_clean(out, doc.run_text(run), true);
+            }
+            RunKind::SoftBreak => out.push(' '),
+            RunKind::HardBreak => out.push('\n'),
+            // its number is decoration
+            RunKind::FootnoteRef(_) => {}
+        }
         if let RunKind::Math(id) = run.kind() {
-            match math.last_mut() {
-                Some((last, range)) if *last == id => range.end = w.unit_len,
-                _ => math.push((id, at..w.unit_len)),
+            let end = (out.len() - start) as u32;
+            match &mut open {
+                Some((last, range)) if *last == id => range.end = end,
+                _ => {
+                    if let Some((id, range)) = open.replace((id, at..end)) {
+                        math(id, range);
+                    }
+                }
             }
         }
     }
-    let text = (w.pieces.iter())
-        .map(|p| &w.buf[p.body_start as usize..p.body_end as usize])
-        .collect();
-    (text, math)
+    if let Some((id, range)) = open {
+        math(id, range);
+    }
 }
 
 /// Wrap plain text that has a single style.
@@ -1859,7 +1850,42 @@ mod tests {
         );
         assert_eq!(w.buf, "a\u{a0}b \u{1f}c\u{1f}");
         assert!(w.nbsp && w.pads);
-        assert_eq!(unit_text(doc.runs(inl), &doc, &glyphs), "a\u{a0}b c");
+        let mut text = String::new();
+        unit_text(doc.runs(inl), &doc, &mut text, |_, _| {});
+        assert_eq!(text, "a\u{a0}b c");
+    }
+
+    /// [`unit_text`] writes the bodies [`flatten`] does, of every kind of run.
+    #[test]
+    fn a_units_text_is_its_wraps_bodies() {
+        let md = "a\tb `c  d` **e**\u{a0}f ![i\u{1}con](i.png) ![](j.png) [^1] $\\alpha$\\\n\
+                  g [l](m.md) $\\begin{pmatrix} 1 \\\\ 2 \\end{pmatrix}$ ![[n]] \u{85}©\n\n[^1]: h\n";
+        let obsidian = crate::doc::Dialect::Obsidian { line_breaks: false };
+        let doc = crate::doc::parse_as(md, obsidian);
+        let glyphs = Glyphs {
+            code_pad: 1,
+            ..Glyphs::default()
+        };
+        let mut kinds = 0;
+        for block in &doc.blocks {
+            let crate::doc::BlockKind::Paragraph(inl) = &block.kind else {
+                continue;
+            };
+            let (mut w, mut src) = (Wrapped::default(), Vec::new());
+            let runs = doc.runs(inl);
+            let into = (&mut w, &mut src);
+            flatten(runs, StyleKey::Text, (&doc, None), &glyphs, into);
+            let bodies: String = (w.pieces.iter())
+                .map(|p| &w.buf[p.body_start as usize..p.body_end as usize])
+                .collect();
+            let (mut text, mut math) = ("before".to_owned(), Vec::new());
+            unit_text(runs, &doc, &mut text, |id, r| math.push((id, r)));
+            assert_eq!(text["before".len()..], bodies);
+            kinds += runs.len();
+            assert!(math.iter().all(|(_, r)| r.end as usize <= bodies.len()));
+            assert!(math.is_sorted_by_key(|(_, r)| r.start));
+        }
+        assert!(kinds > 10, "{kinds} runs");
     }
 
     /// [`Tokens`]' tokens, as `(kind, start, end, width)`.

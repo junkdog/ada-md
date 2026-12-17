@@ -606,7 +606,8 @@ pub struct Document {
     pub generation: u64,
     /// Where each link leads, indexed by [`LinkId`].
     pub links: Vec<LinkState>,
-    /// The searchable text, built on the first search.
+    /// The searchable text, built once the search prompt opens ([`State::ready_search`]) or on the
+    /// first search or selection.
     search_map: Option<SearchMap>,
     /// The git gutter; `None` outside a repository, or until git answers.
     pub marks: Option<LineMarks>,
@@ -944,23 +945,24 @@ impl Document {
         })
     }
 
-    pub fn search_map(&mut self, theme: &Theme) -> &SearchMap {
-        self.search_view(theme).0
+    /// The searchable text, built if it isn't yet.
+    pub fn search_map(&mut self) -> &SearchMap {
+        self.search_view().0
     }
 
     /// The searchable text and the layout to project matches onto.
-    fn search_view(&mut self, theme: &Theme) -> (&SearchMap, &Layout) {
+    fn search_view(&mut self) -> (&SearchMap, &Layout) {
         let map = self
             .search_map
-            .get_or_insert_with(|| SearchMap::build(&self.doc, &theme.glyphs));
+            .get_or_insert_with(|| SearchMap::build(&self.doc));
         (map, &self.layout)
     }
 
     /// What a selection is measured against, the searchable text built if it isn't yet.
-    fn select_view(&mut self, theme: &Theme, code_x: u16) -> select::View<'_> {
+    fn select_view(&mut self, code_x: u16) -> select::View<'_> {
         let map = self
             .search_map
-            .get_or_insert_with(|| SearchMap::build(&self.doc, &theme.glyphs));
+            .get_or_insert_with(|| SearchMap::build(&self.doc));
         select::View {
             doc: &self.doc,
             map,
@@ -1475,7 +1477,7 @@ impl State {
             return None;
         };
         let mut map = old.search_map.take();
-        let units = (map.as_mut()).map(|m| m.splice(&doc, &self.theme.glyphs, &spliced));
+        let units = (map.as_mut()).map(|m| m.splice(&doc, &spliced));
         let read = (FileType::Markdown, dialect, embeds.clone(), (doc, None));
         let (glyphs, params) = (&self.theme.glyphs, self.params());
         let (path, text) = (path.to_owned(), text.clone());
@@ -1996,14 +1998,8 @@ impl State {
         }
         if glyphs_gen != self.glyphs_gen {
             self.glyphs_gen = glyphs_gen;
-            // the searchable text holds glyphs too
-            for doc in self.doc.iter_mut().chain(self.cache.iter_mut()) {
-                doc.search_map = None;
-            }
-            // and the selection's places are in it
-            self.clear_selection();
+            // the searchable text holds none, so the matches and the selection stay as they are
             self.relayout();
-            self.rematch();
         }
         cmds.extend(self.visible_jobs());
         cmds
@@ -4873,6 +4869,38 @@ mod tests {
         }
     }
 
+    /// The searchable text is built once the prompt is open and nothing waits (SRCH-007), not
+    /// before, nor for a document about to be replaced; and a search finds the same with it as when
+    /// its first letter builds it.
+    #[test]
+    fn the_open_prompt_readies_the_searchable_text() {
+        let built = |state: &State| state.doc.as_ref().unwrap().search_map.is_some();
+        let mut state = loaded("", 80, 20);
+        load_at(&mut state, "a.md", &long_note());
+        state.ready_search();
+        assert!(!built(&state), "no prompt");
+        update(&mut state, Msg::Reload);
+        update(&mut state, Msg::SearchOpen);
+        state.ready_search();
+        assert!(!built(&state), "a reload on its way");
+
+        let mut found_by = [true, false].map(|ready| {
+            let mut state = loaded("", 80, 20);
+            load_at(&mut state, "a.md", &long_note());
+            update(&mut state, Msg::SearchOpen);
+            assert!(!built(&state), "the prompt's frame doesn't wait for it");
+            if ready {
+                state.ready_search();
+                assert!(built(&state));
+            }
+            let (pattern, cursor) = ("words".into(), Cursor::END);
+            update(&mut state, Msg::SearchInput { pattern, cursor });
+            found(&state)
+        });
+        let [a, b] = &mut found_by;
+        assert_eq!(a, b);
+    }
+
     /// The searchable text, the matches and where they show.
     fn found(state: &State) -> String {
         let search = state.search.as_ref().unwrap();
@@ -5537,8 +5565,7 @@ mod tests {
         // the searchable text a selection built, with no search on
         load_at(&mut state, "small.md", &sample());
         resize(&mut state);
-        let theme = state.theme.clone();
-        state.doc.as_mut().unwrap().search_view(&theme);
+        state.doc.as_mut().unwrap().search_view();
         load_at(&mut state, "a.md", &big);
         assert_eq!(cached(&state, "small.md"), (false, false));
 

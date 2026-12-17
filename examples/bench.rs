@@ -175,7 +175,7 @@ fn measure(theme: &Theme, text: &str) -> Measured {
 
     let doc = doc::parse(text);
     let search_map = median(|| {
-        std::hint::black_box(SearchMap::build(&doc, &theme.glyphs));
+        std::hint::black_box(SearchMap::build(&doc));
     });
     update(&mut state, Msg::Scroll { by: ScrollBy::Top });
     update(&mut state, Msg::SearchOpen);

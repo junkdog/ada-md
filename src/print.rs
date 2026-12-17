@@ -223,7 +223,7 @@ fn write_with(
         code_x: 0,
         links: &[],
     };
-    let overlay = Overlay::new(doc, &layout, theme, opts);
+    let overlay = Overlay::new(doc, &layout, opts);
     let end = skip
         .saturating_add(opts.rows.unwrap_or(usize::MAX))
         .min(layout.row_count() as usize);
@@ -584,7 +584,7 @@ struct Overlay<'a> {
 }
 
 impl<'a> Overlay<'a> {
-    fn new(doc: &Doc, layout: &Layout, theme: &Theme, opts: Options<'a>) -> Self {
+    fn new(doc: &Doc, layout: &Layout, opts: Options<'a>) -> Self {
         let landed = opts
             .align
             .and_then(|line| layout.row_for_line(line))
@@ -592,7 +592,7 @@ impl<'a> Overlay<'a> {
             .map(|row| row.src)
             .filter(|&src| src != LineRange::NONE);
         let matches = opts.matches.map_or_else(Projection::default, |re| {
-            let map = SearchMap::build(doc, &theme.glyphs);
+            let map = SearchMap::build(doc);
             Projection::new(&map, &map.find(re), layout)
         });
         let gutter = opts

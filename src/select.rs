@@ -1089,7 +1089,7 @@ mod tests {
             if let Some(t) = doc.tables().first() {
                 measure.set_sort(&doc, t, sort);
             }
-            let map = SearchMap::build(&doc, &theme.glyphs);
+            let map = SearchMap::build(&doc);
             let layout = layout_measured(&doc, &measure, &theme.glyphs, p);
             Self { doc, map, layout }
         }

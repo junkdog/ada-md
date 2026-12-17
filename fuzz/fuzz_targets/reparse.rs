@@ -100,7 +100,7 @@ fuzz_target!(|data: &[u8]| {
 
     let theme = Theme::builtin();
     let mut got = doc::parse_as(&old, dialect);
-    let mut map = SearchMap::build(&got, &theme.glyphs);
+    let mut map = SearchMap::build(&got);
     let searches = PATTERNS.map(|p| {
         let re = search::compile(p).expect("a pattern that compiles");
         let matches = map.find(&re);
@@ -122,8 +122,8 @@ fuzz_target!(|data: &[u8]| {
         );
         return;
     };
-    let units = map.splice(&got, &theme.glyphs, &spliced);
-    let whole = SearchMap::build(&got, &theme.glyphs);
+    let units = map.splice(&got, &spliced);
+    let whole = SearchMap::build(&got);
     same(
         &format!("{map:#?}"),
         &format!("{whole:#?}"),

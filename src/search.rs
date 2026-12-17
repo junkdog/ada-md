@@ -16,14 +16,10 @@ use std::ops::Range;
 
 use file::Lines;
 use regex::{Regex, RegexBuilder};
-use unicode_width::UnicodeWidthStr;
 
-use crate::doc::{
-    Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, RunKind, UnitId, code_lines,
-};
+use crate::doc::{Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, UnitId, code_lines};
 use crate::geom;
-use crate::layout::{self, Layout, RowKind, expand_tabs, wrap};
-use crate::theme::Glyphs;
+use crate::layout::{self, Layout, RowKind, expand_tabs_onto, wrap};
 
 /// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI.
 pub const MAX_MATCHES: usize = 100_000;
@@ -69,7 +65,7 @@ pub struct SearchMap {
 }
 
 impl SearchMap {
-    pub fn build(doc: &Doc, glyphs: &Glyphs) -> Self {
+    pub fn build(doc: &Doc) -> Self {
         let file = Lines::of(doc);
         if file.is_some() {
             return SearchMap {
@@ -77,40 +73,32 @@ impl SearchMap {
                 ..SearchMap::default()
             };
         }
-        let mut texts = Texts::new(0..doc.unit_count);
+        // sized up front, for about what the units take: grown by doubling, each step left the
+        // last copy in glibc's heap as a hole (O-035). What isn't filled isn't touched, and goes
+        // back below
+        let units = doc.unit_count as usize;
+        let hidden: usize = doc.links.iter().map(|l| l.dest.len() + 1).sum();
+        let room = doc.text.note.len() + doc.text.added.len() + units + hidden;
+        let mut texts = Texts::new(0..doc.unit_count, room);
+        texts.map.units.reserve_exact(units + doc.links.len());
         let footnotes = doc.footnotes.iter().map(|f| &f.blocks[..]);
         for blocks in std::iter::once(&doc.blocks[..]).chain(footnotes) {
-            collect(blocks, doc, glyphs, &mut texts);
+            collect(blocks, doc, &mut texts);
         }
         let mut map = Self::of(texts, doc, 0..doc.links.len());
         map.text.pop();
+        map.text.shrink_to_fit();
+        map.units.shrink_to_fit();
         map
     }
 
     /// The units of `texts` and what `doc`'s links `links` hide, a `\n` after each.
-    fn of(mut texts: Texts, doc: &Doc, links: Range<usize>) -> Self {
+    fn of(texts: Texts, doc: &Doc, links: Range<usize>) -> Self {
+        let (mut map, mut math) = texts.finish();
         // footnotes come last, wherever they're defined
-        texts.math.sort_by_key(|&(unit, ..)| unit);
+        math.sort_by_key(|&(unit, ..)| unit);
         let hiding = &doc.links[links.clone()];
-        // sized up front, for at most every unit below: grown by doubling, each step left the last
-        // copy in glibc's heap as a hole (O-035)
-        let math = |(_, id, _): &(UnitId, u32, Range<u32>)| {
-            doc.math
-                .get(*id as usize)
-                .map_or(0, |t| t.of(&doc.text).len() + 1)
-        };
-        let len = (texts.units.iter().map(|t| t.len() + 1).sum::<usize>())
-            + texts.math.iter().map(math).sum::<usize>()
-            + hiding.iter().map(|l| l.dest.len() + 1).sum::<usize>();
-        let mut map = SearchMap {
-            text: String::with_capacity(len),
-            units: Vec::with_capacity(texts.units.len() + texts.math.len() + hiding.len()),
-            file: None,
-        };
-        for text in &texts.units {
-            map.push(text, UnitKind::Visible);
-        }
-        for (unit, id, range) in texts.math {
+        for (unit, id, range) in math {
             let Some(tex) = doc.math.get(id as usize) else {
                 continue;
             };
@@ -139,8 +127,20 @@ impl SearchMap {
     }
 
     fn push(&mut self, text: &str, kind: UnitKind) {
+        self.push_with(kind, |out| out.push_str(text));
+    }
+
+    /// Empty units up to `units` in all.
+    fn pad(&mut self, units: usize) {
+        while self.units.len() < units {
+            self.push("", UnitKind::Visible);
+        }
+    }
+
+    /// Add a unit, whose text `write` appends.
+    fn push_with(&mut self, kind: UnitKind, write: impl FnOnce(&mut String)) {
         let start = self.text.len() as u32;
-        self.text.push_str(text);
+        write(&mut self.text);
         self.units.push(Unit {
             start,
             end: self.text.len() as u32,
@@ -187,21 +187,25 @@ impl SearchMap {
             lines.find_from(re, 0, &mut out);
             return out;
         }
+        // the unit of the match before, where the next one's is looked for from: they come in the
+        // text's order (SRCH-005)
+        let mut near = 0;
         for m in re.find_iter(&self.text) {
             if m.is_empty() {
                 continue;
             }
             let (start, end) = (m.start() as u32, m.end() as u32);
-            let i = self.units.partition_point(|u| u.start <= start);
-            let Some(unit) = i.checked_sub(1).and_then(|i| self.units.get(i)) else {
+            let past = layout::seek(&self.units, near, |u| u.start <= start);
+            let Some(unit) = past.checked_sub(1).and_then(|i| self.units.get(i)) else {
                 continue;
             };
+            near = past - 1;
             let end = end.min(unit.end);
             if start >= end {
                 continue;
             }
             out.push(Match {
-                unit: (i - 1) as UnitId,
+                unit: near as UnitId,
                 start: start - unit.start,
                 end: end - unit.start,
             });
@@ -213,79 +217,124 @@ impl SearchMap {
     }
 }
 
-/// The texts [`collect`] gathers: each visible unit's, and where typeset math is in them.
+/// The visible units [`collect`] reads, each written where the map keeps it (SRCH-007), and where
+/// typeset math is in them.
 struct Texts {
-    /// The unit `units` starts at.
-    first: UnitId,
-    units: Vec<String>,
-    /// The unit of each run of math, its [`crate::doc::MathId`], and its bytes in the unit.
-    math: Vec<(UnitId, u32, Range<u32>)>,
+    /// The units to read, the map's first being the first of them.
+    units: Range<UnitId>,
+    /// Those read so far, in their order, a `\n` after each.
+    map: SearchMap,
+    /// Those read after a later one, a footnote's defined before the note's end, and which each is.
+    late: (SearchMap, Vec<UnitId>),
+    math: Vec<InMath>,
 }
 
+/// The unit of a run of math, its [`crate::doc::MathId`], and its bytes in the unit.
+type InMath = (UnitId, u32, Range<u32>);
+
 impl Texts {
-    fn new(units: Range<UnitId>) -> Self {
+    /// None read yet of `units`, with room for `room` bytes of them.
+    fn new(units: Range<UnitId>, room: usize) -> Self {
         Self {
-            first: units.start,
-            units: vec![String::new(); units.len()],
+            units,
+            map: SearchMap {
+                text: String::with_capacity(room),
+                ..SearchMap::default()
+            },
+            late: Default::default(),
             math: Vec::new(),
         }
     }
 
-    fn put(&mut self, unit: UnitId, text: String) {
-        let slot = unit.checked_sub(self.first);
-        if let Some(slot) = slot.and_then(|i| self.units.get_mut(i as usize)) {
-            *slot = text;
+    /// Unit `unit`, whose text `write` appends.
+    fn put(&mut self, unit: UnitId, write: impl FnOnce(&mut String)) {
+        if !self.units.contains(&unit) {
+            return;
         }
+        let slot = (unit - self.units.start) as usize;
+        let map = if slot < self.map.units.len() {
+            self.late.1.push(unit);
+            &mut self.late.0
+        } else {
+            self.map.pad(slot);
+            &mut self.map
+        };
+        map.push_with(UnitKind::Visible, write);
+    }
+
+    /// Every unit of these, in order, those never read empty; and the math in them.
+    fn finish(mut self) -> (SearchMap, Vec<InMath>) {
+        self.map.pad(self.units.len());
+        let (late, which) = &self.late;
+        if which.is_empty() {
+            return (self.map, self.math);
+        }
+        let mut order: Vec<(UnitId, usize)> = which.iter().copied().zip(0..).collect();
+        order.sort_unstable();
+        let mut map = SearchMap {
+            text: String::with_capacity(self.map.text.capacity() + late.text.len()),
+            units: Vec::with_capacity(self.map.units.capacity()),
+            file: None,
+        };
+        let mut order = order.into_iter().peekable();
+        for (unit, of) in self.units.zip(&self.map.units) {
+            let (mut from, mut of) = (&self.map, of);
+            while let Some((_, i)) = order.next_if(|&(u, _)| u == unit) {
+                (from, of) = (late, &late.units[i]);
+            }
+            map.push(&from.text[of.start as usize..of.end as usize], of.kind);
+        }
+        (map, self.math)
     }
 }
 
-fn collect(blocks: &[Block], doc: &Doc, glyphs: &Glyphs, texts: &mut Texts) {
+fn collect(blocks: &[Block], doc: &Doc, texts: &mut Texts) {
     // runs' text, and where their math is
-    fn put_runs(texts: &mut Texts, inlines: &Inlines, doc: &Doc, glyphs: &Glyphs) {
-        let runs = doc.runs(inlines);
-        if !runs.iter().any(|r| matches!(r.kind(), RunKind::Math(_))) {
-            return texts.put(inlines.unit, wrap::unit_text(runs, doc, glyphs));
-        }
-        let (text, math) = wrap::unit_text_math(runs, doc, glyphs);
+    fn put_runs(texts: &mut Texts, inlines: &Inlines, doc: &Doc) {
         let unit = inlines.unit;
-        texts
-            .math
-            .extend(math.into_iter().map(|(id, r)| (unit, id, r)));
-        texts.put(unit, text);
+        let mut math = std::mem::take(&mut texts.math);
+        texts.put(unit, |out| {
+            wrap::unit_text(doc.runs(inlines), doc, out, |id, r| {
+                math.push((unit, id, r));
+            });
+        });
+        texts.math = math;
     }
     for block in blocks {
         match &block.kind {
             BlockKind::Heading { inlines, .. }
             | BlockKind::Paragraph(inlines)
-            | BlockKind::Math(inlines) => put_runs(texts, inlines, doc, glyphs),
+            | BlockKind::Math(inlines) => put_runs(texts, inlines, doc),
             BlockKind::Table(t) => {
                 // the header's cells, then each row's
                 for cell in &t.cells {
-                    put_runs(texts, cell, doc, glyphs);
+                    put_runs(texts, cell, doc);
                 }
             }
             BlockKind::Code(code) => code_units(code, texts),
             BlockKind::Image { alt, unit, .. } => {
-                texts.put(*unit, wrap::clean(layout::image_alt(alt)));
+                texts.put(*unit, |out| {
+                    out.push_str(&wrap::clean(layout::image_alt(alt)));
+                });
             }
             BlockKind::List(list) => {
                 for item in &list.items {
-                    collect(&item.blocks, doc, glyphs, texts);
+                    collect(&item.blocks, doc, texts);
                 }
             }
             BlockKind::Quote { callout, blocks } => {
                 if let Some(c) = callout {
-                    put_runs(texts, &c.title, doc, glyphs);
+                    put_runs(texts, &c.title, doc);
                 }
-                collect(blocks, doc, glyphs, texts);
+                collect(blocks, doc, texts);
             }
             BlockKind::Embed(e) => {
-                put_runs(texts, &e.title, doc, glyphs);
-                collect(&e.blocks, doc, glyphs, texts);
+                put_runs(texts, &e.title, doc);
+                collect(&e.blocks, doc, texts);
             }
             BlockKind::Properties(p) => {
                 for row in &p.rows {
-                    put_runs(texts, &row.value, doc, glyphs);
+                    put_runs(texts, &row.value, doc);
                 }
                 code_units(&p.source, texts);
             }
@@ -297,7 +346,7 @@ fn collect(blocks: &[Block], doc: &Doc, glyphs: &Glyphs, texts: &mut Texts) {
 /// A code block's lines, a unit each.
 fn code_units(code: &CodeBlock, texts: &mut Texts) {
     for (unit, line) in (code.first_unit..).zip(code_lines(&code.text)) {
-        texts.put(unit, expand_tabs(line).into_owned());
+        texts.put(unit, |out| expand_tabs_onto(line, out));
     }
 }
 
@@ -453,6 +502,11 @@ impl Projection {
         self.first_cells(at).map(|c| c.row)
     }
 
+    /// How many matches, the first ones in screen order, start showing above row `row`.
+    pub fn above(&self, row: u32) -> usize {
+        (self.first).partition_point(|&k| self.cells[k as usize].row < row)
+    }
+
     /// The cells on rows `rows`.
     pub fn on_rows(&self, rows: Range<u32>) -> &[Cells] {
         let a = self.cells.partition_point(|c| c.row < rows.start);
@@ -561,149 +615,187 @@ fn walk_cells(
 }
 
 /// The cells `matches[r]` show on, for each `r` of `which` (ascending), sorted by row.
+///
+/// Matches come in their units' order: those in text, then those in TeX behind math, then those in
+/// links' hidden text. The first two are walked beside the layout's segments ([`seg_cells`]), the
+/// links' looked up by their hits; only where more than one kind shows are they sorted.
 fn cells(map: &SearchMap, matches: &[Match], which: &[Range<u32>], layout: &Layout) -> Vec<Cells> {
     if layout.is_file() {
         return file_cells(map, matches, which, layout);
     }
-    let which = || which.iter().cloned().flatten();
-    // Segments by unit, then by where they start in it. `reach[k]` is the furthest any
-    // segment of `by_unit[..=k]` in the same unit ends, so a match finds its first segment by
-    // binary search even where segments overlap (a diagram's label drawn twice). A scan of
-    // the unit's every segment for every match was quadratic: a paragraph has a segment a
-    // row (fuzz round 10: 1.6 KB at one column took 3.1 s).
-    // Sorted as (unit, start) packed in one key beside the segment's index, so neither the
-    // sort nor the searches look a segment up. Only the segments of units a match is in:
-    // sorting all of them was half of a warm search on a 2 MB note (SRCH-003).
-    let key = |unit: UnitId, at: u32| (u64::from(unit) << 32) | u64::from(at);
-    let mut wanted = vec![0u64; map.units.len().div_ceil(64)];
-    let mut hidden_matches = false;
-    for at in which() {
-        let m = &matches[at as usize];
-        let unit = match map.units.get(m.unit as usize).map(|u| u.kind) {
-            Some(UnitKind::Visible) => m.unit,
-            Some(UnitKind::Behind { unit, .. }) => unit,
-            Some(UnitKind::Hidden { .. }) => {
-                hidden_matches = true;
-                continue;
-            }
-            None => continue,
-        };
-        if let Some(w) = wanted.get_mut(unit as usize / 64) {
-            *w |= 1 << (unit % 64);
+    let kind = |m: &Match| map.units.get(m.unit as usize).map(|u| u.kind);
+    let tex = matches.partition_point(|m| kind(m) == Some(UnitKind::Visible)) as u32;
+    let hidden =
+        matches.partition_point(|m| kind(m).is_some_and(|k| !matches!(k, UnitKind::Hidden { .. })));
+    let parts = [
+        0..tex,
+        tex..hidden as u32,
+        hidden as u32..matches.len() as u32,
+    ];
+    let mut cells = Vec::new();
+    for range in which {
+        let [text, tex, links] = parts.clone().map(|part| {
+            range.start.clamp(part.start, part.end)..range.end.clamp(part.start, part.end)
+        });
+        let of = |r: &Range<u32>| &matches[r.start as usize..r.end as usize];
+        seg_cells(map, (of(&text), text.start, false), layout, &mut cells);
+        if !tex.is_empty() {
+            // a match in TeX shows on the whole of the math it typesets as
+            let math = |m: &Match| match kind(m) {
+                Some(UnitKind::Behind { unit, start, end }) => Match { unit, start, end },
+                _ => *m,
+            };
+            let shown: Vec<Match> = of(&tex).iter().map(math).collect();
+            seg_cells(map, (&shown, tex.start, true), layout, &mut cells);
+        }
+        if !links.is_empty() {
+            hit_cells(map, matches, links, layout, &mut cells);
         }
     }
-    let is_wanted = |unit: UnitId| {
-        (wanted.get(unit as usize / 64)).is_some_and(|w| w & (1 << (unit % 64)) != 0)
-    };
-    let mut by_unit: Vec<(u64, u32)> = (layout.segs(0..layout.seg_count()))
-        .filter(|(_, s)| is_wanted(s.unit))
-        .map(|(i, s)| (key(s.unit, s.start), i as u32))
-        .collect();
-    by_unit.sort_unstable();
-    let mut reach: Vec<u32> = Vec::with_capacity(by_unit.len());
-    for (k, &(at, i)) in by_unit.iter().enumerate() {
-        let end = layout.seg(i as usize).end;
-        let same = k > 0 && by_unit[k - 1].0 >> 32 == at >> 32;
-        reach.push(if same { reach[k - 1].max(end) } else { end });
+    let by = |c: &Cells| (c.row, c.cols.start);
+    if !cells.is_sorted_by_key(by) {
+        cells.sort_by_key(by);
     }
-    // the link hits by link, for matches in links' hidden text, when there are any
-    let mut by_link: Vec<u32> = Vec::new();
-    if hidden_matches {
-        by_link.extend(0..layout.hits.len() as u32);
-        by_link.sort_by_key(|&i| layout.hits[i as usize].link);
+    cells
+}
+
+/// Add `next` to `cells`: one stretch for each row of a match, covering decoration inside it, such
+/// as inline code's padding.
+fn push_cells(cells: &mut Vec<Cells>, next: Cells) {
+    match cells.last_mut() {
+        Some(last) if (last.at, last.row, last.hidden) == (next.at, next.row, next.hidden) => {
+            last.cols.end = last.cols.end.max(next.cols.end);
+        }
+        _ => cells.push(next),
+    }
+}
+
+/// Add to `cells` those the stretches `shown` of units take, in the order of their units and in
+/// each from its start: the matches from `first` on, in text, or `hidden`, the math their TeX
+/// shows as.
+///
+/// The segments are walked, not the matches, as they are in screen order already (SRCH-005):
+/// looked up by unit for each match, then sorted by row, 100,000 matches on XL took 8.6 ms a key.
+/// Each segment takes its unit's matches from the first that ends past its start, so neither a
+/// paragraph of many rows (SRCH-001) nor a line of many matches (F-012) is gone through again for
+/// each.
+fn seg_cells(
+    map: &SearchMap,
+    (shown, first, hidden): (&[Match], u32, bool),
+    layout: &Layout,
+    cells: &mut Vec<Cells>,
+) {
+    let Some(last) = shown.last() else {
+        return;
+    };
+    // sized for a stretch a match and some that wrap: grown by doubling, it left holes (O-035)
+    cells.reserve(shown.len() + shown.len() / 8);
+    // each unit's first of `shown`, from 1; 0 where none is in it
+    let mut firsts = vec![0u32; last.unit as usize + 1];
+    for (k, m) in shown.iter().enumerate() {
+        let slot = &mut firsts[m.unit as usize];
+        if *slot == 0 {
+            *slot = k as u32 + 1;
+        }
     }
     let nowrap = !layout.params.code_wrap;
-
-    let mut cells = Vec::new();
-    // (segment, and whether for a match behind it, byte, columns from the segment's start to the
-    // byte)
-    let mut measured = ((u32::MAX, false), 0, 0);
-    // the row of the last segment a match was on, where the next one's row is looked for from
+    // the last segment's unit, where its stretches are in `shown`, and its text
+    let (mut on, mut of, mut text) = (UnitId::MAX, 0..0, "");
+    // the first of those that ended past the last segment's start
     let mut near = 0;
-    for at in which() {
-        let m = &matches[at as usize];
-        match map.units.get(m.unit as usize).map(|u| u.kind) {
-            Some(kind @ (UnitKind::Visible | UnitKind::Behind { .. })) => {
-                // a match in TeX shows on the whole of the math it typesets as
-                let (m, hidden) = match kind {
-                    UnitKind::Behind { unit, start, end } => (Match { unit, start, end }, true),
-                    _ => (*m, false),
-                };
-                let text = map.unit_text(m.unit);
-                // the unit's segments that start before the match ends, from the first
-                // whose reach passes its start
-                let first = by_unit.partition_point(|&(k, _)| k < key(m.unit, 0));
-                let end = by_unit.partition_point(|&(k, _)| k < key(m.unit, m.end));
-                let from = first + reach[first..end].partition_point(|&r| r <= m.start);
-                for &(_, i) in &by_unit[from..end] {
-                    let seg = layout.seg(i as usize);
-                    let (mut a, mut b) = (m.start.max(seg.start), m.end.min(seg.end));
-                    if hidden {
-                        // the math as it shows, not the padding that aligns its rows
-                        (a, b) = unpadded(text, a, b);
-                    }
-                    if a >= b {
-                        continue;
-                    }
-                    // columns from the segment's start, carried on from the last match
-                    // measured in it: a no-wrap line of n matches is measured once, not n
-                    // times (70k matches on a line took 3 s a frame, F-012)
-                    let mut width = |to: u32| {
-                        let (from, cols) = match measured {
-                            (s, from, cols) if s == (i, hidden) && from <= to => (from, cols),
-                            _ => (seg.start, 0),
-                        };
-                        let cols =
-                            cols + text.get(from as usize..to as usize).map_or(0, str::width);
-                        measured = ((i, hidden), to, cols);
-                        geom::cells(cols)
-                    };
-                    let row = layout.seg_row_from(i as usize, near);
-                    near = row;
-                    let window = match layout.row(row).kind {
-                        RowKind::Code { .. } if nowrap => Some(seg.col),
-                        // a diagram scrolls sideways whether code wraps or not
-                        RowKind::Diagram { x, .. } => Some(x),
-                        _ => None,
-                    };
-                    cells.push(Cells {
-                        row,
-                        cols: seg.col.saturating_add(width(a))..seg.col.saturating_add(width(b)),
-                        at,
-                        hidden,
-                        window,
-                    });
-                }
+    // the last segment's row, the first segment past it, and what the row is
+    let (mut row, mut row_end, mut kind) = (0, 0, RowKind::Blank);
+    for (i, seg) in layout.segs(0..layout.seg_count()) {
+        let Some(&start @ 1..) = firsts.get(seg.unit as usize) else {
+            continue;
+        };
+        if seg.unit != on {
+            let start = start as usize - 1;
+            let len = layout::seek(&shown[start..], 0, |m| m.unit == seg.unit);
+            (on, of, text) = (seg.unit, start..start + len, map.unit_text(seg.unit));
+            near = 0;
+        }
+        let in_unit = &shown[of.clone()];
+        near = layout::seek(in_unit, near, |m| m.end <= seg.start);
+        if in_unit.get(near).is_none_or(|m| m.start >= seg.end) {
+            continue;
+        }
+        if i >= row_end {
+            row = layout.seg_row_from(i, row);
+            row_end = layout.row_segs(row..row + 1).end;
+            kind = layout.row(row).kind;
+        }
+        let window = match kind {
+            RowKind::Code { .. } if nowrap => Some(seg.col),
+            // a diagram scrolls sideways whether code wraps or not
+            RowKind::Diagram { x, .. } => Some(x),
+            _ => None,
+        };
+        // a byte, and the columns from the segment's start to it: carried on from match to match
+        let mut measured = (seg.start, 0);
+        let mut col = |to: u32| {
+            if to < measured.0 {
+                measured = (seg.start, 0);
             }
-            Some(UnitKind::Hidden { owner }) => {
-                let first = by_link.partition_point(|&i| layout.hits[i as usize].link < owner);
-                for &i in by_link[first..].iter().take(OWNER_ROWS) {
-                    let hit = &layout.hits[i as usize];
-                    if hit.link != owner {
-                        break;
-                    }
-                    cells.push(Cells {
-                        row: hit.row,
-                        cols: hit.cols.clone(),
-                        at,
-                        hidden: true,
-                        window: None,
-                    });
-                }
+            let piece = text.get(measured.0 as usize..to as usize);
+            measured = (to, measured.1 + piece.map_or(0, wrap::text_width));
+            seg.col.saturating_add(geom::cells(measured.1))
+        };
+        for (k, m) in in_unit.iter().enumerate().skip(near) {
+            if m.start >= seg.end {
+                break;
             }
-            None => {}
+            let (mut a, mut b) = (m.start.max(seg.start), m.end.min(seg.end));
+            if hidden {
+                // the math as it shows, not the padding that aligns its rows
+                (a, b) = unpadded(text, a, b);
+            }
+            if a >= b {
+                continue;
+            }
+            let next = Cells {
+                row,
+                cols: col(a)..col(b),
+                at: first + (of.start + k) as u32,
+                hidden,
+                window,
+            };
+            push_cells(cells, next);
         }
     }
-    cells.sort_by_key(|c| (c.row, c.cols.start));
-    // One stretch per row, covering decoration inside the match, such as inline code padding.
-    cells.dedup_by(|next, prev| {
-        let same = (prev.at, prev.row, prev.hidden) == (next.at, next.row, next.hidden);
-        if same {
-            prev.cols.end = prev.cols.end.max(next.cols.end);
+}
+
+/// Add to `cells` those of the matches `which`, in links' hidden text: their links' hits.
+fn hit_cells(
+    map: &SearchMap,
+    matches: &[Match],
+    which: Range<u32>,
+    layout: &Layout,
+    cells: &mut Vec<Cells>,
+) {
+    let mut by_link: Vec<u32> = (0..layout.hits.len() as u32).collect();
+    by_link.sort_by_key(|&i| layout.hits[i as usize].link);
+    for at in which {
+        let unit = map.units.get(matches[at as usize].unit as usize);
+        let Some(UnitKind::Hidden { owner }) = unit.map(|u| u.kind) else {
+            continue;
+        };
+        let first = by_link.partition_point(|&i| layout.hits[i as usize].link < owner);
+        for &i in by_link[first..].iter().take(OWNER_ROWS) {
+            let hit = &layout.hits[i as usize];
+            if hit.link != owner {
+                break;
+            }
+            let next = Cells {
+                row: hit.row,
+                cols: hit.cols.clone(),
+                at,
+                hidden: true,
+                window: None,
+            };
+            push_cells(cells, next);
         }
-        same
-    });
-    cells
+    }
 }
 
 #[cfg(test)]
@@ -736,7 +828,7 @@ mod tests {
     fn found_with(md: &str, pattern: &str, p: LayoutParams) -> Vec<String> {
         let theme = Theme::builtin();
         let doc = parse(md);
-        let map = SearchMap::build(&doc, &theme.glyphs);
+        let map = SearchMap::build(&doc);
         let matches = map.find(&compile(pattern).unwrap());
         let layout = crate::layout::layout(&doc, &theme.glyphs, p);
         let proj = Projection::new(&map, &matches, &layout);
@@ -820,7 +912,7 @@ mod tests {
         paths.sort();
         for path in paths {
             let doc = parse(&std::fs::read_to_string(&path).unwrap());
-            let map = SearchMap::build(&doc, &theme.glyphs);
+            let map = SearchMap::build(&doc);
             for pattern in ["[a-z]+", "e", "a.*b", r"\w+ \w+"] {
                 let matches = map.find(&compile(pattern).unwrap());
                 for width in [1, 24, 80] {
@@ -884,7 +976,7 @@ mod tests {
             "aBc9/+xY".repeat(8 << 10)
         );
         let doc = parse(&md);
-        let map = SearchMap::build(&doc, &theme.glyphs);
+        let map = SearchMap::build(&doc);
         let matches = map.find(&compile("abc").unwrap());
         let layout = crate::layout::layout(&doc, &theme.glyphs, params(20));
         assert!(layout.row_count() > 1000 && matches.len() > 8000);
@@ -892,6 +984,56 @@ mod tests {
         let hidden = proj.cells.iter().filter(|c| c.hidden).count();
         assert!(hidden <= matches.len() * OWNER_ROWS, "{hidden} cells");
         assert_eq!(proj.order.len(), matches.len(), "every match shows");
+    }
+
+    /// A match's cells on a row are one stretch, over the padding of inline code in it, also where
+    /// a match in the link's hidden text shows on the same cells.
+    #[test]
+    fn a_match_is_one_stretch_beside_a_hidden_one() {
+        let md = "[foo `bar` baz](foo%20bar) and foo `bar`\n";
+        let code_pad = 1;
+        let glyphs = crate::theme::Glyphs {
+            code_pad,
+            ..Theme::builtin().glyphs.clone()
+        };
+        let doc = parse(md);
+        let map = SearchMap::build(&doc);
+        let layout = crate::layout::layout(&doc, &glyphs, params(80));
+        let matches = map.find(&compile("foo.*bar").unwrap());
+        let proj = Projection::new(&map, &matches, &layout);
+        let visible: Vec<_> = proj.cells.iter().filter(|c| !c.hidden).collect();
+        assert_eq!(visible.len(), 1, "{:?}", proj.cells);
+        assert_eq!(proj.cells.iter().filter(|c| c.hidden).count(), 1);
+        assert!(proj.cells.is_sorted_by_key(|c| (c.row, c.cols.start)));
+    }
+
+    /// Units read out of their order, a footnote's defined before the note's end, are put in it.
+    #[test]
+    fn units_come_in_their_order_wherever_a_footnote_is() {
+        let md =
+            "a[^1] $\\alpha$\n\n[^1]: first $\\beta$\n\n    more[^2]\n\nb\n\n[^2]: second\n\nc\n";
+        let doc = parse(md);
+        let map = SearchMap::build(&doc);
+        let units: Vec<&str> = (0..doc.unit_count).map(|u| map.unit_text(u)).collect();
+        assert_eq!(units, ["a α", "first β", "more", "b", "second", "c"]);
+        assert!(map.units.is_sorted_by_key(|u| u.start));
+        assert_eq!(map.text.len(), map.units.last().unwrap().end as usize);
+        assert_eq!(found(md, "alpha|beta", 80), ["[α]", "[β]"]);
+    }
+
+    /// `n` and `N` start from the screen: how many matches show above a row, as a scan counts.
+    #[test]
+    fn matches_above_a_row() {
+        let md = "x\n\ny\n\nx x\n\n| a | x |\n|---|---|\n| x | b |\n\nx\n";
+        let (doc, theme) = (parse(md), Theme::builtin());
+        let map = SearchMap::build(&doc);
+        let layout = crate::layout::layout(&doc, &theme.glyphs, params(40));
+        let proj = Projection::new(&map, &map.find(&compile("x").unwrap()), &layout);
+        assert_eq!(proj.order.len(), 6);
+        for row in 0..layout.row_count() + 1 {
+            let above = |&&at: &&u32| proj.row_of(at).unwrap() < row;
+            assert_eq!(proj.above(row), proj.order.iter().filter(above).count());
+        }
     }
 
     #[test]
@@ -997,7 +1139,7 @@ mod tests {
     fn diagram_cells_know_their_window() {
         let theme = Theme::builtin();
         let doc = parse("> ```mermaid\n> flowchart LR\n>     A[one] --> B[two]\n> ```\n");
-        let map = SearchMap::build(&doc, &theme.glyphs);
+        let map = SearchMap::build(&doc);
         let matches = map.find(&compile("two").unwrap());
         let layout = crate::layout::layout(&doc, &theme.glyphs, params(80));
         let proj = Projection::new(&map, &matches, &layout);
@@ -1013,7 +1155,7 @@ mod tests {
     fn nowrap_code_cells_know_their_window() {
         let theme = Theme::builtin();
         let doc = parse("```\nabc def\n```\n");
-        let map = SearchMap::build(&doc, &theme.glyphs);
+        let map = SearchMap::build(&doc);
         let matches = map.find(&compile("def").unwrap());
         let p = LayoutParams {
             code_wrap: false,
