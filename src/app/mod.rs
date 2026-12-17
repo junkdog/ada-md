@@ -26,7 +26,7 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::config::LiveReload;
+use crate::config::{DiagramStyle, LiveReload};
 use crate::doc::{
     BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, LinkKind, Rest,
     Spliced, Vault,
@@ -533,6 +533,9 @@ pub struct Config {
     pub flavor: Flavor,
     /// `-f`: start at the end, following the input as it grows (FEAT-027).
     pub follow: bool,
+    /// How diagrams' lines are drawn, over each theme's (DG-015). The settings popup changes it
+    /// for the session.
+    pub diagram_lines: DiagramStyle,
 }
 
 impl Config {
@@ -565,6 +568,7 @@ impl Default for Config {
             language: None,
             flavor: Flavor::Auto,
             follow: false,
+            diagram_lines: DiagramStyle::Theme,
         }
     }
 }
@@ -1176,9 +1180,18 @@ impl Document {
     }
 }
 
+/// The theme in effect for `designed`: on its own background or the terminal's (`bg`), its
+/// diagram lines as `diagram_lines` says.
+fn shown(designed: &Theme, bg: bool, diagram_lines: DiagramStyle) -> Theme {
+    let mut theme = designed.with_bg(bg);
+    diagram_lines.apply(&mut theme);
+    theme
+}
+
 pub struct State {
     /// The theme in effect: `designed`, on the terminal's background when
-    /// [`theme_bg`](Self::theme_bg) is off.
+    /// [`theme_bg`](Self::theme_bg) is off, its diagram lines as the config's
+    /// [`diagram_lines`](Config::diagram_lines) says.
     pub theme: Theme,
     /// The theme as it was loaded, with its own background.
     designed: Theme,
@@ -1265,7 +1278,8 @@ pub struct State {
 
 impl State {
     pub fn new(theme: Theme, config: Config) -> Self {
-        let glyphs_gen = theme.glyphs.generation();
+        let shown = shown(&theme, config.theme_bg, config.diagram_lines);
+        let glyphs_gen = shown.glyphs.generation();
         let syntax = Arc::new(SyntaxTheme::new(&theme.syntax));
         let next_start = NextStart {
             images: config.images,
@@ -1275,7 +1289,7 @@ impl State {
             // `main` adds the user's themes, and the first `T` the built-ins
             themes: Vec::new(),
             themes_listed: false,
-            theme: theme.with_bg(config.theme_bg),
+            theme: shown,
             designed: theme,
             theme_bg: config.theme_bg,
             mouse: config.mouse,
@@ -1987,8 +2001,8 @@ impl State {
             .iter()
             .map(|(scope, _)| scope)
             .eq(theme.syntax.iter().map(|(scope, _)| scope));
-        let glyphs_gen = theme.glyphs.generation();
-        self.theme = theme.with_bg(self.theme_bg);
+        self.theme = shown(&theme, self.theme_bg, self.config.diagram_lines);
+        let glyphs_gen = self.theme.glyphs.generation();
         self.designed = theme;
         let mut cmds = Vec::new();
         if !same_rules {

@@ -7,7 +7,7 @@
 use std::cell::OnceCell;
 
 use super::{Event, Head, Message, NoteAt, Sequence, Who};
-use crate::diagram::canvas::{Canvas, Pen};
+use crate::diagram::canvas::{Canvas, Lines, Pen};
 use crate::diagram::{Drawn, Text, cut, marker, pieces, width, wrap, wrap_size};
 use crate::theme::StyleKey;
 
@@ -18,7 +18,7 @@ const BOX_GAP: usize = 3;
 
 const LINE: StyleKey = StyleKey::DiagramLine;
 
-pub fn draw(s: &Sequence, avail: usize, ascii: bool) -> Option<Drawn> {
+pub fn draw(s: &Sequence, avail: usize, lines: Lines) -> Option<Drawn> {
     // each event's label, measured once for all the plans the search tries
     let labels: Vec<Option<Label>> = s
         .events
@@ -54,7 +54,7 @@ pub fn draw(s: &Sequence, avail: usize, ascii: bool) -> Option<Drawn> {
         None => natural,
         Some(cap) => Plan::new(s, &labels, Some(cap)),
     };
-    Some(Painter::new(s, plan, ascii).paint())
+    Some(Painter::new(s, plan, lines).paint())
 }
 
 /// A message's label or a note's text: its lines, and the columns its number takes in front
@@ -405,15 +405,24 @@ struct Painter<'a> {
 }
 
 impl<'a> Painter<'a> {
-    fn new(s: &'a Sequence, plan: Plan, ascii: bool) -> Self {
-        let canvas = Canvas::new(plan.width, ascii);
+    fn new(s: &'a Sequence, plan: Plan, lines: Lines) -> Self {
+        let canvas = Canvas::new(plan.width, lines);
         Self {
             s,
             plan,
             canvas,
             notes: Vec::new(),
-            ascii,
+            ascii: lines == Lines::Ascii,
             row: 0,
+        }
+    }
+
+    /// A message's pen: a link, dashed when dotted.
+    fn pen(m: &Message) -> Pen {
+        if m.arrow.dotted {
+            Pen::LINK_DASHED
+        } else {
+            Pen::LINK
         }
     }
 
@@ -504,11 +513,16 @@ impl<'a> Painter<'a> {
             }
         }
         self.canvas.grow(last + 1);
+        // weighted, an idle lifeline is dashed and an active one solid, as UML draws them
+        // (DG-015); uniform, an active one is heavy (ada-mermaid Q-1)
+        let lifeline = match self.canvas.lines() {
+            Lines::Weighted => Pen::LINK_DASHED,
+            _ => Pen::LINK,
+        };
         for i in 0..s.participants.len() {
             let c = self.plan.centers[i];
-            self.canvas.vline(c, bottom, last, Pen::SOLID, LINE);
+            self.canvas.vline(c, bottom, last, lifeline, LINE);
         }
-        // an active participant's lifeline is heavy (ada-mermaid Q-1)
         for (who, from, to) in bars {
             self.canvas
                 .thicken(self.plan.centers[who], from.max(bottom + 1), to.max(from));
@@ -576,11 +590,7 @@ impl<'a> Painter<'a> {
             self.row += 1;
         }
         let row = self.row;
-        let pen = if m.arrow.dotted {
-            Pen::DASHED
-        } else {
-            Pen::SOLID
-        };
+        let pen = Self::pen(m);
         let right = b > a;
         let (head_r, head_l) = self.heads(m.arrow.head);
         // the line leaves the sender's lifeline and stops short of the receiver's, where the
@@ -621,14 +631,7 @@ impl<'a> Painter<'a> {
     fn self_message(&mut self, m: &Message) {
         let (lines, mark) = self.fitted(m, self.plan.cap);
         let c = self.c(m.from);
-        let (top, pen) = (
-            self.row,
-            if m.arrow.dotted {
-                Pen::DASHED
-            } else {
-                Pen::SOLID
-            },
-        );
+        let (top, pen) = (self.row, Self::pen(m));
         self.canvas.hline(top, c, c + 3, pen, LINE);
         self.canvas.vline(c + 3, top, top + 1, pen, LINE);
         self.canvas.hline(top + 1, c + 1, c + 3, pen, LINE);
@@ -696,15 +699,29 @@ mod tests {
     use super::*;
     use crate::diagram::{Diagram, parse};
 
+    /// In the uniform style, which the snapshots without a suffix keep.
     fn drawn(src: &str, avail: usize) -> (Vec<String>, Drawn) {
+        drawn_in(src, avail, Lines::Uniform)
+    }
+
+    fn drawn_in(src: &str, avail: usize, lines: Lines) -> (Vec<String>, Drawn) {
         let Some(Diagram::Sequence(s)) = parse(src) else {
             panic!("didn't parse");
         };
-        let d = draw(&s, avail, false).expect("draws");
+        let d = draw(&s, avail, lines).expect("draws");
         let rows = (0..d.canvas.height())
             .map(|r| d.canvas.row_text(r))
             .collect();
         (rows, d)
+    }
+
+    /// The weighted style's snapshot beside the test's own: `<test>@weighted`.
+    macro_rules! weighted {
+        ($src:expr, $avail:expr) => {
+            insta::with_settings!({ snapshot_suffix => "weighted" }, {
+                insta::assert_snapshot!(drawn_in($src, $avail, Lines::Weighted).0.join("\n"));
+            })
+        };
     }
 
     #[test]
@@ -751,6 +768,23 @@ mod tests {
           │      │
         ");
         assert_eq!(d.header, Some(0..3));
+        // weighted: what connects heavy, the boxes light, idle lifelines dashed
+        let (rows, _) = drawn_in(
+            "sequenceDiagram\nA->>B: hi\nB-->>A: yo",
+            80,
+            Lines::Weighted,
+        );
+        insta::assert_snapshot!(rows.join("\n"), @r"
+        ╭───╮  ╭───╮
+        │ A │  │ B │
+        ╰─┰─╯  ╰─┰─╯
+          ┇      ┇
+          ┇  hi  ┇
+          ┣━━━━━▶┇
+          ┇  yo  ┇
+          ┇◀┅┅┅┅┅┫
+          ┇      ┇
+        ");
     }
 
     #[test]
@@ -759,6 +793,7 @@ mod tests {
                    Note over A,B: shared\nalt ok\nA-xB: go\nelse\nA-)B: later\nend";
         let (rows, _) = drawn(src, 80);
         insta::assert_snapshot!(rows.join("\n"));
+        weighted!(src, 80);
     }
 
     #[test]
@@ -766,6 +801,7 @@ mod tests {
         let src = "sequenceDiagram\nA->>B: first\\nsecond\nNote over A,B: a\\nnote";
         let (rows, _) = drawn(src, 80);
         insta::assert_snapshot!(rows.join("\n"));
+        weighted!(src, 80);
     }
 
     #[test]
@@ -773,6 +809,8 @@ mod tests {
         let src = "sequenceDiagram\nA->>+B: call\nB->>+B: recurse\nB-->>-B: done\nB-->>-A: reply\nactivate A\nA->>B: open";
         let (rows, _) = drawn(src, 80);
         insta::assert_snapshot!(rows.join("\n"));
+        // weighted, an active lifeline is solid and an idle one dashed
+        weighted!(src, 80);
     }
 
     #[test]
@@ -813,7 +851,7 @@ mod tests {
         let Some(Diagram::Sequence(s)) = parse("sequenceDiagram\nA->>B: hi") else {
             panic!();
         };
-        let d = draw(&s, 80, true).unwrap();
+        let d = draw(&s, 80, Lines::Ascii).unwrap();
         let rows: Vec<_> = (0..d.canvas.height())
             .map(|r| d.canvas.row_text(r))
             .collect();

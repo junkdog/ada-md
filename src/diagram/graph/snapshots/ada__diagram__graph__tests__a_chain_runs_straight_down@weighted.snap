@@ -1,0 +1,17 @@
+---
+source: src/diagram/graph/tests.rs
+expression: "rows_in(src, 200, Lines :: Weighted).join(\"\\n\")"
+---
+ ┌───────┐
+ │ Start │
+ └───┰───┘
+     ┃
+     ▼
+┌────────┐
+│ Middle │
+└────┰───┘
+     ┃
+     ▼
+  ┌─────┐
+  │ End │
+  └─────┘

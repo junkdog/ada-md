@@ -8,7 +8,7 @@
 //! and their protocol are read at start: changed here, they are only saved, for the next start.
 
 use super::{Action, Cmd, Dir, Listing, State};
-use crate::config::{LiveReload, Saved, Settings};
+use crate::config::{DiagramStyle, LiveReload, Saved, Settings};
 use crate::filetype::FileType;
 use crate::images::{ImageMode, Proto};
 use crate::layout::{LineNumbers, PropertiesMode, TableMode};
@@ -26,6 +26,7 @@ pub enum Row {
     Properties,
     Images,
     Protocol,
+    Diagrams,
     Mouse,
     CopyOn,
     LiveReload,
@@ -33,7 +34,7 @@ pub enum Row {
 }
 
 impl Row {
-    pub const ALL: [Row; 13] = [
+    pub const ALL: [Row; 14] = [
         Row::Theme,
         Row::ThemeBg,
         Row::Width,
@@ -43,6 +44,7 @@ impl Row {
         Row::Properties,
         Row::Images,
         Row::Protocol,
+        Row::Diagrams,
         Row::Mouse,
         Row::CopyOn,
         Row::LiveReload,
@@ -58,7 +60,8 @@ impl Row {
             | Row::LineNumbers
             | Row::Properties
             | Row::Images
-            | Row::Protocol => "Content",
+            | Row::Protocol
+            | Row::Diagrams => "Content",
             Row::Mouse | Row::CopyOn | Row::LiveReload | Row::KeepScreen => "Behavior",
         }
     }
@@ -69,6 +72,7 @@ impl Row {
             Row::ThemeBg => "Theme background",
             Row::Width => "Prose width",
             Row::Tables => "Tables",
+            Row::Diagrams => "Diagram lines",
             Row::CodeWrap => "Wrap code",
             Row::LineNumbers => "Line numbers",
             Row::Properties => "Properties",
@@ -88,6 +92,7 @@ impl Row {
             Row::ThemeBg => "theme_bg",
             Row::Width => "max_width",
             Row::Tables => "tables",
+            Row::Diagrams => "diagram_lines",
             Row::CodeWrap => "code_wrap",
             Row::LineNumbers => "line_numbers",
             Row::Properties => "markdown.properties",
@@ -233,6 +238,10 @@ impl State {
             Row::Tables => {
                 Value::Choice(TABLES, index(TABLES, self.table_mode.name()).unwrap_or(0))
             }
+            Row::Diagrams => Value::Choice(
+                DiagramStyle::NAMES,
+                index(DiagramStyle::NAMES, self.config.diagram_lines.name()).unwrap_or(0),
+            ),
             Row::CodeWrap => Value::Switch(self.code_wrap),
             Row::LineNumbers => Value::Choice(
                 LINE_NUMBERS,
@@ -434,6 +443,10 @@ impl State {
                     .get(i)
                     .map_or_else(Vec::new, |&mode| self.set_table_mode(mode))
             }
+            Row::Diagrams => DiagramStyle::NAMES
+                .get(i)
+                .and_then(|name| DiagramStyle::parse(name))
+                .map_or_else(Vec::new, |style| self.set_diagram_lines(style)),
             Row::LineNumbers => LINE_NUMBERS
                 .get(i)
                 .and_then(|name| LineNumbers::parse(name))
@@ -502,7 +515,10 @@ impl State {
             return Vec::new();
         };
         let was = popup.opened;
+        // before the theme, which then takes the diagram lines it opened with
+        self.config.diagram_lines = was.diagram_lines;
         let mut cmds = self.switch_theme(&popup.theme);
+        cmds.extend(self.set_theme(self.designed.clone()));
         if self.theme_bg != was.theme_bg {
             cmds.extend(self.set_theme_bg(was.theme_bg));
         }
@@ -531,6 +547,18 @@ impl State {
         self.status = Some(format!("tables: {}", mode.name()));
         self.relayout();
         self.visible_jobs()
+    }
+
+    /// Draw diagrams' lines in `style`, over every theme's, at once.
+    fn set_diagram_lines(&mut self, style: DiagramStyle) -> Vec<Cmd> {
+        self.config.diagram_lines = style;
+        let cmds = self.set_theme(self.designed.clone());
+        let lines = self.theme.glyphs.diagram_lines.name();
+        self.status = Some(match style {
+            DiagramStyle::Theme => format!("diagram lines: the theme's, {lines}"),
+            _ => format!("diagram lines: {lines}"),
+        });
+        cmds
     }
 
     pub(super) fn set_code_wrap(&mut self, on: bool) -> Vec<Cmd> {
@@ -673,6 +701,7 @@ fn differs_any(a: &Settings, b: &Settings, row: Row) -> bool {
         Row::CodeWrap => a.code_wrap != b.code_wrap,
         Row::LineNumbers => a.line_numbers != b.line_numbers,
         Row::Properties => a.properties != b.properties,
+        Row::Diagrams => a.diagram_lines != b.diagram_lines,
         Row::Mouse => a.mouse != b.mouse,
         Row::CopyOn => a.copy_on != b.copy_on,
         Row::LiveReload => a.live_reload != b.live_reload,
@@ -1009,6 +1038,38 @@ mod tests {
     }
 
     #[test]
+    fn diagram_lines_apply_at_once_and_over_every_theme() {
+        use crate::theme::DiagramLines;
+        let mut state = opened();
+        assert_eq!(state.theme.glyphs.diagram_lines, DiagramLines::Weighted);
+        open(&mut state, "");
+        focus(&mut state, Row::Diagrams);
+        // theme → weighted → uniform
+        update(&mut state, Msg::SettingsFlip);
+        update(&mut state, Msg::SettingsFlip);
+        assert_eq!(state.config.diagram_lines, DiagramStyle::Uniform);
+        assert_eq!(state.theme.glyphs.diagram_lines, DiagramLines::Uniform);
+        assert_eq!(state.status.as_deref(), Some("diagram lines: uniform"));
+        assert_eq!(marked(&state), ["diagram_lines"]);
+        // laid out again at once: the glyphs are a layout input
+        assert_eq!(state.glyphs_gen, state.theme.glyphs.generation());
+        // a theme switched to keeps it, over its own weighted lines
+        update(&mut state, Msg::SettingsKeep);
+        let _ = state.set_theme(Theme::builtin());
+        assert_eq!(state.theme.glyphs.diagram_lines, DiagramLines::Uniform);
+        // and back to the theme's
+        open(&mut state, "");
+        focus(&mut state, Row::Diagrams);
+        update(&mut state, Msg::SettingsFlip);
+        assert_eq!(state.config.diagram_lines, DiagramStyle::Theme);
+        assert_eq!(state.theme.glyphs.diagram_lines, DiagramLines::Weighted);
+        assert_eq!(
+            state.status.as_deref(),
+            Some("diagram lines: the theme's, weighted")
+        );
+    }
+
+    #[test]
     fn esc_puts_back_what_it_opened_with() {
         let mut state = opened();
         update(
@@ -1030,6 +1091,8 @@ mod tests {
             (Row::LineNumbers, 1),
             (Row::Properties, 1),
             (Row::Images, 1),
+            // theme, weighted, uniform: a layout of its own, which Esc must put back
+            (Row::Diagrams, 2),
             (Row::Mouse, 1),
             (Row::CopyOn, 1),
             (Row::LiveReload, 1),

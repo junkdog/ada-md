@@ -94,6 +94,7 @@ bullets = ["•", "◦", "▪"]
 quote_bar = "│ "
 rule = "─"
 table_border = "rounded"     # rounded | ascii | none
+diagram_lines = "weighted"   # weighted: lifelines, messages and edges heavy, boxes and frames light | uniform: all light
 task = ["[✓] ", "[ ] "]
 wrap_mark = "↪"
 code_clip = ["‹", "›"]       # code clipped at the edges when not wrapping (`w`)

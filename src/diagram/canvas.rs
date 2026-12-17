@@ -1,6 +1,8 @@
 //! The grid a diagram is drawn on. A cell holds text or line bits; lines drawn over each other
 //! merge their bits, and the glyphs are picked at the end, so a frame crossing a lifeline
-//! becomes `┼` and an arrow leaving one `├` without either knowing about the other.
+//! becomes `┼` and an arrow leaving one `├` without either knowing about the other. In the
+//! weighted style (DG-015) each arm of a cell carries its line's weight, so a heavy lifeline
+//! crossing a light frame becomes `╂`.
 
 use unicode_width::UnicodeWidthChar;
 
@@ -8,17 +10,35 @@ use super::Text;
 use crate::doc::InlineStyle;
 use crate::theme::StyleKey;
 
-const UP: u8 = 1;
-const DOWN: u8 = 1 << 1;
-const UP_DOWN: u8 = UP | DOWN;
-const LEFT: u8 = 1 << 2;
-const RIGHT: u8 = 1 << 3;
-const DASHED: u8 = 1 << 4;
-const ROUND: u8 = 1 << 5;
-/// Vertical lines drawn heavy: an active lifeline.
-const HEAVY: u8 = 1 << 6;
-/// Every line in the cell heavy: a flowchart's thick edge (`==>`).
-const THICK: u8 = 1 << 7;
+const UP: u16 = 1;
+const DOWN: u16 = 1 << 1;
+const UP_DOWN: u16 = UP | DOWN;
+const LEFT: u16 = 1 << 2;
+const RIGHT: u16 = 1 << 3;
+const DASHED: u16 = 1 << 4;
+const ROUND: u16 = 1 << 5;
+/// Vertical lines drawn heavy: an active lifeline, in the uniform style.
+const HEAVY: u16 = 1 << 6;
+/// Every line in the cell heavy: a flowchart's thick edge (`==>`), in the uniform style.
+const THICK: u16 = 1 << 7;
+/// The weighted style's arm weights, two bits an arm from here in `UP`, `DOWN`, `LEFT`, `RIGHT`
+/// order: 0 light, 1 heavy, 2 (or 3, heavy merged with double) double. Merging by `|` keeps the
+/// heavier.
+const WEIGHTS: u16 = 8;
+
+/// How a diagram's lines are drawn: by `[glyphs] diagram_lines`, ASCII under `table_border =
+/// "ascii"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lines {
+    /// What connects (lifelines, messages, edges) heavy, boxes and frames light, so a frame
+    /// recedes behind the lines it holds (DG-015); an idle lifeline heavy dashed, an active one
+    /// solid.
+    #[default]
+    Weighted,
+    /// Every line light: an active lifeline and a thick edge heavy.
+    Uniform,
+    Ascii,
+}
 
 /// How a line is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,6 +47,9 @@ pub struct Pen {
     /// Rounded corners.
     pub round: bool,
     pub thick: bool,
+    /// A line that connects (a lifeline, a message, an edge), not a box's or a frame's outline:
+    /// heavy in the weighted style, double when also thick.
+    pub link: bool,
 }
 
 impl Pen {
@@ -34,28 +57,58 @@ impl Pen {
         dashed: false,
         round: false,
         thick: false,
+        link: false,
     };
     pub const DASHED: Pen = Pen {
         dashed: true,
-        round: false,
-        thick: false,
+        ..Pen::SOLID
     };
     pub const ROUND: Pen = Pen {
-        dashed: false,
         round: true,
-        thick: false,
+        ..Pen::SOLID
     };
+    /// A connecting line.
+    pub const LINK: Pen = Pen {
+        link: true,
+        ..Pen::SOLID
+    };
+    /// A dotted connecting line.
+    pub const LINK_DASHED: Pen = Pen {
+        dashed: true,
+        link: true,
+        ..Pen::SOLID
+    };
+    /// A thick connecting line (`==>`).
     pub const THICK: Pen = Pen {
-        dashed: false,
-        round: false,
         thick: true,
+        link: true,
+        ..Pen::SOLID
     };
 
-    fn flags(self) -> u8 {
-        (if self.dashed { DASHED } else { 0 })
-            | (if self.round { ROUND } else { 0 })
-            | if self.thick { THICK } else { 0 }
+    /// The pen's bits for a cell with arms `dirs`.
+    fn bits(self, dirs: u16, lines: Lines) -> u16 {
+        let flags = (if self.dashed { DASHED } else { 0 }) | if self.round { ROUND } else { 0 };
+        if lines != Lines::Weighted {
+            return dirs | flags | if self.thick { THICK } else { 0 };
+        }
+        dirs | flags | weights(dirs, self.weight())
     }
+
+    /// Its weight in the weighted style, as [`WEIGHTS`] packs one arm's.
+    fn weight(self) -> u16 {
+        match (self.link, self.thick) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        }
+    }
+}
+
+/// Weight `weight` on each arm of `dirs`, as [`WEIGHTS`] packs it.
+fn weights(dirs: u16, weight: u16) -> u16 {
+    (0..4)
+        .filter(|i| dirs & (1 << i) != 0)
+        .fold(0, |w, i| w | weight << (WEIGHTS + 2 * i))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +118,7 @@ enum Cell {
     /// The columns after the first of a wide character (two for most, three for a few, such as
     /// U+17D8).
     Wide,
-    Lines(u8, StyleKey),
+    Lines(u16, StyleKey),
 }
 
 /// Label text from the block's source, as written: `len` bytes from byte `at` of the source,
@@ -82,7 +135,7 @@ pub struct Found {
 pub struct Canvas {
     width: usize,
     cells: Vec<Cell>,
-    ascii: bool,
+    lines: Lines,
     /// Where labels went, for search; text written over later may have replaced some.
     pub found: Vec<Found>,
     /// The inline markup on text written while it is set: a class member's UML classifier.
@@ -90,11 +143,11 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(width: usize, ascii: bool) -> Self {
+    pub fn new(width: usize, lines: Lines) -> Self {
         Self {
             width: width.max(1),
             cells: Vec::new(),
-            ascii,
+            lines,
             found: Vec::new(),
             inline: InlineStyle::NONE,
         }
@@ -102,6 +155,11 @@ impl Canvas {
 
     pub fn width(&self) -> usize {
         self.width
+    }
+
+    /// The style its lines are drawn in.
+    pub fn lines(&self) -> Lines {
+        self.lines
     }
 
     pub fn height(&self) -> usize {
@@ -135,7 +193,7 @@ impl Canvas {
         self.cells.get_mut(row * self.width + col)
     }
 
-    fn bits(&mut self, row: usize, col: usize, bits: u8, key: StyleKey) {
+    fn bits(&mut self, row: usize, col: usize, bits: u16, key: StyleKey) {
         if let Some(cell) = self.at(row, col) {
             *cell = match *cell {
                 Cell::Lines(b, k) => Cell::Lines(b | bits, k),
@@ -149,14 +207,14 @@ impl Canvas {
     pub fn hline(&mut self, row: usize, from: usize, to: usize, pen: Pen, key: StyleKey) {
         let (a, b) = (from.min(to), from.max(to));
         for col in a..=b {
-            let mut bits = pen.flags();
+            let mut dirs = 0;
             if col > a {
-                bits |= LEFT;
+                dirs |= LEFT;
             }
             if col < b {
-                bits |= RIGHT;
+                dirs |= RIGHT;
             }
-            self.bits(row, col, bits, key);
+            self.bits(row, col, pen.bits(dirs, self.lines), key);
         }
     }
 
@@ -164,14 +222,14 @@ impl Canvas {
     pub fn vline(&mut self, col: usize, from: usize, to: usize, pen: Pen, key: StyleKey) {
         let (a, b) = (from.min(to), from.max(to));
         for row in a..=b {
-            let mut bits = pen.flags();
+            let mut dirs = 0;
             if row > a {
-                bits |= UP;
+                dirs |= UP;
             }
             if row < b {
-                bits |= DOWN;
+                dirs |= DOWN;
             }
-            self.bits(row, col, bits, key);
+            self.bits(row, col, pen.bits(dirs, self.lines), key);
         }
     }
 
@@ -191,27 +249,33 @@ impl Canvas {
         self.vline(right, top, bottom, pen, key);
     }
 
-    /// Draw the lines in column `col` heavy over rows `from..=to`: an active lifeline.
+    /// Mark the lines in column `col` over rows `from..=to` active: an active lifeline, heavy in
+    /// the uniform style and solid in the weighted one, where an idle lifeline is dashed.
     pub fn thicken(&mut self, col: usize, from: usize, to: usize) {
+        let weighted = self.lines == Lines::Weighted;
         for row in from..=to {
             if let Some(Cell::Lines(bits, _)) = self.at(row, col) {
-                *bits |= HEAVY;
+                if weighted {
+                    *bits = (*bits & !DASHED) | weights(*bits & UP_DOWN, 1);
+                } else {
+                    *bits |= HEAVY;
+                }
             }
         }
     }
 
-    /// Join a line end at `(row, col)` to the line below it, as a `┬` on a box's bottom edge.
-    pub fn join_down(&mut self, row: usize, col: usize, key: StyleKey) {
-        self.bits(row, col, DOWN, key);
-    }
-
-    /// Extend the line at `(row, col)` one way, as a corner reaching up into a label above it:
-    /// `(up, down, left, right)`. Nothing happens where there is no line.
-    pub fn extend(&mut self, row: usize, col: usize, way: (bool, bool, bool, bool)) {
-        let bits = (if way.0 { UP } else { 0 })
+    /// Extend the line at `(row, col)` one way in `pen`, as a corner reaching up into a label
+    /// above it: `(up, down, left, right)`. Nothing happens where there is no line.
+    pub fn extend(&mut self, row: usize, col: usize, way: (bool, bool, bool, bool), pen: Pen) {
+        let dirs = (if way.0 { UP } else { 0 })
             | (if way.1 { DOWN } else { 0 })
             | (if way.2 { LEFT } else { 0 })
             | if way.3 { RIGHT } else { 0 };
+        // the arm and its weight only: a dashed pen doesn't make the cell's other lines dashed
+        let bits = match self.lines {
+            Lines::Weighted => dirs | weights(dirs, pen.weight()),
+            _ => dirs,
+        };
         if let Some(Cell::Lines(b, _)) = self.at(row, col) {
             *b |= bits;
         }
@@ -377,7 +441,7 @@ impl Canvas {
                 Cell::Empty => (' ', (blank, none)),
                 Cell::Text(c, k, inline) => (c, (k, inline)),
                 Cell::Wide => continue,
-                Cell::Lines(bits, k) => (glyph(bits, self.ascii), (k, none)),
+                Cell::Lines(bits, k) => (glyph(bits, self.lines), (k, none)),
             };
             if k != key && !buf.is_empty() {
                 emit(&buf, cols, key);
@@ -401,8 +465,205 @@ impl Canvas {
     }
 }
 
+/// An arm's weight in [`BOX`]'s index: none, light, heavy, double.
+const L: u8 = 1;
+const H: u8 = 2;
+const D: u8 = 3;
+
+/// The solid glyphs of Box Drawing (U+2500–257F) by their arms' weights, `[up, down, left,
+/// right]`; the dashes, arcs and diagonals aside.
+const GLYPHS: &[(char, [u8; 4])] = &[
+    ('─', [0, 0, L, L]),
+    ('━', [0, 0, H, H]),
+    ('│', [L, L, 0, 0]),
+    ('┃', [H, H, 0, 0]),
+    ('┌', [0, L, 0, L]),
+    ('┍', [0, L, 0, H]),
+    ('┎', [0, H, 0, L]),
+    ('┏', [0, H, 0, H]),
+    ('┐', [0, L, L, 0]),
+    ('┑', [0, L, H, 0]),
+    ('┒', [0, H, L, 0]),
+    ('┓', [0, H, H, 0]),
+    ('└', [L, 0, 0, L]),
+    ('┕', [L, 0, 0, H]),
+    ('┖', [H, 0, 0, L]),
+    ('┗', [H, 0, 0, H]),
+    ('┘', [L, 0, L, 0]),
+    ('┙', [L, 0, H, 0]),
+    ('┚', [H, 0, L, 0]),
+    ('┛', [H, 0, H, 0]),
+    ('├', [L, L, 0, L]),
+    ('┝', [L, L, 0, H]),
+    ('┞', [H, L, 0, L]),
+    ('┟', [L, H, 0, L]),
+    ('┠', [H, H, 0, L]),
+    ('┡', [H, L, 0, H]),
+    ('┢', [L, H, 0, H]),
+    ('┣', [H, H, 0, H]),
+    ('┤', [L, L, L, 0]),
+    ('┥', [L, L, H, 0]),
+    ('┦', [H, L, L, 0]),
+    ('┧', [L, H, L, 0]),
+    ('┨', [H, H, L, 0]),
+    ('┩', [H, L, H, 0]),
+    ('┪', [L, H, H, 0]),
+    ('┫', [H, H, H, 0]),
+    ('┬', [0, L, L, L]),
+    ('┭', [0, L, H, L]),
+    ('┮', [0, L, L, H]),
+    ('┯', [0, L, H, H]),
+    ('┰', [0, H, L, L]),
+    ('┱', [0, H, H, L]),
+    ('┲', [0, H, L, H]),
+    ('┳', [0, H, H, H]),
+    ('┴', [L, 0, L, L]),
+    ('┵', [L, 0, H, L]),
+    ('┶', [L, 0, L, H]),
+    ('┷', [L, 0, H, H]),
+    ('┸', [H, 0, L, L]),
+    ('┹', [H, 0, H, L]),
+    ('┺', [H, 0, L, H]),
+    ('┻', [H, 0, H, H]),
+    ('┼', [L, L, L, L]),
+    ('┽', [L, L, H, L]),
+    ('┾', [L, L, L, H]),
+    ('┿', [L, L, H, H]),
+    ('╀', [H, L, L, L]),
+    ('╁', [L, H, L, L]),
+    ('╂', [H, H, L, L]),
+    ('╃', [H, L, H, L]),
+    ('╄', [H, L, L, H]),
+    ('╅', [L, H, H, L]),
+    ('╆', [L, H, L, H]),
+    ('╇', [H, L, H, H]),
+    ('╈', [L, H, H, H]),
+    ('╉', [H, H, H, L]),
+    ('╊', [H, H, L, H]),
+    ('╋', [H, H, H, H]),
+    ('═', [0, 0, D, D]),
+    ('║', [D, D, 0, 0]),
+    ('╒', [0, L, 0, D]),
+    ('╓', [0, D, 0, L]),
+    ('╔', [0, D, 0, D]),
+    ('╕', [0, L, D, 0]),
+    ('╖', [0, D, L, 0]),
+    ('╗', [0, D, D, 0]),
+    ('╘', [L, 0, 0, D]),
+    ('╙', [D, 0, 0, L]),
+    ('╚', [D, 0, 0, D]),
+    ('╛', [L, 0, D, 0]),
+    ('╜', [D, 0, L, 0]),
+    ('╝', [D, 0, D, 0]),
+    ('╞', [L, L, 0, D]),
+    ('╟', [D, D, 0, L]),
+    ('╠', [D, D, 0, D]),
+    ('╡', [L, L, D, 0]),
+    ('╢', [D, D, L, 0]),
+    ('╣', [D, D, D, 0]),
+    ('╤', [0, L, D, D]),
+    ('╥', [0, D, L, L]),
+    ('╦', [0, D, D, D]),
+    ('╧', [L, 0, D, D]),
+    ('╨', [D, 0, L, L]),
+    ('╩', [D, 0, D, D]),
+    ('╪', [L, L, D, D]),
+    ('╫', [D, D, L, L]),
+    ('╬', [D, D, D, D]),
+    ('╴', [0, 0, L, 0]),
+    ('╵', [L, 0, 0, 0]),
+    ('╶', [0, 0, 0, L]),
+    ('╷', [0, L, 0, 0]),
+    ('╸', [0, 0, H, 0]),
+    ('╹', [H, 0, 0, 0]),
+    ('╺', [0, 0, 0, H]),
+    ('╻', [0, H, 0, 0]),
+    ('╼', [0, 0, L, H]),
+    ('╽', [L, H, 0, 0]),
+    ('╾', [0, 0, H, L]),
+    ('╿', [H, L, 0, 0]),
+];
+
+/// [`GLYPHS`] by `up + 4 down + 16 left + 64 right`; `\0` where Box Drawing has no glyph.
+static BOX: [char; 256] = {
+    let mut out = ['\0'; 256];
+    let mut i = 0;
+    while i < GLYPHS.len() {
+        let (c, [u, d, l, r]) = GLYPHS[i];
+        out[u as usize + 4 * d as usize + 16 * l as usize + 64 * r as usize] = c;
+        i += 1;
+    }
+    out
+};
+
+/// A solid box-drawing glyph drawn light, its arms kept (`┰` → `┬`, `╋` → `┼`); anything
+/// else as it is: for tests that read a drawing back by its light glyphs.
+#[cfg(test)]
+pub fn light(c: char) -> char {
+    match GLYPHS.iter().find(|g| g.0 == c) {
+        Some((_, arms)) => {
+            let at = arms.iter().enumerate();
+            BOX[at
+                .map(|(k, &a)| usize::from(a.min(L)) << (2 * k))
+                .sum::<usize>()]
+        }
+        None => c,
+    }
+}
+
+/// The weighted style's glyph for a cell's line bits: each arm as heavy as the heaviest line
+/// drawn along it. Where Box Drawing has no glyph for the mix (heavy beside double), heavy
+/// arms are drawn light, then double ones.
+fn weighted(bits: u16) -> char {
+    let arm = |i: u16| -> u8 {
+        if bits & (1 << i) == 0 {
+            return 0;
+        }
+        match (bits >> (WEIGHTS + 2 * i)) & 3 {
+            0 => L,
+            1 => H,
+            _ => D,
+        }
+    };
+    let mut arms = [arm(0), arm(1), arm(2), arm(3)];
+    // a line's end: its one arm drawn across the cell
+    match arms {
+        [0, 0, 0, 0] => return ' ',
+        [u, d, 0, 0] => arms = [u.max(d), u.max(d), 0, 0],
+        [0, 0, l, r] => arms = [0, 0, l.max(r), l.max(r)],
+        _ => {}
+    }
+    if bits & DASHED != 0 {
+        match arms {
+            [L, L, 0, 0] => return '┆',
+            [H, H, 0, 0] => return '┇',
+            [0, 0, L, L] => return '┄',
+            [0, 0, H, H] => return '┅',
+            _ => {}
+        }
+    }
+    if bits & ROUND != 0 {
+        match arms {
+            [0, L, 0, L] => return '╭',
+            [0, L, L, 0] => return '╮',
+            [L, 0, 0, L] => return '╰',
+            [L, 0, L, 0] => return '╯',
+            _ => {}
+        }
+    }
+    let at = |a: [u8; 4]| {
+        BOX[a[0] as usize + 4 * a[1] as usize + 16 * a[2] as usize + 64 * a[3] as usize]
+    };
+    let lighter = |a: [u8; 4], from: u8| a.map(|w| if w == from { L } else { w });
+    [arms, lighter(arms, H), lighter(lighter(arms, H), D)]
+        .into_iter()
+        .map(at)
+        .find(|&c| c != '\0')
+        .unwrap_or(' ')
+}
+
 /// The glyph for a heavy vertical line with light lines joining it.
-fn heavy(dirs: u8, ascii: bool) -> char {
+fn heavy(dirs: u16, ascii: bool) -> char {
     let (v, h) = (dirs & (UP | DOWN), dirs & (LEFT | RIGHT));
     if ascii {
         return if h == 0 { '#' } else { '+' };
@@ -422,7 +683,7 @@ fn heavy(dirs: u8, ascii: bool) -> char {
 }
 
 /// The glyph for a cell whose lines are all heavy.
-fn thick(dirs: u8, ascii: bool) -> char {
+fn thick(dirs: u16, ascii: bool) -> char {
     let vertical = dirs & !(UP | DOWN) == 0;
     let horizontal = dirs & !(LEFT | RIGHT) == 0;
     if ascii {
@@ -448,7 +709,12 @@ fn thick(dirs: u8, ascii: bool) -> char {
 }
 
 /// The glyph for a cell's line bits.
-fn glyph(bits: u8, ascii: bool) -> char {
+fn glyph(bits: u16, lines: Lines) -> char {
+    let ascii = match lines {
+        Lines::Weighted => return weighted(bits),
+        Lines::Uniform => false,
+        Lines::Ascii => true,
+    };
     let dashed = bits & DASHED != 0;
     let round = bits & ROUND != 0;
     let dirs = bits & (UP | DOWN | LEFT | RIGHT);
@@ -537,14 +803,87 @@ mod tests {
     use super::*;
 
     const K: StyleKey = StyleKey::DiagramLine;
+    const U: Lines = Lines::Uniform;
+    const W: Lines = Lines::Weighted;
 
     fn rows(c: &Canvas) -> Vec<String> {
         (0..c.height()).map(|r| c.row_text(r)).collect()
     }
 
+    /// Every light and heavy mix Box Drawing has is in the table once, so no glyph was typed in
+    /// another's place: each combination of two to four arms, light or heavy, has one.
+    #[test]
+    fn the_table_has_each_mix_once() {
+        let mut seen = std::collections::HashSet::new();
+        for (c, arms) in GLYPHS {
+            assert!(seen.insert(*arms), "{c} repeats {arms:?}");
+        }
+        for i in 0..81u32 {
+            let arms: [u8; 4] = std::array::from_fn(|k| (i / 3u32.pow(k as u32) % 3) as u8);
+            if arms.iter().filter(|&&a| a > 0).count() >= 2 {
+                let at = arms
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &a)| a as usize * 4usize.pow(k as u32));
+                assert_ne!(BOX[at.sum::<usize>()], '\0', "{arms:?}");
+            }
+        }
+    }
+
+    /// Light lines draw the same in both styles: frames, boxes, notes and gantt's grid.
+    #[test]
+    fn light_lines_draw_as_in_the_uniform_style() {
+        let draw = |lines| {
+            let mut c = Canvas::new(7, lines);
+            c.rect(0, 0, 4, 6, Pen::SOLID, K);
+            c.rect(1, 1, 3, 3, Pen::ROUND, K);
+            c.vline(2, 0, 4, Pen::SOLID, K);
+            c.hline(2, 0, 6, Pen::DASHED, K);
+            c.vline(5, 1, 3, Pen::DASHED, K);
+            rows(&c)
+        };
+        assert_eq!(draw(W), draw(U));
+    }
+
+    #[test]
+    fn links_are_heavy_and_join_light_boxes() {
+        let mut c = Canvas::new(7, W);
+        // a box, a lifeline from its bottom through a frame's edge, a message off it
+        c.rect(0, 0, 2, 4, Pen::ROUND, K);
+        c.vline(2, 2, 7, Pen::LINK_DASHED, K);
+        c.hline(4, 0, 6, Pen::SOLID, K);
+        c.hline(6, 2, 5, Pen::LINK, K);
+        c.thicken(2, 6, 7);
+        assert_eq!(
+            rows(&c),
+            [
+                "╭───╮",
+                "│   │",
+                "╰─┰─╯",
+                "  ┇",
+                "──╂────",
+                "  ┇",
+                "  ┣━━━",
+                "  ┃"
+            ]
+        );
+        // dotted and thick links
+        let mut c = Canvas::new(3, W);
+        c.hline(0, 0, 2, Pen::LINK_DASHED, K);
+        c.hline(1, 0, 2, Pen::THICK, K);
+        c.vline(1, 1, 2, Pen::LINK, K);
+        // no glyph mixes heavy with double: the heavy arm drawn light
+        assert_eq!(rows(&c), ["┅┅┅", "═╤═", " ┃"]);
+        // a label's line reaching up keeps its weight
+        let mut c = Canvas::new(3, W);
+        c.hline(1, 0, 2, Pen::LINK, K);
+        c.extend(1, 1, (true, false, false, false), Pen::LINK);
+        assert_eq!(rows(&c)[1], "━┻━");
+    }
+
     #[test]
     fn crossing_lines_join() {
-        let mut c = Canvas::new(5, false);
+        let mut c = Canvas::new(5, U);
         c.rect(0, 0, 2, 4, Pen::SOLID, K);
         c.vline(2, 0, 2, Pen::SOLID, K);
         c.hline(1, 0, 4, Pen::SOLID, K);
@@ -553,13 +892,13 @@ mod tests {
 
     #[test]
     fn heavy_lifelines_take_light_joins() {
-        let mut c = Canvas::new(3, false);
+        let mut c = Canvas::new(3, U);
         c.vline(1, 0, 3, Pen::SOLID, K);
         c.hline(1, 1, 2, Pen::SOLID, K);
         c.hline(2, 0, 2, Pen::SOLID, K);
         c.thicken(1, 1, 3);
         assert_eq!(rows(&c), [" │", " ┝─", "─┿─", " ┃"]);
-        let mut c = Canvas::new(1, true);
+        let mut c = Canvas::new(1, Lines::Ascii);
         c.vline(0, 0, 1, Pen::SOLID, K);
         c.thicken(0, 0, 1);
         assert_eq!(rows(&c), ["#", "#"]);
@@ -567,20 +906,20 @@ mod tests {
 
     #[test]
     fn rounded_dashed_and_ascii() {
-        let mut c = Canvas::new(4, false);
+        let mut c = Canvas::new(4, U);
         c.rect(0, 0, 1, 3, Pen::ROUND, K);
         assert_eq!(rows(&c), ["╭──╮", "╰──╯"]);
-        let mut c = Canvas::new(3, false);
+        let mut c = Canvas::new(3, U);
         c.hline(0, 0, 2, Pen::DASHED, K);
         assert_eq!(rows(&c), ["┄┄┄"]);
-        let mut c = Canvas::new(3, true);
+        let mut c = Canvas::new(3, Lines::Ascii);
         c.rect(0, 0, 1, 2, Pen::SOLID, K);
         assert_eq!(rows(&c), ["+-+", "+-+"]);
     }
 
     #[test]
     fn text_wins_and_wide_characters_take_two_cells() {
-        let mut c = Canvas::new(6, false);
+        let mut c = Canvas::new(6, U);
         c.hline(0, 0, 5, Pen::SOLID, K);
         assert_eq!(c.text(0, 1, "日x", StyleKey::DiagramLabel), 4);
         c.hline(0, 0, 5, Pen::SOLID, K);
@@ -592,7 +931,7 @@ mod tests {
 
     #[test]
     fn writing_over_half_a_wide_character_clears_the_other_half() {
-        let mut c = Canvas::new(4, false);
+        let mut c = Canvas::new(4, U);
         c.text(0, 0, "日本", K);
         c.text(0, 1, "x", K);
         assert_eq!(c.row_text(0), " x本");
@@ -601,12 +940,12 @@ mod tests {
         c.text(0, 0, "語", K);
         assert_eq!(c.row_text(0), "語y");
         // unicode-width counts a few characters as three columns
-        let mut c = Canvas::new(5, false);
+        let mut c = Canvas::new(5, U);
         assert_eq!(c.text(0, 0, "\u{17D8}ab", K), 5);
         c.text(0, 1, "x", K);
         assert_eq!(c.row_text(0), " x ab");
         // a fill over half of one clears the rest of it
-        let mut c = Canvas::new(5, false);
+        let mut c = Canvas::new(5, U);
         c.text(0, 1, "日", K);
         c.fill(0, 0, 2, '█', K);
         assert_eq!(c.row_text(0), "██");
@@ -616,7 +955,7 @@ mod tests {
 
     #[test]
     fn pieces_split_by_style_and_drop_trailing_blanks() {
-        let mut c = Canvas::new(8, false);
+        let mut c = Canvas::new(8, U);
         c.text(0, 0, "ab", StyleKey::DiagramLabel);
         c.hline(0, 3, 4, Pen::SOLID, K);
         let mut got = Vec::new();

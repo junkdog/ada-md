@@ -5,7 +5,7 @@
 
 use super::time::{self, DAY, HOUR, MINUTE, Ms, SECOND, WEEK};
 use super::{Gantt, Row, Step, Tag};
-use crate::diagram::canvas::{Canvas, Pen};
+use crate::diagram::canvas::{Canvas, Lines, Pen};
 use crate::diagram::{Drawn, cut, marker, width};
 use crate::theme::StyleKey;
 
@@ -50,7 +50,10 @@ const STEPS: &[Step] = &[
 /// Columns kept clear between two axis labels.
 const LABEL_GAP: usize = 2;
 
-pub fn draw(g: &Gantt, avail: usize, ascii: bool) -> Option<Drawn> {
+/// The axis and grid are no lines that connect, so they draw the same in either [`Lines`]
+/// style.
+pub fn draw(g: &Gantt, avail: usize, lines: Lines) -> Option<Drawn> {
+    let ascii = lines == Lines::Ascii;
     let tasks = || {
         g.rows.iter().filter_map(|r| match r {
             Row::Task(t) => Some(t),
@@ -76,7 +79,7 @@ pub fn draw(g: &Gantt, avail: usize, ascii: bool) -> Option<Drawn> {
         area,
     };
 
-    let mut canvas = Canvas::new(left + area, ascii);
+    let mut canvas = Canvas::new(left + area, lines);
     let mut row = 0;
     if !g.title.is_empty() {
         canvas.label(row, 0, &g.title, StyleKey::DiagramActor);
@@ -337,10 +340,19 @@ mod tests {
         let Some(Diagram::Gantt(g)) = parse(src) else {
             panic!("didn't parse: {src}");
         };
-        let d = draw(&g, avail, ascii).expect("draws");
-        let mut rows: Vec<String> = (0..d.canvas.height())
-            .map(|r| d.canvas.row_text(r))
-            .collect();
+        let text = |d: &Drawn| -> Vec<String> {
+            (0..d.canvas.height())
+                .map(|r| d.canvas.row_text(r))
+                .collect()
+        };
+        let lines = if ascii { Lines::Ascii } else { Lines::Weighted };
+        let d = draw(&g, avail, lines).expect("draws");
+        if !ascii {
+            // nothing in a chart connects: the uniform style draws it the same
+            let uniform = draw(&g, avail, Lines::Uniform).expect("draws");
+            assert_eq!(text(&uniform), text(&d));
+        }
+        let mut rows = text(&d);
         rows.extend(d.notes.iter().map(|n| format!("note: {n}")));
         rows
     }
@@ -427,8 +439,8 @@ mod tests {
             };
             drawn += 1;
             for avail in [1, 20, 60, 200] {
-                for ascii in [false, true] {
-                    let d = draw(&g, avail, ascii).unwrap_or_else(|| panic!("{src}"));
+                for lines in [Lines::Weighted, Lines::Uniform, Lines::Ascii] {
+                    let d = draw(&g, avail, lines).unwrap_or_else(|| panic!("{src}"));
                     for r in 0..d.canvas.height() {
                         assert!(width(&d.canvas.row_text(r)) <= d.canvas.width(), "{src}");
                     }

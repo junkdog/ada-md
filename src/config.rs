@@ -19,7 +19,7 @@ use crate::images::{ImageMode, Proto};
 use crate::layout::{LineNumbers, PropertiesMode, TableMode};
 use crate::links::{self, Roots};
 use crate::select::CopyOn;
-use crate::theme::BUILTIN;
+use crate::theme::{BUILTIN, DiagramLines, Theme};
 use crate::toml_walk::{self, Cx};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +35,7 @@ pub struct Settings {
     pub table_mode: TableMode,
     pub code_wrap: bool,
     pub line_numbers: LineNumbers,
+    pub diagram_lines: DiagramStyle,
     pub keys: Bindings,
     pub links: Roots,
     /// `[markdown] flavor` (ADR-45).
@@ -74,6 +75,47 @@ impl LiveReload {
     }
 }
 
+/// `diagram_lines`: how a diagram's lines are drawn, over the theme's `[glyphs] diagram_lines`
+/// (DG-015). `theme` leaves it to the theme; the settings popup changes it for the session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiagramStyle {
+    #[default]
+    Theme,
+    Weighted,
+    Uniform,
+}
+
+impl DiagramStyle {
+    pub const NAMES: &[&str] = &["theme", "weighted", "uniform"];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "theme" => Some(DiagramStyle::Theme),
+            "weighted" => Some(DiagramStyle::Weighted),
+            "uniform" => Some(DiagramStyle::Uniform),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DiagramStyle::Theme => "theme",
+            DiagramStyle::Weighted => "weighted",
+            DiagramStyle::Uniform => "uniform",
+        }
+    }
+
+    /// `theme` with its diagram lines as this says.
+    pub fn apply(self, theme: &mut Theme) {
+        let lines = &mut theme.glyphs.diagram_lines;
+        *lines = match self {
+            DiagramStyle::Theme => *lines,
+            DiagramStyle::Weighted => DiagramLines::Weighted,
+            DiagramStyle::Uniform => DiagramLines::Uniform,
+        };
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -88,6 +130,7 @@ impl Default for Settings {
             table_mode: TableMode::Auto,
             code_wrap: true,
             line_numbers: LineNumbers::Off,
+            diagram_lines: DiagramStyle::Theme,
             keys: Bindings::default(),
             links: Roots::default(),
             flavor: Flavor::Auto,
@@ -233,6 +276,17 @@ fn parse_toml(file: &str, text: &str, warnings: &mut Vec<String>) -> Result<Sett
                     cx.at(
                         v.span(),
                         format_args!("unknown line numbers \"{name}\" (off, code or all)"),
+                    )
+                })?;
+            }
+            "diagram_lines" => {
+                let name = cx.string(v)?;
+                s.diagram_lines = DiagramStyle::parse(name).ok_or_else(|| {
+                    cx.at(
+                        v.span(),
+                        format_args!(
+                            "unknown diagram lines \"{name}\" (theme, weighted or uniform)"
+                        ),
                     )
                 })?;
             }
@@ -399,6 +453,11 @@ pub fn default_text() -> String {
 # and other text files, or all for markdown too.
 # line_numbers = \"off\"
 
+# How a diagram's lines are drawn: \"weighted\" draws what connects (lifelines, messages, edges)
+# heavy and boxes and frames light, so a frame stands back from the lines it holds; \"uniform\"
+# draws every line light; \"theme\" leaves it to the theme's [glyphs] diagram_lines.
+# diagram_lines = \"theme\"
+
 # How notes are read. \"auto\" reads a note in an Obsidian vault (a .obsidian folder at or above
 # it) as Obsidian does: a single newline breaks the line, unless the vault turns on strict line
 # breaks. \"commonmark\" and \"obsidian\" read every note one way; --flavor wins over it.
@@ -458,10 +517,10 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
     fs::write(path, text)
 }
 
-/// The options `S` saves, in the order its box lists them, a table's as `table.key`. `copy_on`
-/// and `keep_screen` have no key or flag to change them in a session (only the settings popup
-/// does), and `[keys]` none at all.
-const SAVED: [&str; 13] = [
+/// The options `S` saves, in the order its box lists them, a table's as `table.key`. `copy_on`,
+/// `keep_screen` and `diagram_lines` have no key or flag to change them in a session (only the
+/// settings popup does), and `[keys]` none at all.
+const SAVED: [&str; 14] = [
     "theme",
     "theme_bg",
     "mouse",
@@ -469,6 +528,7 @@ const SAVED: [&str; 13] = [
     "tables",
     "code_wrap",
     "line_numbers",
+    "diagram_lines",
     "max_width",
     "images",
     "image_protocol",
@@ -490,7 +550,7 @@ pub struct Save {
 /// marks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Saved {
-    values: [String; 13],
+    values: [String; SAVED.len()],
     /// The file's `image_protocol`, which stays as it is while images are off.
     protocol: String,
 }
@@ -554,7 +614,7 @@ pub fn save(file: &str, text: &str, active: &Settings) -> Result<Save, String> {
 
 /// The options [`SAVED`] names, as `s` sets them, in TOML. With images off, `image_protocol` is
 /// `protocol`.
-fn values(s: &Settings, protocol: &str) -> [String; 13] {
+fn values(s: &Settings, protocol: &str) -> [String; SAVED.len()] {
     [
         toml_string(s.theme.as_deref().unwrap_or(BUILTIN[0].0)),
         s.theme_bg.to_string(),
@@ -563,6 +623,7 @@ fn values(s: &Settings, protocol: &str) -> [String; 13] {
         toml_string(s.table_mode.name()),
         s.code_wrap.to_string(),
         toml_string(s.line_numbers.spelling()),
+        toml_string(s.diagram_lines.name()),
         s.max_width.unwrap_or(0).to_string(),
         (s.images != ImageMode::Off).to_string(),
         match s.images {
@@ -769,6 +830,22 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(s.theme.as_deref(), Some("gruvbox-dark"));
         assert_eq!(Settings { theme: None, ..s }, Settings::default());
+    }
+
+    #[test]
+    fn diagram_lines_read_by_name() {
+        let mut warnings = Vec::new();
+        let s = parse("c.toml", "diagram_lines = \"uniform\"\n", &mut warnings).unwrap();
+        assert_eq!(s.diagram_lines, DiagramStyle::Uniform);
+        let err = parse("c.toml", "diagram_lines = \"bold\"\n", &mut warnings).unwrap_err();
+        assert!(err.contains("theme, weighted or uniform"), "{err}");
+        // over the theme's, or left to it
+        let mut theme = Theme::builtin();
+        theme.glyphs.diagram_lines = DiagramLines::Uniform;
+        DiagramStyle::Theme.apply(&mut theme);
+        assert_eq!(theme.glyphs.diagram_lines, DiagramLines::Uniform);
+        DiagramStyle::Weighted.apply(&mut theme);
+        assert_eq!(theme.glyphs.diagram_lines, DiagramLines::Weighted);
     }
 
     #[test]

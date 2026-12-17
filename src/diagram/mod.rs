@@ -10,10 +10,10 @@ pub mod sequence;
 
 use unicode_width::UnicodeWidthChar;
 
-pub use canvas::Canvas;
+pub use canvas::{Canvas, Lines};
 
 use crate::layout::wrap::cut;
-use crate::theme::Glyphs;
+use crate::theme::{DiagramLines, Glyphs, TableBorder};
 
 /// A parsed diagram, width-independent.
 #[derive(Debug)]
@@ -103,11 +103,15 @@ pub struct Drawn {
 
 /// Draw `diagram` to fit `width` columns where it can. `None` when it would be too big.
 pub fn draw(diagram: &Diagram, width: u16, glyphs: &Glyphs) -> Option<Drawn> {
-    let ascii = glyphs.table_border == crate::theme::TableBorder::Ascii;
+    let lines = match (glyphs.table_border, glyphs.diagram_lines) {
+        (TableBorder::Ascii, _) => Lines::Ascii,
+        (_, DiagramLines::Weighted) => Lines::Weighted,
+        (_, DiagramLines::Uniform) => Lines::Uniform,
+    };
     let drawn = match diagram {
-        Diagram::Sequence(s) => sequence::draw(s, usize::from(width), ascii)?,
-        Diagram::Graph(g) => graph::draw(g, usize::from(width), ascii)?,
-        Diagram::Gantt(g) => gantt::draw(g, usize::from(width), ascii)?,
+        Diagram::Sequence(s) => sequence::draw(s, usize::from(width), lines)?,
+        Diagram::Graph(g) => graph::draw(g, usize::from(width), lines)?,
+        Diagram::Gantt(g) => gantt::draw(g, usize::from(width), lines)?,
     };
     (drawn.canvas.cells() <= MAX_CELLS).then_some(drawn)
 }

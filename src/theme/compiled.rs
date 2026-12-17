@@ -9,7 +9,7 @@
 use crate::doc::{CalloutKind, Task};
 use crate::style::{Color, Modifier, Style};
 
-use super::{Glyphs, Str, StyleKey, TableBorder, Theme};
+use super::{DiagramLines, Glyphs, Str, StyleKey, TableBorder, Theme};
 
 /// A style as the data packs it: foreground, background and underline colors as
 /// [`Color::bits_of`] packs them (0: unset), then the modifiers added, and those taken away
@@ -43,6 +43,7 @@ struct GlyphData {
     quote_bar: &'static str,
     rule: &'static str,
     table_border: TableBorder,
+    diagram_lines: DiagramLines,
     task: [&'static str; 2],
     task_status: [&'static str; Task::STATUSES.len()],
     wrap_mark: &'static str,
@@ -130,6 +131,7 @@ fn build(data: &'static Data) -> Theme {
         quote_bar: text(g.quote_bar),
         rule: text(g.rule),
         table_border: g.table_border,
+        diagram_lines: g.diagram_lines,
         task: g.task.map(text),
         task_status: g.task_status.map(text),
         wrap_mark: text(g.wrap_mark),
@@ -234,6 +236,10 @@ mod tests {
                 ("quote_bar", q(&g.quote_bar)),
                 ("rule", q(&g.rule)),
                 ("table_border", format!("TableBorder::{:?}", g.table_border)),
+                (
+                    "diagram_lines",
+                    format!("DiagramLines::{:?}", g.diagram_lines),
+                ),
                 ("task", strs(&g.task)),
                 ("task_status", strs(&g.task_status)),
                 ("wrap_mark", q(&g.wrap_mark)),

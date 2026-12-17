@@ -12,6 +12,7 @@ compiled! {
         quote_bar: "│ ",
         rule: "─",
         table_border: TableBorder::Rounded,
+        diagram_lines: DiagramLines::Weighted,
         task: ["[✓] ", "[ ] "],
         task_status: ["[◐] ", "[–] ", "[→] ", "[←] ", "[!] ", "[?] ", "[★] "],
         wrap_mark: "↪",

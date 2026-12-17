@@ -111,6 +111,13 @@ fn run() -> Result<(), String> {
         language: None,
         flavor: args.flavor.unwrap_or(settings.flavor),
         follow: args.follow,
+        diagram_lines: settings.diagram_lines,
+    };
+    // what a print shows: the terminal's background, the config's diagram lines over the theme's
+    let printed = |theme: &Theme| {
+        let mut theme = theme.with_bg(false);
+        settings.diagram_lines.apply(&mut theme);
+        theme
     };
 
     if let Some(path) = &args.replay {
@@ -156,15 +163,7 @@ fn run() -> Result<(), String> {
         }
         // a print lands in pagers, fzf panes and scrollback, where a background stops at the
         // text: it keeps the terminal's, whatever `theme_bg` says
-        return print_doc(
-            &args,
-            &config,
-            &theme.with_bg(false),
-            &resolver,
-            &path,
-            None,
-        )
-        .map(drop);
+        return print_doc(&args, &config, &printed(&theme), &resolver, &path, None).map(drop);
     }
 
     // the viewer shows what it has read of stdin at first, the rest read meanwhile (PGR-008);
@@ -198,7 +197,7 @@ fn run() -> Result<(), String> {
             .filter(|t| t.len() as u64 <= FIT_BYTES)
             .or_else(|| small_file(&path))
     {
-        let theme = theme.with_bg(false);
+        let theme = printed(&theme);
         let fit = Some((&text, height));
         if print_doc(&args, &config, &theme, &resolver, &path, fit)? {
             for w in &warnings {

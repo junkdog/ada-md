@@ -335,7 +335,10 @@ are reported with the file, line and column.
 - **Mermaid:** sequence diagrams, flowcharts, state, class and gantt diagrams are drawn in the
   note, fitted to the width. One too wide scrolls sideways with `←` `→`, with cut labels listed in
   full below it, and search lights up matches in the drawing. Other kinds show as code. `.mmd` and
-  `.mermaid` files and piped diagrams are drawn too.
+  `.mermaid` files and piped diagrams are drawn too. Lifelines, messages and edges are drawn
+  heavy and boxes and frames light, so a `loop` or a subgraph stands back from the lines it
+  holds; `diagram_lines = "uniform"` in the config (or the settings, `F2`) draws every line
+  light, as a theme's `[glyphs]` can.
 - **Sticky headers:** a long table keeps its header row on top as it scrolls, a sequence diagram
   its participants, and a gantt chart its date axis.
 

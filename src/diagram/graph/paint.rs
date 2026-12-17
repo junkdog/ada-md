@@ -6,15 +6,16 @@ use unicode_width::UnicodeWidthStr;
 use super::place::{ItemGeo, Placed, Row};
 use super::topo::{Kind, Topo};
 use super::{Classifier, Dir, Frame, Graph, Line, Mark, Part, Shape};
-use crate::diagram::canvas::{Canvas, Pen};
+use crate::diagram::canvas::{Canvas, Lines, Pen};
 use crate::diagram::{Text, width};
 use crate::doc::InlineStyle;
 use crate::theme::StyleKey;
 
 const LINE: StyleKey = StyleKey::DiagramLine;
 
-pub(super) fn paint(g: &Graph, t: &Topo, p: &Placed, ascii: bool) -> Canvas {
-    let mut canvas = Canvas::new(p.canvas_width(g.dir), ascii);
+pub(super) fn paint(g: &Graph, t: &Topo, p: &Placed, lines: Lines) -> Canvas {
+    let ascii = lines == Lines::Ascii;
+    let mut canvas = Canvas::new(p.canvas_width(g.dir), lines);
     canvas.grow(p.canvas_height(g.dir));
     let mut painter = Painter {
         g,
@@ -109,8 +110,8 @@ impl Painter<'_> {
         }
     }
 
-    /// Extend the line at abstract `at` one cell's worth `toward`.
-    fn extend(&mut self, at: (usize, usize), toward: Toward) {
+    /// Extend the line at abstract `at` one cell's worth `toward`, in `pen`.
+    fn extend(&mut self, at: (usize, usize), toward: Toward, pen: Pen) {
         let (row, col) = self.cell(at.0, at.1);
         let way = match (self.dir, toward) {
             (Dir::Down, Toward::Back) | (Dir::Up, Toward::Along) => (true, false, false, false),
@@ -118,7 +119,7 @@ impl Painter<'_> {
             (Dir::Right, Toward::Back) | (Dir::Left, Toward::Along) => (false, false, true, false),
             (Dir::Left, Toward::Back) | (Dir::Right, Toward::Along) => (false, false, false, true),
         };
-        self.canvas.extend(row, col, way);
+        self.canvas.extend(row, col, way, pen);
     }
 
     fn mark(&mut self, r: usize, c: usize, mark: Mark, toward: Toward) {
@@ -153,11 +154,12 @@ impl Painter<'_> {
         self.canvas.glyph(row, col, glyph, LINE);
     }
 
+    /// An edge's pen: a link, heavy in the weighted style (a thick one double).
     fn pen(line: Line) -> Pen {
         match line {
-            Line::Dotted => Pen::DASHED,
+            Line::Dotted => Pen::LINK_DASHED,
             Line::Thick => Pen::THICK,
-            _ => Pen::SOLID,
+            _ => Pen::LINK,
         }
     }
 
@@ -202,10 +204,10 @@ impl Painter<'_> {
             }
             // a line at a label reaches it, even where its first cell is a corner or a crossing
             if s.from_label {
-                self.extend(a, Toward::Back);
+                self.extend(a, Toward::Back, pen);
             }
             if s.to_label {
-                self.extend(b, Toward::Along);
+                self.extend(b, Toward::Along, pen);
             }
         }
         // long edges through the layers between

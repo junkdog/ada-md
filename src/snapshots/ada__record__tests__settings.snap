@@ -15,6 +15,7 @@ expression: frames.last().unwrap()
  │   Properties           show │ hide │ source                              p │
  │   Images               ━━● on                                      restart │
  │ • Image protocol       auto │ kitty │ sixel │ iterm2 │ halfblocks  restart │
+ │   Diagram lines        theme │ weighted │ uniform                          │
  │ Behavior                                                                   │
  │   Mouse                ━━● on                                            M │
  │   Copy a selection     yank │ select                                       │
@@ -23,6 +24,5 @@ expression: frames.last().unwrap()
  ├────────────────────────────────────────────────────────────────────────────┤
  │            a keep for this session  s save to config  esc undo             │
  ╰────────────────────────────────────────────────────────────────────────────╯
-  │              │       │ · 5.1k     │                │ ClassNode,          │
   │              │       │ lines      │                │ MethodNode,         │
  tests/fixtures/tables.md  images: kitty, once saved and restarted          Top

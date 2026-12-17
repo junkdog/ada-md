@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::style::{Color, Modifier, Style};
 use toml::de::{DeTable, DeValue};
 
-use super::{Str, StyleKey, TableBorder, Theme, compiled};
+use super::{DiagramLines, Str, StyleKey, TableBorder, Theme, compiled};
 use crate::doc::{CalloutKind, Task};
 use crate::toml_walk::{self, Cx, Value, entry};
 
@@ -360,6 +360,18 @@ fn glyphs(theme: &mut Theme, v: &Value<'_>, cx: &mut Cx<'_>) -> Result<(), Strin
                     }
                 };
             }
+            "diagram_lines" => {
+                let name = cx.string(v)?;
+                match DiagramLines::ALL.into_iter().find(|l| l.name() == name) {
+                    Some(lines) => g.diagram_lines = lines,
+                    None => {
+                        return Err(cx.at(
+                            v.span(),
+                            format_args!("unknown diagram lines \"{name}\" (weighted or uniform)"),
+                        ));
+                    }
+                }
+            }
             "task" => match <[Str; 2]>::try_from(texts(cx, v)?) {
                 Ok(task) => g.task = task,
                 Err(_) => return Err(cx.at(v.span(), "task needs two glyphs: [done, open]")),
@@ -512,6 +524,14 @@ mod tests {
         assert_eq!(g.callout[CalloutKind::Tip as usize], "*");
         assert_eq!(g.callout[CalloutKind::Bug as usize], "");
         assert_eq!(g.callout[CalloutKind::Note as usize], "📝");
+        assert_eq!(g.diagram_lines, DiagramLines::Weighted);
+        // DG-015's two styles, by name
+        let text = "[glyphs]\ndiagram_lines = \"uniform\"\n";
+        let theme = load_str("t.toml", text, &mut warnings, 0).unwrap();
+        assert_eq!(theme.glyphs.diagram_lines, DiagramLines::Uniform);
+        let text = "[glyphs]\ndiagram_lines = \"bold\"\n";
+        let err = load_str("t.toml", text, &mut warnings, 0).unwrap_err();
+        assert!(err.contains("weighted or uniform"), "{err}");
     }
 
     #[test]

@@ -15,7 +15,7 @@ mod topo;
 
 use std::collections::HashMap;
 
-use super::{Drawn, Source, Text};
+use super::{Drawn, Lines, Source, Text};
 
 pub type NodeId = u32;
 pub type ClusterId = u32;
@@ -318,7 +318,7 @@ pub(super) fn parse<'a>(
 /// Draw `g` to fit `avail` columns where it can: labels wrap at each width in
 /// [`place::CAPS`] in turn until one fits (a class diagram's parts set in rows as wide as
 /// `avail`); past the last it scrolls.
-pub(super) fn draw(g: &Graph, avail: usize, ascii: bool) -> Option<Drawn> {
+pub(super) fn draw(g: &Graph, avail: usize, lines: Lines) -> Option<Drawn> {
     let mut best: Option<place::Placed> = None;
     // a cap no label reaches draws what the one before did
     let widest = g
@@ -367,7 +367,7 @@ pub(super) fn draw(g: &Graph, avail: usize, ascii: bool) -> Option<Drawn> {
     }
     let placed = best?;
     Some(Drawn {
-        canvas: paint::paint(g, &g.topo, &placed, ascii),
+        canvas: paint::paint(g, &g.topo, &placed, lines),
         header: None,
         notes: Vec::new(),
     })

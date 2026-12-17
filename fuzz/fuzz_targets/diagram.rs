@@ -1,5 +1,6 @@
 //! Arbitrary bytes → a mermaid diagram (ADR-35) → drawn at an arbitrary width, with the box or
-//! the ASCII glyphs. Nothing may panic, and a drawn row is never wider than its canvas.
+//! the ASCII glyphs, its lines weighted or uniform (DG-015). Nothing may panic, and a drawn row
+//! is never wider than its canvas.
 //!
 //! ```zsh
 //! cargo +nightly fuzz run diagram -- -dict=fuzz/diagram.dict -max_total_time=600
@@ -8,7 +9,7 @@
 #![no_main]
 
 use ada::diagram::{draw, parse};
-use ada::theme::{Glyphs, TableBorder};
+use ada::theme::{DiagramLines, Glyphs, TableBorder};
 use libfuzzer_sys::fuzz_target;
 use unicode_width::UnicodeWidthStr;
 
@@ -25,6 +26,11 @@ fuzz_target!(|data: &[u8]| {
             TableBorder::Rounded
         } else {
             TableBorder::Ascii
+        },
+        diagram_lines: if flags & 2 == 0 {
+            DiagramLines::Weighted
+        } else {
+            DiagramLines::Uniform
         },
         ..Glyphs::default()
     };

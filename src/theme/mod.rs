@@ -253,6 +253,28 @@ pub enum TableBorder {
     None,
 }
 
+/// How a diagram's lines are drawn (DG-015); `table_border = "ascii"` draws ASCII over either.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DiagramLines {
+    /// What connects heavy (lifelines, messages, edges), boxes and frames light.
+    #[default]
+    Weighted,
+    /// Every line light; an active lifeline and a thick edge heavy.
+    Uniform,
+}
+
+impl DiagramLines {
+    pub const ALL: [DiagramLines; 2] = [DiagramLines::Weighted, DiagramLines::Uniform];
+
+    /// Its name in a theme's `[glyphs]` and in the settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            DiagramLines::Weighted => "weighted",
+            DiagramLines::Uniform => "uniform",
+        }
+    }
+}
+
 /// Everything in a theme that changes widths, and therefore layout.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Glyphs {
@@ -266,6 +288,7 @@ pub struct Glyphs {
     pub quote_bar: Str,
     pub rule: Str,
     pub table_border: TableBorder,
+    pub diagram_lines: DiagramLines,
     /// `[done, open]` task boxes.
     pub task: [Str; 2],
     /// The boxes of Obsidian's task statuses (OBS-012), by [`Task::STATUSES`]' order.
@@ -296,6 +319,7 @@ impl Default for Glyphs {
             quote_bar: "│ ".into(),
             rule: "─".into(),
             table_border: TableBorder::Rounded,
+            diagram_lines: DiagramLines::Weighted,
             task: ["[x] ".into(), "[ ] ".into()],
             task_status: Task::STATUSES.map(|c| default_task_status(c).into()),
             wrap_mark: "↪".into(),

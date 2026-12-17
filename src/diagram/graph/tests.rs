@@ -1,5 +1,5 @@
 use super::*;
-use crate::diagram::{Diagram, parse as parse_diagram, width};
+use crate::diagram::{Diagram, Lines, parse as parse_diagram, width};
 
 fn graph(src: &str) -> Graph {
     match parse_diagram(src) {
@@ -8,9 +8,18 @@ fn graph(src: &str) -> Graph {
     }
 }
 
+/// In the uniform style, which the snapshots without a suffix keep, or ASCII.
 fn rows_at(src: &str, avail: usize, ascii: bool) -> Vec<String> {
+    rows_in(
+        src,
+        avail,
+        if ascii { Lines::Ascii } else { Lines::Uniform },
+    )
+}
+
+fn rows_in(src: &str, avail: usize, lines: Lines) -> Vec<String> {
     let g = graph(src);
-    let d = draw(&g, avail, ascii).expect("draws");
+    let d = draw(&g, avail, lines).expect("draws");
     (0..d.canvas.height())
         .map(|r| d.canvas.row_text(r))
         .collect()
@@ -20,27 +29,49 @@ fn drawn(src: &str) -> String {
     rows_at(src, 200, false).join("\n")
 }
 
+/// The weighted style's snapshot beside the test's own: `<test>@weighted`, or `<name>@weighted`.
+macro_rules! weighted {
+    ($src:expr) => {
+        weighted!($src, 200)
+    };
+    ($src:expr, $avail:expr) => {
+        insta::with_settings!({ snapshot_suffix => "weighted" }, {
+            insta::assert_snapshot!(rows_in($src, $avail, Lines::Weighted).join("\n"));
+        })
+    };
+    ($name:literal, $src:expr, $avail:expr) => {
+        insta::with_settings!({ snapshot_suffix => "weighted" }, {
+            insta::assert_snapshot!($name, rows_in($src, $avail, Lines::Weighted).join("\n"));
+        })
+    };
+}
+
 #[test]
 fn a_chain_runs_straight_down() {
-    insta::assert_snapshot!(drawn("flowchart TD\nA[Start] --> B[Middle] --> C[End]"));
+    let src = "flowchart TD\nA[Start] --> B[Middle] --> C[End]";
+    insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
 fn shapes_and_lines() {
     let src = "flowchart TD\nA[rect] --> B(round)\nB -.-> C([stadium])\nC ==> D{diamond}\nD --- E((circle))\nD --o F[\"quoted [x]\"]\nD --x G";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
 fn branches_with_labels() {
     let src = "flowchart TD\nA{ok?} -->|yes| B[go]\nA -->|no| C[stop]\nB --> D[done]\nC --> D";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
 fn backslash_n_breaks_node_and_edge_labels() {
     let src = "flowchart TD\nA[\"first\\nline\"] -->|edge\\nlabel| B(two\\nrows)";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
@@ -49,12 +80,19 @@ fn left_to_right() {
                Lint -->|yes| Test[cargo test]\nTest --> Fuzz[fuzz smoke]\nTest --> Bench[B2 bench]\n\
                Fuzz --> Merge((merge))\nBench --> Merge";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
 fn bottom_to_top_and_right_to_left() {
-    insta::assert_snapshot!("bt", drawn("graph BT\na --> b --> c\na --> c"));
-    insta::assert_snapshot!("rl", drawn("graph RL\na --> b --> c\na --> c"));
+    let (bt, rl) = (
+        "graph BT\na --> b --> c\na --> c",
+        "graph RL\na --> b --> c\na --> c",
+    );
+    insta::assert_snapshot!("bt", drawn(bt));
+    insta::assert_snapshot!("rl", drawn(rl));
+    weighted!("bt", bt, 200);
+    weighted!("rl", rl, 200);
 }
 
 #[test]
@@ -63,17 +101,21 @@ fn subgraphs_are_framed() {
                B -->|yes| C[pulldown-cmark]\n    B -->|no| D[scanner]\n    C --> E[layout]\n    D --> E\n\
                E --> F((paint))\n    E -.-> G[images worker]";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
 fn subgraphs_side_by_side_and_edges_to_them() {
     let src = "flowchart LR\nsubgraph one\na1 --> a2\nend\nsubgraph two\nb1 --> b2\nend\nc1 --> a2\none --> two\na1 --> b2";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
 fn cycles_point_back() {
-    insta::assert_snapshot!(drawn("flowchart TD\nA --> B --> C --> A\nC --> D"));
+    let src = "flowchart TD\nA --> B --> C --> A\nC --> D";
+    insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
@@ -82,6 +124,7 @@ fn state_diagram() {
                Loading --> Failed: error\n    Failed --> Idle: retry\n    Ready --> Loading: file changed\n\
                Ready --> [*]: quit";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
@@ -89,6 +132,7 @@ fn composite_states_forks_notes_and_loops() {
     let src = "stateDiagram\n[*] --> Active\nstate Active {\n[*] --> Working\nWorking --> Working : tick\nWorking --> [*]\n}\n\
                Active --> F\nstate F <<fork>>\nF --> X\nF --> Y\nnote right of X : a note\nX --> [*]\nY --> [*]";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
@@ -96,6 +140,7 @@ fn class_relations_and_their_marks() {
     let src = "classDiagram\nA <|-- B : inherits\nC *-- D\nE o-- F\nG <-- H\nI -- J\nK <.. L\n\
                M <|.. N\nO .. P\nQ ()-- R\nS <|--|> T\nU \"1\" --> \"0..*\" V : owns";
     insta::assert_snapshot!("unicode", rows_at(src, 100, false).join("\n"));
+    weighted!("unicode", src, 100);
     let ascii = rows_at(src, 100, true).join("\n");
     assert!(ascii.is_ascii(), "{ascii}");
     insta::assert_snapshot!("ascii", ascii);
@@ -125,6 +170,8 @@ fn class_boxes_compartments_and_shared_marks() {
         )
         .join("\n")
     );
+    let docs = include_str!("../../../bench/diagrams/class_docs.mmd");
+    weighted!("docs", docs, 200);
 }
 
 #[test]
@@ -134,6 +181,7 @@ fn class_namespaces_notes_and_directions() {
                note for Point \"x and y\\nin pixels\"";
     insta::assert_snapshot!("lr", drawn(src));
     insta::assert_snapshot!("td", drawn(&src.replace("direction LR", "direction TB")));
+    weighted!("lr", src, 200);
 }
 
 #[test]
@@ -178,7 +226,7 @@ fn class_members_style_their_types_and_parameters() {
     let src =
         "classDiagram\nclass Atlas {\n-grid: Rc~Grid~\n+resolve(key, bits) Option~GlyphSlot~$\n}";
     let g = graph(src);
-    let d = draw(&g, 30, false).expect("draws");
+    let d = draw(&g, 30, Lines::Weighted).expect("draws");
     let mut pieces = Vec::new();
     for row in 0..d.canvas.height() {
         d.canvas
@@ -265,7 +313,7 @@ fn big_graphs_stay_bounded() {
     }
     let g = graph(&src);
     let start = std::time::Instant::now();
-    let d = draw(&g, 120, false).expect("draws");
+    let d = draw(&g, 120, Lines::Weighted).expect("draws");
     assert!(d.canvas.height() > 0);
     // generous: the bound is the point, not the speed
     assert!(start.elapsed().as_secs() < 5);
@@ -370,8 +418,8 @@ fn random_graphs_draw_without_panicking() {
             continue;
         };
         for avail in [1, 20, 60, 200] {
-            for ascii in [false, true] {
-                let d = draw(&g, avail, ascii).unwrap_or_else(|| panic!("{src}"));
+            for lines in [Lines::Weighted, Lines::Uniform, Lines::Ascii] {
+                let d = draw(&g, avail, lines).unwrap_or_else(|| panic!("{src}"));
                 for r in 0..d.canvas.height() {
                     assert!(width(&d.canvas.row_text(r)) <= d.canvas.width(), "{src}");
                 }
@@ -385,6 +433,7 @@ fn nested_subgraphs() {
     let src = "flowchart LR\n  subgraph outer [Outer box]\n    subgraph inner [Inner]\n      x[deep node] --> y[another]\n    end\n\
                z[outer node] --> x\n  end\n  start((go)) --> z\n  y --> finish[done]";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 #[test]
@@ -392,6 +441,7 @@ fn concurrent_regions() {
     let src = "stateDiagram-v2\n[*] --> Active\nstate Active {\n[*] --> Off\nOff --> On : press\nOn --> Off : press\n--\n\
                [*] --> Idle\nIdle --> Busy : job\n}";
     insta::assert_snapshot!(drawn(src));
+    weighted!(src);
 }
 
 /// The probe's flowchart series: `n` nodes in a chain, each with an edge further on.
@@ -428,6 +478,22 @@ fn transposed(rows: &[String]) -> Vec<String> {
                 })
                 .collect()
         })
+        .collect()
+}
+
+/// `avail` in each style that draws box-drawing glyphs.
+fn both_styles(avail: usize) -> [(usize, Lines); 2] {
+    [(avail, Lines::Weighted), (avail, Lines::Uniform)]
+}
+
+/// A drawing as [`networks`] reads it: its heavy and double glyphs drawn light, arms kept
+/// (`┰` → `┬`, `╂` → `┼`), so the weighted style reads as the uniform one does. Dashes stay
+/// dashes, which the checker doesn't follow in either style.
+fn readable(src: &str, avail: usize, lines: Lines) -> Vec<String> {
+    let rows = rows_in(src, avail, lines);
+    let light = crate::diagram::canvas::light;
+    rows.iter()
+        .map(|r| r.chars().map(light).collect())
         .collect()
 }
 
@@ -584,8 +650,8 @@ fn edges_keep_to_their_own_lanes() {
             .collect();
         want.sort_unstable();
         want.dedup();
-        for avail in [60, 100, 200] {
-            let rows = rows_at(&series(n), avail, false);
+        for (avail, lines) in [60, 100, 200].into_iter().flat_map(both_styles) {
+            let rows = readable(&series(n), avail, lines);
             let (nets, texts) = networks(&rows);
             let node = |k: usize| {
                 let t = &texts[k];
@@ -599,7 +665,7 @@ fn edges_keep_to_their_own_lanes() {
                 let names = |ks: &[usize]| ks.iter().map(|&k| node(k)).collect::<Vec<_>>();
                 assert!(
                     s.len() < 2 || t.len() < 2,
-                    "{n} nodes at {avail}: {:?} and {:?} share a lane\n{}",
+                    "{n} nodes at {avail}, {lines:?}: {:?} and {:?} share a lane\n{}",
                     names(s),
                     names(t),
                     rows.join("\n")
@@ -610,7 +676,7 @@ fn edges_keep_to_their_own_lanes() {
                 drawn.into_iter().map(|(a, b)| (node(a), node(b))).collect();
             drawn.sort_unstable();
             drawn.dedup();
-            assert_eq!(drawn, want, "{n} nodes at {avail}");
+            assert_eq!(drawn, want, "{n} nodes at {avail}, {lines:?}");
         }
     }
 }
@@ -636,15 +702,15 @@ fn probe_graphs_keep_edges_to_their_own_lanes() {
     ];
     for (name, src) in probes {
         let sideways = matches!(graph(src).dir, Dir::Right | Dir::Left);
-        for avail in [60, 100, 200] {
-            let rows = rows_at(src, avail, false);
+        for (avail, lines) in [60, 100, 200].into_iter().flat_map(both_styles) {
+            let rows = readable(src, avail, lines);
             let rows = if sideways { transposed(&rows) } else { rows };
             let (nets, texts) = networks(&rows);
             for (s, t) in &nets {
                 let names = |ks: &[usize]| ks.iter().map(|&k| texts[k].clone()).collect::<Vec<_>>();
                 assert!(
                     s.len() < 2 || t.len() < 2,
-                    "{name} at {avail}: {:?} and {:?} share a lane\n{}",
+                    "{name} at {avail}, {lines:?}: {:?} and {:?} share a lane\n{}",
                     names(s),
                     names(t),
                     rows.join("\n")
@@ -652,7 +718,7 @@ fn probe_graphs_keep_edges_to_their_own_lanes() {
             }
             if name == "vault3" {
                 let edges: usize = nets.iter().map(|(s, t)| s.len() * t.len()).sum();
-                assert_eq!(edges, 24, "vault3 at {avail}");
+                assert_eq!(edges, 24, "vault3 at {avail}, {lines:?}");
             }
         }
     }

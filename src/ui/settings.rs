@@ -498,7 +498,8 @@ mod tests {
         assert!(!text.contains("Appearance"), "{text}");
         assert!(text.contains("esc"), "the footer stays: {text}");
         // and a choice that doesn't fit shows between arrows
-        update(&mut state, Msg::SettingsMove { by: -3 });
+        // up to the image protocol, past the diagram lines and the behavior rows
+        update(&mut state, Msg::SettingsMove { by: -5 });
         super::super::view(&state, &mut grid);
         let text = crate::record::frame_text(&grid);
         assert!(text.contains("‹ auto ›"), "{text}");
