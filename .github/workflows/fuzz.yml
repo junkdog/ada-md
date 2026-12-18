@@ -30,6 +30,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # a dated nightly, moved by hand once a newer one builds the targets: 2026-12-17's rejected
+  # anpa 0.13's `impl Trait` returns (E0311) and failed round 17's first build. `ci.zsh build`
+  # builds on it
+  FUZZ_TOOLCHAIN: nightly-2026-12-13
 
 jobs:
   build:
@@ -47,7 +51,9 @@ jobs:
         run: zsh fuzz/ci.zsh plan "$WORKERS" | tee -a "$GITHUB_OUTPUT"
         env:
           WORKERS: ${{ inputs.workers }}
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz@0.13.2

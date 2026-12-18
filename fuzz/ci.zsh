@@ -24,7 +24,8 @@
 #                                      corpus dirs beyond its own (cover.zsh runs with them)
 #   ci.zsh build [TARGET]              the target, else every target, as CI and the local rounds
 #                                      build them (no sanitizer, debug assertions on); NOTC's
-#                                      without trace-compares, into target/notc
+#                                      without trace-compares, into target/notc; on the toolchain
+#                                      FUZZ_TOOLCHAIN names (`nightly`, CI's a dated one)
 #   ci.zsh binary TARGET               the path of the target's binary as `build` leaves it
 #   ci.zsh fuzzers TARGET…             the targets' binaries as fuzzers.tar.zst, for CI's workers
 #
@@ -120,7 +121,7 @@ binary() {
 }
 
 build() {
-  local -a fz=(cargo +nightly fuzz build -s none -a --target x86_64-unknown-linux-gnu)
+  local -a fz=(cargo +${FUZZ_TOOLCHAIN:-nightly} fuzz build -s none -a --target x86_64-unknown-linux-gnu)
   if [[ -n ${1:-} ]]; then
     if (( ${NOTC[(Ie)$1]} )); then
       CARGO_TARGET_DIR=$F/target/notc $fz --no-trace-compares $1
