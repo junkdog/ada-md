@@ -3,3 +3,5 @@
 [alias]
 xtask = "run -q -p xtask --"
 ordered = "xtask ordered"
+# the workspace's tests on the `quick` profile (Cargo.toml): optimized, without release's fat LTO
+quick-test = "test --profile quick --workspace --no-fail-fast"

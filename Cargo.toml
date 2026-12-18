@@ -127,6 +127,17 @@ codegen-units = 1
 strip = true
 # unwinding, not abort: `guard::catch` stops a panic in a dependency (F-05)
 
+# Optimized checks that don't need the shipped binary's link: tests (the linear-time ones time
+# optimized code), examples and probes. Release's code generation without its fat LTO and single
+# unit, kept incremental; `cargo quick-test` runs the workspace's tests on it. Speed figures still
+# come from `release`.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
+
 [lints.rust]
 unused_variables = "deny"
 unused_imports = "deny"
