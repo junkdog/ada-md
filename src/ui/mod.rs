@@ -42,8 +42,18 @@ pub fn view(state: &State, buf: &mut Grid) {
         height: 1,
         ..area
     };
+    // A kitty image is sent once, with the first cell it paints; a popup would paint over that
+    // cell and lose it, and every later frame would show placeholders of an image the terminal
+    // never had (IMG-011). Sixel would draw over the popup. So images wait for it to close, in
+    // the image view as in a document.
+    let popup = state.outline.is_some()
+        || state.help.is_some()
+        || state.save.is_some()
+        || state.settings.is_some();
     if let Some(view) = &state.view {
-        image_view(buf, doc_area, state, view);
+        if !popup {
+            image_view(buf, doc_area, state, view);
+        }
     } else if let Some(doc) = &state.doc {
         let layout = &doc.layout;
         let painter = Painter {
@@ -78,12 +88,6 @@ pub fn view(state: &State, buf: &mut Grid) {
         }
         overlays(buf, rows_area, state, doc, &lines);
         gutter(buf, rows_area, state, doc, &lines);
-        // A kitty image is sent once, with the first cell it paints; the popup would paint over
-        // that cell and lose it. Sixel would draw over the popup. So images wait for it to close.
-        let popup = state.outline.is_some()
-            || state.help.is_some()
-            || state.save.is_some()
-            || state.settings.is_some();
         if !popup {
             block_images(buf, rows_area, state, doc);
         }

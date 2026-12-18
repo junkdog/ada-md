@@ -5792,6 +5792,58 @@ mod tests {
         assert_eq!(state.scroll, scroll);
     }
 
+    /// A popup over the image view holds its kitty image back, as it does a document's: painted
+    /// under the popup, the image's one transmission was lost, and once the popup closed or no
+    /// longer fit, the placeholders named an image the terminal never had (IMG-011).
+    #[test]
+    fn a_popup_over_the_image_view_holds_its_kitty_image_back() {
+        use crate::grid::Grid;
+        use crate::images::{Encoder, ImageKey, Proto};
+
+        let (mut state, _) = pets_probed();
+        update(
+            &mut state,
+            Msg::Scroll {
+                by: ScrollBy::Bottom,
+            },
+        );
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        update(&mut state, Msg::Follow);
+        let key = state.view_key().expect("the image view");
+        let png = crate::images::tests::png("popup-view", 40, 60);
+        let encoder = Encoder::new(Proto::Kitty, crate::geom::Size::new(10, 20));
+        let image = crate::images::encode(
+            &encoder,
+            &ImageKey {
+                path: png,
+                ..key.clone()
+            },
+        )
+        .expect("encoded");
+        state.images.insert(key, Ok(image));
+
+        let area = crate::geom::Rect::new(0, 0, state.size.w, state.size.h);
+        let sends = |state: &State| {
+            let mut grid = Grid::empty(area);
+            crate::ui::view(state, &mut grid);
+            let cells = (0..area.height).flat_map(|y| (0..area.width).map(move |x| (x, y)));
+            let shown: Vec<_> = cells
+                .filter(|&at| grid[at].is_image() || grid[at].placed().is_some())
+                .map(|at| grid.symbol(at).starts_with("\x1b_G"))
+                .collect();
+            (shown.len(), shown.contains(&true))
+        };
+        // the help is open over the view (a document read as the view opens can find it so)
+        state.help = Some(0);
+        assert_eq!(sends(&state), (0, false), "no image under the popup");
+        state.help = None;
+        let (cells, sent) = sends(&state);
+        assert!(
+            cells > 0 && sent,
+            "the first frame after it sends the image"
+        );
+    }
+
     #[test]
     fn without_graphics_images_are_text_and_open_externally() {
         let (mut state, cmds) = pets(false);
