@@ -43,18 +43,6 @@ pub fn options() -> Options {
         | Options::ENABLE_MATH
 }
 
-/// Whether this is a TUI session that loaded a large document, whose reloads want its blocks'
-/// places ([`Builder::finish`]).
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn reloads_large() -> bool {
-    crate::small::is_apart()
-}
-
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn reloads_large() -> bool {
-    false
-}
-
 /// Parse CommonMark into the IR: [`parse_as`] its dialect.
 pub fn parse(text: &str) -> Doc {
     parse_as(text, Dialect::CommonMark)
@@ -4405,18 +4393,8 @@ impl<'s> Builder<'s> {
             });
         }
 
-        if reloads_large() {
-            // Copied to blocks of their own size, not cut from the larger ones reserved: a cut
-            // leaves a hole the next parse's reserve doesn't fit, and when that one landed under
-            // pulldown-cmark's tree as it doubled, the heap ended 8 MiB higher (MEM-024). Here,
-            // before anything takes the rest of a cut block: done once the parse returned, nearly
-            // half the sessions still peaked higher.
-            self.text = self.text.as_str().to_owned();
-            self.runs = self.runs.as_slice().to_vec();
-        } else {
-            self.text.shrink_to_fit();
-            self.runs.shrink_to_fit();
-        }
+        self.text.shrink_to_fit();
+        self.runs.shrink_to_fit();
         blocks.shrink_to_fit();
         let ranges = (self.runs.iter_mut().map(|r| &mut r.text)).chain(&mut self.math);
         for r in ranges {

@@ -170,10 +170,6 @@ impl Crew {
             st.wanted -= 1;
             st.busy += 1;
             drop(st);
-            // a session that loaded a large document keeps small blocks apart: this thread lives
-            // as long, so it keeps lists of its own
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            crate::small::own_lists();
             // SAFETY: the job lives until `busy` is 0 again, which it can't be while this counts
             let done = panic::catch_unwind(AssertUnwindSafe(|| unsafe { (*job.0)() }));
             let mut st = self.lock();

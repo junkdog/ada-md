@@ -303,7 +303,7 @@
 .rodata..Lanon.92e8892e500b51b4
 .rodata..Lswitch.table.ada::theme::load::load_str.3028.rel
 .rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3029.rel
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3121.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3120.rel
 .rodata..Lanon.d294d09aa330d0fa
 .rodata..Lanon.a93f5c6a8e748d14
 .rodata..Lanon.7703a8b6a3fc55d8
@@ -365,7 +365,6 @@
 .rodata..Lanon.2a4875fcffab8812
 .rodata..Lanon.b7bb0f8120084297
 .rodata..Lanon.fdbb433780e5e563
-.rodata..Lanon.eb8804d34430a624
 .rodata..Lanon.d50b6318facd7f0b
 .rodata..Lanon.07d03d07b4982621
 .rodata..Lanon.1cfaa2c4b603872b
@@ -378,13 +377,11 @@
 .rodata.ada::kitty::DIACRITICS
 .rodata..Lanon.05d3543cbb1b5d79
 .rodata..Lanon.07fb4919175c6957
-.rodata..Lanon.c122a95686e3c5fe
 .rodata..Lanon.31583a6e66166701
 .rodata..Lanon.3ab5bd18aefad105
 .rodata..Lanon.c826ca534821e707
 .rodata..Lanon.e4609395412b3923
 .rodata..Lanon.089bf907b54518f9
-.rodata..Lanon.0fdc68e823738905
 .rodata..Lanon.7d544b30e613210e
 .rodata..Lanon.af63ac4c86019afc
 .rodata..Lanon.af63984c86017900
@@ -414,8 +411,6 @@
 .rodata.core::ptr::drop_glue::<alloc::vec::Vec<ada::app::nav::LinkState>>
 .rodata.alloc::io::read::default_read_to_end::<core::io::util::Take<std::fs::File>>
 .rodata.ada::search::collect::put_runs
-.rodata..Lanon.f81dab6034a7f5bd
-.rodata..Lanon.212de2e86e9f16e7
 .rodata..Lanon.82ce30c07e569c8a
 .rodata..Lanon.56682e1b8871b573
 .rodata.<ada::doc::embed::Offsets>::blocks
@@ -680,6 +675,7 @@
 .rodata.ada_parse::toml_scan::LEAVES
 .rodata.ada_parse::toml_scan::OUTERS
 .rodata.ada::diagram::canvas::BOX
+.rodata..Lswitch.table.<ada_parse::perl::Scan<ada_parse::emit::Runs>>::code_shared
 .rodata..Lswitch.table.<ada_parse::perl::Scan<ada_parse::emit::Runs>>::pod_text
 .rodata.<ada_parse::rust::Scan<ada_parse::emit::Runs>>::number::{closure#2}
 .rodata..Lanon.2df154b8455316b6
@@ -687,11 +683,10 @@
 .rodata..Lanon.901c58705f270169
 .rodata..Lswitch.table.<ada_parse::lang::Lang>::label
 .rodata..Lanon.81d23fd7003c2305
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3122.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3121.rel
 .rodata.ada::highlight::names::REGEXES
 .rodata..Lanon.caa83e18f46e5f54
 .rodata..Lanon.125073191daf5431
-.rodata..Lanon.77203729b376a83f
 .rodata.ada_parse::logs::flagged
 .rodata..Lanon.dbf66fa1aa4a5846
 .rodata..Lanon.ab59fc09db2bca43
@@ -709,7 +704,6 @@
 .rodata..Lanon.779e6f1956518c3c
 .rodata..Lanon.d50b7518facd9da1
 .rodata..Lanon.00462a191343bf78
-.rodata..Lanon.c704a4ec24c615d6
 .rodata..Lanon.22b0f4914d88b4ff
 .rodata.ada_parse::logs::KINDS
 .rodata..Lanon.db563f7d5836a2eb
@@ -760,7 +754,6 @@
 .rodata.<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::post_process
 .rodata.<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::parse_marker_inner
 .rodata.<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::post_process::{closure#1}
-.rodata.core::ptr::drop_glue::<image::images::dynimage::DynamicImage>
 .rodata.<image::images::dynimage::DynamicImage>::apply_orientation
 .rodata.<image::images::dynimage::DynamicImage>::as_bytes
 .rodata.zune_jpeg::worker::color_convert_ycbcr

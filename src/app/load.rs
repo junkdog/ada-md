@@ -149,9 +149,6 @@ pub fn spawn_worker(
     let (jobs, rx) = mpsc::channel::<Job>();
     thread::spawn(move || {
         for (path, how) in rx {
-            // a large document is on screen by now, if its reloads are to come (MEM-026)
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            crate::small::own_lists();
             let loaded = load_doc(&path, stdin_for(&stdin, &path).as_ref(), &*resolver);
             if tx.send(prepare(loaded, &how)).is_err() {
                 return;
