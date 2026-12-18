@@ -344,7 +344,7 @@ impl<'a> Walk<'a> {
     fn read(&self) -> ReadRow<'a> {
         ReadRow {
             r: self.row.start.row,
-            row: self.file.row(&self.row),
+            row: self.file.row(&self.row.start),
             file: Some((self.file, self.row)),
         }
     }
@@ -498,19 +498,33 @@ impl FileRows {
         }
     }
 
-    /// Row `r` as any layout's is, if there is one.
+    /// Row `r` as any layout's is, if there is one: told from where it starts, stepping only over
+    /// the rows before it from the last kept start. Reading row `r` itself would go through all of
+    /// a line that doesn't wrap, once for each match on it that's painted.
     pub(super) fn get(&self, r: u32) -> Option<Row> {
-        (r < self.past.row).then(|| self.row(&self.read(self.find(|s| s.row <= r))))
+        if r >= self.past.row {
+            return None;
+        }
+        let marks = &self.marks;
+        let mut start = match marks.partition_point(|s| s.row <= r).checked_sub(1) {
+            Some(i) => marks[i],
+            None => Start::FIRST,
+        };
+        while start.row < r {
+            start = self.read(start).next;
+        }
+        Some(self.row(&start))
     }
 
-    fn row(&self, row: &FileRow) -> Row {
+    /// The row that starts at `start` as any layout's is.
+    fn row(&self, start: &Start) -> Row {
         Row {
             first_span: 0,
-            src: LineRange::line(self.first_line + row.start.line),
+            src: LineRange::line(self.first_line + start.line),
             kind: RowKind::Code {
                 block: self.block,
-                line: row.start.line,
-                from: row.start.from,
+                line: start.line,
+                from: start.from,
             },
         }
     }

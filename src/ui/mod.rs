@@ -251,8 +251,16 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
     if !doc.doc.code_links.is_empty() {
         for &(y, r) in lines {
             let first = layout.hits.partition_point(|h| h.row < r);
-            for hit in layout.hits[first..].iter().take_while(|h| h.row == r) {
-                if doc.shows(hit.link) && matches!(layout.row(r).kind, RowKind::Code { .. }) {
+            let mut hits = layout.hits[first..]
+                .iter()
+                .take_while(|h| h.row == r)
+                .peekable();
+            // looked up once a row: a whole file's row is told from its text (LAY-018)
+            if hits.peek().is_none() || !matches!(layout.row(r).kind, RowKind::Code { .. }) {
+                continue;
+            }
+            for hit in hits {
+                if doc.shows(hit.link) {
                     patch(buf, y, layout.hit_cols(hit, state.code_x), StyleKey::Link);
                 }
             }
@@ -260,6 +268,8 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
     }
     if let Some(search) = &state.search {
         for &(y, r) in lines {
+            // looked up once a row, though a long line may have thousands of matches on it
+            let mut kind = None;
             for cells in search.projection.on_rows(r..r + 1) {
                 let key = if Some(cells.at) == search.current {
                     StyleKey::SearchCurrent
@@ -268,7 +278,10 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
                 } else {
                     StyleKey::SearchMatch
                 };
-                let cols = match (cells.window, layout.row(r).kind) {
+                let cols = match (
+                    cells.window,
+                    *kind.get_or_insert_with(|| layout.row(r).kind),
+                ) {
                     (Some(start), RowKind::Code { block, .. } | RowKind::Diagram { block, .. }) => {
                         let info = layout.code.get(block as usize).copied().unwrap_or_default();
                         let x = state.code_x.min(info.max_x());
