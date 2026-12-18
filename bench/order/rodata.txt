@@ -300,10 +300,10 @@
 .rodata..Lswitch.table.<ada::app::keymap::Bindings>::defaults
 .rodata..Lswitch.table.<ada::doc::tex::Parser>::command_args.rel
 .rodata..Lanon.cc9e2e49c36abae8
-.rodata..Lswitch.table.ada::theme::load::load_str.3033.rel
-.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3034.rel
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3126.rel
 .rodata..Lanon.92e8892e500b51b4
+.rodata..Lswitch.table.ada::theme::load::load_str.3028.rel
+.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3029.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3121.rel
 .rodata..Lanon.d294d09aa330d0fa
 .rodata..Lanon.a93f5c6a8e748d14
 .rodata..Lanon.7703a8b6a3fc55d8
@@ -320,7 +320,6 @@
 .rodata.ada::app::keymap::edit
 .rodata.core::ptr::drop_glue::<ada::app::keymap::Mode>
 .rodata.<ada::doc::Doc>::each_block::walk::<<ada::doc::Doc>::tables::{closure#0}>
-.rodata.ada::stdin::text
 .rodata.ada::search::collect
 .rodata.ada::links::normalize
 .rodata.<ada::app::effects::Effects>::run
@@ -363,7 +362,6 @@
 .rodata..Lanon.bfd40179057af9d0
 .rodata..Lanon.7118352211cf680b
 .rodata..Lanon.2e474a70bc52d6f7
-.rodata..Lanon.64e6ba1cb4e70bba
 .rodata..Lanon.2a4875fcffab8812
 .rodata..Lanon.b7bb0f8120084297
 .rodata..Lanon.fdbb433780e5e563
@@ -416,6 +414,9 @@
 .rodata.core::ptr::drop_glue::<alloc::vec::Vec<ada::app::nav::LinkState>>
 .rodata.alloc::io::read::default_read_to_end::<core::io::util::Take<std::fs::File>>
 .rodata.ada::search::collect::put_runs
+.rodata..Lanon.f81dab6034a7f5bd
+.rodata..Lanon.212de2e86e9f16e7
+.rodata..Lanon.82ce30c07e569c8a
 .rodata..Lanon.56682e1b8871b573
 .rodata.<ada::doc::embed::Offsets>::blocks
 .rodata.<ada::app::State>::links_resolved
@@ -447,6 +448,7 @@
 .rodata..Lanon.af63a94c860195e3
 .rodata..Lanon.07e47b07b4a93885
 .rodata.core::unicode::unicode_data::white_space::WHITESPACE_MAP
+.rodata.crossterm::event::sys::unix::parse::parse_csi
 .rodata.<ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::code_shared
 .rodata.<ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::word_action
 .rodata.ada_parse::kotlin::number_end
@@ -500,8 +502,6 @@
 .rodata.<core::str::iter::Chars as core::iter::traits::double_ended::DoubleEndedIterator>::rfold::<(usize, unicode_width::width_info::WidthInfo), unicode_width::lookup::str_width<core::str::iter::Chars>::{closure#0}>
 .rodata.ada::diagram::graph::place::level
 .rodata.<ada::diagram::graph::paint::Painter>::level
-.rodata.<ada::diagram::graph::paint::Painter>::line
-.rodata.<ada::diagram::graph::paint::Painter>::extend
 .rodata.<ada::diagram::graph::paint::Painter>::mark
 .rodata.ada::doc::diagram
 .rodata.ada::diagram::graph::parse::<core::iter::adapters::take::Take<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::str::iter::Lines>, ada::diagram::statements::{closure#0}>, ada::diagram::statements::{closure#1}>, ada::diagram::statements::{closure#2}>>>
@@ -679,13 +679,15 @@
 .rodata.ada_parse::python::LEAVES
 .rodata.ada_parse::toml_scan::LEAVES
 .rodata.ada_parse::toml_scan::OUTERS
+.rodata.ada::diagram::canvas::BOX
+.rodata..Lswitch.table.<ada_parse::perl::Scan<ada_parse::emit::Runs>>::pod_text
 .rodata.<ada_parse::rust::Scan<ada_parse::emit::Runs>>::number::{closure#2}
 .rodata..Lanon.2df154b8455316b6
 .rodata..Lanon.4b6ceac1122220c6
 .rodata..Lanon.901c58705f270169
 .rodata..Lswitch.table.<ada_parse::lang::Lang>::label
 .rodata..Lanon.81d23fd7003c2305
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3127.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3122.rel
 .rodata.ada::highlight::names::REGEXES
 .rodata..Lanon.caa83e18f46e5f54
 .rodata..Lanon.125073191daf5431

@@ -26,7 +26,6 @@ core::unicode::unicode_data::n::lookup_slow
 <core::str::lossy::Utf8Chunks as core::iter::traits::iterator::Iterator>::next
 <core::bstr::ByteStr as core::fmt::Display>::fmt
 <u64 as core::fmt::Display>::fmt
-__rustc::__rust_alloc
 memchr::arch::x86_64::memchr::memchr_raw::detect
 memchr::arch::x86_64::memchr::memchr_raw::find_avx2
 <alloc::sync::Arc<core::sync::atomic::Atomic<usize>>>::drop_slow
@@ -311,7 +310,6 @@ unicode_width::lookup::gen::lookup_width
 <alloc::sync::Arc<alloc::vec::Vec<(u64, alloc::boxed::Box<str>, ada::text::Text)>>>::drop_slow
 <alloc::raw_vec::RawVec<ada::doc::CodeLink>>::grow_one
 core::ptr::drop_glue::<ada::highlight::selector::Selectors>
-__rustc::__rust_realloc
 <alloc::sync::Arc<std::sync::mpmc::context::Inner>>::drop_slow
 <ada::small::SmallApart as core::alloc::global::GlobalAlloc>::dealloc
 <ada::print::Sgr>::new
@@ -408,7 +406,6 @@ core::slice::sort::stable::quicksort::quicksort::<(ada::highlight::selector::Sco
 alloc::borrow::Cow::<str>::Borrowed
 <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::str::iter::Split<[char; 2]>, <ada::highlight::selector::Selectors>::add::{closure#1}>, core::option::Option<!>> as core::iter::traits::iterator::Iterator>::next
 <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::str::iter::SplitWhitespace, ada::highlight::selector::stack::{closure#0}>, core::option::Option<!>> as core::iter::traits::iterator::Iterator>::next
-core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>, 2, <core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>>::wrap_mut_1<usize, <alloc::borrow::Cow<str> as core::array::SpecArrayClone>::clone<2>::{closure#0}>::{closure#0}>
 ada::theme::compiled::whole
 ada::theme::compiled::data
 ada::theme::compiled::build
@@ -419,7 +416,10 @@ core::ptr::drop_glue::<ada::highlight::runs::LineRuns>
 std::sys::thread_local::native::eager::destroy::<core::cell::Cell<ada::highlight::Unpacked>>
 <ada::highlight::CodeSpans>::line_spans_in
 <ada::highlight::runs::LineRuns>::read
-compiler_builtins::int::specialized_div_rem::u128_div_rem
+<ada::small::SmallApart as core::alloc::global::GlobalAlloc>::alloc_zeroed
+<ada::small::SmallApart as core::alloc::global::GlobalAlloc>::alloc
+<ada::small::SmallApart as core::alloc::global::GlobalAlloc>::realloc
+__divti3
 <alloc::string::String as core::fmt::Display>::fmt
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 <std::path::Components as core::iter::traits::iterator::Iterator>::next
@@ -790,7 +790,6 @@ ada::search::collect::put_runs
 <ada::highlight::Highlights>::wants
 ada::ui::block_images
 <ada::app::State>::watch_cmd
-<core::option::Option<&ada::PipedImage>>::map_or::<std::path::PathBuf, ada::run::{closure#5}>
 <ada::layout::Builder>::search_seg
 ada::app::effects::stdin_for
 <alloc::vec::Vec<core::option::Option<ada::app::imaging::ImageFile>>>::extend_with
@@ -880,6 +879,11 @@ ada::search::seg_cells
 <std::sync::mpmc::Receiver<ada::app::Msg>>::try_recv
 ada::app::run::event_loop::{closure#9}
 crossterm::terminal::size
+<ada::grid::Grid>::resize
+<core::option::Option<&ada::PipedImage>>::map_or::<std::path::PathBuf, ada::run::{closure#6}>
+core::ptr::drop_glue::<alloc::collections::vec_deque::VecDeque<ada::app::Msg>>
+ada::app::run::restore_terminal
+core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::Msg>>
 <ada::search::SearchMap>::push
 <std::path::Path>::to_path_buf
 <ada::layout::table::Cells>::measure
@@ -978,7 +982,11 @@ ada::layout::splice::splice
 ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
 ada::search::splice::stays_in_line
-<ada::grid::Grid>::resize
+<alloc::collections::vec_deque::VecDeque<crossterm::event::InternalEvent>>::grow
+<alloc::raw_vec::RawVec<crossterm::event::InternalEvent>>::grow_one
+crossterm::event::sys::unix::parse::parse_csi_modifier_key_code
+crossterm::event::sys::unix::parse::parse_csi_primary_device_attributes
+<std::sys::sync::mutex::futex::Mutex>::lock_contended
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
 ada::layout::wrap::hard_cut
@@ -1070,7 +1078,6 @@ ada::links::scheme
 <ada_parse::bash::Scan<ada_parse::emit::Runs>>::comment
 <alloc::raw_vec::RawVec<[u64; 2]>>::grow_one
 <alloc::vec::Vec<&str>>::extend_desugared::<core::iter::adapters::filter::Filter<core::str::iter::Split<char>, ada_parse::python::scopes::{closure#0}::{closure#0}>>
-__rustc::__rust_alloc_zeroed
 ada_parse::rust::scopes
 <ada_parse::bash::Scan<ada_parse::emit::Runs>>::post
 ada_parse::toml_scan::scopes
@@ -1110,8 +1117,6 @@ core::ptr::drop_glue::<alloc::vec::Vec<core::option::Option<ada::diagram::graph:
 <ada::diagram::canvas::Canvas>::text
 <str>::trim_end_matches::<<char>::is_whitespace>
 <ada::diagram::Text>::slice
-<ada::diagram::canvas::Canvas>::rect
-<ada::diagram::graph::paint::Painter>::line
 <ada::diagram::graph::paint::Painter>::mark
 <ada::diagram::graph::paint::Painter>::text_block
 ada::diagram::graph::place::least_width::{closure#0}
@@ -1158,7 +1163,6 @@ ada::diagram::graph::topo::inversions
 <ada::diagram::graph::flowchart::Parser>::node
 <ada::diagram::graph::Builder>::node
 <str>::trim_end_matches::<[char; 2]>
-<alloc::boxed::Box<str>>::try_clone_from_ref_in
 <ada_parse::emit::Runs>::take
 ada_parse::regex::embedded
 <ada_parse::regex::Scan>::unit
@@ -1265,6 +1269,8 @@ ada::doc::parse::scan::html_block
 <ada_parse::lang::Lang>::listed
 <core::option::Option<&str>>::map_or_else::<alloc::vec::Vec<&str>, <alloc::vec::Vec<&str>>::new, <ada_parse::lang::Lang>::scopes::{closure#0}>
 <ada::layout::Layout>::spans
+<ada::diagram::canvas::Canvas>::hline
+<ada::diagram::canvas::Canvas>::vline
 ada::layout::code::layout_file
 core::ptr::drop_glue::<std::sync::mpsc::SyncSender<alloc::vec::Vec<u8>>>
 ada_parse::rust::colon_paren
@@ -1367,7 +1373,6 @@ core::ptr::drop_glue::<zune_jpeg::components::Components>
 core::ptr::drop_glue::<zune_jpeg::errors::DecodeErrors>
 <zune_core::bytestream::reader::no_std_readers::ZCursor<&alloc::vec::Vec<u8>> as alloc::io::read::Read>::read
 <zune_core::bytestream::reader::no_std_readers::ZCursor<&alloc::vec::Vec<u8>> as core::io::seek::Seek>::seek
-<alloc::raw_vec::RawVecInner>::try_allocate_in
 core::ptr::drop_glue::<alloc::vec::Vec<zune_jpeg::components::Components>>
 <zune_jpeg::components::Components>::from
 <alloc::vec::Vec<zune_jpeg::components::Components>>::push_mut
@@ -1433,7 +1438,6 @@ core::ptr::drop_glue::<png::encoder::StreamWriter<&mut ada::kitty::Chunks<dyn co
 <fdeflate::compress::Compressor<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>>::finish
 <png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>> as core::io::write::Write>::write_all
 <fdeflate::compress::Compressor<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>>::write_run
-<ada::kitty::Chunks<dyn core::io::write::Write>>::new
 <fdeflate::decompress::Decompressor>::new
 <png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::next_interlaced_row
 <png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::read_until_image_data

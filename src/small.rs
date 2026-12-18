@@ -75,28 +75,31 @@ pub fn is_apart() -> bool {
 pub struct SmallApart;
 
 // SAFETY: each call is the region's, which keeps `GlobalAlloc`'s contract
+//
+// None of the four is inlined: every allocation and drop in the binary calls one, and the tests
+// of the region in each were 61 KB of `.text` for `dealloc` and 69 KB for the other three
+// (BIN-009). Nor can they unwind, as the region's code never panics, so their callers need no
+// cleanup for them: 11 KB of `.gcc_except_table`.
 unsafe impl GlobalAlloc for SmallApart {
-    #[inline]
+    #[inline(never)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's
         unsafe { SMALL.alloc(layout) }
     }
 
-    #[inline]
+    #[inline(never)]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's
         unsafe { SMALL.alloc_zeroed(layout) }
     }
 
-    /// Never inlined: every drop in the binary calls it, and the test of the address in each was
-    /// 61 KB of `.text`.
     #[inline(never)]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         // SAFETY: the caller's
         unsafe { SMALL.dealloc(ptr, layout) }
     }
 
-    #[inline]
+    #[inline(never)]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         // SAFETY: the caller's
         unsafe { SMALL.realloc(ptr, layout, size) }
@@ -333,6 +336,9 @@ impl Region {
     /// the region it waits: a block from malloc instead would sit between the big ones.
     #[inline(never)]
     fn take(&self, steps: usize) -> *mut u8 {
+        // it never is more, but said here, indexing the lists needs no check that could panic,
+        // so no allocation can unwind
+        let steps = steps.min(MAX / STEP);
         let own = OWN.get();
         if own.is_null() {
             return self.with(|lists| lists.take(steps)).cast();
@@ -361,6 +367,8 @@ impl Region {
     /// SAFETY: as [`Lists::give`]'s.
     #[inline(never)]
     unsafe fn give(&self, block: *mut u8, steps: usize) {
+        // as in `take`, so no drop can unwind
+        let steps = steps.min(MAX / STEP);
         let (own, block) = (OWN.get(), block.cast::<Free>());
         if own.is_null() {
             // SAFETY: the caller's
