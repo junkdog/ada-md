@@ -235,6 +235,21 @@ fn obsidians_task_statuses_are_tasks() {
     let doc = parse("- [/] a reference\n\n[/]: https://example.com\n");
     assert_eq!(list(&doc.blocks[0]).items[0].task, None);
     assert_eq!(doc.links.len(), 1);
+    // a status whose line's text is link definitions, its own label's among them, stays one: as a
+    // link, its line would define none (fuzz round 17's `markdown`, which panicked on the first)
+    for md in [
+        "- [-] [-]:_",
+        "- [-] [-]:_\n  more",
+        "- [/] [a]: u\n\n[/]: v",
+        "- [-] [-]: u\n  \"title\"\n- b",
+    ] {
+        let doc = parse(md);
+        assert_eq!(
+            list(&doc.blocks[0]).items[0].task,
+            Some(Task::Status(md.as_bytes()[3] as char)),
+            "{md:?}"
+        );
+    }
 }
 
 #[test]

@@ -45,6 +45,9 @@ pub enum K {
 /// [`Rec::a`] of a block whose lines are the source's, whole.
 pub const PLAIN: u32 = u32::MAX;
 
+/// What [`Pass::paragraph`] may make of a task's text: its records' `a` is a [`Seg`].
+const TEXT: [K; 3] = [K::Para, K::Setext, K::Table];
+
 /// A block, or the end of a container. Lines are from 0.
 #[derive(Clone, Copy, Debug)]
 pub struct Rec {
@@ -144,6 +147,8 @@ struct Pass<'a> {
     begun: Option<usize>,
     out: Blocks,
     joined: String,
+    /// The task items whose line's text after the status was link definitions, all of it.
+    defined: Vec<u32>,
 }
 
 /// What a line's first byte may start besides a paragraph: 0 nothing, so a paragraph goes on.
@@ -191,6 +196,7 @@ pub fn blocks(text: &str, ix: &Index, front: usize) -> Blocks {
             top: 0,
         },
         joined: String::new(),
+        defined: Vec::new(),
     };
     let mut i = ix.starts.partition_point(|&s| (s as usize) < front);
     while i < p.n {
@@ -287,16 +293,22 @@ struct Marker {
 
 impl Pass<'_> {
     /// A task's status that is a link's label too, `- [/] so` where a `[/]: …` is, is the link: known only
-    /// once every definition is. The text after it starts at its `[` again.
+    /// once every definition is. The text after it starts at its `[` again. Not where that text was
+    /// link definitions (`- [/] [/]: u`): read as text after a link, it would define none, so the
+    /// status stays.
     fn labels_before_statuses(&mut self) {
         for i in 1..self.out.recs.len() {
             let [item, text] = [i - 1, i].map(|i| self.out.recs[i]);
             let status = item.kind == K::Item && !matches!(item.x, 0 | b' ' | b'x');
-            if !status || !self.out.defs.contains_key(&*char::from(item.x).to_string()) {
+            if !status
+                || self.defined.contains(&(i as u32 - 1))
+                || !self.out.defs.contains_key(&*char::from(item.x).to_string())
+            {
                 continue;
             }
             self.out.recs[i - 1].x = 0;
-            if text.line == item.line && text.a != PLAIN {
+            // the record after the item is its text's only where that starts on its line
+            if text.line == item.line && TEXT.contains(&text.kind) && text.a != PLAIN {
                 let start = &mut self.out.segs[text.a as usize].0;
                 while self.b[*start as usize] != b']' {
                     *start -= 1;
@@ -641,7 +653,15 @@ impl Pass<'_> {
                             self.begun = Some(i);
                             return i + 1;
                         }
-                        return self.paragraph(i, c.p);
+                        let first = self.out.recs.len();
+                        let next = self.paragraph(i, c.p);
+                        let text = self.out.recs[first..]
+                            .iter()
+                            .any(|r| r.line as usize == i && TEXT.contains(&r.kind));
+                        if !text {
+                            self.defined.push(item as u32);
+                        }
+                        return next;
                     }
                 }
                 b'>' if self.nesting < MAX_NESTING => {
