@@ -924,6 +924,12 @@ struct Scan<'b, 'c, K: Sink> {
     as_from: usize,
     as_to: usize,
     as_is: bool,
+    /// [`Scan::def_end`]'s last long answer, kept as [`Scan::assigns`]' is: the starts
+    /// `df_from..df_to` share a name's run, which ends at `df_to`, and `df_is` is whether
+    /// `\s*\(\s*\)` follows it.
+    df_from: usize,
+    df_to: usize,
+    df_is: bool,
     /// The lowest level of the here-documents this line opened (`usize::MAX`: none yet): a later
     /// opener's levels go there.
     hd_at: usize,
@@ -931,8 +937,9 @@ struct Scan<'b, 'c, K: Sink> {
     out: &'b mut Out<'c>,
 }
 
-/// How long [`Scan::assigns`]' first run is before its answer is kept for the starts in it:
-/// past what a command's first word takes, so the commonest lines store nothing.
+/// How long [`Scan::assigns`]' first run (and [`Scan::def_end`]'s name) is before its answer is
+/// kept for the starts in it: past what a command's first word takes, so the commonest lines
+/// store nothing.
 const ASSIGNS_KEPT: usize = 32;
 
 impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
@@ -954,6 +961,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             as_from: usize::MAX,
             as_to: 0,
             as_is: false,
+            df_from: usize::MAX,
+            df_to: 0,
+            df_is: false,
             hd_at: usize::MAX,
             k,
             out,
@@ -1050,6 +1060,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.last_close = usize::MAX;
         self.as_from = usize::MAX;
         self.as_to = 0;
+        self.df_from = usize::MAX;
+        self.df_to = 0;
         self.hd_at = usize::MAX;
         let mut p = 0;
         if FALLS && !self.fast_ok() {
@@ -2074,29 +2086,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// A function's definition at `p`, `name()` (bat's `is_function`): its name, then its
     /// parentheses and body.
     fn defines(&mut self, p: usize) -> Option<usize> {
-        let b = self.b;
-        let n = b.len();
-        if b[p].is_ascii_digit() || META[usize::from(b[p])] {
-            return None;
-        }
-        let mut e = p + 1;
-        while e < n && !META[usize::from(b[e])] && b[e] != b'=' {
-            e += 1;
-        }
-        let mut q = e;
-        while q < n && is_space(b[q]) {
-            q += 1;
-        }
-        if b.get(q) != Some(&b'(') {
-            return None;
-        }
-        let mut r = q + 1;
-        while r < n && is_space(b[r]) {
-            r += 1;
-        }
-        if b.get(r) != Some(&b')') {
-            return None;
-        }
+        let e = self.def_end(p)?;
         self.put(p, e, k::FUNCTION_NAME);
         self.push(e, FUNCPARENS);
         Some(e)
@@ -2104,28 +2094,33 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
 
     /// Whether [`Scan::defines`] would read a definition at `p`.
     #[inline(always)]
-    fn defines_at(&self, p: usize) -> bool {
+    fn defines_at(&mut self, p: usize) -> bool {
+        self.def_end(p).is_some()
+    }
+
+    /// The end of the name of a definition at `p`: a name's run (no metacharacter or `=`),
+    /// then `\s*\(\s*\)`. Every start in the run ends it where it ends, so a long run's answer
+    /// is kept for them ([`ASSIGNS_KEPT`]): each word's start in a run of many (`}}}…`, `a}a}…`,
+    /// no blank) read the run to its end again, which was quadratic (X-202).
+    #[inline(always)]
+    fn def_end(&mut self, p: usize) -> Option<usize> {
         let b = self.b;
         let n = b.len();
         if b[p].is_ascii_digit() || META[usize::from(b[p])] {
-            return false;
+            return None;
+        }
+        if p >= self.df_from && p < self.df_to {
+            return self.df_is.then_some(self.df_to);
         }
         let mut e = p + 1;
         while e < n && !META[usize::from(b[e])] && b[e] != b'=' {
             e += 1;
         }
-        let mut q = e;
-        while q < n && is_space(b[q]) {
-            q += 1;
+        let is = self.parens_after(e);
+        if e - p >= ASSIGNS_KEPT {
+            (self.df_from, self.df_to, self.df_is) = (p, e, is);
         }
-        if b.get(q) != Some(&b'(') {
-            return false;
-        }
-        let mut r = q + 1;
-        while r < n && is_space(b[r]) {
-            r += 1;
-        }
-        b.get(r) == Some(&b')')
+        is.then_some(e)
     }
 
     /// Whether `\s*\(\s*\)` follows `e`.
@@ -4766,6 +4761,42 @@ mod tests {
             assert!(
                 got[4][0].1.contains("support.function.echo"),
                 "{n}: {got:?}"
+            );
+        }
+    }
+
+    /// A long line of words no blank or metacharacter parts, each word's start asking whether a
+    /// definition starts there, lexes in linear time (X-202: each read the run to its end).
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_long_run_of_words_lexes_in_linear_time() {
+        // fuzz round 17's slow unit, as the harness decodes it
+        let piece = String::from_utf8_lossy(
+            b"\xff\x91:[ldve\xce\x9d\xcd\x9c\x9b\xcc5}}}}}}}i}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}*/\xb23.8a\0\0\0@\0\0\0\0,6\xff_",
+        )
+        .into_owned();
+        for unit in [piece.as_str(), "}", "a}", "[a}", "}*/", "a}()"] {
+            let (short, long) = (
+                unit.repeat(4096 / unit.len() + 1),
+                unit.repeat(16384 / unit.len() + 1),
+            );
+            crate::tests::assert_linear(unit, || drop(spans(&[&short])), || drop(spans(&[&long])));
+        }
+    }
+
+    /// A long name's definition, its answer kept for the starts in its run, reads as one from
+    /// each of them.
+    #[test]
+    fn a_long_name_defines_a_function() {
+        let name = "f".repeat(40);
+        for start in ["", "x}", "}}"] {
+            let line = format!("{start}{name}() {{ :; }}");
+            let got = spans(&[&line]);
+            assert!(
+                got[0]
+                    .iter()
+                    .any(|(t, s)| t.ends_with(&name) && s.contains("entity.name.function")),
+                "{start}: {got:?}"
             );
         }
     }

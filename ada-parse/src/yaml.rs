@@ -2,7 +2,7 @@
 //! matchers of the directives', tags' and implicit types' regexes. `\s`, `\S`, `\d` and `\w`
 //! are ASCII here, and a byte past ASCII counts as a character of a plain scalar or a tag.
 
-use crate::matcher::{Line, M, first, is_blank, is_space};
+use crate::matcher::{Line, M, is_blank, is_space};
 
 // the matchers: each finds its regex's leftmost match at or after `from`
 
@@ -143,31 +143,28 @@ pub(crate) fn directive_reserved(l: &Line, from: usize) -> Option<M> {
 /// The tag characters after a handle, beside letters and digits.
 const TAG: &[u8] = b"-#;/?:@&=+$_.~*'()";
 
-/// `(?:!<URI+>|HANDLE(?:%HH|TAG)+|!)(?=\ |\t|$)`
-pub(crate) fn tag_handle(l: &Line, from: usize) -> Option<M> {
+/// `(?:!<URI+>|HANDLE(?:%HH|TAG)+|!)(?=\ |\t|$)` at `p`, not after it as the matchers above: the
+/// scanner asks at each `!` it meets, so a search on would read the line again from each (X-201).
+pub(crate) fn tag_handle(l: &Line, p: usize) -> Option<M> {
     let ahead = |e: usize| l.is(e, is_blank) || l.eol(e);
-    let mut at = from;
-    while let Some(p) = first(l, at, b'!') {
-        if l.at(p + 1) == Some(b'<') {
-            let e = uri_run(l, p + 2, URI);
-            if e > p + 2 && l.at(e) == Some(b'>') && ahead(e + 1) {
-                return Some(M::new(p, e + 1));
-            }
-        }
-        if let Some((short, long)) = handles(l, p) {
-            for h in long.into_iter().chain([short]) {
-                let e = uri_run(l, h, TAG);
-                if e > h && ahead(e) {
-                    return Some(M::new(p, e));
-                }
-            }
-        }
-        if ahead(p + 1) {
-            return Some(M::new(p, p + 1));
-        }
-        at = p + 1;
+    if l.at(p) != Some(b'!') {
+        return None;
     }
-    None
+    if l.at(p + 1) == Some(b'<') {
+        let e = uri_run(l, p + 2, URI);
+        if e > p + 2 && l.at(e) == Some(b'>') && ahead(e + 1) {
+            return Some(M::new(p, e + 1));
+        }
+    }
+    if let Some((short, long)) = handles(l, p) {
+        for h in long.into_iter().chain([short]) {
+            let e = uri_run(l, h, TAG);
+            if e > h && ahead(e) {
+                return Some(M::new(p, e));
+            }
+        }
+    }
+    ahead(p + 1).then(|| M::new(p, p + 1))
 }
 
 /// `\d` at `i`.

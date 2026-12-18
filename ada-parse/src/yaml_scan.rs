@@ -805,7 +805,7 @@ impl Scan<'_, '_, '_> {
             }
         } else {
             let l = Line { b };
-            if let Some(m) = tag_handle(&l, p).filter(|m| m.s as usize == p) {
+            if let Some(m) = tag_handle(&l, p) {
                 self.put(p, m.e as usize, leaf::TAG);
                 return m.e as usize;
             }
@@ -982,5 +982,25 @@ mod tests {
                 ("x", "string.unquoted.plain.out.yaml"),
             ]
         );
+    }
+
+    /// A long line of tags that aren't, parted by a space no blank is (`\v`), lexes in linear
+    /// time (X-201: each `!` looked for a tag on to the line's end).
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_long_line_of_bad_tags_lexes_in_linear_time() {
+        let lex = |text: &str| {
+            let (mut st, mut v) = (crate::State::default(), Vec::new());
+            crate::lex(Lang::Yaml, text, &mut st, &mut v);
+        };
+        // fuzz round 17's slow unit, as the harness decodes it
+        let piece = String::from_utf8_lossy(b"!O\x8f#F\x8f\x0b!\x0b").into_owned();
+        for unit in [piece.as_str(), "!\x0b", "!a!\x0b", "!<a\x0b", "[!a\x0b"] {
+            let (short, long) = (
+                unit.repeat(4096 / unit.len() + 1),
+                unit.repeat(16384 / unit.len() + 1),
+            );
+            crate::tests::assert_linear(unit, || lex(&short), || lex(&long));
+        }
     }
 }
