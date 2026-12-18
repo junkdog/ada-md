@@ -1166,7 +1166,22 @@ mod tests {
             b.push_str(&l.replace('\t', "    "));
             l.contains('\t')
         };
-        for text in [TEXT, include_str!("rust/mod.rs"), include_str!("lib.rs")] {
+        // Miri takes ten minutes for the two whole files: rust/mod.rs's last 16 KB (its tests' odd
+        // literals) and lib.rs's first 8 KB, each cut at a line
+        let (rust, lib) = (include_str!("rust/mod.rs"), include_str!("lib.rs"));
+        let (rust, lib) = match cfg!(miri) {
+            true => {
+                let nl = |b: &[u8]| b.iter().position(|&c| c == b'\n').map_or(0, |i| i + 1);
+                let from = rust.len() - 16 * 1024;
+                let to = lib.as_bytes()[..8 * 1024].iter().rposition(|&c| c == b'\n');
+                (
+                    &rust[from + nl(&rust.as_bytes()[from..])..],
+                    &lib[..to.map_or(0, |i| i + 1)],
+                )
+            }
+            false => (rust, lib),
+        };
+        for text in [TEXT, rust, lib] {
             for (name, prep) in [("tabs", Some(tabs)), ("none", None)] {
                 let prep2 = |l: &str, b: &mut String| prep.is_some_and(|p: crate::Prep| p(l, b));
                 let want = from_spans(text, prep2);

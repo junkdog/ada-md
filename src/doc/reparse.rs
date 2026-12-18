@@ -1195,9 +1195,12 @@ mod tests {
 
     #[test]
     fn a_word_changed_anywhere_is_reparsed_as_a_whole_parse_reads_it() {
+        // Miri takes a minute or more a compare: three places spread over the note
+        let step = if cfg!(miri) { 89 } else { 1 };
         let words: Vec<usize> = NOTE
             .match_indices(|c: char| c.is_alphabetic())
             .map(|(i, _)| i)
+            .step_by(step)
             .collect();
         let mut done = 0;
         for &at in &words {
@@ -1206,7 +1209,12 @@ mod tests {
             let new = format!("{}{}", &NOTE[..at], &NOTE[at + 1..]);
             done += usize::from(both(NOTE, &new));
         }
-        assert!(done > words.len(), "{done} of {} reparsed", 2 * words.len());
+        // three places are too few for the share: under Miri, that some were reparsed
+        assert!(
+            done > words.len() || cfg!(miri) && done > 0,
+            "{done} of {} reparsed",
+            2 * words.len()
+        );
     }
 
     #[test]
@@ -1215,17 +1223,25 @@ mod tests {
             .chain(NOTE.match_indices('\n').map(|(i, _)| i + 1))
             .filter(|&i| i < NOTE.len())
             .collect();
-        for &at in &lines {
-            for add in [
-                "new line\n",
-                "\n",
-                "# Head\n",
-                "- item\n",
-                "```\n",
-                "> q\n",
-                "---\n",
-                "|x|\n",
-            ] {
+        let adds = [
+            "new line\n",
+            "\n",
+            "# Head\n",
+            "- item\n",
+            "```\n",
+            "> q\n",
+            "---\n",
+            "|x|\n",
+        ];
+        // Miri takes a minute or more a compare: every 13th line, each with one of the lines added
+        // in turn
+        let step = if cfg!(miri) { 13 } else { 1 };
+        for (k, &at) in lines.iter().enumerate().step_by(step) {
+            let some = match cfg!(miri) {
+                true => &adds[k % adds.len()..][..1],
+                false => &adds[..],
+            };
+            for add in some {
                 both(NOTE, &format!("{}{add}{}", &NOTE[..at], &NOTE[at..]));
             }
             let end = NOTE[at..].find('\n').map_or(NOTE.len(), |i| at + i + 1);
@@ -1242,16 +1258,32 @@ mod tests {
             "one\n", table, "two\n", "#\n", "three\n", table, "four\n", table,
         ];
         let note = parts.join("\n");
-        for (at, _) in note.match_indices(|c: char| c.is_ascii_lowercase()) {
+        // Miri takes a minute or more a compare: every 11th letter, one edit or the other in turn;
+        // the parts put in before the first, the fourth and last, one of the three edits at each
+        let step = if cfg!(miri) { 11 } else { 1 };
+        let letters = note.match_indices(|c: char| c.is_ascii_lowercase());
+        for (k, (at, _)) in letters.enumerate().step_by(step) {
             let (head, rest) = note.split_at(at);
-            both(&note, &format!("{head}new {rest}"));
-            both(&note, &format!("{head}\n\n{rest}"));
+            if !cfg!(miri) || k % 2 == 0 {
+                both(&note, &format!("{head}new {rest}"));
+            }
+            if !cfg!(miri) || k % 2 == 1 {
+                both(&note, &format!("{head}\n\n{rest}"));
+            }
         }
-        for i in 0..=parts.len() {
+        let places = (0..=parts.len()).filter(|&i| !cfg!(miri) || i % 4 == 0 || i == parts.len());
+        for (k, i) in places.enumerate() {
             let with = |more: &str| [&parts[..i], &[more], &parts[i..]].concat().join("\n");
-            assert!(both(&note, &with("new\n")));
-            both(&note, &with(table));
-            both(&with("new\n"), &note);
+            let edit = |e: usize| !cfg!(miri) || k % 3 == e;
+            if edit(0) {
+                assert!(both(&note, &with("new\n")));
+            }
+            if edit(1) {
+                both(&note, &with(table));
+            }
+            if edit(2) {
+                both(&with("new\n"), &note);
+            }
         }
     }
 
@@ -1349,9 +1381,10 @@ mod tests {
 
     #[test]
     fn generated_notes_and_edits_reparse_as_a_whole_parse() {
+        // Miri takes half a minute or more a compare
         let cases: usize = (std::env::var("ADA_REPARSE_CASES").ok())
             .and_then(|n| n.parse().ok())
-            .unwrap_or(20_000);
+            .unwrap_or(if cfg!(miri) { 10 } else { 20_000 });
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = || {
             seed ^= seed << 13;
@@ -1382,6 +1415,9 @@ mod tests {
                 _ => OBSIDIAN,
             };
             done += usize::from(check(&old, &new, dialect));
+        }
+        if cfg!(miri) {
+            return; // too few cases for the shares below
         }
         // most parts name across blocks or leave a fence open somewhere: ~15% reparse
         assert!(done > cases / 10, "{done} of {cases} reparsed");

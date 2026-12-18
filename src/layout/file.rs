@@ -1105,11 +1105,20 @@ mod tests {
     /// against the 32- and 8-byte steps, and whatever comes after it.
     #[test]
     fn plain_runs_end_at_the_first_odd_byte() {
+        let odds: Vec<u8> = (0..=255).filter(|&b| !printable(b)).collect();
         for len in 0..80 {
             let plain: Vec<u8> = (0..len).map(|i| b' ' + (i * 7 % 95) as u8).collect();
             assert_eq!(plain_run(&plain), len);
             for at in 0..len {
-                for odd in (0..=255).filter(|&b| !printable(b)) {
+                // Miri takes over half an hour for them all: four odd bytes at each place, another
+                // four at the next, so every one of them still falls on many places
+                let some: Vec<u8> = match cfg!(miri) {
+                    true => (0..4)
+                        .map(|j| odds[(at * 7 + len * 3 + j * 41) % odds.len()])
+                        .collect(),
+                    false => odds.clone(),
+                };
+                for odd in some {
                     let mut b = plain.clone();
                     b[at] = odd;
                     assert_eq!(plain_run(&b), at, "{odd:#x} at {at} of {len}");

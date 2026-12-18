@@ -748,8 +748,15 @@ mod tests {
             .chain(0x2190..0x2200)
             .chain(0x2500..0x2600)
             .filter_map(char::from_u32);
+        // Miri takes over half an hour for them all: every 17th pair, prime to the followers'
+        // count, so each character meets another follower
+        let (step, mut n) = (if cfg!(miri) { 17 } else { 1 }, 0usize);
         for c in loners {
             for d in next {
+                n += 1;
+                if n % step != 0 {
+                    continue;
+                }
                 same_as_ratatui(|g| {
                     g.stringn(0, 0, &format!("{c}{d}{c}x"), 12, Style::new().red());
                     g.stringn(0, 1, &format!("ab{c}{d}"), 12, Style::new());

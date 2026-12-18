@@ -1699,8 +1699,10 @@ mod tests {
         }
         assert!(out.contains("a cat") && out.contains("after"));
         // too large for its cells: decoded, shrunk and sent as a new PNG, whose header (signature
-        // and IHDR, in base64) says 360×72
-        let out = with_image("![big](pic.png)\n", 2000, 400, Proto::Kitty, None);
+        // and IHDR, in base64) says 360×72. Under Miri 400×80, the same shape still too large: it
+        // takes minutes for 2000×400's pixels
+        let (w, h) = if cfg!(miri) { (400, 80) } else { (2000, 400) };
+        let out = with_image("![big](pic.png)\n", w, h, Proto::Kitty, None);
         assert!(
             out.contains(",c=36,r=4,f=100,m=0;iVBORw0KGgoAAAANSUhEUgAAAWgAAABI"),
             "{out:?}"
@@ -2174,10 +2176,17 @@ mod tests {
             ```diff\n-let a = 1;\n+let a = 2;\n same\n```\n\n[^1]: The note.\n";
         let doc = crate::doc::parse(text);
         let mut striped = 0;
-        for theme in Theme::builtins() {
+        // Miri takes minutes for them all: every 11th theme from gruvbox-light on, at two widths
+        let (skip, step) = if cfg!(miri) { (1, 11) } else { (0, 1) };
+        let widths: &[u16] = if cfg!(miri) {
+            &[12, 40]
+        } else {
+            &[12, 25, 40, 100]
+        };
+        for theme in Theme::builtins().into_iter().skip(skip).step_by(step) {
             let syntax = Arc::new(SyntaxTheme::new(&theme.syntax));
             let highlights = Highlights::compute_all(&doc.code_blocks(), &syntax);
-            for width in [12, 25, 40, 100] {
+            for &width in widths {
                 let params = LayoutParams {
                     width,
                     max_width: None,
@@ -2244,10 +2253,11 @@ mod tests {
         }
     }
 
-    /// A long note, with code, laid out and highlighted, ready to paint.
+    /// A long note, with code, laid out and highlighted, ready to paint. Under Miri 700 paragraphs, about
+    /// 2,100 rows: still past three batches of [`BATCH`], and it takes minutes for 1,500.
     fn painted(f: impl FnOnce(&Painter, usize)) {
         let mut text = String::new();
-        for i in 0..1500 {
+        for i in 0..if cfg!(miri) { 700 } else { 1500 } {
             text.push_str(&format!("paragraph {i}, with *some* `code` in it\n\n"));
             if i % 100 == 0 {
                 text.push_str("```rust\nfn main() {}\n```\n\n");
@@ -2298,7 +2308,9 @@ mod tests {
                 let line = start_line(painter, &overlay, &row, &mut one, &mut sgr);
                 end_line(&line, &mut one);
             }
-            for n in [2, 3, 5] {
+            // Miri takes minutes for each: three threads alone, each with batches to wait on
+            let threads: &[usize] = if cfg!(miri) { &[3] } else { &[2, 3, 5] };
+            for &n in threads {
                 let mut out = Vec::new();
                 paint_on(painter, &overlay, rows.clone(), n, &mut out).unwrap();
                 assert!(out == one, "{n} threads");
@@ -2311,7 +2323,9 @@ mod tests {
     #[test]
     fn a_large_note_is_printed_in_pieces() {
         let mut text = String::new();
-        for i in 0..6000 {
+        // Miri takes minutes for 6,000 paragraphs; 300 still make eight pieces of the cuts below,
+        // though too few for `Pieces::plan` to cut them itself
+        for i in 0..if cfg!(miri) { 300 } else { 6000 } {
             text.push_str(&format!("paragraph {i}, *some* `code` in it, "));
             text.push_str(&"and words to wrap ".repeat(5));
             text.push_str("\n\n");
@@ -2346,7 +2360,7 @@ mod tests {
         let mut whole = Vec::new();
         let rows = 0..layout.row_count() as usize;
         paint_on(&painter, &Overlay::default(), rows, 2, &mut whole).unwrap();
-        if crate::cores() > 1 {
+        if crate::cores() > 1 && !cfg!(miri) {
             assert!(Pieces::plan(&doc, &theme.glyphs, params).is_some());
         }
         let out = render(&doc, &theme, params, Options::default());

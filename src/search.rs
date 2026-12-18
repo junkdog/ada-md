@@ -21,8 +21,9 @@ use crate::doc::{Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, Un
 use crate::geom;
 use crate::layout::{self, Layout, RowKind, expand_tabs_onto, wrap};
 
-/// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI.
-pub const MAX_MATCHES: usize = 100_000;
+/// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI. Under Miri 2,000,
+/// so the tests that reach it finish in minutes.
+pub const MAX_MATCHES: usize = if cfg!(miri) { 2_000 } else { 100_000 };
 
 /// A match in a link's hidden text shows on the link's first rows, this many stretches of them at
 /// most: an image's `data:` URI may wrap to thousands of rows and match thousands of times, and
@@ -910,12 +911,21 @@ mod tests {
             .filter(|p| p.extension().is_some_and(|e| e == "md"))
             .collect();
         paths.sort();
-        for path in paths {
-            let doc = parse(&std::fs::read_to_string(&path).unwrap());
+        // Miri takes minutes for them all: every other fixture (diagrams.md among them), one
+        // pattern each in turn, at one column and at 80
+        let step = if cfg!(miri) { 2 } else { 1 };
+        let patterns = ["[a-z]+", "e", "a.*b", r"\w+ \w+"];
+        let widths: &[u16] = if cfg!(miri) { &[1, 80] } else { &[1, 24, 80] };
+        for (k, path) in paths.iter().enumerate().step_by(step) {
+            let doc = parse(&std::fs::read_to_string(path).unwrap());
             let map = SearchMap::build(&doc);
-            for pattern in ["[a-z]+", "e", "a.*b", r"\w+ \w+"] {
+            let some = match cfg!(miri) {
+                true => &patterns[k / 2 % patterns.len()..][..1],
+                false => &patterns[..],
+            };
+            for &pattern in some {
                 let matches = map.find(&compile(pattern).unwrap());
-                for width in [1, 24, 80] {
+                for &width in widths {
                     let layout = crate::layout::layout(&doc, &theme.glyphs, params(width));
                     let mut scanned = Vec::new();
                     for (at, m) in matches.iter().enumerate() {
@@ -971,15 +981,17 @@ mod tests {
     #[test]
     fn a_match_in_a_long_uri_shows_on_its_first_rows() {
         let theme = Theme::builtin();
-        let md = format!(
-            "![](data:image/png;base64,{})\n",
-            "aBc9/+xY".repeat(8 << 10)
-        );
+        // Miri takes minutes for 64 KB: 4 KB, still hundreds of rows and matches
+        let (n, rows, found) = match cfg!(miri) {
+            true => (1 << 9, 100, 500),
+            false => (8 << 10, 1000, 8000),
+        };
+        let md = format!("![](data:image/png;base64,{})\n", "aBc9/+xY".repeat(n));
         let doc = parse(&md);
         let map = SearchMap::build(&doc);
         let matches = map.find(&compile("abc").unwrap());
         let layout = crate::layout::layout(&doc, &theme.glyphs, params(20));
-        assert!(layout.row_count() > 1000 && matches.len() > 8000);
+        assert!(layout.row_count() > rows && matches.len() > found);
         let proj = Projection::new(&map, &matches, &layout);
         let hidden = proj.cells.iter().filter(|c| c.hidden).count();
         assert!(hidden <= matches.len() * OWNER_ROWS, "{hidden} cells");

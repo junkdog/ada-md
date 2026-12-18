@@ -1628,7 +1628,9 @@ mod tests {
             seed ^= seed << 17;
             seed % n
         };
-        for _ in 0..5000 {
+        // Miri takes over half an hour for them all
+        let tables = if cfg!(miri) { 150 } else { 5000 };
+        for _ in 0..tables {
             let cols: Vec<_> = (0..1 + next(8))
                 .map(|_| {
                     let min = 1 + next(40) as u16;

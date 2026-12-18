@@ -1689,8 +1689,10 @@ mod tests {
             marked("a.b.c==d.e=1"),
             [("d.e", Key), ("=", Assign), ("1", Number)]
         );
+        // Miri takes over twenty minutes for 64 KiB runs; 2 KiB still crosses 32 windows
+        let long = if cfg!(miri) { 1 << 11 } else { 1 << 16 };
         for run in ["a.", "a-", "a:", "f:", "a::", "a1b2c3d4-", "1."] {
-            let line = run.repeat((1 << 16) / run.len()) + "1x";
+            let line = run.repeat(long / run.len()) + "1x";
             marked(&line);
         }
     }
@@ -1718,10 +1720,17 @@ mod tests {
     #[test]
     fn windows_are_the_class_table() {
         let piece = "ab_9F \"x'`.é─日-Z0\t";
+        // Miri took hours for them all (1.1): every 7th start, counted across the lines so each
+        // length starts at other offsets
+        let (step, mut n) = (if cfg!(miri) { 7 } else { 1 }, 0usize);
         for len in (0..20).chain(60..70).chain(124..132) {
             let line: String = piece.chars().cycle().take(len).collect();
             let b = line.as_bytes();
             for base in 0..=b.len() {
+                n += 1;
+                if n % step != 0 {
+                    continue;
+                }
                 let w = Window::at(b, base);
                 for i in 0..64 {
                     let (word, hex, digit, stop) = match b.get(base + i) {
@@ -1738,7 +1747,8 @@ mod tests {
                         None => (false, false, false, true),
                     };
                     let bit = |m: u64| m >> i & 1 == 1;
-                    let at = format!("{line:?} from {base}, byte {i}");
+                    // the message only for a failure: a `format!` a byte was most of the time
+                    let at = format_args!("{line:?} from {base}, byte {i}");
                     assert_eq!(bit(w.word), word, "word: {at}");
                     assert_eq!(bit(w.hex), hex, "hex: {at}");
                     assert_eq!(bit(w.digit), digit, "digit: {at}");

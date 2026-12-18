@@ -807,7 +807,10 @@ mod tests {
         ];
         let n = pieces.len();
         for len in 1..=6u32 {
-            for mut k in 0..n.pow(len) {
+            // Miri takes over half an hour for them all: past three pieces, every 41st (odd, so
+            // spread over every piece at every place)
+            let step = if cfg!(miri) && len > 3 { 41 } else { 1 };
+            for mut k in (0..n.pow(len)).step_by(step) {
                 let mut s = String::new();
                 for _ in 0..len {
                     s.push_str(pieces[k % n]);
@@ -915,8 +918,10 @@ mod tests {
         ];
         let mut seed = 0x2545_f491_u32;
         let mut out = String::new();
+        // Miri takes over ten minutes for them all: every length, a few texts of each
+        let texts = if cfg!(miri) { 3 } else { 60 };
         for len in (0..40).chain([60, 90, 140]) {
-            for _ in 0..60 {
+            for _ in 0..texts {
                 let text: String = (0..len)
                     .map(|_| {
                         seed ^= seed << 13;

@@ -206,8 +206,9 @@ fn keep_screen(terminal: &mut Term, state: &State) {
 /// freed in one arena don't serve the other: a session on a 2 MB document that reloaded and
 /// resized peaked 6–27 MiB higher, and its first paint 4 MiB (O-32, ADR-27). Print mode too,
 /// since highlighting runs on a watched thread (F-06): its arena put 2 MB's print 3.7 MiB higher,
-/// and one arena is no slower with O-04's parallel blocks (experiment 20).
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+/// and one arena is no slower with O-04's parallel blocks (experiment 20). Nothing under Miri,
+/// which can't call `mallopt`, so the tests through here run there too.
+#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
 pub fn one_arena() {
     // SAFETY: `mallopt` only changes a setting of glibc's malloc; `M_ARENA_MAX` caps the arenas
     // created from now on, and no other thread runs yet.
@@ -216,14 +217,14 @@ pub fn one_arena() {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(any(not(all(target_os = "linux", target_env = "gnu")), miri))]
 pub fn one_arena() {}
 
 /// Up to `n` malloc arenas (glibc), set before the threads that use them start. A print streamed
 /// a piece at a time (O-52) gives its workers an arena each: on one, they waited on its lock and
 /// on the kernel's for the blocks it maps, ~1.7× the CPU of a whole print on a JSON file, for
-/// 1–2 MiB of peak.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+/// 1–2 MiB of peak. Nothing under Miri, as `one_arena`.
+#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
 pub fn arenas(n: usize) {
     // SAFETY: as in `one_arena`; only threads started after this get the new arenas.
     unsafe {
@@ -231,7 +232,7 @@ pub fn arenas(n: usize) {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(any(not(all(target_os = "linux", target_env = "gnu")), miri))]
 pub fn arenas(_: usize) {}
 
 fn event_loop(

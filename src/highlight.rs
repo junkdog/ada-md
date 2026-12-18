@@ -56,8 +56,16 @@ const CODE_PER_THREAD: usize = if cfg!(test) { 16 * 1024 } else { 256 * 1024 };
 static LINES: AtomicU64 = AtomicU64::new(0);
 
 /// How long a lexer may take on one line before its block is given up as plain. Real lines take
-/// microseconds; the slowest of syntect's grammars (O-37) took about a second.
-const STALL: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 2000 });
+/// microseconds; the slowest of syntect's grammars (O-37) took about a second. Under Miri 2
+/// minutes: a line, or a lexer's first use, takes long enough there that the tests' 300 ms, and
+/// then 10 s, gave blocks up as plain (the tests wait for a block [`STALL`] and 20 s).
+const STALL: Duration = Duration::from_millis(if cfg!(miri) {
+    120_000
+} else if cfg!(test) {
+    300
+} else {
+    2000
+});
 
 /// Languages that are deliberately plain.
 fn is_plain(lang: &str) -> bool {
@@ -2544,6 +2552,9 @@ mod tests {
     use super::*;
     use crate::theme::Theme;
 
+    /// How long a test waits for the worker's next post: a stuck block's comes after [`STALL`].
+    const WAIT: Duration = STALL.saturating_add(Duration::from_secs(20));
+
     /// The language of a block whose lexer gets stuck on its first line ([`Engine::Stuck`]),
     /// as syntect's parser did on the Scala line `:s| < @@@` (syntect#656). The stuck thread
     /// stays parked until the tests end.
@@ -4094,9 +4105,7 @@ mod tests {
         worker.send(Request::Job(long(1, 1500))).unwrap();
         let mut posted = Vec::new();
         loop {
-            let Msg::Highlighted { lines, spans, .. } =
-                rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap()
-            else {
+            let Msg::Highlighted { lines, spans, .. } = rx.recv_timeout(WAIT).unwrap() else {
                 panic!("not a highlight");
             };
             let spans = spans.0.unwrap();
@@ -4110,9 +4119,7 @@ mod tests {
 
         // far too long to finish; the next document's block comes instead, once it runs
         worker.send(Request::Job(long(2, 1_000_000))).unwrap();
-        let Ok(Msg::Highlighted { doc_gen: 2, .. }) =
-            rx.recv_timeout(std::time::Duration::from_secs(20))
-        else {
+        let Ok(Msg::Highlighted { doc_gen: 2, .. }) = rx.recv_timeout(WAIT) else {
             panic!("the long block's first lines");
         };
         worker
@@ -4123,9 +4130,7 @@ mod tests {
             .unwrap();
         worker.send(Request::Job(long(3, 10))).unwrap();
         let next_whole = loop {
-            let Msg::Highlighted { doc_gen, lines, .. } =
-                rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap()
-            else {
+            let Msg::Highlighted { doc_gen, lines, .. } = rx.recv_timeout(WAIT).unwrap() else {
                 panic!("not a highlight");
             };
             if lines.is_none() {
@@ -4280,9 +4285,7 @@ mod tests {
             .unwrap();
         let mut posted = Vec::new();
         while posted.len() < 2 {
-            let Ok(Msg::Highlighted { block, spans, .. }) =
-                rx.recv_timeout(Duration::from_secs(20))
-            else {
+            let Ok(Msg::Highlighted { block, spans, .. }) = rx.recv_timeout(WAIT) else {
                 panic!("no highlight");
             };
             posted.push((block, spans.0.unwrap().line_count()));
@@ -4462,7 +4465,7 @@ mod tests {
             first: None,
             grows: Some(grows),
         };
-        let next = || match rx.recv_timeout(Duration::from_secs(20)) {
+        let next = || match rx.recv_timeout(WAIT) {
             Ok(Msg::Highlighted { lines, spans, .. }) => (lines, spans.0.unwrap()),
             other => panic!("{other:?}"),
         };

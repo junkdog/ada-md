@@ -1383,7 +1383,9 @@ mod tests {
             .collect();
         let mut term = Term::new(area);
         let (mut top, mut left, mut base, mut scrolled) = (0, 0, styles[0], 0);
-        for frame in 0..300 {
+        // Miri takes 12 minutes for the 300
+        let frames = if cfg!(miri) { 80 } else { 300 };
+        for frame in 0..frames {
             // a few rows up or down, and now and then a shift sideways or a new background
             top = (top + next(7)).saturating_sub(3).min(32);
             if next(4) == 0 {
@@ -1403,7 +1405,10 @@ mod tests {
             });
             scrolled += usize::from(term.screen.out.starts_with(b"\x1b[2;7r"));
         }
-        assert!(scrolled > 50, "{scrolled} frames scrolled");
+        assert!(
+            scrolled > frames / 6,
+            "{scrolled} of {frames} frames scrolled"
+        );
     }
 
     /// A list that scrolls moves its rows in the terminal: only the rows that came in are drawn.
@@ -1480,8 +1485,14 @@ mod tests {
             include_str!("../../tests/fixtures/wide.md"),
             include_str!("../../tests/fixtures/quotes.md"),
         ];
-        for (w, h) in [(60, 20), (120, 40)] {
-            for text in docs {
+        // Miri takes hours for them all: the small screen, code's highlighting and wide
+        // graphemes, and fewer single-row scrolls
+        let (sizes, picks, rows): (&[(u16, u16)], &[usize], usize) = match cfg!(miri) {
+            true => (&[(60, 20)], &[1, 3], 2),
+            false => (&[(60, 20), (120, 40)], &[0, 1, 2, 3, 4], 6),
+        };
+        for &(w, h) in sizes {
+            for text in picks.iter().map(|&i| docs[i]) {
                 let size = Size { w, h };
                 let mut term = Term::new(Rect::new(0, 0, w, h));
                 let mut state = State::new(crate::theme::Theme::builtin(), Config::default());
@@ -1503,7 +1514,7 @@ mod tests {
                         update(&mut state, job.run());
                     }
                 }
-                let mut moves = vec![ScrollBy::Rows(1); 6];
+                let mut moves = vec![ScrollBy::Rows(1); rows];
                 moves.extend([
                     ScrollBy::Page(Dir::Next),
                     ScrollBy::HalfPage(Dir::Next),

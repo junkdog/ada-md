@@ -33,6 +33,10 @@ fn fixtures() -> Vec<(String, String)> {
 
 const MODES: [TableMode; 3] = [TableMode::Auto, TableMode::Grid, TableMode::Records];
 
+/// The sweeps below run a share of their cases under Miri, which takes from ten minutes to hours
+/// for them all.
+const THIN: bool = cfg!(miri);
+
 fn params(width: u16) -> LayoutParams {
     LayoutParams {
         width,
@@ -95,10 +99,15 @@ fn a_head_and_its_rest_are_the_whole_layout() {
     let g = &theme.glyphs;
     let mut spare = layout(&parse("# spare\n\n[a](b) `c`\n"), g, params(30));
     let mut stopped = 0;
-    for (name, md) in &fixtures() {
+    for (f, (name, md)) in fixtures().iter().enumerate() {
         let doc = parse(md);
         let measure = Measure::new(&doc, g);
-        for (width, numbers) in [(24, false), (80, false), (80, true), (140, false)] {
+        let widths = [(24, false), (80, false), (80, true), (140, false)];
+        for (k, &(width, numbers)) in widths.iter().enumerate() {
+            // thinned (THIN): one width a fixture, another in the next
+            if THIN && k != f % widths.len() {
+                continue;
+            }
             let p = LayoutParams {
                 line_numbers: if numbers {
                     LineNumbers::All
@@ -109,7 +118,10 @@ fn a_head_and_its_rest_are_the_whole_layout() {
             };
             let whole = layout_measured(&doc, &measure, g, p);
             let n = whole.row_count();
-            let mut heads = vec![0, 1, 5, n / 3, n / 2, n];
+            let mut heads = match THIN {
+                true => vec![1, n / 2],
+                false => vec![0, 1, 5, n / 3, n / 2, n],
+            };
             heads.dedup();
             for rows in heads {
                 let mut head = relayout_head(&doc, &measure, g, p, spare, rows);
@@ -139,7 +151,8 @@ fn a_head_and_its_rest_are_the_whole_layout() {
             }
         }
     }
-    assert!(stopped > 100, "heads that stopped early: {stopped}");
+    let least = if THIN { 8 } else { 100 };
+    assert!(stopped > least, "heads that stopped early: {stopped}");
 }
 
 /// Cut into pieces laid out on threads of their own and stitched (LAY-015), wherever the cuts
@@ -150,14 +163,16 @@ fn a_layout_cut_into_pieces_is_the_whole_layout() {
     let theme = Theme::builtin();
     let g = &theme.glyphs;
     let mut cut = 0;
-    for (name, md) in &fixtures() {
+    // thinned (THIN): every 11th cut alone, and one width a fixture, another in the next
+    let step = if THIN { 11 } else { 1 };
+    for (f, (name, md)) in fixtures().iter().enumerate() {
         let doc = parse(md);
         let mut measure = Measure::new(&doc, g);
         for link in 0..doc.links.len() {
             measure.set_image(link as u32, Some((400, 300)));
         }
         let n = doc.blocks.len();
-        let mut sets: Vec<Vec<usize>> = (2..n).map(|i| vec![i]).collect();
+        let mut sets: Vec<Vec<usize>> = (2..n).step_by(step).map(|i| vec![i]).collect();
         sets.push((2..n).collect());
         sets.push((2..n).step_by(3).collect());
         sets.push((2..n).filter(|i| i % 2 == 1).collect());
@@ -167,8 +182,11 @@ fn a_layout_cut_into_pieces_is_the_whole_layout() {
             max_rows: 6,
             screen_rows: 16,
         });
-        for (width, numbers, images) in [(24, false, None), (80, true, images), (140, false, None)]
-        {
+        let widths = [(24, false, None), (80, true, images), (140, false, None)];
+        for (k, &(width, numbers, images)) in widths.iter().enumerate() {
+            if THIN && k != f % widths.len() {
+                continue;
+            }
             let p = LayoutParams {
                 line_numbers: if numbers {
                     LineNumbers::All
@@ -213,7 +231,8 @@ fn a_layout_cut_into_pieces_is_the_whole_layout() {
             }
         }
     }
-    assert!(cut > 100, "layouts cut: {cut}");
+    let least = if THIN { 20 } else { 100 };
+    assert!(cut > least, "layouts cut: {cut}");
 }
 
 /// Laid out and painted a piece at a time (LAY-015), wherever the cuts fall, every fixture prints
@@ -223,19 +242,25 @@ fn a_print_cut_into_pieces_is_the_whole_print() {
     use crate::print::{Options, render, render_cut};
     let theme = Theme::builtin();
     let mut cut = 0;
-    for (name, md) in &fixtures() {
+    // thinned (THIN): every fifth cut alone, and one width a fixture, another in the next
+    let step = if THIN { 5 } else { 1 };
+    for (f, (name, md)) in fixtures().iter().enumerate() {
         let doc = parse(md);
         let n = doc.blocks.len();
-        let mut sets: Vec<Vec<usize>> = (2..n).map(|i| vec![i]).collect();
+        let mut sets: Vec<Vec<usize>> = (2..n).step_by(step).map(|i| vec![i]).collect();
         sets.push((2..n).collect());
         sets.push((2..n).step_by(3).collect());
         // one piece, and none: the whole on this thread
         sets.push(Vec::new());
-        for (width, line_numbers) in [
+        let widths = [
             (24, LineNumbers::Off),
             (80, LineNumbers::All),
             (140, LineNumbers::Off),
-        ] {
+        ];
+        for (k, &(width, line_numbers)) in widths.iter().enumerate() {
+            if THIN && k != f % widths.len() {
+                continue;
+            }
             let p = LayoutParams {
                 line_numbers,
                 ..params(width)
@@ -261,13 +286,17 @@ fn a_print_cut_into_pieces_is_the_whole_print() {
             }
         }
     }
-    assert!(cut > 100, "prints cut: {cut}");
+    let least = if THIN { 20 } else { 100 };
+    assert!(cut > least, "prints cut: {cut}");
 }
 
 /// [`plan`](super::plan) cuts a large note into pieces that shrink as they go, none over the most
 /// a piece weighs, none before block 2 nor under the least piece but the last, and none past the
 /// range's end; a light range and a small note go on one thread.
+// Not under Miri: its 2 MB note's parse takes it past half an hour, the counts below are that note's,
+// and `plan` itself is arithmetic, no `unsafe`; the parse's scans have tests of their own there
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_large_note_is_planned_in_shrinking_pieces() {
     let para = "word ".repeat(200);
     let md: String = (0..2000).map(|i| format!("# h{i}\n\n{para}\n\n")).collect();
@@ -448,27 +477,35 @@ fn fixture_snapshots() {
 #[test]
 fn mapping_and_width_invariants() {
     let theme = Theme::builtin();
-    for (name, text) in fixtures() {
+    let mut combos = Vec::new();
+    for width in [12, 20, 40, 80, 135, 200] {
+        for table_mode in MODES {
+            for code_wrap in [true, false] {
+                combos.push((width, table_mode, code_wrap));
+            }
+        }
+    }
+    // thinned (THIN): every 13th of the 36, from another one in each fixture, so the fixtures share
+    // them out
+    let step = if THIN { 13 } else { 1 };
+    for (f, (name, text)) in fixtures().into_iter().enumerate() {
         let doc = parse(&text);
         let footnotes = doc
             .blocks
             .iter()
             .position(|b| matches!(b.kind, BlockKind::FootnoteDefs));
         let map = crate::search::SearchMap::build(&doc);
-        for width in [12, 20, 40, 80, 135, 200] {
-            for table_mode in MODES {
-                for code_wrap in [true, false] {
-                    let p = LayoutParams {
-                        table_mode,
-                        code_wrap,
-                        ..params(width)
-                    };
-                    let l = layout(&doc, &theme.glyphs, p);
-                    let what = format!("{name}@{width} {table_mode:?} wrap={code_wrap}");
-                    check_invariants(&l, footnotes, &what);
-                    check_search_segs(&l, &map, &what);
-                }
-            }
+        let from = f % step;
+        for &(width, table_mode, code_wrap) in combos.iter().skip(from).step_by(step) {
+            let p = LayoutParams {
+                table_mode,
+                code_wrap,
+                ..params(width)
+            };
+            let l = layout(&doc, &theme.glyphs, p);
+            let what = format!("{name}@{width} {table_mode:?} wrap={code_wrap}");
+            check_invariants(&l, footnotes, &what);
+            check_search_segs(&l, &map, &what);
         }
     }
 }
@@ -1320,7 +1357,12 @@ fn a_whole_files_rows_read_as_a_blocks() {
         seed as usize % n
     };
     let all = |l: &Layout| l.segs(0..l.seg_count()).collect::<Vec<_>>();
-    for case in 0..3000 {
+    let compiled: Vec<_> = PATTERNS
+        .iter()
+        .map(|p| (*p, search::compile(p).unwrap()))
+        .collect();
+    let cases = if THIN { 60 } else { 3000 };
+    for case in 0..cases {
         let text: String = (0..next(24)).map(|_| pieces[next(pieces.len())]).collect();
         let p = LayoutParams {
             code_wrap: next(3) > 0,
@@ -1422,10 +1464,14 @@ fn a_whole_files_rows_read_as_a_blocks() {
             assert_eq!(map.unit_text(unit), block_map.unit_text(unit), "{what}");
             assert_eq!(map.kind(unit), block_map.kind(unit), "{what}");
         }
-        for pattern in PATTERNS {
-            let re = search::compile(pattern).unwrap();
-            let matches = map.find(&re);
-            assert_eq!(matches, block_map.find(&re), "{what} /{pattern}/");
+        // thinned (THIN): one pattern a case, the next in the next
+        let some = match THIN {
+            true => &compiled[case % compiled.len()..][..1],
+            false => &compiled[..],
+        };
+        for (pattern, re) in some {
+            let matches = map.find(re);
+            assert_eq!(matches, block_map.find(re), "{what} /{pattern}/");
             let mut found = Projection::new(&map, &matches, &file);
             found.cells.iter_mut().for_each(|c| c.row += 1);
             let in_block = Projection::new(&block_map, &matches, &note);
@@ -1471,12 +1517,14 @@ fn a_whole_files_rows_read_as_a_blocks() {
         let from = doc.unit_count;
         // a search on before it grew (SRCH-004)
         let mut grown_map = SearchMap::build(&doc);
-        let searches = PATTERNS.map(|pattern| {
-            let re = search::compile(pattern).unwrap();
-            let matches = grown_map.find(&re);
-            let projection = Projection::new(&grown_map, &matches, &grown);
-            (pattern, re, matches, projection)
-        });
+        let searches: Vec<_> = some
+            .iter()
+            .map(|(pattern, re)| {
+                let matches = grown_map.find(re);
+                let projection = Projection::new(&grown_map, &matches, &grown);
+                (pattern, re, matches, projection)
+            })
+            .collect();
         let shared = crate::doc::file::Shared::default();
         if !crate::doc::file::append(&mut doc, (&text[cut..], None), &shared) {
             assert_eq!(from, 0, "{what}: cut at {cut}");
@@ -1499,18 +1547,23 @@ fn a_whole_files_rows_read_as_a_blocks() {
         for (pattern, re, mut matches, mut projection) in searches {
             let what = format!("{what}: cut at {cut} /{pattern}/");
             let before = matches.clone();
-            if !grown_map.find_new(&re, from, &mut matches) {
+            if !grown_map.find_new(re, from, &mut matches) {
                 assert_eq!(matches, before, "{what}");
                 across += 1;
                 continue;
             }
             alone += 1;
-            assert_eq!(matches, map.find(&re), "{what}");
+            assert_eq!(matches, map.find(re), "{what}");
             projection.grow(&grown_map, &matches, &grown);
             assert_eq!(projection, Projection::new(&map, &matches, &file), "{what}");
         }
     }
-    assert!(alone > 5000 && across > 5000, "{alone} alone, {across} not");
+    // thinned (THIN), one pattern a case: each way taken at all
+    let least = if THIN { 0 } else { 5000 };
+    assert!(
+        alone > least && across > least,
+        "{alone} alone, {across} not"
+    );
 }
 
 /// FEAT-027: lines a whole file grew by lay out after its rows as the whole file lays out at

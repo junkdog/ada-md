@@ -2525,12 +2525,14 @@ mod tests {
     /// as the loader thread's: 100,000 of them overflowed it before (PAR-011).
     #[test]
     fn braceless_nesting_stops_at_the_limit() {
+        // Miri takes minutes for 100,000: 1,000 is still far past `MAX_DEPTH`
+        let n = if cfg!(miri) { 1_000 } else { 100_000 };
         let chains = [
-            "\\sqrt".repeat(100_000) + " x",
-            "x^".to_owned() + &"\\hat".repeat(100_000) + " y",
-            "\\not".repeat(100_000) + "=",
-            "\\frac".repeat(100_000) + "12",
-            "\\mathbb".repeat(100_000) + " R",
+            "\\sqrt".repeat(n) + " x",
+            "x^".to_owned() + &"\\hat".repeat(n) + " y",
+            "\\not".repeat(n) + "=",
+            "\\frac".repeat(n) + "12",
+            "\\mathbb".repeat(n) + " R",
         ];
         std::thread::Builder::new()
             .stack_size(2 << 20)

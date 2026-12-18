@@ -1942,10 +1942,16 @@ mod tests {
         let marks = [
             " ", "\n", "-", "/", "--", "- ", "/\n", "é", "日本", "\u{a0}", ",", "+",
         ];
+        // Miri takes half an hour for them all: every 23rd, which walks the marks past each offset
+        let (step, mut n) = (if cfg!(miri) { 23 } else { 1 }, 0usize);
         for fill in fills {
             for len in 0..20 {
                 for at in 0..=len {
                     for mark in marks {
+                        n += 1;
+                        if n % step != 0 {
+                            continue;
+                        }
                         let mut s = fill.repeat(len);
                         let cut = s.char_indices().nth(at).map_or(s.len(), |(i, _)| i);
                         s.insert_str(cut, mark);
@@ -1976,8 +1982,14 @@ mod tests {
     #[test]
     fn text_width_agrees_with_unicode_width() {
         let ascii = (0u8..0x80).map(char::from);
+        // Miri takes half an hour for them all: every 11th pair, and every 997th code point below
+        let (step, mut n) = (if cfg!(miri) { 11 } else { 1 }, 0usize);
         for a in ascii.clone() {
             for b in ascii.clone() {
+                n += 1;
+                if n % step != 0 {
+                    continue;
+                }
                 let s = format!("x{a}{b}y");
                 assert_eq!(text_width(&s), s.width(), "{s:?}");
             }
@@ -1993,7 +2005,8 @@ mod tests {
             // `Flat::bytes` bounds a cell's width (LAY-005)
             assert!(text_width(s) <= s.len(), "{s:?}");
         }
-        for c in (0..=0x10_ffffu32).filter_map(char::from_u32) {
+        let points = (0..=0x10_ffffu32).step_by(if cfg!(miri) { 997 } else { 1 });
+        for c in points.filter_map(char::from_u32) {
             let s = c.to_string();
             assert!(text_width(&s) <= s.len(), "{c:?}");
         }
@@ -2055,9 +2068,16 @@ mod tests {
             "\u{85}",
         ];
         let n = pieces.len();
+        // Miri takes hours for the 3.3 million: under it, every string of one or two pieces, and
+        // a step prime to the pieces' count through those of three (every 31st) and four (937th)
+        let step = |len: u32| match (cfg!(miri), len) {
+            (true, 3) => 31,
+            (true, 4) => 937,
+            _ => 1,
+        };
         for pad in ["", "x", "xy", "x1y"] {
             for len in 1..=4u32 {
-                for mut k in 0..n.pow(len) {
+                for mut k in (0..n.pow(len)).step_by(step(len)) {
                     let mut s = String::from(pad);
                     for _ in 0..len {
                         s.push_str(pieces[k % n]);
@@ -2091,12 +2111,19 @@ mod tests {
             "\u{0}", "\u{1f}", "\t", "\r", "\u{7f}", "\u{a0}", "\u{85}", "©", "\n",
         ];
         let good = ["a", "é", "日", "\u{ff}", "\u{c0}", " ", "\u{2028}"];
+        // Miri takes over half an hour for them all: every run, and every 41st byte at an offset
+        // (prime to the bytes' count, so each byte comes at offsets all over the chunks)
+        let (step, mut n) = (if cfg!(miri) { 41 } else { 1 }, 0usize);
         for len in 0..72 {
             for fill in good {
                 let base = fill.repeat(len);
                 assert!(!suspect(&base, false) && !suspect(&base, true), "{base:?}");
                 for at in base.char_indices().map(|(i, _)| i).chain([base.len()]) {
                     for b in bad {
+                        n += 1;
+                        if n % step != 0 {
+                            continue;
+                        }
                         let mut s = base.clone();
                         s.insert_str(at, b);
                         // a control character, DEL, or one 0xc2 starts (U+0080 to U+00BF)
@@ -2284,7 +2311,10 @@ mod tests {
                 .map(|l| (segs(l), l.width, l.src.start, l.src.end))
                 .collect::<Vec<_>>()
         };
-        for case in 0..600 {
+        // Miri takes hours for the 600: every 29th case, its lengths (`case % 300`) still spread to
+        // past four 64-byte blocks, and the widths past 12 every 11th
+        let (cases, wide) = if cfg!(miri) { (29, 11) } else { (1, 5) };
+        for case in (0..600).step_by(cases) {
             let mut buf = String::new();
             while buf.len() < case % 300 {
                 // mostly prose: words and single spaces
@@ -2327,7 +2357,7 @@ mod tests {
             if let Some(first) = marks.first_mut().filter(|_| case % 2 == 1) {
                 first.at = 0;
             }
-            for avail in (1..12).chain((12..buf.len() as u16 + 4).step_by(5)) {
+            for avail in (1..12).chain((12..buf.len() as u16 + 4).step_by(wide)) {
                 let mut slow = w.clone_input();
                 pack_with::<false>(&mut slow, avail, Masks::Off, (&src, 0));
                 // each line's source lines are those of its segs' bytes, looked up one by one

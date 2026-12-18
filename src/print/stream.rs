@@ -594,6 +594,18 @@ mod tests {
     use super::*;
     use crate::print::{Options, render};
 
+    /// Under Miri the tests cut pieces 32 times smaller, of inputs 32 times smaller: it takes minutes
+    /// for a print of several real pieces. These shadow the module's own [`super::PIECE`] and
+    /// [`super::LINES`] here; natively they are the same.
+    const DIV: usize = if cfg!(miri) { 32 } else { 1 };
+    const PIECE: usize = super::PIECE / DIV;
+    const LINES: usize = super::LINES / DIV;
+    /// The reader's cuts in these tests: [`Limits::DEFAULT`], but under Miri.
+    const CUTS: Limits = Limits {
+        piece: PIECE,
+        lines: LINES,
+    };
+
     fn params(width: u16, line_numbers: LineNumbers) -> LayoutParams {
         LayoutParams {
             width,
@@ -611,7 +623,7 @@ mod tests {
 
     /// Print `bytes` in `lang` whole and a piece at a time, and check that the two agree.
     fn same(bytes: &[u8], lang: Option<&'static str>, width: u16, numbers: LineNumbers) {
-        same_at(bytes, lang, width, numbers, Limits::DEFAULT);
+        same_at(bytes, lang, width, numbers, CUTS);
     }
 
     /// [`same`], with the reader cutting at `limits`, laid out bare as a print does and not.
@@ -694,7 +706,7 @@ mod tests {
 
     #[test]
     fn a_streamed_log_prints_as_a_whole_one() {
-        let text = log(5000);
+        let text = log(5000 / DIV);
         let numbers = LineNumbers::Code;
         for ending in ["", "\n", "\n\n", "\n\n\n", "tail without a newline"] {
             same(
@@ -731,7 +743,7 @@ mod tests {
         );
         // invalid UTF-8, read as replacement characters either way
         let mut bad = text.clone().into_bytes();
-        for i in (100..bad.len()).step_by(7777) {
+        for i in (100..bad.len()).step_by(7777 / DIV) {
             bad[i] = 0xff;
         }
         same(&bad, Some("log"), 100, numbers);
@@ -770,8 +782,10 @@ mod tests {
     #[test]
     fn json_comments_carry_over_pieces() {
         let mut text = String::from("{\n");
-        for i in 0..6000 {
-            match i % 1500 {
+        // four rounds of a comment across pieces; under Miri's smaller pieces, rounds to match
+        let round = if cfg!(miri) { 100 } else { 1500 };
+        for i in 0..4 * round {
+            match i % round {
                 10 => text.push_str("  /* a comment that runs on\n"),
                 // the comment closes LINES lines later, pieces after it opened
                 c if c == 10 + LINES + 7 => {
@@ -804,7 +818,7 @@ mod tests {
             }
             out.push_str(open);
             out.push('\n');
-            for i in 0..LINES + 300 {
+            for i in 0..LINES + if cfg!(miri) { 60 } else { 300 } {
                 let tab = if (r + i) % 97 == 0 { "\t" } else { "" };
                 let _ = writeln!(out, "{tab}{}", inside.replace('#', &i.to_string()));
             }
@@ -826,7 +840,9 @@ mod tests {
     #[test]
     fn a_diffs_change_blocks_read_across_pieces() {
         let mut text = String::from("diff --git a/m.rs b/m.rs\n--- a/m.rs\n+++ b/m.rs\n");
-        for h in 0..30 {
+        // Miri takes minutes for 30 hunks; ten still hold each kind of block, past the lines
+        // (h = 0) and the bytes (h = 3) a block's words are compared in
+        for h in 0..if cfg!(miri) { 10 } else { 30 } {
             let (old, new) = match h % 10 {
                 0 => (70, 2),
                 1 => (3, 0),
@@ -893,6 +909,8 @@ mod tests {
 
     #[test]
     fn carried_languages_keep_their_state_across_pieces() {
+        // Miri takes minutes for three rounds a language
+        let reps = if cfg!(miri) { 2 } else { 3 };
         let cases = [
             (
                 "Bourne Again Shell (bash)",
@@ -901,7 +919,7 @@ mod tests {
                     "cat <<EOF",
                     "inside a heredoc $HOME `date` # not a comment #",
                     "EOF",
-                    3,
+                    reps,
                 ),
             ),
             (
@@ -911,7 +929,7 @@ mod tests {
                     "/* a comment /* nested */ that runs on",
                     "  still inside, \"not a string\" fn #",
                     "*/ const S: &str = r#\"",
-                    3,
+                    reps,
                 ) + "\"#;\n",
             ),
             (
@@ -921,7 +939,7 @@ mod tests {
                     "define BLOCK",
                     "  echo $(VAR#) \"inside define\"",
                     "endef",
-                    3,
+                    reps,
                 ),
             ),
             (
@@ -931,24 +949,35 @@ mod tests {
                     "s = \"\"\"a docstring",
                     "  that runs on, 'quoted' # not a comment #",
                     "\"\"\"",
-                    3,
+                    reps,
                 ),
             ),
         ];
-        for (lang, text) in &cases {
+        for (i, (lang, text)) in cases.iter().enumerate() {
+            // Miri takes minutes for each of the seven prints: a language runs every fourth, from
+            // its own, so each of them runs for one language
+            let mut k = 0;
+            let mut check = |print: &dyn Fn()| {
+                if !cfg!(miri) || k % cases.len() == i {
+                    print();
+                }
+                k += 1;
+            };
             for numbers in [LineNumbers::Code, LineNumbers::Off] {
-                same(text.as_bytes(), Some(lang), 100, numbers);
+                check(&|| same(text.as_bytes(), Some(lang), 100, numbers));
             }
-            same(
-                text.replace('\n', "\r\n").as_bytes(),
-                Some(lang),
-                37,
-                LineNumbers::Code,
-            );
-            same_at(text.as_bytes(), Some(lang), 80, LineNumbers::Code, SMALL);
+            check(&|| {
+                same(
+                    text.replace('\n', "\r\n").as_bytes(),
+                    Some(lang),
+                    37,
+                    LineNumbers::Code,
+                );
+            });
+            check(&|| same_at(text.as_bytes(), Some(lang), 80, LineNumbers::Code, SMALL));
             for ending in ["\n", "\n\n", "tail without a newline"] {
                 let text = format!("{text}{ending}");
-                same_at(text.as_bytes(), Some(lang), 80, LineNumbers::Off, SMALL);
+                check(&|| same_at(text.as_bytes(), Some(lang), 80, LineNumbers::Off, SMALL));
             }
         }
     }

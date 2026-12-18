@@ -646,7 +646,10 @@ mod tests {
         })
     }
 
+    // Under Miri each case's lines through the signals' `RegexSet` take minutes, and none of it is
+    // ada's `unsafe`: the regex crate's matching
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn samples() {
         let log = lang("log");
         let cases: &[(&str, &str, Option<FileType>)] = &[
@@ -889,8 +892,9 @@ mod tests {
     }
 
     /// FEAT-020: a language of each family by its lines, and the misreadings the census showed
-    /// (`examples/sniff_census.rs` measures them on the corpora).
+    /// (`examples/sniff_census.rs` measures them on the corpora). Not under Miri, as `samples`.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn languages_by_their_lines() {
         let md = Some(FileType::Markdown);
         let cases: &[(&str, &str, Option<FileType>)] = &[
