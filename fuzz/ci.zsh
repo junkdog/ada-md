@@ -4,7 +4,9 @@
 #
 #   ci.zsh plan 'session=5 print=3 …'  the workers, one per shard, and the targets, as the
 #                                      workflow's JSON outputs; `tokens=N` deals its languages
-#                                      to the N workers by weight (a worker's `langs`)
+#                                      to the N workers by weight (a worker's `langs`);
+#                                      `tokens:LANG=N`, N workers on LANG alone, left out of
+#                                      the deal (a target's shards are numbered on across them)
 #   ci.zsh fetch TARGET                corpus/TARGET from the newest `corpus-TARGET` artifact, else
 #                                      the `fuzz-corpus` release's TARGET.tar.zst, else empty
 #                                      (`tokens`: corpus/tokens-LANG, a dir a language)
@@ -12,8 +14,10 @@
 #                                      timeouts, OOMs and slow units to out/findings, the log to
 #                                      out/TARGET.log. Fails on a finding other than a slow unit.
 #                                      `tokens` takes the worker's languages (a comma list), dealt
-#                                      to a lane a CPU; a lane fuzzes its languages one after
-#                                      another, each alone on its own corpus
+#                                      to a lane a CPU (fewer languages than CPUs: the CPUs
+#                                      shared out to the lanes, each forking on its share); a
+#                                      lane fuzzes its languages one after another, each alone
+#                                      on its own corpus
 #   ci.zsh union TARGET [DIR]          corpus/TARGET (fetched) with the inputs anywhere under DIR,
 #                                      as out/TARGET.tar.zst (`tokens`: DIR's tokens-LANG dirs to
 #                                      their languages')
@@ -193,20 +197,37 @@ deal() {
 }
 
 plan() {
-  local -a workers targets seen
-  local w t n i
+  local -a workers targets names seen pinned all rest
+  local w t n i l s
+  typeset -A shards
+  # `tokens:LANG=N`: N workers on LANG alone, which the `tokens=N` deal then leaves out
   for w in ${=1}; do
-    t=${w%%=*} n=${w#*=}
-    flags $t
-    [[ $n == <1-> ]] || die "workers for $t: $n"
+    t=${w%%=*}
+    [[ $t == tokens:* ]] && pinned+=(${t#tokens:})
+  done
+  for w in ${=1}; do
+    t=${w%%=*} n=${w#*=} l=''
     (( ${seen[(Ie)$t]} )) && die "$t named twice"
-    seen+=($t) targets+=("\"$t\"")
-    if [[ $t == tokens ]]; then
-      (( n <= ${#weight} )) || die "tokens=$n: more workers than its ${#weight} languages"
-      deal $n ${(k)weight}
-      for i in {1..$n}; do workers+=("{\"target\":\"$t\",\"shard\":$i,\"langs\":\"$reply[i]\"}"); done
+    seen+=($t)
+    if [[ $t == tokens:* ]]; then
+      l=${t#tokens:} t=tokens
+      (( ${+weight[$l]} )) || die "no $l in LANGS"
+    fi
+    flags $t
+    [[ $n == <1-> ]] || die "workers for $w: $n"
+    (( ${names[(Ie)$t]} )) || { names+=($t) targets+=("\"$t\"") }
+    # shards numbered on across a target's specs: the artifacts are named TARGET-SHARD
+    s=${shards[$t]:-0}
+    shards[$t]=$(( s + n ))
+    if [[ -n $l ]]; then
+      for i in {1..$n}; do workers+=("{\"target\":\"$t\",\"shard\":$(( s + i )),\"langs\":\"$l\"}"); done
+    elif [[ $t == tokens ]]; then
+      all=(${(k)weight}) rest=(${all:|pinned})
+      (( n <= ${#rest} )) || die "tokens=$n: more workers than its ${#rest} languages"
+      deal $n $rest
+      for i in {1..$n}; do workers+=("{\"target\":\"$t\",\"shard\":$(( s + i )),\"langs\":\"$reply[i]\"}"); done
     else
-      for i in {1..$n}; do workers+=("{\"target\":\"$t\",\"shard\":$i,\"langs\":\"\"}"); done
+      for i in {1..$n}; do workers+=("{\"target\":\"$t\",\"shard\":$(( s + i )),\"langs\":\"\"}"); done
     fi
   done
   (( ${#workers} <= 256 )) || die "${#workers} workers, a matrix takes 256"
@@ -277,13 +298,13 @@ run() {
   (( rc == 0 && ${#found} == 0 )) || { tail -n 40 out/$t.log; exit 1 }
 }
 
-# lane SECONDS BIN LANG…: one CPU's languages, one after another, each alone on its own corpus
-# for its seed pass and its weight's share of what the lane's passes leave (when the passes
-# alone fill the lane, it is split by their seconds). -max_total_time counts the seed pass
-# (FuzzerFork.cpp starts its clock before the seed merge).
+# lane SECONDS BIN FORKS LANG…: a lane's languages, one after another, each alone on its own
+# corpus on FORKS CPUs for its seed pass and its weight's share of what the lane's passes leave
+# (when the passes alone fill the lane, it is split by their seconds). -max_total_time counts the
+# seed pass (FuzzerFork.cpp starts its clock before the seed merge).
 lane() {
-  local secs=$1 bin=$2 l s w=0 p=0 rc
-  shift 2
+  local secs=$1 bin=$2 forks=$3 l s w=0 p=0 rc
+  shift 3
   for l in $@; do (( w += weight[$l], p += pass[$l] )); done
   for l in $@; do
     if (( secs > p )); then
@@ -293,20 +314,22 @@ lane() {
     fi
     (( s >= 1 )) || s=1
     rc=0
-    ADA_FUZZ_LANGS=$l $bin $args -fork=1 -timeout=30 -rss_limit_mb=3072 -ignore_crashes=1 \
+    ADA_FUZZ_LANGS=$l $bin $args -fork=$forks -timeout=30 -rss_limit_mb=3072 -ignore_crashes=1 \
       -ignore_timeouts=1 -ignore_ooms=1 -max_total_time=$s -artifact_prefix=out/findings/$l- \
       corpus/tokens-$l > out/tokens-$l.log 2>&1 || rc=$?
     print "$s $rc" > out/tokens-$l.rc
   done
 }
 
-# run_langs SECONDS BIN LANGS: `tokens` on the worker's languages, dealt by weight to a lane a CPU.
+# run_langs SECONDS BIN LANGS: `tokens` on the worker's languages, dealt by weight to a lane a CPU;
+# fewer languages than CPUs (a `tokens:LANG` worker's one) share the CPUs out, a lane forking on its own.
 run_langs() {
   local secs=$1 bin=$2 l rc=0
   local -a langs=(${(s:,:)3}) lanes pids
   for l in $langs; do (( ${+weight[$l]} )) || die "no $l in LANGS"; done
   local c=$(nproc)
   (( c <= ${#langs} )) || c=${#langs}
+  local forks=$(( $(nproc) / c ))
   deal $c $langs
   lanes=($reply)
   mkdir -p out/new out/findings
@@ -315,10 +338,10 @@ run_langs() {
     mkdir -p corpus/tokens-$l
     before[$l]="${(j: :)$(print -rl -- corpus/tokens-$l/*(N:t))}"
   done
-  print "tokens on ${#langs} languages, $c lanes: ${(j: | :)lanes}"
-  for l in $lanes; do lane $secs $bin ${(s:,:)l} & pids+=($!); done
+  print "tokens on ${#langs} languages, $c lanes of $forks CPUs: ${(j: | :)lanes}"
+  for l in $lanes; do lane $secs $bin $forks ${(s:,:)l} & pids+=($!); done
   wait $pids
-  summary "**tokens** ($(nproc) CPUs, $secs s, ${#langs} languages in $c lanes)"
+  summary "**tokens** ($(nproc) CPUs, $secs s, ${#langs} languages in $c lanes of $forks CPUs)"
   summary ''
   summary '| language | s | rc | inputs | added | findings | slow | cov | ft | exec/s |'
   summary '|---|---|---|---|---|---|---|---|---|---|'

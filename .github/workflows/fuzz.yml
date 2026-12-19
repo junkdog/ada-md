@@ -7,10 +7,11 @@ name: 🐛 Fuzz
 # else from the `fuzz-corpus` release's TARGET.tar.zst (`fuzz/ci.zsh pack` makes them from the
 # local corpora), else empty. A crash, timeout or OOM fails its worker; the inputs and the log
 # are its `findings-TARGET-SHARD` artifact. `tokens` is fuzzed by language (F-017): its workers
-# take a group of its languages each, every one alone on its own corpus, corpus/tokens-LANG. By
-# hand only:
+# take a group of its languages each, every one alone on its own corpus, corpus/tokens-LANG;
+# `tokens:LANG=N` gives LANG N workers of its own, out of the `tokens=N` deal. By hand only:
 #
 #   gh workflow run fuzz.yml -f minutes=15 -f workers='print=1 tokens=1'
+#   gh workflow run fuzz.yml -f minutes=300 -f workers='markdown=15 tokens:bash=2 tokens:yaml=2 …'
 on:
   workflow_dispatch:
     inputs:
