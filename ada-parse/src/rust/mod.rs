@@ -1875,6 +1875,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     self.pop_code();
                     Some(p)
                 }
+                // no head holds these outside its brackets: a macro's words
+                // (`struct C: T, |reply| …`), the code's from here
+                b',' | b'|' | b'=' | b'"' | b'.' | b'&' | b'*' | b'%' | b'^' | b'~' | b'@' => {
+                    self.pop_code();
+                    Some(p)
+                }
                 // a trait's or an enum's generics, supertraits and `where` as a function's (X-064;
                 // bat's are plain)
                 b':' if b.get(p + 1) != Some(&b':') => {
@@ -1934,6 +1940,16 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     None
                 }
                 _ if act == A_NAME && self.prev != P_STRUCT => Some(name_end(b, p)),
+                // `struct F: u32 {`, `bitflags!`'s (no struct has a `:` after its name): a head
+                // as a trait's, its body items, not fields (X-208)
+                b':' if top == F_STRUCT_HEAD
+                    && self.prev == P_DEF_NAME
+                    && b.get(p + 1) != Some(&b':') =>
+                {
+                    self.set_top(F_HEAD);
+                    self.prev = P_COLON;
+                    Some(self.tok(p, p + 1, SEPARATOR))
+                }
                 b':' if b.get(p + 1) != Some(&b':') => Some(p + 1),
                 // no head before its `where` holds an operator or a literal: a macro's words
                 // (`struct X(Color) => |this| …`), the code's from here
@@ -2023,12 +2039,25 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.pop_code();
                 return Some(p);
             }
+            // a `]` before any name: `impl` a macro's word (`Token![impl]`)
+            b']' if top == F_IMPL => {
+                self.pop_code();
+                return Some(p);
+            }
             _ => {}
         }
         if act != A_NAME {
             let named = top != F_IMPL_TRAIT;
             return match c {
                 b':' if named && b.get(p + 1) == Some(&b':') => Some(p + 2),
+                // the impl's generics, after a blank too (`impl <T: Clone>`)
+                b'<' if top == F_IMPL => Some(self.open_generic(p)),
+                // `impl F: u32 {`, `bitflags!`'s: its bits' type as a trait head's (X-208)
+                b':' if top == F_IMPL_NAMED => {
+                    self.set_top(F_HEAD);
+                    self.prev = P_COLON;
+                    Some(self.tok(p, p + 1, SEPARATOR))
+                }
                 b'[' | b']' if named => Some(p + 1),
                 b'*' => Some(p + 1),
                 _ => None,
@@ -2541,12 +2570,37 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
         let next = if e < n { b[e] } else { 0 };
         if e - p <= 2 && matches!(next, b'"' | b'#' | b'\'') {
-            // a string's prefix: `b"`, `r"`, `r#"`, `br"`, `b'`, `c"`
+            // a string's prefix: `b"`, `r"`, `r#"`, `br"`, `b'`, `c"`, `cr#"`
             if let Some(q) = self.prefixed(p) {
                 return q;
             }
+            if e == p + 1 && next == b'#' && b[p] == b'r' && ident_starts(b, e + 1) {
+                return self.raw_name(p, top);
+            }
         }
         let id = WORDS.get(&b[p..e]) as u8;
+        self.named(p, e, id, next, bits, top)
+    }
+
+    /// A raw identifier at `p` (`r#type`, X-207): a name read by its place as any, never a
+    /// keyword; its shape (a call's, a constant's) told by the bytes after `r#`.
+    #[inline(never)]
+    fn raw_name(&mut self, p: usize, top: u8) -> usize {
+        let b = self.b;
+        let e = name_end(b, p);
+        let bits = b[p + 2..e]
+            .iter()
+            .fold(0, |bits, &c| bits | CLS[usize::from(c)]);
+        let next = b.get(e).copied().unwrap_or(0);
+        self.named(p, e, 0, next, bits, top)
+    }
+
+    /// A name `p..e` before `next` (0 at the line's end), its word's id `id` (0 for none) and
+    /// its bytes' classes `bits`: a keyword, a primitive, else what its place and the byte
+    /// after it make it.
+    #[inline(always)]
+    fn named(&mut self, p: usize, e: usize, id: u8, next: u8, bits: u8, top: u8) -> usize {
+        let b = self.b;
         let prev = self.prev;
         if prev == P_PATH {
             return self.path_name(p, e, id, next, bits);
@@ -2785,7 +2839,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         Some(self.open_closure(t))
     }
 
-    /// A string's prefix at `p` (`b`, `br`, `r`, `c`, before `"`, `#` or `'`): the string, or
+    /// A string's prefix at `p` (`b`, `br`, `r`, `c`, `cr`, before `"`, `#` or `'`): the string, or
     /// `None` where it is a name.
     #[inline(never)]
     fn prefixed(&mut self, p: usize) -> Option<usize> {
@@ -3143,8 +3197,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         Some(self.token(e, 1, CHAR_END))
     }
 
-    /// A string at `p` with a prefix (`b"`, `br#"`, `r#"`; with `chars`, `b'`), opened: its
-    /// text's place, or `None`.
+    /// A string at `p` with a prefix (`b"`, `br#"`, `r#"`, `c"`, `cr#"`; with `chars`, `b'`),
+    /// opened: its text's place, or `None`.
     fn string_open(&mut self, p: usize, chars: bool, fmt: bool) -> Option<usize> {
         let b = self.b;
         if b[p] == b'"' {
@@ -3154,22 +3208,24 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let e = word_end(b, p);
         let next = b.get(e).copied();
         match (&b[p..e], next) {
-            (b"b", Some(b'"')) => {
-                self.push(p, BYTE_STRING);
+            // a byte string, or a C string (`c"…"`, X-207: its escapes a string's)
+            (b"b" | b"c", Some(b'"')) => {
+                self.push(p, if b[p] == b'b' { BYTE_STRING } else { STRING });
                 self.put(p, e, STR_PREFIX);
                 Some(self.token(e, 1, STR_BEGIN))
             }
-            (b"br" | b"r", Some(b'#' | b'"')) => {
+            (b"br" | b"r" | b"cr", Some(b'#' | b'"')) => {
                 let h = b[e..].iter().take_while(|&&c| c == b'#').count();
                 if b.get(e + h) != Some(&b'"') {
                     return None;
                 }
-                let raw = e - p == 1;
+                // a raw C string (`cr#"…"#`) as a raw string, never a format string
+                let raw = b[p] != b'b';
                 self.push(
                     p,
                     if !raw {
                         RAW_BYTES
-                    } else if fmt {
+                    } else if fmt && b[p] == b'r' {
                         FMT_RAW
                     } else {
                         RAW_STRING
@@ -3403,9 +3459,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 match c {
                     b'=' => Some(self.token(p, 1, OPERATOR)),
                     b']' => Some(self.close(p, GROUP_END)),
-                    // a raw or byte string's prefix before its name (`#[doc = r#"…"#]`, X-203)
-                    b'b' | b'r'
-                        if matches!(&b[p..word_end(b, p)], b"b" | b"br" | b"r")
+                    // a raw, byte or C string's prefix before its name (`#[doc = r#"…"#]`, X-203)
+                    b'b' | b'r' | b'c'
+                        if matches!(&b[p..word_end(b, p)], b"b" | b"br" | b"r" | b"c" | b"cr")
                             && let Some(q) = self.string_at(p) =>
                     {
                         Some(q)
@@ -3444,7 +3500,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                             self.put(p, e, CALL);
                             self.push(e, ATTR_CALL);
                             Some(self.token(e, 1, CALL_BEGIN))
-                        } else if matches!(w, b"b" | b"br" | b"r")
+                        } else if matches!(w, b"b" | b"br" | b"r" | b"c" | b"cr")
                             && let Some(q) = self.string_at(p)
                         {
                             Some(q)
@@ -3808,12 +3864,19 @@ fn has<const N: usize>(b: &[u8], i: usize, w: &[u8; N]) -> bool {
     b.len() >= i + N && b[i..i + N] == *w
 }
 
-/// Where a name at `p` ends.
+/// Where a name at `p` ends, a raw identifier's `r#` read through.
 #[inline(always)]
 fn name_end(b: &[u8], p: usize) -> usize {
     let mut e = p + 1;
     while e < b.len() && NAME[usize::from(b[e])] {
         e += 1;
+    }
+    if e == p + 1 && b[p] == b'r' && b.get(e) == Some(&b'#') && ident_starts(b, e + 1) {
+        // a raw identifier (`r#type`, X-207): `r#` and its name one name
+        e += 2;
+        while e < b.len() && NAME[usize::from(b[e])] {
+            e += 1;
+        }
     }
     e
 }
@@ -4279,6 +4342,145 @@ mod tests {
             &["struct S<T: ?Sized + 'a>(pub T) where T: Fn(u8) -> u8;"],
             "S",
             "entity.name.struct.rust",
+        );
+    }
+
+    /// Raw identifiers (X-207): `r#` and its name one name, read by its place, never a keyword.
+    #[test]
+    fn raw_identifiers() {
+        let l = [
+            "fn r#type(r#fn: u8) -> u8 { r#fn }",
+            "struct S { r#type: u8, r#match: Vec<u8> }",
+            "let x = r#fn(1) + s.r#type + r#try!(y);",
+            r#"let s = "after";"#,
+        ];
+        has(&l, "r#type", "entity.name.function.rust");
+        has(&l, "r#fn", "variable.parameter.rust");
+        has(&l, "r#type", "variable.other.member.rust");
+        has(&l, "r#match", "variable.other.member.rust");
+        has(&l, "r#fn", "support.function.rust");
+        has(&l, "r#try!", "support.macro.rust");
+        has(&l, "after", "string.quoted.double.rust");
+        let got = of(&l);
+        assert!(
+            !got.iter()
+                .any(|(t, _)| t == "#" || t == "type" || t == "match" || t == "try!"),
+            "a raw identifier's parts read apart: {got:#?}"
+        );
+        // a raw string's `r#"` is still one
+        has(
+            &[r##"let r = r#"x"#;"##],
+            "x",
+            "string.quoted.double.raw.rust",
+        );
+    }
+
+    /// C strings (X-207): `c"…"` a string, `cr"…"` and `cr#"…"#` raw strings, their prefix
+    /// `storage.type.string`.
+    #[test]
+    fn c_strings() {
+        let l = [
+            r#"let a = c"hi\n";"#,
+            r##"let b = cr#"say "x""#;"##,
+            r#"let c = cr"raw";"#,
+            r#"#[doc = c"in an attribute"]"#,
+            r#"let d = "after";"#,
+        ];
+        has(
+            &l,
+            "c",
+            "string.quoted.double.rust storage.type.string.rust",
+        );
+        has(&l, "hi", "string.quoted.double.rust");
+        has(
+            &l,
+            r"\n",
+            "string.quoted.double.rust constant.character.escape.rust",
+        );
+        has(
+            &l,
+            "cr",
+            "string.quoted.double.raw.rust storage.type.string.rust",
+        );
+        has(&l, r#"say "x""#, "string.quoted.double.raw.rust");
+        has(&l, "raw", "string.quoted.double.raw.rust");
+        has(
+            &l,
+            "in an attribute",
+            "meta.annotation.rust string.quoted.double.rust",
+        );
+        has(&l, "after", "string.quoted.double.rust");
+    }
+
+    /// `bitflags!` (X-208): `struct F: u32 {` and `impl F: u32 {` heads, their bodies items,
+    /// not a struct's fields; a struct's fields as before.
+    #[test]
+    fn bitflags_bodies() {
+        // bitflags 1 and 2: a struct's form
+        let l = [
+            "bitflags! {",
+            "    #[repr(transparent)]",
+            "    pub struct Flags: u32 {",
+            "        /// The first.",
+            "        const A = c::B;",
+            r#"        #[doc = "two"]"#,
+            "        const AB = Self::A.bits() | 0b10;",
+            "    }",
+            "}",
+            r#"let s = "after";"#,
+        ];
+        has(&l, "Flags", "entity.name.struct.rust");
+        has(&l, "u32", "storage.type.rust");
+        has(&l, "const", "storage.type.rust");
+        has(&l, "AB", "constant.other.rust");
+        has(&l, "two", "meta.annotation.rust string.quoted.double.rust");
+        has(&l, "0b10", "constant.numeric.integer.binary.rust");
+        has(&l, "after", "string.quoted.double.rust");
+        let got = of(&l);
+        assert!(
+            !got.iter().any(|(_, s)| s == "variable.other.member.rust"),
+            "a bitflags body read as fields: {got:#?}"
+        );
+        // bitflags 2's `impl` form
+        let l = [
+            "bitflags! {",
+            "    impl Flags: u8 {",
+            "        const AB = 1;",
+            "    }",
+            "}",
+        ];
+        has(&l, "Flags", "entity.name.impl.rust");
+        has(&l, "u8", "storage.type.rust");
+        has(&l, "AB", "constant.other.rust");
+        // a struct's fields, its `where`'s bounds as before
+        let l = ["struct S<T> where T: Copy { a: T, b: u8 }"];
+        has(&l, "a", "variable.other.member.rust");
+        has(&l, "b", "variable.other.member.rust");
+        // a macro's `struct C: T,` ends its head at the `,` (x11rb's `property_cookie!`)
+        let l = [
+            "cookie! {",
+            "    pub struct C: T,",
+            "    |reply| T::from(&reply),",
+            "}",
+        ];
+        has(&l, "|", "punctuation.section.parameters.begin.rust");
+        has(&l, "reply", "variable.parameter.rust");
+    }
+
+    /// An impl's generics after a blank (`impl <T>`), and `impl` as a macro's word.
+    #[test]
+    fn impl_heads() {
+        let l = ["impl <T: Clone> Clone for Cell<T> {", "    fn f() {}", "}"];
+        has(&l, "<", "punctuation.definition.generic.begin.rust");
+        has(&l, "for", "keyword.other.rust");
+        has(&l, "Cell", "entity.name.impl.rust");
+        has(&l, "f", "entity.name.function.rust");
+        let l = ["let t = Token![impl](span);", r#"let s = "after";"#];
+        has(&l, "after", "string.quoted.double.rust");
+        let got = of(&l);
+        assert!(
+            !got.iter().any(|(_, s)| s == "entity.name.impl.rust"),
+            "a macro's `impl` read as a head: {got:#?}"
         );
     }
 

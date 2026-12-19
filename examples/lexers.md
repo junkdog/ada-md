@@ -1648,7 +1648,7 @@ puts words.grep(/^p/i).first&.upcase || ?-
 ```rust
 //! Spans over a line.
 use regex::Regex;
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, ffi::CStr, fmt};
 
 /// A highlighted stretch of a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1679,6 +1679,18 @@ fn dated(name: &str) -> Option<(u16, u8)> {
     let re = Regex::new(r"^(?P<y>\d{4})-(?P<m>0[1-9]|1[0-2])-\d{2}_[\w-]+\.md$").ok()?;
     let c = re.captures(name)?;
     Some((c["y"].parse().ok()?, c["m"].parse().ok()?))
+}
+
+bitflags::bitflags! {
+    /// What a span is.
+    pub struct Flags: u8 {
+        const BOLD = 1 << 0;
+        const LINK = Self::BOLD.bits() << 1;
+    }
+}
+
+fn r#type(r#match: &str) -> &'static CStr {
+    if r#match.is_empty() { c"none\n" } else { cr#"a "raw" C string"# }
 }
 
 macro_rules! span { ($t:expr) => { Span { text: $t, kind: 0 } }; }
