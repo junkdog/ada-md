@@ -3,6 +3,44 @@
 The important changes in each release of ada, newest first. A release includes the changes of the pre-releases
 before it.
 
+## [1.4.0](https://github.com/junkdog/ada-md/compare/v1.3.0..v1.4.0) (unreleased)
+
+ada 1.4 reads markdown with a parser of its own. Parsing was the largest part of opening or printing a large note,
+and a general-purpose parser couldn't stop at the first screen or redo only what a reload changed. ada's parser
+can, reads straight into what ada draws. A large note now shows its first screen at once, reloads up to ten times
+faster and takes up to half the memory. Vue, Svelte, Protocol Buffers and HTTP join, 80 languages in all, and
+diagrams draw what connects heavier than the boxes around it.
+
+### Highlighting
+
+- Vue and Svelte, with their scripts, styles and template expressions.
+- Protocol Buffers and its text format, with regexes in validation rules.
+- HTTP messages and `.http` files, their bodies and scripts in their languages.
+
+### Diagrams
+
+- Lifelines, messages and edges heavy, boxes and frames light; `diagram_lines = "uniform"` for the old look.
+
+### Performance
+
+- A large note's first screen before the rest is parsed and laid out: a 2 MB note in 2.7 ms instead of 18.8.
+- A reload redoes only the blocks around what changed (a 2 MB note: 22.4 → 2.1 ms), its search too.
+- Printing on threads: a 2 MB note 21.3 → 8.8 ms.
+- A 2 MB note in the viewer takes 28.6 MiB instead of 53.0.
+- Large logs and code files in a seventh of the memory (an 80 MB log: 762 → 112 MiB), searched five times as fast.
+- Small notes print 27% faster, code files and previews about 15%; every start is shorter and lighter.
+- The binary is 26 KB smaller, with five languages more.
+
+### Fixes
+
+- A cursor move to a huge column in piped colored text no longer exhausts memory.
+- An image in kitty shows again once a popup over it closes.
+- A preview's `--line` past 2,000 is printed.
+
+### Library
+
+- Pin the library with `=1.4.0`. `doc::parse` is ada's own parser; `doc::options` and pulldown-cmark are gone.
+
 ## [1.3.0](https://github.com/junkdog/ada-md/compare/v1.2.0..v1.3.0) (2026-12-13)
 
 ada 1.3 follows a growing input as `tail -f` does, lists a source file's definitions under `o`, and links a

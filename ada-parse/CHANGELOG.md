@@ -5,6 +5,27 @@ The important changes in each release of ada-parse, newest first. ada-parse is v
 [changelog](https://github.com/junkdog/ada-md/blob/main/CHANGELOG.md). Items under `#[doc(hidden)]` are ada's and may
 change in any release.
 
+## [1.4.0](https://github.com/junkdog/ada-md/compare/v1.3.0..v1.4.0) (unreleased)
+
+80 languages, up from 75: Protocol Buffers and its text format, Vue, Svelte and HTTP.
+
+### Languages
+
+- Protocol Buffers (proto2, proto3, editions) and its text format, a validation rule's regexes as regexes.
+- Vue and Svelte components: scripts and styles in JavaScript, TypeScript, CSS or SCSS by their `lang`, expressions
+  as TypeScript.
+- HTTP messages and `.http` files (IntelliJ's, VS Code's REST Client): bodies by their `Content-Type`, scripts as
+  JavaScript.
+
+### Behavior
+
+- YAML's tags and bash's runs of words lex in linear time on a long line.
+- TypeScript's and TSX's calls carry `meta.function-call`; their kind numbers from 187 on moved.
+
+### API
+
+- `Lang::Protobuf`, `TextProto`, `Vue`, `Svelte` and `Http`, found by `from_token` and `from_file_name`.
+
 ## [1.3.0](https://github.com/junkdog/ada-md/compare/v1.2.0..v1.3.0) (2026-12-13)
 
 75 languages, up from 73: R and Zig.
