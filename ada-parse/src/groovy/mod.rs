@@ -6,8 +6,9 @@
 //! five bits a level): parentheses (a call's, colored, and a group's), braces, brackets, and a
 //! string's `${…}`. A string continued past a line's end (`'''`, `"""`, slashy, dollar-slashy) and
 //! a block comment are a mode ([`Scan::mode`]); the strings whose `${` is open are a nibble each
-//! ([`Scan::skinds`]), and the code inside a `${…}` fills its plain text with its string's
-//! ([`Scan::fill`]). Kinds are bat's leaves.
+//! ([`Scan::skinds`]); the code inside a `${…}` is read as code, its plain names plain, as
+//! JavaScript's and Python's interpolations are (X-205; bat's keep the string's scope under them).
+//! Kinds are bat's leaves.
 
 mod doc;
 #[cfg(test)]
@@ -819,10 +820,6 @@ struct Scan<'b, 'c, K: Sink> {
     skinds: u32,
     /// A SQL string's context, or a regex string's state, across a `${…}` or a line's end.
     ctx: u8,
-    /// The text kind the plain bytes inside a `${…}` take (its string's), 0 outside one.
-    fill: u16,
-    /// Where the writes inside a `${…}` end, for the plain text after them.
-    gap: usize,
     // The line's own, reset at its start:
     /// The previous significant token ([`P_START`]…).
     prev: u8,
@@ -852,8 +849,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             mode: M_CODE,
             skinds: 0,
             ctx: 0,
-            fill: 0,
-            gap: 0,
             prev: P_START,
             head: H_NONE,
             carried: H_NONE,
@@ -919,54 +914,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// A write: one call on the run sink.
     #[inline(always)]
     fn put(&mut self, s: usize, e: usize, kind: u16) {
-        if self.fill != 0 {
-            return self.put_fill(s, e, kind);
-        }
         self.k.merge_call(&mut self.out, s, e, kind);
     }
 
     /// A write inlined, for the common tokens.
     #[inline(always)]
     fn put_hot(&mut self, s: usize, e: usize, kind: u16) {
-        if self.fill != 0 {
-            return self.put_fill(s, e, kind);
-        }
         self.k.merge(&mut self.out, s, e, kind);
-    }
-
-    /// A write inside a `${…}`: the plain text before it as its string's, then it.
-    #[cold]
-    #[inline(never)]
-    fn put_fill(&mut self, s: usize, e: usize, kind: u16) {
-        if s > self.gap {
-            self.k.merge_call(&mut self.out, self.gap, s, self.fill);
-        }
-        self.k.merge_call(
-            &mut self.out,
-            s,
-            e,
-            if kind == PLAIN { self.fill } else { kind },
-        );
-        self.gap = self.gap.max(e);
-    }
-
-    /// The plain text inside a `${…}` up to `p` as its string's.
-    #[inline(always)]
-    fn fill_to(&mut self, p: usize) {
-        if self.fill != 0 && p > self.gap {
-            self.k.merge_call(&mut self.out, self.gap, p, self.fill);
-            self.gap = p;
-        }
-    }
-
-    /// The fill the strings whose `${` is open give ([`Scan::skinds`] in code): the
-    /// innermost's text, or none; its mark past `at`, where the scan stands (what's before it is
-    /// written: a comment's, a string's, an inner `${…}`'s).
-    #[inline(always)]
-    fn refill(&mut self, at: usize) {
-        let sk = (self.skinds & 15) as u8;
-        self.fill = if sk != 0 { flavor(sk) + TEXT } else { 0 };
-        self.gap = self.gap.max(at);
     }
 
     #[inline(always)]
@@ -1004,12 +958,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.carried = H_NONE;
         self.chain_end = 0;
         self.callw = (0, usize::MAX);
-        self.fill = 0;
-        self.gap = 0;
-        if self.skinds != 0 && self.mode == M_CODE {
-            // inside a `${…}` open across lines
-            self.refill(0);
-        }
         let p = match self.mode {
             M_CODE => {
                 if self.b.starts_with(b"#!") && self.depth == 0 {
@@ -1022,10 +970,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             M_DOC => self.doc(0, false),
             _ => self.string_rest(),
         };
-        if self.skinds != 0 && self.fill == 0 && self.mode == M_CODE {
-            // a comment that ended on the line inside a `${…}`
-            self.refill(p);
-        }
         if SHARED {
             self.code_shared(p);
         } else {
@@ -1039,7 +983,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// line's `{`.
     #[inline(always)]
     fn line_end(&mut self) {
-        if self.fill != 0 && self.mode == M_CODE {
+        if self.skinds != 0 && self.mode == M_CODE {
+            // a `${…}` open
             self.line_end_cold();
         }
         if !SOL {
@@ -1055,8 +1000,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     #[cold]
     #[inline(never)]
     fn line_end_cold(&mut self) {
-        let n = self.b.len();
-        self.fill_to(n);
         // the `${…}` of a `"…"` string ends with its line (bat's `(?=\n)`), and so does its
         // string; a slashy string's (bat's `\n`) ends, its string goes on
         loop {
@@ -1075,7 +1018,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 break;
             }
         }
-        self.fill = 0;
     }
 
     /// `#!` at a line's start: bat's `^(#!).+$`.

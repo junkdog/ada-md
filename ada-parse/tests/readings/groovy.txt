@@ -147,9 +147,7 @@
        "\"" string.quoted.double.groovy punctuation.definition.string.begin.groovy
        "Hi " string.quoted.double.groovy
        "${" string.quoted.double.groovy punctuation.section.embedded.groovy
-       "name" string.quoted.double.groovy
        "." punctuation.accessor.dot.groovy
-       "toUpperCase" string.quoted.double.groovy
        "(" punctuation.definition.method-parameters.begin.groovy
        ")" punctuation.definition.method-parameters.end.groovy
        "}" string.quoted.double.groovy punctuation.section.embedded.groovy
@@ -159,14 +157,10 @@
        "size" string.quoted.double.groovy variable.other.interpolated.groovy
        " of " string.quoted.double.groovy
        "${" string.quoted.double.groovy punctuation.section.embedded.groovy
-       "items" string.quoted.double.groovy
        "." punctuation.accessor.dot.groovy
-       "size" string.quoted.double.groovy
        "(" punctuation.definition.method-parameters.begin.groovy
        ")" punctuation.definition.method-parameters.end.groovy
-       " " string.quoted.double.groovy
        "+" keyword.operator.arithmetic.groovy
-       " " string.quoted.double.groovy
        "1" constant.numeric.groovy
        "}" string.quoted.double.groovy punctuation.section.embedded.groovy
        "\"" string.quoted.double.groovy punctuation.definition.string.end.groovy
@@ -262,7 +256,6 @@
        ">" string.quoted.double.groovy keyword.operator.comparison.sql
        " " string.quoted.double.groovy
        "${" string.quoted.double.groovy punctuation.section.embedded.groovy
-       "age" string.quoted.double.groovy
        "}" string.quoted.double.groovy punctuation.section.embedded.groovy
        "\"" string.quoted.double.groovy punctuation.definition.string.end.groovy
        ")" punctuation.definition.method-parameters.end.groovy
@@ -308,7 +301,6 @@
        "$/" string.quoted.other.dollar-slashy.groovy punctuation.definition.string.begin.groovy
        "dollar " string.quoted.other.dollar-slashy.groovy
        "${" string.quoted.other.dollar-slashy.groovy punctuation.section.embedded.groovy
-       "p" string.quoted.other.dollar-slashy.groovy
        "}" string.quoted.other.dollar-slashy.groovy punctuation.section.embedded.groovy
        " slashy " string.quoted.other.dollar-slashy.groovy
        "$$" string.quoted.other.dollar-slashy.groovy constant.character.escape.groovy
@@ -343,7 +335,6 @@
        "\"" string.quoted.double.groovy punctuation.definition.string.begin.groovy
        "echo " string.quoted.double.groovy
        "${" string.quoted.double.groovy punctuation.section.embedded.groovy
-       "env" string.quoted.double.groovy
        "." punctuation.accessor.dot.groovy
        "BUILD_ID" constant.other.groovy
        "}" string.quoted.double.groovy punctuation.section.embedded.groovy

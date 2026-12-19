@@ -39,9 +39,22 @@ fn strings_and_templates() {
     let t = toks(r#"def x = "a ${b + 1} $c.d e""#);
     assert!(leaf(&t, 0, "${").starts_with("punctuation.section.embedded"));
     assert!(leaf(&t, 0, "d").starts_with("variable.other.interpolated"));
-    // the plain code inside `${…}` takes its string's color
-    assert_eq!(leaf(&t, 0, "b "), "string.quoted.double.groovy");
+    // the code inside `${…}` is code: its plain names plain, not its string's text (X-205)
+    assert_eq!(leaf(&t, 0, "b"), "<none>");
+    assert_eq!(leaf(&t, 0, "b "), "<none>");
     assert_eq!(leaf(&t, 0, "+"), "keyword.operator.arithmetic.groovy");
+    assert_eq!(leaf(&t, 0, " e"), "string.quoted.double.groovy");
+    let t = toks(r#"version = "${project.version}" + "a${t.n()}b""#);
+    for name in ["project", "version", "t", "n"] {
+        assert!(
+            t[0].iter()
+                .all(|(s, _)| !s.contains(name) || s == "version = "),
+            "{name}: {:?}",
+            t[0]
+        );
+    }
+    assert_eq!(leaf(&t, 0, "."), "punctuation.accessor.dot.groovy");
+    assert_eq!(leaf(&t, 0, "b"), "string.quoted.double.groovy");
 }
 
 #[test]
@@ -60,7 +73,9 @@ fn slashy_strings_where_an_operand_starts() {
 #[test]
 fn strings_across_lines() {
     let t = toks("def a = \"\"\"x ${\n  y\n} z\"\"\"\ndef b = '''\nq'''\nc = 1");
-    assert_eq!(leaf(&t, 1, "  y"), "string.quoted.double.block.groovy");
+    // the `${…}`'s code across lines is code: `y` plain (X-205)
+    assert_eq!(leaf(&t, 1, "  y"), "<none>");
+    assert_eq!(leaf(&t, 1, "y"), "<none>");
     assert_eq!(leaf(&t, 2, "}"), "punctuation.section.embedded.groovy");
     assert_eq!(leaf(&t, 2, " z"), "string.quoted.double.block.groovy");
     assert_eq!(leaf(&t, 4, "q"), "string.quoted.single.block.groovy");
@@ -216,7 +231,9 @@ fn sql_and_regexes() {
         "sql.eachRow(\"select a from t where id = ${id}\") {}\nsql.execute '''\n  delete from t\n'''\nx =~ /a+/\nPattern.compile(\"\\\\d+\")\n\"a\".matches(\"[a-c]\")",
     );
     assert_eq!(leaf(&t, 0, "select"), "keyword.other.DML.sql");
-    assert_eq!(leaf(&t, 0, "id"), "string.quoted.double.groovy");
+    // the `${id}` in SQL's string: code, its name plain (X-205)
+    assert_eq!(leaf(&t, 0, "id"), "<none>");
+    assert_eq!(leaf(&t, 0, "${"), "punctuation.section.embedded.groovy");
     assert_eq!(leaf(&t, 2, "delete"), "keyword.other.DML.sql");
     assert_eq!(leaf(&t, 4, "+"), "keyword.operator.quantifier.regexp");
     assert_eq!(
@@ -322,9 +339,10 @@ fn long_lines_lex_in_linear_time() {
 }
 
 #[test]
-fn a_fill_starts_where_the_scan_stands() {
+fn spans_ordered_past_a_comment_in_nested_templates() {
     // a block comment open in a `${…}` inside another, closed on the next line before the inner
-    // `}`: the outer `${…}`'s fill starts past the comment (the fuzzer's spans out of order)
+    // `}`: the spans after it stay in order (the fuzzer's spans out of order, when the code in a
+    // `${…}` was filled with its string's text before X-205)
     let text = "\"${\"${/*\n*/}\n\"${x ##*/}\"\nz = 1";
     let mut st = State::default();
     let mut v: Vec<Span> = Vec::new();

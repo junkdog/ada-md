@@ -1691,6 +1691,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 _ if act == A_NAME => {
                     let e = name_end(b, p);
+                    // a macro's raw or byte string among the parameters (`e in r"\d+"`, X-204)
+                    if e - p <= 2
+                        && matches!(b.get(e), Some(b'"' | b'#' | b'\''))
+                        && let Some(q) = self.prefixed(p)
+                    {
+                        return Some(q);
+                    }
                     self.prev = P_VALUE;
                     if e - p == 4 && has(b, p, b"self") {
                         self.prev = P_PARAM;
@@ -1928,6 +1935,15 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 _ if act == A_NAME && self.prev != P_STRUCT => Some(name_end(b, p)),
                 b':' if b.get(p + 1) != Some(&b':') => Some(p + 1),
+                // no head before its `where` holds an operator or a literal: a macro's words
+                // (`struct X(Color) => |this| …`), the code's from here
+                b'=' | b'|' | b'"' | b'.' | b'!' | b'&' | b'*' | b'+' | b'-' | b'?' | b'@'
+                | b'%' | b'^' | b'~'
+                    if top == F_STRUCT_HEAD =>
+                {
+                    self.pop_code();
+                    Some(p)
+                }
                 b'$' => {
                     // a macro's `struct $name`: the name; past it a `$` ends a misread head
                     if self.prev == P_STRUCT
@@ -2097,6 +2113,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             b'+' | b'?' => Some(self.tok(p, p + 1, OPERATOR)),
             _ if act == A_NAME => {
                 let e = name_end(b, p);
+                // a const generic's byte or byte string (`ascii_char::<b'('>`)
+                if e - p <= 2
+                    && matches!(b.get(e), Some(b'"' | b'#' | b'\''))
+                    && let Some(q) = self.prefixed(p)
+                {
+                    return Some(q);
+                }
                 if b.get(e) == Some(&b'!') {
                     // a macro in a type (`Token![,]`): its brackets hold code
                     let (frame, leaf) = match b.get(e + 1) {
@@ -2128,6 +2151,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let b = self.b;
         if act == A_NAME {
             let e = name_end(b, p);
+            // a literal in a type's place: a macro's (`d in r"…"`) or a const generic's (`<b'('>`)
+            if e - p <= 2
+                && matches!(b.get(e), Some(b'"' | b'#' | b'\''))
+                && let Some(q) = self.prefixed(p)
+            {
+                return Some(q);
+            }
             return Some(self.type_name(p, e, generic, if ret { F_RET_TYPE } else { 0 }));
         }
         if act == A_DIGIT && !ret {
@@ -2153,8 +2183,17 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             b'\'' => match ident_end(b, p + 1) {
                 Some(e) if b.get(e) != Some(&b'\'') => self.tok(p, e, LIFETIME),
-                _ => p + 1,
+                // a const generic's character (`foo::<'x'>`): its brackets aren't the type's
+                _ => match self.character(p, p, true) {
+                    Some(e) => {
+                        self.prev = P_VALUE;
+                        e
+                    }
+                    None => p + 1,
+                },
             },
+            // a macro's string in a type's place (proptest's `d in "[a-z]+"`)
+            b'"' if !ret => self.dquote(p),
             b':' if next == Some(b':') => {
                 self.prev = P_PATH;
                 self.tok(p, p + 2, PATH_ACCESSOR)
@@ -3364,6 +3403,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 match c {
                     b'=' => Some(self.token(p, 1, OPERATOR)),
                     b']' => Some(self.close(p, GROUP_END)),
+                    // a raw or byte string's prefix before its name (`#[doc = r#"…"#]`, X-203)
+                    b'b' | b'r'
+                        if matches!(&b[p..word_end(b, p)], b"b" | b"br" | b"r")
+                            && let Some(q) = self.string_at(p) =>
+                    {
+                        Some(q)
+                    }
                     _ => match ident_end(b, p) {
                         Some(e) => {
                             self.put(p, e, ANNOTATION);
@@ -4163,6 +4209,77 @@ mod tests {
         has(&l, "a", "variable.parameter.rust");
         has(&l, "x", "variable.parameter.rust");
         has(&l, "map", "support.function.rust");
+    }
+
+    /// A raw string after an attribute's `=` (X-203): one string to its closing `"#`, the lines
+    /// after it code (palette's `concat!(r#""<span id=""#, …)` made the rest of a file a string).
+    #[test]
+    fn raw_strings_in_an_attributes_value() {
+        let l = [
+            r##"#[doc = r#"hashed "raw""#]"##,
+            "struct B;",
+            r##"#[doc = concat!(r#""<span id=""#, "x", r#"">"#)]"##,
+            "pub struct S;",
+            r##"get_doc!(#[doc = "s\"" r#"r#""#]);"##,
+            r#"fn after() { let s = "ok"; }"#,
+        ];
+        let raw = "meta.annotation.rust string.quoted.double.raw.rust";
+        has(&l, r#"hashed "raw""#, raw);
+        has(&l, r#""<span id=""#, raw);
+        has(&l, r#"">"#, raw);
+        has(&l, r##"r#""##, raw);
+        has(&l, "r", &format!("{raw} storage.type.string.rust"));
+        has(&l, "B", "entity.name.struct.rust");
+        has(&l, "S", "entity.name.struct.rust");
+        has(&l, "ok", "string.quoted.double.rust");
+        // a name that only looks like a prefix stays the attribute's
+        has(
+            &["#[r]", "#[b = 1]"],
+            "r",
+            "meta.annotation.rust variable.annotation.rust",
+        );
+    }
+
+    /// Literals in a type's place (X-204): a const generic's character or byte, a macro's
+    /// string among a function's parameters, the code after a macro's `struct X(T) =>`.
+    #[test]
+    fn literals_in_a_types_place() {
+        let l = [
+            "let a = ascii_char::<b'('>(input);",
+            "let v = foo::<'x'>(y);",
+            r#"let s = "after";"#,
+            r#"fn f(d in "[a-z]{0,12}", e in r"\d+") {"#,
+            r#"    let t = "body";"#,
+            "}",
+            r#"struct S(Color) => |t| match t { _ => w!(f, "30"), }"#,
+            r#"_ => write!(f, "{}", 1),"#,
+            r#"let z = "ok";"#,
+        ];
+        has(&l, "(", "string.quoted.single.rust");
+        has(
+            &l,
+            "b",
+            "string.quoted.single.rust storage.type.string.rust",
+        );
+        has(&l, "x", "string.quoted.single.rust");
+        has(&l, ">", "punctuation.definition.generic.end.rust");
+        has(&l, "after", "string.quoted.double.rust");
+        has(&l, "[a-z]{0,12}", "string.quoted.double.rust");
+        has(&l, r"\d+", "string.quoted.double.raw.rust");
+        has(&l, "body", "string.quoted.double.rust");
+        has(&l, "30", "string.quoted.double.rust");
+        has(&l, "ok", "string.quoted.double.rust");
+        // a lifetime in a generic is still one, a struct's head and fields as before
+        has(
+            &["fn f<'a>(x: &'a T<'a>) {}"],
+            "'a",
+            "storage.modifier.lifetime.rust",
+        );
+        has(
+            &["struct S<T: ?Sized + 'a>(pub T) where T: Fn(u8) -> u8;"],
+            "S",
+            "entity.name.struct.rust",
+        );
     }
 
     /// A block lexed in one call lexes as its lines one at a time: the scan kept across them

@@ -336,7 +336,6 @@ impl<K: Sink> Scan<'_, '_, K> {
     pub(super) fn string_rest(&mut self) -> usize {
         let sk = self.resume();
         self.mode = M_CODE;
-        self.refill(0);
         self.string_any(0, sk)
     }
 
@@ -488,7 +487,6 @@ impl<K: Sink> Scan<'_, '_, K> {
                 self.put(q, q + 2, text + EMBED);
                 self.suspend(full);
                 self.push(F_TMPL);
-                self.refill(q + 2);
                 self.prev = P_START;
                 None
             }
@@ -517,11 +515,9 @@ impl<K: Sink> Scan<'_, '_, K> {
     #[cold]
     #[inline(never)]
     pub(super) fn template_close(&mut self, p: usize) -> usize {
-        self.fill_to(p);
         self.pop();
         let sk = self.resume();
         let sk = if sk == 0 { SK_DQ } else { sk };
-        self.refill(p);
         self.put(p, p + 1, flavor(sk) + EMBED);
         self.prev = P_VALUE;
         self.string_any(p + 1, sk)
@@ -591,8 +587,6 @@ impl<K: Sink> Scan<'_, '_, K> {
             self.k.close(self.out);
             let r = regex::embedded(b, q, self.ctx, embed, &mut at, self.out);
             self.k.reopen(self.out, 16);
-            // the regex's spans went to the sink directly: a `${…}`'s fill starts past them
-            self.gap = self.gap.max(at);
             let Some((e, st)) = r else {
                 break;
             };
@@ -655,8 +649,6 @@ impl<K: Sink> Scan<'_, '_, K> {
             self.k.close(self.out);
             let r = sql::embedded(line, q, self.ctx, &host, &mut self.sql, self.out);
             self.k.reopen(self.out, 16);
-            // SQL's spans went to the sink directly: a `${…}`'s fill starts past them
-            self.gap = self.gap.max(self.sql.at);
             let Some((e, ctx)) = r else {
                 break;
             };
@@ -686,7 +678,6 @@ impl<K: Sink> Scan<'_, '_, K> {
             self.k.close(self.out);
             let r = sql::embedded(b, n, self.ctx, &host, &mut self.sql, self.out);
             self.k.reopen(self.out, 16);
-            self.gap = self.gap.max(self.sql.at);
             if let Some((_, ctx)) = r {
                 self.ctx = ctx;
             }
