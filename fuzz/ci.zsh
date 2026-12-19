@@ -21,20 +21,29 @@
 #   ci.zsh union TARGET [DIR]          corpus/TARGET (fetched) with the inputs anywhere under DIR,
 #                                      as out/TARGET.tar.zst (`tokens`: DIR's tokens-LANG dirs to
 #                                      their languages')
-#   ci.zsh pack                        the local corpora as target/ci-seed/TARGET.tar.zst, for the
-#                                      `fuzz-corpus` release a first round starts from
-#   ci.zsh langs [BIN]                 fails unless `tokens`' languages (BIN's list) are LANGS's
+#   ci.zsh pack                        the live targets' local corpora as
+#                                      target/ci-seed/TARGET.tar.zst
+#   ci.zsh store                       `pack`, then the archives uploaded to the `fuzz-corpus`
+#                                      release, the store a round starts from while newer than
+#                                      the target's artifact
+#   ci.zsh langs [BIN]                 `tokens`' languages (BIN's list) against LANGS: names the
+#                                      ones without a row (a round runs them on the median row)
 #   ci.zsh flags TARGET                the target's libFuzzer flags a line each, `--`, then its
-#                                      corpus dirs beyond its own (cover.zsh runs with them)
+#                                      corpus dirs beyond its own (cover.zsh runs with them); a
+#                                      target without a row: -max_len=16384, and TARGET.dict
+#                                      when there is one
 #   ci.zsh build [TARGET]              the target, else every target, as CI and the local rounds
 #                                      build them (no sanitizer, debug assertions on); NOTC's
-#                                      without trace-compares, into target/notc; on the toolchain
-#                                      FUZZ_TOOLCHAIN names (`nightly`, CI's a dated one)
+#                                      without trace-compares, into target/notc; on the first
+#                                      toolchain of FUZZ_TOOLCHAIN's list that builds them
+#                                      (`nightly` alone by default; CI's: nightly, then a dated one)
 #   ci.zsh binary TARGET               the path of the target's binary as `build` leaves it
 #   ci.zsh fuzzers TARGET…             the targets' binaries as fuzzers.tar.zst, for CI's workers
+#   ci.zsh targets                     the fuzz targets, Cargo.toml's [[bin]]s
 #
-# The corpus's store between rounds is the `corpus-TARGET` artifact (kept 90 days), so nothing
-# is written to the repo or its releases. Inputs are named by their hash, so a union is a copy.
+# The corpus's store between rounds is the `corpus-TARGET` artifact (kept 90 days), or the
+# `fuzz-corpus` release's archive when that is newer (`store`, after a local cmin). Inputs are
+# named by their hash, so a union is a copy.
 # `tokens`' store is its languages' corpora, corpus/tokens-LANG (F-017): every input runs
 # through every one of its lexers otherwise (LANGS's 60), and one merge of them all takes hours.
 setopt err_exit pipe_fail no_unset extended_glob
@@ -50,8 +59,8 @@ summary() { print -r -- "$*" >> ${GITHUB_STEP_SUMMARY:-/dev/null} }
 # machine (`lang.zsh cmin tokens all`, out/lang/cmin-tokens-LANG.log; last 2026-11-14, before
 # round 14, and the dated rows below); the seconds, every row's, a -runs=0 replay of its corpus
 # by the binary CI runs, without trace-compares (2026-11-21, F-019; 3,187 s of one core with
-# them, 814 without), rounded up. A new language goes here first: the build checks the list
-# against the binary's (`langs`).
+# them, 814 without), rounded up. A new language runs on the rows' median until it has a row of
+# its own (`known`); the build's `langs` names such languages in its summary.
 LANGS=(
   nix 16545 58               php 13767 65               elixir 12137 42            ruby 11224 39
   objcpp 10805 24            scala 10142 19             objc 9482 16               java 9431 25
@@ -104,6 +113,32 @@ LANGS=(
 )
 typeset -A weight pass
 for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done
+# A language `tokens` has and LANGS lacks (a lexer added since): the rows' median weight and seed
+# pass, so a round runs it before it has a row of its own (`langs` names such languages)
+typeset -a ws=(${(on)${(v)weight}}) ps=(${(on)${(v)pass}})
+typeset DEFAULT_WEIGHT=$ws[$(( (${#ws} + 1) / 2 ))] DEFAULT_PASS=$ps[$(( (${#ps} + 1) / 2 ))]
+known() {
+  local l
+  for l in $@; do (( ${+weight[$l]} )) || weight[$l]=$DEFAULT_WEIGHT pass[$l]=$DEFAULT_PASS; done
+}
+
+# the fuzz targets, the [[bin]]s of Cargo.toml
+targets() { awk '/^\[\[bin\]\]/ { b = 1; next } b && /^name = / { gsub(/"/, "", $3); print $3; b = 0 }' $F/Cargo.toml }
+
+# lang_list: `tokens`' languages, the binary's list when it is built (CI's build job, after
+# `build`), else LANGS's rows; reply=(the languages), REPLY=binary or rows
+lang_list() {
+  local bin=$F/$(binary tokens)
+  [[ -x $F/target/ci/tokens ]] && bin=$F/target/ci/tokens
+  if [[ -x $bin ]]; then
+    print -n '\0x' > $F/out-lang-probe
+    # `list` exits non-zero after it prints
+    reply=($(ADA_FUZZ_LANGS=list $bin $F/out-lang-probe 2> /dev/null || true))
+    rm -f $F/out-lang-probe
+    (( ${#reply} )) && { REPLY=binary; return }
+  fi
+  reply=(${(k)weight}) REPLY=rows
+}
 
 # The targets built without trace-compares (F-019, F-021): libFuzzer's compare hooks are 51–72% of
 # `tokens`' time (F-018) and ~60% of `session`'s; without them a CI lane runs 2.6–3.5× the inputs and
@@ -124,8 +159,32 @@ binary() {
   fi
 }
 
+# build [TARGET]: on the first of FUZZ_TOOLCHAIN's toolchains (a list) that builds it, each
+# installed when missing: CI's `nightly` first, then a dated one that built a round, so a nightly
+# that breaks the build (F-025: 2026-12-17's, round 17) costs a second build, not a round, and the
+# pin needs no moving by hand while nightly builds
 build() {
-  local -a fz=(cargo +${FUZZ_TOOLCHAIN:-nightly} fuzz build -s none -a --target x86_64-unknown-linux-gnu)
+  local tc rc=1
+  for tc in ${=${FUZZ_TOOLCHAIN:-nightly}}; do
+    if ! rustup run $tc rustc -V > /dev/null 2>&1; then
+      rustup toolchain install --profile minimal $tc || { rc=$?; continue }
+    fi
+    rc=0
+    build_on $tc ${1:-} || rc=$?
+    if (( rc == 0 )); then
+      print "built on $tc ($(rustup run $tc rustc -V))"
+      summary "built on \`$tc\` ($(rustup run $tc rustc -V))"
+      return 0
+    fi
+    print -u2 "ci.zsh: the build on $tc failed (rc $rc)"
+    summary "the build on \`$tc\` failed (rc $rc)"
+  done
+  return $rc
+}
+
+build_on() {
+  local -a fz=(cargo +$1 fuzz build -s none -a --target x86_64-unknown-linux-gnu)
+  shift
   if [[ -n ${1:-} ]]; then
     if (( ${NOTC[(Ie)$1]} )); then
       CARGO_TARGET_DIR=$F/target/notc $fz --no-trace-compares $1
@@ -176,7 +235,12 @@ flags() {
     probe) args=(-max_len=4096) ;;
     sixel) args=(-max_len=8192) ;;
     roots) args=(-max_len=1024) ;;
-    *) die "no target $1" ;;
+    # a target added since, until it has a row: its own dictionary if it has one
+    *)
+      (( ${${(f)"$(targets)"}[(Ie)$1]} )) || die "no target $1 (the targets: ${(j:, :)${(f)"$(targets)"}})"
+      args=(-max_len=16384)
+      [[ -f $F/$1.dict ]] && args=(-dict=$1.dict $args)
+      ;;
   esac
 }
 
@@ -211,7 +275,12 @@ plan() {
     seen+=($t)
     if [[ $t == tokens:* ]]; then
       l=${t#tokens:} t=tokens
-      (( ${+weight[$l]} )) || die "no $l in LANGS"
+      lang_list
+      # before the build (CI's check) only LANGS's rows are known: a language new since is let by
+      if (( ! ${reply[(Ie)$l]} )); then
+        [[ $REPLY == rows ]] || die "no language $l in tokens (${(j:, :)${(@o)reply}})"
+        print -u2 "ci.zsh: $l has no LANGS row; the plan after the build checks it"
+      fi
     fi
     flags $t
     [[ $n == <1-> ]] || die "workers for $w: $n"
@@ -222,7 +291,10 @@ plan() {
     if [[ -n $l ]]; then
       for i in {1..$n}; do workers+=("{\"target\":\"$t\",\"shard\":$(( s + i )),\"langs\":\"$l\"}"); done
     elif [[ $t == tokens ]]; then
-      all=(${(k)weight}) rest=(${all:|pinned})
+      lang_list
+      all=($reply)
+      known $all
+      rest=(${all:|pinned})
       (( n <= ${#rest} )) || die "tokens=$n: more workers than its ${#rest} languages"
       deal $n $rest
       for i in {1..$n}; do workers+=("{\"target\":\"$t\",\"shard\":$(( s + i )),\"langs\":\"$reply[i]\"}"); done
@@ -236,10 +308,16 @@ plan() {
 }
 
 fetch() {
-  local t=$1 repo=${GITHUB_REPOSITORY:-junkdog/ada-md} id
+  local t=$1 repo=${GITHUB_REPOSITORY:-junkdog/ada-md} id art rel
   mkdir -p corpus/$t out
-  id=$(gh api "repos/$repo/actions/artifacts?name=corpus-$t&per_page=100" \
-    --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last | .id // empty')
+  # the newer of the round's artifact and the store's archive: a store refreshed after a round
+  # (`store`) needs its artifacts deleted no more
+  art=$(gh api "repos/$repo/actions/artifacts?name=corpus-$t&per_page=100" \
+    --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last // empty | "\(.id) \(.created_at)"')
+  rel=$(gh api repos/$repo/releases/tags/fuzz-corpus \
+    --jq ".assets[] | select(.name == \"$t.tar.zst\") | .updated_at" 2> /dev/null || true)
+  id=${art%% *}
+  [[ -n $art && -n $rel && ${art#* } < $rel ]] && id=''
   if [[ -n $id ]]; then
     gh api repos/$repo/actions/artifacts/$id/zip > out/corpus-$t.zip
     unzip -o -q out/corpus-$t.zip -d out
@@ -326,7 +404,7 @@ lane() {
 run_langs() {
   local secs=$1 bin=$2 l rc=0
   local -a langs=(${(s:,:)3}) lanes pids
-  for l in $langs; do (( ${+weight[$l]} )) || die "no $l in LANGS"; done
+  known $langs
   local c=$(nproc)
   (( c <= ${#langs} )) || c=${#langs}
   local forks=$(( $(nproc) / c ))
@@ -413,10 +491,13 @@ union() {
 
 pack() {
   local d
+  local -a live=(${(f)"$(targets)"}) have=(corpus/^*-*(N/:t))
   mkdir -p target/ci-seed
-  # a target's corpus, not lang.zsh's corpus/TARGET-LANG (its inputs again); for `tokens` the
-  # other way around, its languages' corpora (corpus/tokens, their union, stays home)
-  for d in corpus/^*-*(/:t); do
+  rm -f target/ci-seed/*.tar.zst(N)
+  # a live target's corpus (not a retired one's), not lang.zsh's corpus/TARGET-LANG (its inputs
+  # again); for `tokens` the other way around, its languages' corpora (corpus/tokens, their union,
+  # stays home)
+  for d in ${live:*have}; do
     if [[ $d == tokens ]]; then
       tar -C corpus -cf - corpus/tokens-*(/:t) | zstd -19 -T0 -q > target/ci-seed/$d.tar.zst
     else
@@ -426,6 +507,16 @@ pack() {
   /usr/bin/ls -la target/ci-seed
 }
 
+# store: the local corpora packed and uploaded as the `fuzz-corpus` release's archives, the store
+# a round starts from while they are newer than its target's artifact (`fetch`). Bring a round's
+# corpora home (runbook §5) and cmin them before, or its inputs are left out
+store() {
+  local repo=${GITHUB_REPOSITORY:-junkdog/ada-md}
+  pack
+  gh release upload fuzz-corpus -R $repo --clobber target/ci-seed/*.tar.zst
+  print "store: ${#${(@f)"$(print -rl -- target/ci-seed/*.tar.zst)"}} archives uploaded"
+}
+
 langs() {
   local bin=${1:-$F/$(binary tokens)}
   [[ $bin == /* ]] || bin=$CALLER/$bin
@@ -433,11 +524,20 @@ langs() {
   print -n '\0x' > out-lang-probe
   local -a known=($(ADA_FUZZ_LANGS=list $bin out-lang-probe 2> /dev/null))
   rm -f out-lang-probe
+  (( ${#known} )) || die "no languages from $bin"
   local -a have=(${(k)weight})
   local -a missing=(${known:|have}) extra=(${have:|known})
-  (( ${#missing} == 0 && ${#extra} == 0 )) ||
-    die "tokens' languages and LANGS differ: not in LANGS: ${missing:-none}; not in tokens: ${extra:-none}"
-  print "tokens: ${#known} languages, as LANGS"
+  print "tokens: ${#known} languages"
+  # a note, not a failure: a round runs a new language on the median row, and a row whose lexer
+  # went is never dealt (plan deals the binary's languages)
+  if (( ${#missing} )); then
+    print "tokens: not in LANGS, run on the median weight $DEFAULT_WEIGHT and pass $DEFAULT_PASS s: ${(@o)missing}"
+    summary "**tokens**: not in LANGS (\`ci.zsh\`), run on the median weight and seed pass: ${(@o)missing}"
+  fi
+  if (( ${#extra} )); then
+    print "tokens: in LANGS, not in tokens: ${(@o)extra}"
+    summary "**tokens**: in LANGS, not in tokens: ${(@o)extra}"
+  fi
 }
 
 case ${1:-} in
@@ -446,10 +546,12 @@ case ${1:-} in
   run) run "${2:?target}" "${3:?seconds}" "${4:-}" ;;
   union) union "${2:?target}" "${3:-}" ;;
   pack) pack ;;
+  store) store ;;
+  targets) targets ;;
   langs) langs "${2:-}" ;;
   flags) flags "${2:?target}"; print -rl -- $args -- $dirs ;;
   build) build "${2:-}" ;;
   binary) binary "${2:?target}" ;;
   fuzzers) shift; (( $# )) || die "fuzzers: no targets"; fuzzers $@ ;;
-  *) die "usage: ci.zsh plan|fetch|run|union|pack|langs|flags|build|binary|fuzzers …" ;;
+  *) die "usage: ci.zsh plan|fetch|run|union|pack|store|langs|flags|build|binary|fuzzers|targets …" ;;
 esac

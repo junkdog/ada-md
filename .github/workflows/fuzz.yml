@@ -31,10 +31,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # a dated nightly, moved by hand once a newer one builds the targets: 2026-12-17's rejected
-  # anpa 0.13's `impl Trait` returns (E0311) and failed round 17's first build. `ci.zsh build`
-  # builds on it
-  FUZZ_TOOLCHAIN: nightly-2026-12-13
+  # `ci.zsh build` builds on the first of these that builds the targets: nightly, then a dated
+  # one that built a round (2026-12-17's nightly rejected anpa 0.13's `impl Trait` returns, E0311,
+  # and failed round 17's first build, F-025)
+  FUZZ_TOOLCHAIN: nightly nightly-2026-12-13
 
 jobs:
   build:
@@ -42,19 +42,21 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       workers: ${{ steps.plan.outputs.workers }}
-      targets: ${{ steps.plan.outputs.targets }}
+      targets: ${{ steps.check.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
       - name: 🔧 zsh
         run: sudo apt-get update && sudo apt-get install -y zsh
-      - name: 📋 Plan
-        id: plan
-        run: zsh fuzz/ci.zsh plan "$WORKERS" | tee -a "$GITHUB_OUTPUT"
+      # the workers' spec checked before the build; the plan itself after it, from the built
+      # `tokens`' languages (a lexer without a LANGS row is dealt too)
+      - name: 📋 Check the workers
+        id: check
+        run: zsh fuzz/ci.zsh plan "$WORKERS" | grep '^targets=' | tee -a "$GITHUB_OUTPUT"
         env:
           WORKERS: ${{ inputs.workers }}
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
+          toolchain: nightly
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz@0.13.2
@@ -72,7 +74,12 @@ jobs:
           zsh ci.zsh fuzzers $(jq -r '.[]' <<< "$TARGETS")
           if jq -e 'index("tokens")' <<< "$TARGETS" > /dev/null; then zsh ci.zsh langs; fi
         env:
-          TARGETS: ${{ steps.plan.outputs.targets }}
+          TARGETS: ${{ steps.check.outputs.targets }}
+      - name: 📋 Plan
+        id: plan
+        run: zsh fuzz/ci.zsh plan "$WORKERS" | grep '^workers=' | tee -a "$GITHUB_OUTPUT"
+        env:
+          WORKERS: ${{ inputs.workers }}
       - uses: actions/upload-artifact@v7
         with:
           name: fuzzers
