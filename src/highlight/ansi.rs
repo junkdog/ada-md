@@ -38,6 +38,12 @@ const PALETTE_MAX: usize = 0x6000;
 const EXACT: usize = 0x5000;
 const NEAR: usize = 0x5c00;
 
+/// The column past which a cursor move (`ESC [ C`, `a`, `G`, `` ` ``) takes no line, as a
+/// terminal's right margin stops one: wider than any terminal. Uncapped, one `ESC [ 4294967295 ``
+/// filled a row with four billion cells, a 100 GB allocation (fuzz round 18's `session`), and
+/// a run of moves on short lines made a text hundreds of times its input's size.
+const MOVE_MAX: usize = 1024;
+
 /// The rule of a line's fill (PGR-007), the row's background past its text: the line's last two
 /// runs, both empty, this rule's and then the fill's palette entry's, after the text's runs, so
 /// that no run of its text takes the entry's run over.
@@ -270,12 +276,13 @@ pub fn shown(colored: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// `colored` without a last line that shows nothing (escapes after the last newline, PGR-008):
-/// the text [`shown`] has a line for each of its lines, and its highlighting the same.
+/// `colored` without a last line that shows nothing (escapes after the last newline, PGR-008,
+/// or a `\r` the rest of the line writes nothing after, `\r\t`): the text [`shown`] has a line
+/// for each of its lines, and its highlighting the same.
 pub(super) fn lines_of(colored: &str) -> &str {
     let tail = colored.rfind('\n').map_or(0, |nl| nl + 1);
     let last = &colored[tail..];
-    if last.is_empty() || !has_escape_or_moves(last) {
+    if last.is_empty() || !may_show_less(last) {
         return colored;
     }
     let mut shown = Shown::default();
@@ -286,8 +293,12 @@ pub(super) fn lines_of(colored: &str) -> &str {
     }
 }
 
-fn has_escape_or_moves(line: &str) -> bool {
-    memchr::memchr2(0x1b, 0x08, line.as_bytes()).is_some()
+/// A line [`shown`] may show less of than its bytes: one with an escape, a `\r` or a
+/// backspace, the bytes `shown` reads a line cell by cell for (fuzz round 18's `print`: `\r\t`
+/// showed as no line, while its highlighting, which looked for escapes and backspaces alone,
+/// kept one).
+fn may_show_less(line: &str) -> bool {
+    memchr::memchr3(0x1b, b'\r', 0x08, line.as_bytes()).is_some()
 }
 
 /// A line as a terminal shows it: its text without its escapes, where its pen changes in it,
@@ -433,9 +444,10 @@ impl Shown {
                             }
                             _ => {}
                         },
-                        b'C' | b'a' => col += n,
+                        // on to `MOVE_MAX` at most; text written past it stays where it is
+                        b'C' | b'a' => col = col.max(col.saturating_add(n).min(MOVE_MAX)),
                         b'D' => col = col.saturating_sub(n),
-                        b'G' | b'`' => col = n - 1,
+                        b'G' | b'`' => col = (n - 1).min(MOVE_MAX),
                         _ => {}
                     }
                     // a move ends a strike
@@ -1222,6 +1234,13 @@ mod tests {
             ("\x1b[m", 0),
             ("a\n\x1b[m\x1b[K", 1),
             ("a\n\x1b[mb", 2),
+            // a `\r` with nothing written after it (fuzz round 18's `print`)
+            ("\r\t", 0),
+            ("a\n\r\t", 1),
+            // a `\r` that ends the text ends its line, as a CRLF's does: a line on both sides
+            ("a\n\r", 2),
+            ("a\n\rb", 2),
+            ("a\r\n", 1),
         ] {
             let spans = super::super::highlight(1, super::super::ANSI, text, &st);
             assert_eq!(spans.line_count(), lines, "{text:?}");
@@ -1231,6 +1250,44 @@ mod tests {
                 lines,
                 "{text:?}"
             );
+        }
+    }
+
+    /// A cursor move goes no further than `MOVE_MAX` (fuzz round 18's `session`: `ESC [
+    /// 4294967295 `` asked for four billion cells), and text written past it stays.
+    #[test]
+    fn a_move_stops_at_the_margin() {
+        let max = super::MOVE_MAX;
+        let pad = |n: usize| " ".repeat(n);
+        for (text, want) in [
+            (
+                "\x1b[31ma\x1b[m\n\x1b[4294967295`x".to_string(),
+                format!("a\n{}x", pad(max)),
+            ),
+            (
+                "\x1b[31ma\x1b[m\n\x1b[99999999999Gx".into(),
+                format!("a\n{}x", pad(max)),
+            ),
+            (
+                "\x1b[31ma\x1b[m\n\x1b[4294967295Cx".into(),
+                format!("a\n{}x", pad(max)),
+            ),
+            (
+                "\x1b[31ma\x1b[m\n\x1b[1000C\x1b[1000Cx".into(),
+                format!("a\n{}x", pad(max)),
+            ),
+            (
+                "\x1b[31ma\x1b[m\n\x1b[1000ax".into(),
+                format!("a\n{}x", pad(1000)),
+            ),
+            // written past the margin, a move on leaves the cursor where it is
+            (
+                format!("\x1b[31ma\x1b[m\n{}\x1b[5Cx", "b".repeat(max + 3)),
+                format!("a\n{}x", "b".repeat(max + 3)),
+            ),
+            ("\x1b[31ma\x1b[m\n\x1b[3`x".into(), "a\n  x".into()),
+        ] {
+            assert_eq!(super::shown(&text), want, "{text:?}");
         }
     }
 
