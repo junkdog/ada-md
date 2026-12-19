@@ -417,7 +417,7 @@ std::sys::thread_local::native::eager::destroy::<core::cell::Cell<ada::highlight
 __rustc::__rust_alloc
 core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>, 2, <core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>>::wrap_mut_1<usize, <alloc::borrow::Cow<str> as core::array::SpecArrayClone>::clone<2>::{closure#0}>::{closure#0}>
 <alloc::boxed::Box<str> as core::convert::From<alloc::string::String>>::from
-compiler_builtins::int::specialized_div_rem::u128_div_rem
+__divti3
 <alloc::string::String as core::fmt::Display>::fmt
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 <std::path::Components as core::iter::traits::iterator::Iterator>::next
@@ -869,6 +869,9 @@ signal_hook_registry::register::<signal_hook::low_level::pipe::register_raw::{cl
 signal_hook_registry::handler
 crossterm::terminal::size
 <ada::grid::Grid>::resize
+core::ptr::drop_glue::<alloc::collections::vec_deque::VecDeque<ada::app::Msg>>
+ada::app::run::restore_terminal
+core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::Msg>>
 <ada::search::SearchMap>::push
 <std::path::Path>::to_path_buf
 <ada::layout::table::Cells>::measure
@@ -965,10 +968,6 @@ ada::layout::splice::splice
 ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
 ada::search::splice::stays_in_line
-<alloc::collections::vec_deque::VecDeque<crossterm::event::InternalEvent>>::grow
-<alloc::raw_vec::RawVec<crossterm::event::InternalEvent>>::grow_one
-crossterm::event::sys::unix::parse::parse_csi_modifier_key_code
-crossterm::event::sys::unix::parse::parse_csi_primary_device_attributes
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
 ada::layout::wrap::hard_cut

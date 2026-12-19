@@ -401,7 +401,6 @@
 .rodata..Lanon.dc094ff9706fb2c3
 .rodata..Lanon.592509f8ebc434e8
 .rodata..Lswitch.table.std::sys::io::error::unix::decode_error_kind
-.rodata..Lanon.35b8837d1e2d63d6
 .rodata..Lanon.e604d9e017884e8e
 .rodata..Lanon.02608ee8f37092c1
 .rodata.<&regex_automata::util::captures::GroupInfoErrorKind as core::fmt::Debug>::fmt
@@ -409,8 +408,10 @@
 .rodata..Lanon.4da49b51b5f4c88a
 .rodata..Lanon.64cf6b5811031321
 .rodata.core::ptr::drop_glue::<alloc::vec::Vec<ada::app::nav::LinkState>>
-.rodata.alloc::io::read::default_read_to_end::<core::io::util::Take<std::fs::File>>
 .rodata.ada::search::collect::put_runs
+.rodata..Lanon.f81dab6034a7f5bd
+.rodata..Lanon.212de2e86e9f16e7
+.rodata..Lanon.5a80aaee02860f16
 .rodata..Lanon.82ce30c07e569c8a
 .rodata..Lanon.56682e1b8871b573
 .rodata.<ada::doc::embed::Offsets>::blocks
@@ -675,8 +676,6 @@
 .rodata.ada_parse::toml_scan::LEAVES
 .rodata.ada_parse::toml_scan::OUTERS
 .rodata.ada::diagram::canvas::BOX
-.rodata..Lswitch.table.<ada_parse::perl::Scan<ada_parse::emit::Runs>>::code_shared
-.rodata..Lswitch.table.<ada_parse::perl::Scan<ada_parse::emit::Runs>>::pod_text
 .rodata.<ada_parse::rust::Scan<ada_parse::emit::Runs>>::number::{closure#2}
 .rodata..Lanon.2df154b8455316b6
 .rodata..Lanon.4b6ceac1122220c6
