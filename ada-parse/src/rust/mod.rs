@@ -2532,7 +2532,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// A path's next segment `p..e`, after `::` in code: a constant, a C type, `self`, `super`,
-    /// the next segment's `::`; else plain, a call's and a macro's name too.
+    /// the next segment's `::`, a macro's call as a bare name's (`std::println!(`,
+    /// `serde_json::json!(`); else plain, a call's name too.
     #[inline(never)]
     fn path_name(&mut self, p: usize, e: usize, id: u8, next: u8, bits: u8) -> usize {
         self.prev = P_VALUE;
@@ -2541,7 +2542,17 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             W_SUPER => return self.tok(p, e, KEYWORD),
             _ => {}
         }
-        if id != 0 && INFO[usize::from(id)].0 == G_SQL && matches!(next, b'(' | b'!') {
+        if next == b'!' {
+            // a format macro's frames as its bare name's, else a macro's call
+            if id != 0
+                && INFO[usize::from(id)].0 == G_ASKED
+                && let Some(q) = self.asked(p, e, id, next)
+            {
+                return q;
+            }
+            return self.macro_name(p, e, id, bits);
+        }
+        if id != 0 && INFO[usize::from(id)].0 == G_SQL && next == b'(' {
             self.sql_name(p, e);
         }
         if next == b'<' {
@@ -4465,6 +4476,28 @@ mod tests {
         ];
         has(&l, "|", "punctuation.section.parameters.begin.rust");
         has(&l, "reply", "variable.parameter.rust");
+    }
+
+    /// A macro called by its path reads as by its bare name: `name!` a macro, a format macro's
+    /// placeholders read.
+    #[test]
+    fn path_macros() {
+        let l = [
+            r#"let v = serde_json::json!({"a": 1});"#,
+            r#"std::println!("{x}");"#,
+            "bitflags::bitflags! { pub struct F: u8 { const AB = 1; } }",
+            "let b = !a::b;",
+        ];
+        has(&l, "json!", "support.macro.rust");
+        has(&l, "println!", "support.macro.rust");
+        has(
+            &l,
+            "{x}",
+            "string.quoted.double.rust constant.other.placeholder.rust",
+        );
+        has(&l, "bitflags!", "support.macro.rust");
+        has(&l, "AB", "constant.other.rust");
+        has(&l, "!", "keyword.operator.logical.rust");
     }
 
     /// An impl's generics after a blank (`impl <T>`), and `impl` as a macro's word.
