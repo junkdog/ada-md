@@ -347,7 +347,7 @@ are reported with the file, line and column.
 Code and config files (`main.rs`, `Cargo.lock`, `Makefile`, `.zshrc`, or a `#!` first line) are
 highlighted, with the git gutter, search, `e` and `--line` working on their lines, and `o` lists a
 source file's types, functions and fields: `Enter` lands on one with its doc comment above. ada's
-own lexers cover 75 languages, and lex SQL and regexes inside other languages' strings too; the
+own lexers cover 80 languages, and lex SQL and regexes inside other languages' strings too; the
 other languages bat knows open plain, as does other text. Binary files aren't shown. The lexers are a library on
 crates.io, [ada-parse](https://crates.io/crates/ada-parse), versioned with ada.
 
