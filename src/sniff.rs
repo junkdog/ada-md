@@ -116,6 +116,23 @@ pub fn sniff(text: &str) -> Option<FileType> {
         .flatten()
 }
 
+/// [`sniff`]'s answer for text in its own colors, without its escapes, where it is read: such
+/// text keeps its colors unless it's a diff, a man page or surely a note (`surely_markdown`),
+/// so `sniff` runs only when one of their tests holds, and gives what it gives whole. `None`
+/// when none holds: any other type, which colored text never reads. `ls`', `grep`'s and `git
+/// log --graph`'s colors skip the other sniffers' regexes, ~9 ms of a 12 ms print (PGR-014).
+pub fn sniff_colored(text: &str) -> Option<FileType> {
+    let sample = sample(text);
+    let sample = sample.strip_prefix('\u{feff}').unwrap_or(sample);
+    let lines: Vec<&str> = sample.lines().collect();
+    let read = is_git_patch(&lines, text)
+        || is_unified_diff(&lines)
+        || is_context_diff(&lines)
+        || ada_parse::is_man_page(sample)
+        || surely(&lines);
+    read.then(|| sniff(text)).flatten()
+}
+
 /// The language a shebang's interpreter names, for those bat's first lines don't know.
 fn shebang(first: &str) -> Option<Lang> {
     let line = first.strip_prefix("#!")?;
@@ -612,7 +629,12 @@ pub(crate) fn surely_markdown(text: &str) -> bool {
     let sample = sample(text);
     let sample = sample.strip_prefix('\u{feff}').unwrap_or(sample);
     let lines: Vec<&str> = sample.lines().collect();
-    has_front_matter(&lines) || markdown_sure(&lines)
+    surely(&lines)
+}
+
+/// [`surely_markdown`] of the sample's `lines`.
+fn surely(lines: &[&str]) -> bool {
+    has_front_matter(lines) || markdown_sure(lines)
 }
 
 /// Markdown's sure signs: a fence, a table, a link, a heading with blank lines around it, not a
@@ -1142,5 +1164,103 @@ mod tests {
         // a multi-byte character across the cut, and no newline before it
         text = "x".repeat(SAMPLE - 1) + "é tail";
         assert_eq!(sample(&text), "x".repeat(SAMPLE - 1));
+    }
+
+    /// Where [`sniff_colored`] and [`sniff`] part on `text`: `None` when colored text is typed
+    /// the same by both, a diff, a man page and a sure note as `sniff` gives them, any other type
+    /// as `None` or as `sniff` gives it.
+    fn colored_parts(text: &str) -> Option<(Option<FileType>, Option<FileType>)> {
+        let (whole, colored) = (sniff(text), sniff_colored(text));
+        let read = matches!(whole, Some(FileType::DIFF | FileType::MANPAGE))
+            || whole == Some(FileType::Markdown) && surely_markdown(text);
+        let same = colored == whole || !read && colored.is_none();
+        (!same).then_some((whole, colored))
+    }
+
+    /// PGR-014: colored text is asked only what drops its colors, and answered as the whole
+    /// sniff answers.
+    #[test]
+    fn colored_text_is_asked_what_drops_its_colors() {
+        let patch = "commit 0123456789abcdef\nAuthor: A <a@b>\n\n    feat: x\n\n\
+                     diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
+        let unified = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n ctx\n-a\n+b\n";
+        let context = "*** a/x\n--- b/x\n***************\n*** 1 ****\n! a\n--- 1 ----\n! b\n";
+        let man = "LS(1)                 User Commands                 LS(1)\n\n\
+                   NAME\n       ls - list directory contents\n";
+        let front = "---\ntitle: x\n---\n\nSome prose.\n";
+        let heading = "# Notes\n\nA paragraph.\n\n- an item\n";
+        let link = "See [the docs](https://example.com) for more.\n";
+        let ls = "src\nrun.zsh\nREADME.md\nCargo.toml\n";
+        let graph = "* abc1234 feat: x\n* def5678 fix: y\n|\\\n| * 0123abc z\n";
+        let grep = "src/main.rs:12:fn main() {\nsrc/lib.rs:3:pub mod x;\n";
+        let rust = "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n";
+        let json = "{\"a\": 1, \"b\": [true, null]}\n";
+        let blame = "^0123abcd (A 2026-12-05 12:00:00 +0100 1) # Title\n";
+        let html = "<!doctype html>\n<html><body>[a](b)</body></html>\n";
+        let all = [
+            patch, unified, context, man, front, heading, link, ls, graph, grep, rust, json, blame,
+            html,
+        ];
+        let parts: Vec<_> = all.iter().filter_map(|t| colored_parts(t)).collect();
+        assert!(parts.is_empty(), "{parts:?}");
+        // the read types, and none of the others
+        let diff = Some(FileType::DIFF);
+        assert_eq!([patch, unified, context].map(sniff_colored), [diff; 3]);
+        assert_eq!(sniff_colored(man), lang("Manpage"));
+        let md = Some(FileType::Markdown);
+        assert_eq!([front, heading, link].map(sniff_colored), [md; 3]);
+        assert_eq!(
+            [ls, graph, grep, rust, json, blame].map(sniff_colored),
+            [None; 6]
+        );
+        // a sure sign on a page that isn't a note: sniffed whole, as the page it is
+        assert_eq!(sniff_colored(html), lang("HTML"));
+    }
+
+    /// [`colored_text_is_asked_what_drops_its_colors`] over a corpus, the manifest
+    /// `ADA_SNIFF_CORPUS` names (one path a line, `bench/sniff/corpus.zsh`'s): every file read as
+    /// the text colored stdin shows.
+    #[test]
+    #[ignore = "needs a corpus: ADA_SNIFF_CORPUS=FILE"]
+    fn colored_text_over_a_corpus() {
+        let manifest = std::env::var("ADA_SNIFF_CORPUS").expect("ADA_SNIFF_CORPUS");
+        let list = std::fs::read_to_string(manifest).unwrap();
+        let paths: Vec<&str> = list
+            .lines()
+            .map(|l| l.rsplit('\t').next().unwrap_or(l))
+            .collect();
+        let chunk = paths.len().div_ceil(32).max(1);
+        let (read, parts) = std::thread::scope(|s| {
+            let jobs: Vec<_> = paths
+                .chunks(chunk)
+                .map(|paths| {
+                    s.spawn(move || {
+                        let mut read = 0;
+                        let mut parts = Vec::new();
+                        for path in paths {
+                            let Ok(bytes) = std::fs::read(path) else {
+                                continue;
+                            };
+                            let text = String::from_utf8_lossy(&bytes);
+                            read += 1;
+                            if let Some(p) = colored_parts(&text) {
+                                parts.push((path.to_string(), p));
+                            }
+                        }
+                        (read, parts)
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).fold(
+                (0, Vec::new()),
+                |(n, mut all), (m, p)| {
+                    all.extend(p);
+                    (n + m, all)
+                },
+            )
+        });
+        eprintln!("{read} files read, {} parted", parts.len());
+        assert!(read > 0);
+        assert!(parts.is_empty(), "{parts:#?}");
     }
 }

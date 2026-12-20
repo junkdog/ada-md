@@ -138,7 +138,8 @@ impl FileType {
     /// are [sniffed](sniff::sniff); a file of an extension no syntax knows only by its first line.
     /// What neither tells is plain text, kept line for line, but for a file with no extension:
     /// `README`, `TODO` and the like are read as markdown, as they always were. Colored stdin is
-    /// sniffed without its escapes, and keeps its own colors unless that reads surely as markdown
+    /// asked, without its escapes, only what would drop its colors ([`sniff::sniff_colored`],
+    /// PGR-014), and keeps them unless it reads surely as markdown
     /// (PGR-018) or as a diff whose colors say no more than its marks
     /// ([`highlight::keeps_own_colors`], FEAT-022). `man`'s
     /// text struck over itself (bold, underlined) without colors too (PGR-007); `man`'s page,
@@ -331,7 +332,9 @@ pub struct Typing {
 }
 
 impl Typing {
-    /// Piped `text`'s type, and how it was read.
+    /// Piped `text`'s type, and how it was read. Colored text is only asked whether it's a diff,
+    /// a man page or a note ([`sniff::sniff_colored`]), the types that drop its colors; any
+    /// other is held as [`FileType::ANSI`] in `plain` (PGR-014).
     pub fn of(path: &Path, text: &str) -> Typing {
         let bytes = text.as_bytes();
         let overstrike = crate::stdin::has_overstrike(bytes);
@@ -342,7 +345,15 @@ impl Typing {
             (true, true) => highlight::ansi_shown(text),
             (true, false) => crate::stdin::strip(text),
         };
-        let plain = FileType::of_plain(path, &shown);
+        let mut colors = highlight::OwnColors::default();
+        if escaped {
+            // its colors' diff lines are read after, once its type is known
+            colors.read(text, false);
+        }
+        let plain = match colors.colored() && is_stdin(path) {
+            true => sniff::sniff_colored(&shown).unwrap_or(FileType::ANSI),
+            false => FileType::of_plain(path, &shown),
+        };
         let note = escaped && plain == FileType::Markdown && sniff::surely_markdown(&shown);
         let mut typing = Typing {
             filetype: plain,
@@ -351,7 +362,7 @@ impl Typing {
             overstrike,
             shown: shown.len(),
             note,
-            colors: highlight::OwnColors::default(),
+            colors,
         };
         typing.read_colors(text);
         typing

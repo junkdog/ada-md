@@ -899,6 +899,11 @@ impl OwnColors {
     pub fn keeps(&self, diff: bool) -> bool {
         self.colored && (!diff || self.words)
     }
+
+    /// Whether the text read so far is colored at all: it keeps its colors unless it's a diff.
+    pub fn colored(&self) -> bool {
+        self.colored
+    }
 }
 
 /// Whether `text` has an SGR sequence that sets something, or a character struck over
