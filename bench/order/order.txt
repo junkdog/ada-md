@@ -417,7 +417,7 @@ std::sys::thread_local::native::eager::destroy::<core::cell::Cell<ada::highlight
 __rustc::__rust_alloc
 core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>, 2, <core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>>::wrap_mut_1<usize, <alloc::borrow::Cow<str> as core::array::SpecArrayClone>::clone<2>::{closure#0}>::{closure#0}>
 <alloc::boxed::Box<str> as core::convert::From<alloc::string::String>>::from
-__divti3
+compiler_builtins::int::specialized_div_rem::u128_div_rem
 <alloc::string::String as core::fmt::Display>::fmt
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 <std::path::Components as core::iter::traits::iterator::Iterator>::next

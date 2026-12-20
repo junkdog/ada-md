@@ -409,7 +409,6 @@
 .rodata..Lanon.64cf6b5811031321
 .rodata.core::ptr::drop_glue::<alloc::vec::Vec<ada::app::nav::LinkState>>
 .rodata.ada::search::collect::put_runs
-.rodata..Lanon.f81dab6034a7f5bd
 .rodata..Lanon.212de2e86e9f16e7
 .rodata..Lanon.5a80aaee02860f16
 .rodata..Lanon.82ce30c07e569c8a
@@ -676,6 +675,7 @@
 .rodata.ada_parse::toml_scan::LEAVES
 .rodata.ada_parse::toml_scan::OUTERS
 .rodata.ada::diagram::canvas::BOX
+.rodata.<ada_parse::rust::Scan<ada_parse::emit::Runs>>::impl_turn
 .rodata.<ada_parse::rust::Scan<ada_parse::emit::Runs>>::number::{closure#2}
 .rodata..Lanon.2df154b8455316b6
 .rodata..Lanon.4b6ceac1122220c6
