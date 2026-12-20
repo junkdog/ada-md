@@ -127,6 +127,11 @@ struct Job {
     /// Files beside `file` the job's copy needs, copied with it.
     #[serde(default)]
     extra: Vec<String>,
+    /// After the quit key, how long to wait for the viewer to exit before it's signaled, in s. 0 (the default): until
+    /// 0.1 s pass without output, at most 0.5 s. bench/order/trace.zsh sets it: a viewer under valgrind takes longer
+    /// than that to quit, and its exit path went untraced (BEN-025).
+    #[serde(default)]
+    exit_wait: f64,
 }
 
 fn two() -> f64 {
@@ -239,7 +244,7 @@ fn run_job(job: &Job, out: &mut File) -> io::Result<()> {
         rec.insert("run".into(), json!(run));
         let mut s = Session::spawn(&job.cmd, &env, &cwd)?;
         let result = script(job, run, &mut s, &mut rec, &path, &original);
-        s.close(&job.keys.quit);
+        s.close(&job.keys.quit, job.exit_wait);
         fs::write(&path, &original)?;
         if let Err(e) = result {
             rec.insert("error".into(), json!(e.to_string()));
@@ -637,7 +642,7 @@ fn cmd_probe(args: &[String]) -> io::Result<()> {
         s.wait_quiet(0.4, 5.0);
         dump(&s, &k);
     }
-    s.close("q");
+    s.close("q", 0.0);
     Ok(())
 }
 

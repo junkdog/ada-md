@@ -36,6 +36,7 @@ w, lackey = sys.argv[1:]
 jobs = json.load(sys.stdin)
 for j in jobs:
     j["cmd"] = [lackey, f"{w}/traces/tui-{j['"'"'file'"'"'].split(".")[0]}.txt"] + j["cmd"]
+    j["exit_wait"] = 60  # under valgrind ada takes seconds to quit: b2 would kill it before its exit path ran
 json.dump(jobs, open(f"{w}/tui.json", "w"), indent=1)' $W $H/lackey.zsh || exit 1
 $B2D/target/release/b2 run $W/tui.json $W/tui.jsonl > $W/tui.log 2>&1 || { print "b2 failed: $W/tui.log"; exit 1 }
 [[ -n $CHECK ]] && exec python3 -I $H/stale.py $W/target/order/host/ada.map $EXE $W/target/order/host/ada.order \

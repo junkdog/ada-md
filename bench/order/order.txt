@@ -344,7 +344,6 @@ ada::doc::parse::build::lines_at
 <ada::doc::parse::build::Build>::heading
 <ada::doc::parse::build::Build>::code
 <ada::doc::parse::build::Build>::verbatim
-<alloc::raw_vec::RawVec<ada::doc::Inlines>>::grow_one
 <ada::doc::parse::build::Build>::open
 ada::doc::parse::scan::unescape
 <ada::doc::slug::Slugger>::tell_apart
@@ -417,7 +416,7 @@ std::sys::thread_local::native::eager::destroy::<core::cell::Cell<ada::highlight
 __rustc::__rust_alloc
 core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>, 2, <core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>>::wrap_mut_1<usize, <alloc::borrow::Cow<str> as core::array::SpecArrayClone>::clone<2>::{closure#0}>::{closure#0}>
 <alloc::boxed::Box<str> as core::convert::From<alloc::string::String>>::from
-compiler_builtins::int::specialized_div_rem::u128_div_rem
+<alloc::raw_vec::RawVec<crossterm::event::KeyEvent>>::grow_one
 <alloc::string::String as core::fmt::Display>::fmt
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 <std::path::Components as core::iter::traits::iterator::Iterator>::next
@@ -795,7 +794,6 @@ ada::app::effects::stdin_for
 core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<ada::app::Cmd>>
 <ada::app::State>::highlight_grown
 <std::sync::mpmc::Receiver<ada::app::Msg>>::recv
-<alloc::sync::Arc<dyn ada::links::Resolver + core::marker::Send + core::marker::Sync>>::drop_slow
 <ada::app::Document>::parsed
 <ada::app::Document>::lay_out_parsed
 <ada::app::Document>::lay_out
@@ -865,10 +863,12 @@ ada::search::seg_cells
 ada::app::run::event_loop::{closure#9}
 <core::option::Option<&ada::PipedImage>>::map_or::<std::path::PathBuf, ada::run::{closure#6}>
 <alloc::sync::Arc<dyn for<'a> core::ops::function::Fn<(&'a libc::new::glibc::sysdeps::unix::linux::bits::types::siginfo_t::siginfo_t,), Output = ()> + core::marker::Send + core::marker::Sync>>::drop_slow
+<alloc::sync::Arc<dyn aho_corasick::ahocorasick::AcAutomaton>>::drop_slow
 signal_hook_registry::register::<signal_hook::low_level::pipe::register_raw::{closure#0}>::{closure#0}
 signal_hook_registry::handler
 crossterm::terminal::size
 <ada::grid::Grid>::resize
+core::ptr::drop_glue::<alloc::vec::Vec<alloc::string::String>>
 core::ptr::drop_glue::<alloc::collections::vec_deque::VecDeque<ada::app::Msg>>
 ada::app::run::restore_terminal
 core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::Msg>>
@@ -968,6 +968,7 @@ ada::layout::splice::splice
 ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
 ada::search::splice::stays_in_line
+<std::sys::sync::mutex::futex::Mutex>::lock_contended
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
 ada::layout::wrap::hard_cut
@@ -1019,8 +1020,6 @@ ada_parse::java::scopes
 <ada::doc::parse::out::Out>::highlight
 <alloc::vec::Vec<ada::doc::LinkRef> as alloc::vec::spec_extend::SpecExtend<ada::doc::LinkRef, &mut core::iter::adapters::map::Map<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<ada::doc::LinkRef>>, ada::doc::reparse::apply::{closure#8}>>>::spec_extend
 <alloc::raw_vec::RawVec<usize>>::grow_one
-std::sys::backtrace::__rust_begin_short_backtrace::<<ada::crew::Crew>::with_help<core::result::Result<(), core::io::error::Error>, ada::print::paint_pieces::{closure#5}>::{closure#0}, ()>
-<ada::crew::Crew>::serve
 <ada::crew::Crew>::finish
 core::ptr::drop_glue::<ada::layout::Kept>
 std::sys::backtrace::__rust_begin_short_backtrace::<ada::print::write_pieces::{closure#2}::{closure#0}, ()>
@@ -1028,10 +1027,12 @@ std::sys::backtrace::__rust_begin_short_backtrace::<ada::print::write_pieces::{c
 ada::print::paint_pieces
 <std::thread::lifecycle::spawn_unchecked<ada::print::write_pieces::{closure#2}::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
 ada::print::paint_pieces::{closure#5}
-<std::thread::lifecycle::spawn_unchecked<<ada::crew::Crew>::with_help<core::result::Result<(), core::io::error::Error>, ada::print::paint_pieces::{closure#5}>::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
-ada::print::paint_pieces::{closure#4}
 ada::print::paint_pieces::{closure#1}
 ada::print::paint_pieces::{closure#2}
+std::sys::backtrace::__rust_begin_short_backtrace::<<ada::crew::Crew>::with_help<core::result::Result<(), core::io::error::Error>, ada::print::paint_pieces::{closure#5}>::{closure#0}, ()>
+<ada::crew::Crew>::serve
+<std::thread::lifecycle::spawn_unchecked<<ada::crew::Crew>::with_help<core::result::Result<(), core::io::error::Error>, ada::print::paint_pieces::{closure#5}>::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+ada::print::paint_pieces::{closure#4}
 ada::print::paint_pieces::{closure#3}
 <alloc::raw_vec::RawVec<ada::links::LocalTarget>>::grow_one
 ada::ui::paint::slice

@@ -231,6 +231,6 @@ pub fn cmd_flood(args: &[String]) -> io::Result<()> {
         "threads": per_thread,
     });
     println!("{rec}");
-    s.close("q");
+    s.close("q", 0.0);
     Ok(())
 }

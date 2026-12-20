@@ -331,9 +331,15 @@ impl Session {
             .ok_or_else(|| io::Error::other("no AnonHugePages"))
     }
 
-    pub fn close(&mut self, quit: &str) {
+    /// Sends `quit`, then signals what's left: after 0.1 s without output (at most 0.5 s), or with `exit_wait` > 0
+    /// when the viewer has exited or `exit_wait` s have passed.
+    pub fn close(&mut self, quit: &str, exit_wait: f64) {
         let _ = (&self.master).write_all(quit.as_bytes());
-        self.wait_quiet(0.1, 0.5);
+        if exit_wait > 0.0 {
+            self.wait_quiet(exit_wait, exit_wait);
+        } else {
+            self.wait_quiet(0.1, 0.5);
+        }
         unsafe { libc::kill(self.pid, libc::SIGTERM) };
         self.wait_quiet(0.05, 0.3);
         unsafe { libc::kill(self.pid, libc::SIGKILL) };

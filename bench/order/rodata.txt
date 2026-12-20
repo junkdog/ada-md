@@ -409,8 +409,12 @@
 .rodata..Lanon.64cf6b5811031321
 .rodata.core::ptr::drop_glue::<alloc::vec::Vec<ada::app::nav::LinkState>>
 .rodata.ada::search::collect::put_runs
+.rodata..Lanon.5424fa19a42f57ee
 .rodata..Lanon.212de2e86e9f16e7
 .rodata..Lanon.5a80aaee02860f16
+.rodata..Lanon.c0fd5c7c88757035
+.rodata..Lanon.095a6b07b5e703b7
+.rodata..Lanon.1e774419b5767466
 .rodata..Lanon.82ce30c07e569c8a
 .rodata..Lanon.56682e1b8871b573
 .rodata.<ada::doc::embed::Offsets>::blocks
@@ -471,7 +475,6 @@
 .rodata..Lanon.af63cc4c8601d15c
 .rodata..Lanon.af63c44c8601c3c4
 .rodata..Lanon.07b50607b48100f4
-.rodata..Lanon.1e660264a352e31e
 .rodata.ada_parse::java::CTX
 .rodata..Lanon.7643ab142312b071
 .rodata.ada_parse::stack::MASKS
@@ -705,7 +708,6 @@
 .rodata..Lanon.00462a191343bf78
 .rodata..Lanon.22b0f4914d88b4ff
 .rodata.ada_parse::logs::KINDS
-.rodata..Lanon.db563f7d5836a2eb
 .rodata..Lanon.5ab7f26fc80d1f8e
 .rodata.ada_parse::lines_run::<ada_parse::bash::makefile::RunLine>
 .rodata.<ada_parse::bash::makefile::Scan<ada_parse::emit::Runs>>::step
