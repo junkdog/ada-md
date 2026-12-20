@@ -22,3 +22,5 @@ $$
 $$
 
 A day's food, $m_1 + m_2 + m_3 + m_4 = \sqrt{4900}\,\text{g}$, is never enough.
+
+How long each turn takes: [[feeding#How long things take]].
