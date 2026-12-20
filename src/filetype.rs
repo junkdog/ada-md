@@ -138,8 +138,9 @@ impl FileType {
     /// are [sniffed](sniff::sniff); a file of an extension no syntax knows only by its first line.
     /// What neither tells is plain text, kept line for line, but for a file with no extension:
     /// `README`, `TODO` and the like are read as markdown, as they always were. Colored stdin is
-    /// sniffed without its escapes, and keeps its own colors unless that reads as a diff whose
-    /// colors say no more than its marks ([`highlight::keeps_own_colors`], FEAT-022). `man`'s
+    /// sniffed without its escapes, and keeps its own colors unless that reads surely as markdown
+    /// (PGR-018) or as a diff whose colors say no more than its marks
+    /// ([`highlight::keeps_own_colors`], FEAT-022). `man`'s
     /// text struck over itself (bold, underlined) without colors too (PGR-007); `man`'s page,
     /// in either form, is highlighted as a man page (X-188).
     pub fn of(path: &Path, text: &str) -> FileType {
@@ -324,6 +325,8 @@ pub struct Typing {
     overstrike: bool,
     /// The bytes of the text as it shows.
     shown: usize,
+    /// Whether colored text is surely a note ([`sniff::surely_markdown`]), so renders (PGR-018).
+    note: bool,
     colors: highlight::OwnColors,
 }
 
@@ -340,12 +343,14 @@ impl Typing {
             (true, false) => crate::stdin::strip(text),
         };
         let plain = FileType::of_plain(path, &shown);
+        let note = escaped && plain == FileType::Markdown && sniff::surely_markdown(&shown);
         let mut typing = Typing {
             filetype: plain,
             plain,
             escaped,
             overstrike,
             shown: shown.len(),
+            note,
             colors: highlight::OwnColors::default(),
         };
         typing.read_colors(text);
@@ -393,10 +398,12 @@ impl Typing {
         self.filetype == was
     }
 
-    /// Read on in colored text's colors: it keeps them but for a man page, or a diff whose
-    /// colors say no more than its marks ([`highlight::keeps_own_colors`]).
+    /// Read on in colored text's colors: it keeps them but for a man page, a note, or a diff
+    /// whose colors say no more than its marks ([`highlight::keeps_own_colors`]). Markdown with a
+    /// sure sign renders, its escapes dropped (PGR-018): a terminal log pasted deep in it doesn't
+    /// make it text, while `git log --graph --oneline`, a list to the sniffers, keeps its colors.
     fn read_colors(&mut self, text: &str) {
-        if !self.escaped || self.plain == FileType::MANPAGE {
+        if !self.escaped || self.plain == FileType::MANPAGE || self.note {
             return;
         }
         let diff = self.plain == FileType::DIFF;
@@ -906,6 +913,41 @@ mod tests {
         let typed = FileType::of(stdin, &log);
         assert_eq!(typed, lang(ada_parse::Lang::Log.label()).unwrap());
         assert_eq!(grown(&log, 7), [typed]);
+    }
+
+    /// PGR-018: a piped note with colored lines deep inside (a terminal log pasted in it)
+    /// renders as markdown, its escapes dropped, whole or as it grows; colored text that
+    /// isn't surely a note keeps its colors, a list of lines alone too.
+    #[test]
+    fn a_piped_note_with_colored_lines_stays_markdown() {
+        let stdin = Path::new("-");
+        let prose: String = (0..300)
+            .map(|n| format!("A paragraph, number {n}, of the note.\n\n"))
+            .collect();
+        let log = "```\n\x1b[31merror\x1b[0m: frame #0 \x1b[33m0x1234\x1b[0m\n```\n";
+        let note = format!("# Notes\n\n{prose}## Backtrace\n\n{log}");
+        assert_eq!(FileType::of(stdin, &note), FileType::Markdown);
+        let doc = FileType::Markdown.parse(stdin, &note, Dialect::CommonMark);
+        let code = doc.code_blocks()[0];
+        assert_eq!(&*code.text, "error: frame #0 0x1234\n");
+        // grown past the sniffers' sample, the colored lines last
+        let head = format!("# Notes\n\n{prose}");
+        let mut typing = Typing::of(stdin, &head);
+        assert_eq!(typing.filetype(), FileType::Markdown);
+        assert!(typing.grows(stdin, &note, head.len()));
+        assert_eq!(typing.filetype(), FileType::Markdown);
+        // a colored listing is no note
+        let ls = "\x1b[01;34msrc\x1b[0m\n\x1b[01;32mrun.zsh\x1b[0m\nREADME.md\n";
+        assert_eq!(FileType::of(stdin, ls), FileType::ANSI);
+        // `git log --graph --oneline`: a list to the sniffers, plain, but no sure sign
+        let graph: String = (0..5)
+            .map(|n| format!("* \x1b[33mabc123{n}\x1b[m feat: change {n}\n"))
+            .collect();
+        assert_eq!(
+            FileType::of(stdin, &crate::stdin::strip(&graph)),
+            FileType::Markdown
+        );
+        assert_eq!(FileType::of(stdin, &graph), FileType::ANSI);
     }
 
     /// X-188: `man`'s page, struck over (`GROFF_NO_SGR`) or in SGR escapes, is a man page shown

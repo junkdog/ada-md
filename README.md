@@ -354,8 +354,9 @@ crates.io, [ada-parse](https://crates.io/crates/ada-parse), versioned with ada.
 Stdin and files with no extension are judged by their first 8 KB: a diff, `git blame`, a mermaid
 diagram, JSON, YAML, TOML, HTML, a log, a config file, code, or markdown. Other piped text is shown
 line for line, and a file with no extension falls back to markdown, as a `README` should. Piped
-text keeps its own colors, unless it's a diff, which ada colors itself (`-l ansi` keeps them
-anyway). A piped png, jpeg or gif is shown as an image. `-l NAME` overrides the guess.
+text keeps its own colors, unless it's a diff, which ada colors itself, or a note with a heading,
+link, table, fence or front matter, which ada renders (`-l ansi` keeps them anyway). A piped png,
+jpeg or gif is shown as an image. `-l NAME` overrides the guess.
 
 Logs and JSON highlight at any line length; themes style log levels with `markup.error`,
 `markup.warning`, `markup.info` and `markup.debug`.

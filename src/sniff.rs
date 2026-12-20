@@ -605,6 +605,16 @@ fn is_markdown(lines: &[&str]) -> bool {
     markdown_sure(lines) || weak >= 2 && weak * 5 >= content
 }
 
+/// Whether `text`'s first [`SAMPLE`] bytes are surely a note: front matter, or one of
+/// [`markdown_sure`]'s signs. Colored text that reads as markdown renders only then (PGR-018):
+/// `git log --graph --oneline`'s `* ` lines are a list too, and keep their colors.
+pub(crate) fn surely_markdown(text: &str) -> bool {
+    let sample = sample(text);
+    let sample = sample.strip_prefix('\u{feff}').unwrap_or(sample);
+    let lines: Vec<&str> = sample.lines().collect();
+    has_front_matter(&lines) || markdown_sure(&lines)
+}
+
 /// Markdown's sure signs: a fence, a table, a link, a heading with blank lines around it, not a
 /// sentence, a setext underline.
 fn markdown_sure(lines: &[&str]) -> bool {
