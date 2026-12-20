@@ -422,7 +422,7 @@ ffmpeg -y -i demo/demo.gif -c:v libwebp_anim -quality 80 -loop 0 site/media/hero
 ada's lexers are a library of their own, [ada-parse](https://crates.io/crates/ada-parse), with a
 stated API under semver. The `ada-md` crate's library is ada's internals, public for ada's own
 tools: it follows no semver and changes in any release, so a crate that uses it pins an exact
-version (`ada-md = "=1.3.0"`).
+version (`ada-md = "=1.4.0"`).
 
 ## License
 
