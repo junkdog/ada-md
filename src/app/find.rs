@@ -21,11 +21,30 @@ pub struct Search {
     pub projection: Projection,
     /// The current match, an index into `matches`.
     pub current: Option<u32>,
+    /// While `matches` are only those on the screen the search landed on (SRCH-012): the rest,
+    /// found once that frame is out ([`State::search_more`]).
+    rest: Option<Rest>,
+}
+
+/// A search whose first frame showed only the matches on its screen (SRCH-012), and the rest of
+/// it as far as it is found.
+#[derive(Debug)]
+struct Rest {
+    /// Where the prompt opened, which the search started from.
+    origin: u32,
+    /// The matches found so far, from the first unit on.
+    found: Vec<Match>,
+    /// The first unit not searched yet.
+    next: UnitId,
 }
 
 impl Search {
-    /// `3/17`: the current match's position among the ones on screen, and how many there are.
+    /// `3/17`: the current match's position among the ones on screen, and how many there are;
+    /// `…` until they're all known (SRCH-012).
     pub fn counter(&self) -> String {
+        if self.rest.is_some() {
+            return "…".into();
+        }
         let total = self.projection.order.len();
         match self.current.and_then(|c| self.projection.rank(c)) {
             Some(rank) => format!("{}/{total}", rank + 1),
@@ -33,6 +52,12 @@ impl Search {
         }
     }
 }
+
+/// The rows below the screen a search looks for its first match on before its first frame
+/// (SRCH-012); without one there, it finds them all first. A pattern with no match on so many rows
+/// has few, which are found and projected quickly, while the rows walked for none cost: at 2,048,
+/// a rare pattern's key on XL took 0.1 ms longer.
+const HEAD_ROWS: u32 = 512;
 
 /// The search prompt, while it is open.
 #[derive(Debug)]
@@ -253,18 +278,110 @@ impl State {
         search.projection = Projection::new(map, &search.matches, layout);
     }
 
+    /// A search for `regex` from the scroll position. In the event loop, for a pattern whose
+    /// matches [stay in a line](search::stays_in_line), only those on the screen the search lands
+    /// on are found at first (SRCH-012): the frame waits for no others.
     fn new_search(&mut self, pattern: String, regex: Regex) -> Option<Search> {
+        let head = (self.head_first && search::stays_in_line(&pattern))
+            .then(|| self.search_head(&regex))
+            .flatten();
         let doc = self.doc.as_mut()?;
-        let (map, layout) = doc.search_view();
-        let matches = map.find(&regex);
-        let projection = Projection::new(map, &matches, layout);
+        let ((matches, projection), rest) = match head {
+            Some(head) => {
+                let rest = Rest {
+                    origin: self.scroll,
+                    found: Vec::new(),
+                    next: 0,
+                };
+                (head, Some(rest))
+            }
+            None => {
+                let (map, layout) = doc.search_view();
+                let matches = map.find(&regex);
+                let projection = Projection::new(map, &matches, layout);
+                ((matches, projection), None)
+            }
+        };
         Some(Search {
             pattern,
             regex,
             matches,
             projection,
             current: None,
+            rest,
         })
+    }
+
+    /// The matches of `regex` on the rows a search from the scroll position shows, and their
+    /// projection: from the screen on, the rows taken growing until a match starts on them, then
+    /// the screen that match is revealed on ([`search::head`]). `None` where none is near.
+    fn search_head(&mut self, regex: &Regex) -> Option<(Vec<Match>, Projection)> {
+        let (top, height, max) = (self.scroll, self.viewport_height(), self.max_scroll());
+        let doc = self.doc.as_mut().filter(|d| !d.layout.is_partial())?;
+        let (map, layout) = doc.search_view();
+        let rows = layout.row_count();
+        let mut end = top.saturating_add(height.max(1));
+        // where the rows searched start: past those found to have no match
+        let mut from = top;
+        loop {
+            let (matches, projection) = search::head(map, regex, layout, from..end.min(rows));
+            if let Some(&at) = projection.order.get(projection.above(top)) {
+                // where `reveal_match` puts it
+                let row = projection.row_of(at)?;
+                let shown = match row < top + height {
+                    true => top + height,
+                    false => row.saturating_sub(height / 3).min(max) + height,
+                };
+                if shown <= end || end >= rows {
+                    return Some((matches, projection));
+                }
+                end = shown;
+            } else if end >= rows || end - top >= HEAD_ROWS {
+                return None;
+            } else {
+                if matches.is_empty() {
+                    from = end;
+                }
+                end = top + 2 * (end - top);
+            }
+        }
+    }
+
+    /// Whether the search's first frame showed only the matches on its screen, the rest to come
+    /// (SRCH-012).
+    pub(super) fn search_partial(&self) -> bool {
+        self.search.as_ref().is_some_and(|s| s.rest.is_some())
+    }
+
+    /// Find the rest of a search whose first frame showed only its screen's matches (SRCH-012),
+    /// `bytes` of its text at a time or all at once; true once they're all found and projected,
+    /// and the match is picked from the screen the prompt opened on, as a search of them all
+    /// picks it.
+    pub(super) fn search_more(&mut self, bytes: Option<usize>) -> bool {
+        let (Some(search), Some(doc)) = (&mut self.search, &mut self.doc) else {
+            return false;
+        };
+        let Some(rest) = &mut search.rest else {
+            return false;
+        };
+        let (map, layout) = doc.search_view();
+        let units = map.unit_count();
+        while rest.next < units && rest.found.len() < search::MAX_MATCHES {
+            let to = bytes.map_or(units, |b| map.units_past(rest.next, b));
+            map.find_units(&search.regex, rest.next..to, &mut rest.found);
+            rest.next = to;
+            if bytes.is_some() {
+                return false;
+            }
+        }
+        let origin = rest.origin;
+        search.matches = std::mem::take(&mut rest.found);
+        search.projection = Projection::new(map, &search.matches, layout);
+        search.rest = None;
+        search.current = None;
+        self.scroll = origin;
+        self.step_match(Dir::Next, false);
+        true
     }
 
     /// Bring match `at` on screen, a third of the way down, unless it already is.
@@ -353,8 +470,8 @@ impl State {
             }
         };
         prompt.error = None;
-        self.search = self.new_search(pattern, regex);
         self.scroll = origin;
+        self.search = self.new_search(pattern, regex);
         self.step_match(Dir::Next, false);
     }
 

@@ -1279,8 +1279,9 @@ pub struct State {
     /// The press a drag selects from, while the button is down.
     drag: Option<selecting::Drag>,
     /// Whether a document is laid out head first (LAY-014), and a note parsed so (PAR-027): the rows
-    /// its first frame needs, the rest once that frame is drawn. The event loop's, which draws it;
-    /// `update` alone reads and lays out whole.
+    /// its first frame needs, the rest once that frame is drawn; and a search's matches found on
+    /// its screen first, the rest after its frame (SRCH-012). The event loop's, which draws it;
+    /// `update` alone reads, lays out and searches whole.
     head_first: bool,
     /// The rest of a document showed that the frame drawn of its head shows otherwise
     /// ([`Document::read_rest`]): the event loop draws another.
@@ -2124,6 +2125,11 @@ impl ScrollAnchor {
 
 /// The only place state changes. Deterministic: no clock, environment or filesystem.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    // a search whose frame showed only its screen's matches (SRCH-012) is found whole before
+    // anything reads it, unless a newer pattern takes its place
+    if !matches!(msg, Msg::SearchInput { .. }) && state.search_partial() {
+        state.search_more(None);
+    }
     let comes = msg.keeps_following();
     let cmds = update_msg(state, msg);
     state.keep_following(comes);
@@ -5003,6 +5009,102 @@ mod tests {
         });
         let [a, b] = &mut found_by;
         assert_eq!(a, b);
+    }
+
+    /// A search's first frame, in the event loop, shows the matches on its screen before the rest
+    /// are found (SRCH-012): what a search of them all shows there, but for the counter, from the
+    /// top, the middle and further down, near a match and far from any, on every fixture, a long
+    /// note and a whole file, at two widths. Found whole, it is that search.
+    #[test]
+    fn a_search_found_on_its_screen_first_shows_what_a_whole_one_does() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut notes: Vec<(String, String)> = std::fs::read_dir(fixtures)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "md"))
+            .map(|p| ("t.md".into(), std::fs::read_to_string(p).unwrap()))
+            .collect();
+        notes.sort();
+        notes.push(("t.md".into(), linked() + &long_note()));
+        let code: String = (0..3000)
+            .map(|i| format!("let x{i} = \"a\tb\"; // {i}\n"))
+            .collect();
+        notes.push(("t.rs".into(), code));
+        let screen = |state: &State| {
+            let area = crate::geom::Rect::new(0, 0, state.size.w, state.size.h);
+            let mut grid = crate::grid::Grid::empty(area);
+            crate::ui::view(state, &mut grid);
+            // the rows above the status bar's
+            let all = format!("{grid:?}");
+            let above = usize::from(state.size.w) * usize::from(state.size.h - 1);
+            let cut = all
+                .match_indices("Cell {")
+                .nth(above)
+                .map_or(all.len(), |(i, _)| i);
+            all[..cut].to_owned()
+        };
+        let mut partial = 0;
+        for (path, text) in &notes {
+            for w in [40, 80] {
+                let open = |head_first: bool, at: u32| {
+                    let mut state = loaded("", w, 20);
+                    load_at(&mut state, path, text);
+                    let rows = state.doc.as_ref().unwrap().layout.row_count();
+                    state.scroll = (rows * at / 3).min(state.max_scroll());
+                    state.head_first = head_first;
+                    update(&mut state, Msg::SearchOpen);
+                    state
+                };
+                for pat in ["e", "the", "a.*b", r"\w+ \w+", "x29", "zqzq", r"a\sb"] {
+                    for at in 0..3 {
+                        let mut whole = open(false, at);
+                        let mut head = open(true, at);
+                        let (pattern, cursor) = (pat.to_owned(), Cursor::END);
+                        let input = Msg::SearchInput { pattern, cursor };
+                        update(&mut whole, input.clone());
+                        update(&mut head, input);
+                        let first = text.lines().next().unwrap_or_default();
+                        let what = format!("{path} {first:?} /{pat}/ at {w}, from {at}/3");
+                        // where it scrolled, the match picked and the cells on screen
+                        let shows = |state: &State| {
+                            let Some(s) = &state.search else {
+                                return (state.scroll, None, Vec::new());
+                            };
+                            let rows = state.scroll..state.scroll + state.viewport_height();
+                            let m = |at: u32| s.matches[at as usize];
+                            let cells = (s.projection.on_rows(rows).iter())
+                                .map(|c| (c.row, c.cols.clone(), c.hidden, m(c.at)))
+                                .collect::<Vec<_>>();
+                            (state.scroll, s.current.map(m), cells)
+                        };
+                        assert_eq!(shows(&head), shows(&whole), "{what}");
+                        assert!(screen(&head) == screen(&whole), "{what}");
+                        if head.search_partial() {
+                            partial += 1;
+                            assert_eq!(head.search.as_ref().unwrap().counter(), "…");
+                        }
+                        update(&mut head, Msg::SearchSubmit);
+                        update(&mut whole, Msg::SearchSubmit);
+                        assert!(!head.search_partial());
+                        assert_eq!(found(&head), found(&whole), "{what}");
+                        assert_eq!(
+                            head.search.as_ref().unwrap().current,
+                            whole.search.as_ref().unwrap().current,
+                            "{what}"
+                        );
+                        assert_eq!(
+                            (head.scroll, frame(&head)),
+                            (whole.scroll, frame(&whole)),
+                            "{what}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            partial > 100,
+            "{partial} searches found on their screens first"
+        );
     }
 
     /// The searchable text, the matches and where they show.

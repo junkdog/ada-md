@@ -8,6 +8,8 @@
 //!
 //! Held to the units of the same text in a note's block by `layout::tests`.
 
+use std::ops::Range;
+
 use regex::Regex;
 
 use super::splice::stays_in_line;
@@ -114,6 +116,15 @@ impl Lines {
         self.starts.len()
     }
 
+    /// The first line past `from` that starts `bytes` or more after it, or the line count.
+    pub fn line_past(&self, from: usize, bytes: usize) -> usize {
+        let Some(&start) = self.starts.get(from) else {
+            return self.starts.len();
+        };
+        let to = start as usize + bytes;
+        from + 1 + self.starts[from + 1..].partition_point(|&s| (s as usize) < to)
+    }
+
     /// Line `line` as shown.
     pub fn line(&self, line: UnitId) -> &str {
         match self.copies.binary_search_by_key(&line, |c| c.line) {
@@ -138,27 +149,46 @@ impl Lines {
         if !alone && first > 0 {
             return false;
         }
+        if !alone && out.len() < MAX_MATCHES {
+            let text: &str = &self.text;
+            let text = text.strip_suffix('\n').unwrap_or(text);
+            if !self.copies.is_empty() || memchr::memchr(b'\r', text.as_bytes()).is_some() {
+                *out = self.as_units().find(re);
+                return true;
+            }
+        }
+        self.find_lines(re, first..self.starts.len() as UnitId, out);
+        true
+    }
+
+    /// Every match of `re` in lines `lines`, put after `out`'s, [`MAX_MATCHES`] in all: a pattern
+    /// that [stays in a line](stays_in_line), or one in a file whose text is what shows, matched
+    /// in all its lines.
+    pub fn find_lines(&self, re: &Regex, lines: Range<UnitId>, out: &mut Vec<Match>) {
+        let first = lines.start;
         let Some(&from) = self.starts.get(first as usize) else {
-            return true;
+            return;
         };
-        if out.len() >= MAX_MATCHES {
-            return true;
+        if out.len() >= MAX_MATCHES || lines.is_empty() {
+            return;
         }
         let text: &str = &self.text;
         let text = text.strip_suffix('\n').unwrap_or(text);
-        if !alone && (!self.copies.is_empty() || memchr::memchr(b'\r', text.as_bytes()).is_some()) {
-            *out = self.as_units().find(re);
-            return true;
-        }
+        // up to the next line's `\n`, which no pattern matched here takes
+        let text = match self.starts.get(lines.end as usize) {
+            Some(&next) => &text[..next as usize - 1],
+            None => text,
+        };
 
         // the copied lines' matches, and the text's but for those lines', both in order
-        let copies = &self.copies[self.copies.partition_point(|c| c.line < first)..];
-        let base = copies
-            .first()
-            .map_or(self.copied.len(), |c| c.start as usize);
-        let skipped = self.copies.len() - copies.len();
+        let skipped = self.copies.partition_point(|c| c.line < first);
+        let to = self.copies.partition_point(|c| c.line < lines.end);
+        let copies = &self.copies[skipped..to];
+        let at_copy =
+            |i: usize| (self.copies.get(i)).map_or(self.copied.len(), |c| c.start as usize);
+        let (base, past) = (at_copy(skipped), at_copy(to));
         let mut at = 0;
-        let in_copies = re.find_iter(&self.copied[base..]).filter_map(|m| {
+        let in_copies = re.find_iter(&self.copied[base..past]).filter_map(|m| {
             if m.is_empty() {
                 return None;
             }
@@ -200,11 +230,10 @@ impl Lines {
             out.push(m);
             if out.len() >= MAX_MATCHES {
                 out.truncate(MAX_MATCHES);
-                return true;
+                return;
             }
         }
         out.extend(in_copies.take(MAX_MATCHES - out.len()));
-        true
     }
 
     /// Every line as shown, as a note's units are: for a pattern that may match across lines, in a

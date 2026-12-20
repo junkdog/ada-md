@@ -114,7 +114,7 @@ impl SearchMap {
     }
 
     /// Where the TeX behind math starts in the units, and where links' hidden text does.
-    fn sections(&self) -> (usize, usize) {
+    pub(super) fn sections(&self) -> (usize, usize) {
         let tex = (self.units).partition_point(|u| u.kind == UnitKind::Visible);
         let hidden = (self.units).partition_point(|u| !matches!(u.kind, UnitKind::Hidden { .. }));
         (tex, hidden)
@@ -166,7 +166,7 @@ pub fn rematch(
 /// it hold, so a unit can be matched alone: nothing in it may match a `\n` or looks for the
 /// text's ends. Told from what it's written with, so some that would do are turned down: flags,
 /// `^` (also a class of all but some), `$`, and every escape but words', digits' and punctuation.
-pub(super) fn stays_in_line(pattern: &str) -> bool {
+pub fn stays_in_line(pattern: &str) -> bool {
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
         let ok = match c {

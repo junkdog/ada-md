@@ -327,9 +327,14 @@ fn event_loop(
             // An effect's results apply before any input queued behind the message, so a quick
             // `Back Back` can't overtake the load the first one started.
             let mut results = Vec::new();
+            // a search key with a message behind it, a pasted pattern's `Enter`, draws no frame
+            // before that message: found whole, not on its screen first (SRCH-012)
+            let alone = !matches!(msg, Msg::SearchInput { .. }) || queue.is_empty();
+            state.head_first &= alone;
             for cmd in update(state, msg) {
                 results.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
             }
+            state.head_first = true;
             if handed {
                 // the editor, or the shell ada was suspended to, may have left the terminal
                 // another size
@@ -399,6 +404,21 @@ fn event_loop(
                 draw_frame(terminal, state).map_err(|e| e.to_string())?;
             }
         }
+        // The rest of a search whose frame showed only the matches on its screen (SRCH-012), a
+        // slice at a time until a message comes: a newer pattern drops it, anything else has
+        // `update` find the rest first. Once it's all found, its counter is drawn.
+        if queue.is_empty() && later.is_empty() && state.search_partial() {
+            loop {
+                if let Ok(msg) = rx.try_recv() {
+                    later.push(msg);
+                    break;
+                }
+                if state.search_more(Some(SEARCH_SLICE)) {
+                    draw_frame(terminal, state).map_err(|e| e.to_string())?;
+                    break;
+                }
+            }
+        }
         if !queue.is_empty() || !later.is_empty() {
             for msg in later {
                 enqueue(&mut queue, msg);
@@ -425,6 +445,10 @@ fn event_loop(
 /// (LAY-014): ~0.3 ms of a large note's, about 2,000 of its rows. Laid out on the cores at once
 /// (LAY-015), a slice takes about as long as one core's share did alone.
 const REST_SLICE: u64 = 96 << 10;
+
+/// The searchable text a search whose frame is out goes on through between two looks for a
+/// message (SRCH-012): ~0.2–0.5 ms of a frequent pattern's matches.
+const SEARCH_SLICE: usize = 1 << 20;
 
 /// Queue `msg` read from the channel. A resize drag produces a burst, and so do typing a search
 /// pattern quickly and dragging a selection: only the last one matters. Scrolls the same way

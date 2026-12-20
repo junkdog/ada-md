@@ -299,12 +299,12 @@
 .rodata..Lswitch.table.<ada::doc::tex::Parser>::command_args.rel
 .rodata..Lanon.cc9e2e49c36abae8
 .rodata..Lanon.92e8892e500b51b4
-.rodata..Lswitch.table.ada::theme::load::load_str.3032.rel
-.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3033.rel
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3124.rel
-.rodata..Lanon.2c6c3fde9b598573
 .rodata..Lanon.53b724892ea03176
 .rodata..Lanon.a3474044117b25a5
+.rodata..Lswitch.table.ada::theme::load::load_str.3037.rel
+.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3038.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3129.rel
+.rodata..Lanon.2c6c3fde9b598573
 .rodata..Lanon.d294d09aa330d0fa
 .rodata..Lanon.a93f5c6a8e748d14
 .rodata..Lanon.7703a8b6a3fc55d8
@@ -398,7 +398,6 @@
 .rodata..Lanon.af63a34c86018bb1
 .rodata..Lanon.02bc5569bdee522d
 .rodata..Lanon.5d60288dec3f2ac6
-.rodata..Lanon.e5b60a9ffc5ad1ff
 .rodata..Lanon.dc094ff9706fb2c3
 .rodata..Lanon.592509f8ebc434e8
 .rodata..Lswitch.table.std::sys::io::error::unix::decode_error_kind
@@ -684,7 +683,7 @@
 .rodata..Lanon.901c58705f270169
 .rodata..Lswitch.table.<ada_parse::lang::Lang>::label
 .rodata..Lanon.81d23fd7003c2305
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3125.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3130.rel
 .rodata.ada::highlight::names::REGEXES
 .rodata..Lanon.caa83e18f46e5f54
 .rodata..Lanon.125073191daf5431

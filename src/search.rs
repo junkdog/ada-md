@@ -10,7 +10,7 @@
 mod file;
 mod splice;
 
-pub use splice::{NewUnits, rematch};
+pub use splice::{NewUnits, rematch, stays_in_line};
 
 use std::ops::Range;
 
@@ -19,7 +19,7 @@ use regex::{Regex, RegexBuilder};
 
 use crate::doc::{Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, UnitId, code_lines};
 use crate::geom;
-use crate::layout::{self, Layout, RowKind, expand_tabs_onto, wrap};
+use crate::layout::{self, Layout, Row, RowKind, expand_tabs_onto, wrap};
 
 /// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI. Under Miri 2,000,
 /// so the tests that reach it finish in minutes.
@@ -184,18 +184,60 @@ impl SearchMap {
     /// Every non-empty match of `re`, in text order, clipped to the unit it starts in.
     pub fn find(&self, re: &Regex) -> Vec<Match> {
         let mut out = Vec::new();
-        if let Some(lines) = &self.file {
-            lines.find_from(re, 0, &mut out);
-            return out;
+        match &self.file {
+            Some(lines) => _ = lines.find_from(re, 0, &mut out),
+            None => self.find_units(re, 0..self.unit_count(), &mut out),
         }
+        out
+    }
+
+    /// How many units there are: a note's visible ones, those behind math and those hidden, or a
+    /// whole file's lines.
+    pub fn unit_count(&self) -> UnitId {
+        match &self.file {
+            Some(lines) => lines.len() as UnitId,
+            None => self.units.len() as UnitId,
+        }
+    }
+
+    /// The first unit past `from` that starts `bytes` or more after it, or the unit count.
+    pub fn units_past(&self, from: UnitId, bytes: usize) -> UnitId {
+        let from = from as usize;
+        let past = match &self.file {
+            Some(lines) => lines.line_past(from, bytes),
+            None => self.units.get(from).map_or(from, |u| {
+                let to = u.start as usize + bytes;
+                from + 1 + self.units[from + 1..].partition_point(|u| (u.start as usize) < to)
+            }),
+        };
+        (past.max(from + 1) as UnitId).min(self.unit_count())
+    }
+
+    /// The matches of `re` in units `units`, put after `out`'s, [`MAX_MATCHES`] in all: what
+    /// [`SearchMap::find`] finds in them, for a pattern that [stays in a line](stays_in_line), and
+    /// in all the units for any (SRCH-012).
+    pub fn find_units(&self, re: &Regex, units: Range<UnitId>, out: &mut Vec<Match>) {
+        if let Some(lines) = &self.file {
+            return lines.find_lines(re, units, out);
+        }
+        let (Some(first), Some(last)) = (
+            self.units.get(units.start as usize),
+            (units.end.checked_sub(1)).and_then(|u| self.units.get(u as usize)),
+        ) else {
+            return;
+        };
+        if out.len() >= MAX_MATCHES {
+            return;
+        }
+        let base = first.start;
         // the unit of the match before, where the next one's is looked for from: they come in the
         // text's order (SRCH-005)
-        let mut near = 0;
-        for m in re.find_iter(&self.text) {
+        let mut near = units.start as usize;
+        for m in re.find_iter(&self.text[base as usize..last.end as usize]) {
             if m.is_empty() {
                 continue;
             }
-            let (start, end) = (m.start() as u32, m.end() as u32);
+            let (start, end) = (base + m.start() as u32, base + m.end() as u32);
             let past = layout::seek(&self.units, near, |u| u.start <= start);
             let Some(unit) = past.checked_sub(1).and_then(|i| self.units.get(i)) else {
                 continue;
@@ -214,8 +256,120 @@ impl SearchMap {
                 break;
             }
         }
-        out
     }
+}
+
+/// The matches of `re`, a pattern that [stays in a line](stays_in_line), that show on rows `rows`
+/// of `layout` and their projection: those of [`SearchMap::find`] and [`Projection::new`] whose
+/// units show there, so what a frame of those rows shows of them (SRCH-012). The rest of the
+/// matches waits for the frame.
+///
+/// A match's first cells, which tell its place in the screen's order, are where they'd be among
+/// all: in a note, the segments are walked from the first of the unit the rows start in, and
+/// from the first row of a table or a diagram they start in, whose units show on rows apart (a
+/// card's header, cells wrapped side by side, labels drawn twice); a match in a link's hidden text
+/// shows on the link's first rows, wherever they are.
+pub fn head(
+    map: &SearchMap,
+    re: &Regex,
+    layout: &Layout,
+    rows: Range<u32>,
+) -> (Vec<Match>, Projection) {
+    let mut matches = Vec::new();
+    if layout.is_file() {
+        let segs = layout.row_segs(rows.clone());
+        if segs.is_empty() {
+            return (matches, Projection::default());
+        }
+        // its lines, in its rows' order, each searched from its start
+        let lines = layout.seg(segs.start).unit..layout.seg(segs.end - 1).unit + 1;
+        map.find_units(re, lines, &mut matches);
+        let all = 0..matches.len() as u32;
+        let cells = file_cells(map, &matches, &[all], layout);
+        let projection = Projection::of(cells, matches.len());
+        return (matches, projection);
+    }
+    // from the first row of the table or diagram the rows start in: a table's cards each show its
+    // header, a row of its cells wraps them side by side, and a diagram draws some labels twice
+    let mut from = rows.start;
+    let table = layout.tables.partition_point(|t| t.rows.end <= from);
+    if let Some(t) = layout.tables.get(table).filter(|t| t.rows.contains(&from)) {
+        from = t.rows.start;
+    }
+    if let Some(Row {
+        kind: RowKind::Diagram { block, .. },
+        ..
+    }) = layout.get_row(from)
+    {
+        let drawn =
+            |r: u32| matches!(layout.row(r).kind, RowKind::Diagram { block: b, .. } if b == block);
+        while from > 0 && drawn(from - 1) {
+            from -= 1;
+        }
+    }
+    let mut segs = layout.row_segs(from..rows.end);
+    if segs.is_empty() {
+        return (matches, Projection::default());
+    }
+    // and from the first segment of the unit they start in
+    let top = layout.seg(segs.start).unit;
+    while segs.start > 0 && layout.seg(segs.start - 1).unit == top {
+        segs.start -= 1;
+    }
+    let mut units: Vec<UnitId> = layout.segs(segs.clone()).map(|(_, s)| s.unit).collect();
+    units.sort_unstable();
+    units.dedup();
+    let (tex, hidden) = map.sections();
+    if tex < hidden {
+        // the TeX behind the math in them
+        let behind = |u: &Unit| match u.kind {
+            UnitKind::Behind { unit, .. } => unit,
+            _ => UnitId::MAX,
+        };
+        let math = &map.units[tex..hidden];
+        for k in 0..units.len() {
+            let from = math.partition_point(|u| behind(u) < units[k]);
+            let to = from + math[from..].partition_point(|u| behind(u) == units[k]);
+            units.extend((tex + from..tex + to).map(|i| i as UnitId));
+        }
+    }
+    if hidden < map.units.len() {
+        // the hidden text of the links on the rows
+        let owner = |u: &Unit| match u.kind {
+            UnitKind::Hidden { owner } => owner,
+            _ => LinkId::MAX,
+        };
+        let links = &map.units[hidden..];
+        let first = layout.hits.partition_point(|h| h.row < rows.start);
+        // the link before's, where the next one's is looked for from: they mostly come in order
+        let mut at = 0;
+        for hit in layout.hits[first..].iter().take_while(|h| h.row < rows.end) {
+            at = layout::seek(links, at, |u| owner(u) < hit.link);
+            if links.get(at).is_some_and(|u| owner(u) == hit.link) {
+                units.push((hidden + at) as UnitId);
+            }
+        }
+    }
+    units.sort_unstable();
+    units.dedup();
+    // runs of units one after the other, each searched as one text
+    let mut k = 0;
+    while let Some(&start) = units.get(k) {
+        let run = units[k..]
+            .iter()
+            .zip(start..)
+            .take_while(|&(&u, n)| u == n)
+            .count();
+        map.find_units(re, start..start + run as UnitId, &mut matches);
+        k += run;
+    }
+    if matches.is_empty() {
+        return (matches, Projection::default());
+    }
+    let all = 0..matches.len() as u32;
+    let shown = cells_in::<true>(map, &matches, &[all], layout, segs);
+    let projection = Projection::of(shown, matches.len());
+    (matches, projection)
 }
 
 /// The visible units [`collect`] reads, each written where the map keeps it (SRCH-007), and where
@@ -624,6 +778,18 @@ fn cells(map: &SearchMap, matches: &[Match], which: &[Range<u32>], layout: &Layo
     if layout.is_file() {
         return file_cells(map, matches, which, layout);
     }
+    cells_in::<false>(map, matches, which, layout, 0..layout.seg_count())
+}
+
+/// [`cells`] in a note, with only segments `segs` walked: those of the matches' units' rows that
+/// show there (SRCH-012). `FROM_FIRST` as [`seg_cells`]'s.
+fn cells_in<const FROM_FIRST: bool>(
+    map: &SearchMap,
+    matches: &[Match],
+    which: &[Range<u32>],
+    layout: &Layout,
+    segs: Range<usize>,
+) -> Vec<Cells> {
     let kind = |m: &Match| map.units.get(m.unit as usize).map(|u| u.kind);
     let tex = matches.partition_point(|m| kind(m) == Some(UnitKind::Visible)) as u32;
     let hidden =
@@ -639,7 +805,8 @@ fn cells(map: &SearchMap, matches: &[Match], which: &[Range<u32>], layout: &Layo
             range.start.clamp(part.start, part.end)..range.end.clamp(part.start, part.end)
         });
         let of = |r: &Range<u32>| &matches[r.start as usize..r.end as usize];
-        seg_cells(map, (of(&text), text.start, false), layout, &mut cells);
+        let on = (layout, segs.clone());
+        seg_cells::<FROM_FIRST>(map, (of(&text), text.start, false), on.clone(), &mut cells);
         if !tex.is_empty() {
             // a match in TeX shows on the whole of the math it typesets as
             let math = |m: &Match| match kind(m) {
@@ -647,7 +814,7 @@ fn cells(map: &SearchMap, matches: &[Match], which: &[Range<u32>], layout: &Layo
                 _ => *m,
             };
             let shown: Vec<Match> = of(&tex).iter().map(math).collect();
-            seg_cells(map, (&shown, tex.start, true), layout, &mut cells);
+            seg_cells::<FROM_FIRST>(map, (&shown, tex.start, true), on, &mut cells);
         }
         if !links.is_empty() {
             hit_cells(map, matches, links, layout, &mut cells);
@@ -679,22 +846,28 @@ fn push_cells(cells: &mut Vec<Cells>, next: Cells) {
 /// looked up by unit for each match, then sorted by row, 100,000 matches on XL took 8.6 ms a key.
 /// Each segment takes its unit's matches from the first that ends past its start, so neither a
 /// paragraph of many rows (SRCH-001) nor a line of many matches (F-012) is gone through again for
-/// each.
-fn seg_cells(
+/// each. Only segments `segs` are walked.
+///
+/// `FROM_FIRST`: the table of each unit's first match starts at the first match's unit, for a few
+/// rows' (SRCH-012), where a table from unit 0 would be mostly zeroes. Not for all of them: the
+/// offset is an instruction more for each segment, and on XL's 79k a rare pattern's key took 8%
+/// longer.
+fn seg_cells<const FROM_FIRST: bool>(
     map: &SearchMap,
     (shown, first, hidden): (&[Match], u32, bool),
-    layout: &Layout,
+    (layout, segs): (&Layout, Range<usize>),
     cells: &mut Vec<Cells>,
 ) {
-    let Some(last) = shown.last() else {
+    let (Some(head), Some(last)) = (shown.first(), shown.last()) else {
         return;
     };
     // sized for a stretch a match and some that wrap: grown by doubling, it left holes (O-035)
     cells.reserve(shown.len() + shown.len() / 8);
     // each unit's first of `shown`, from 1; 0 where none is in it
-    let mut firsts = vec![0u32; last.unit as usize + 1];
+    let base = if FROM_FIRST { head.unit } else { 0 };
+    let mut firsts = vec![0u32; (last.unit - base) as usize + 1];
     for (k, m) in shown.iter().enumerate() {
-        let slot = &mut firsts[m.unit as usize];
+        let slot = &mut firsts[(m.unit - base) as usize];
         if *slot == 0 {
             *slot = k as u32 + 1;
         }
@@ -706,8 +879,8 @@ fn seg_cells(
     let mut near = 0;
     // the last segment's row, the first segment past it, and what the row is
     let (mut row, mut row_end, mut kind) = (0, 0, RowKind::Blank);
-    for (i, seg) in layout.segs(0..layout.seg_count()) {
-        let Some(&start @ 1..) = firsts.get(seg.unit as usize) else {
+    for (i, seg) in layout.segs(segs) {
+        let Some(&start @ 1..) = firsts.get(seg.unit.wrapping_sub(base) as usize) else {
             continue;
         };
         if seg.unit != on {
