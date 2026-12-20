@@ -55,7 +55,7 @@ pub use keymap::{Action, Bindings, Key, KeySeq, Keymap};
 pub use load::{Prepare, Prepared, prepare};
 use nav::{Entry, Nav};
 pub use nav::{LinkState, READING};
-pub use run::{arenas, one_arena, run_tui};
+pub use run::{PAD_BELOW, arenas, one_arena, padded_top, run_tui};
 pub(crate) use run::{draw_frame, init_terminal, restore_terminal};
 pub use save::Saving;
 use settings::{Change, ConfigUse};

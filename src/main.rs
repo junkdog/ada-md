@@ -69,6 +69,14 @@ fn run() -> Result<(), String> {
     }
 
     let printing = args.print || !io::stdout().is_terminal();
+    // the viewer's heap room for a small file (MEM-035), set before the config, the theme and
+    // the document grow the heap; a pipe's is set once it is read, below
+    if !printing
+        && let Some(Input::Path(path)) = &args.input
+        && fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() < app::PAD_BELOW)
+    {
+        app::padded_top();
+    }
 
     let forced = match &args.language {
         Some(name) => Some(FileType::named(name).ok_or_else(|| {
@@ -206,6 +214,13 @@ fn run() -> Result<(), String> {
         if meta.is_dir() {
             return Err(format!("{}: Is a directory", path.display()));
         }
+    }
+    // a piped document's room, once it is read whole: one still being read may grow past it
+    if stdin
+        .as_ref()
+        .is_some_and(|text| rest.is_none() && (text.len() as u64) < app::PAD_BELOW)
+    {
+        app::padded_top();
     }
     let recorder = args
         .record

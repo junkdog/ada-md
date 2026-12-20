@@ -235,6 +235,29 @@ pub fn arenas(n: usize) {
 #[cfg(any(not(all(target_os = "linux", target_env = "gnu")), miri))]
 pub fn arenas(_: usize) {}
 
+/// The size below which a document's viewer gets `padded_top`'s room (MEM-035).
+pub const PAD_BELOW: u64 = 1 << 20;
+
+/// 1 MiB of room kept past the heap's top (glibc's `M_TOP_PAD`), for a viewer that starts on a
+/// document under `PAD_BELOW`. glibc trims the top to 128 KiB as blocks are freed, so the next
+/// layout faulted those pages in again: with the room, M's paint takes 7% less CPU and M's and
+/// L's reloads 8–10% less time, at level peaks (MEM-035, experiment 181). Not from 1 MiB:
+/// setting the pad freezes glibc's mmap threshold at 128 KiB, so a larger document's big blocks
+/// are mapped and faulted in fresh each time (XL's reload +8%), where the threshold would have
+/// risen. It stays set for the session, a larger document opened later included. Nothing under
+/// Miri, as `one_arena`.
+#[cfg(all(target_os = "linux", target_env = "gnu", not(miri)))]
+pub fn padded_top() {
+    // SAFETY: as in `one_arena`; `mallopt` takes the arena's lock, so a thread already
+    // allocating sees the setting before or after, never half of it.
+    unsafe {
+        libc::mallopt(libc::M_TOP_PAD, 1 << 20);
+    }
+}
+
+#[cfg(any(not(all(target_os = "linux", target_env = "gnu")), miri))]
+pub fn padded_top() {}
+
 fn event_loop(
     terminal: &mut Term,
     state: &mut State,
