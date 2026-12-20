@@ -1,0 +1,302 @@
+# Fish: ada-parse/tests/readings.rs, fish
+   1 | #!/usr/bin/env fish
+       "#" comment.line.fish punctuation.definition.comment.fish
+       "!/usr/bin/env fish" comment.line.fish
+   2 | # A prompt, and its helpers
+       "#" comment.line.fish punctuation.definition.comment.fish
+       " A prompt, and its helpers" comment.line.fish
+   3 | function fish_prompt --description 'Write out the prompt' -a last_status
+       "function" keyword.control.conditional.fish
+       "fish_prompt" entity.name.function.fish
+       "--" variable.parameter.fish punctuation.definition.option.long.begin.fish
+       "description" variable.parameter.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       "Write out the prompt" string.quoted.single.fish
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "a" variable.parameter.fish
+   4 |     set -l normal (set_color normal)
+       "set" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "l" variable.parameter.fish
+       "(" punctuation.section.parens.begin.fish
+       "set_color" variable.function.fish
+       ")" punctuation.section.parens.end.fish
+   5 |     if test $last_status -ne 0; and not set -q __fish_quiet
+       "if" keyword.control.conditional.fish
+       "test" variable.function.fish
+       "$" variable.other.fish punctuation.definition.variable.fish
+       "last_status" variable.other.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "ne" variable.parameter.fish
+       "0" constant.numeric.fish
+       ";" keyword.operator.control.fish
+       "and" keyword.operator.word.fish
+       "not" keyword.operator.word.not.fish
+       "set" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "q" variable.parameter.fish
+   6 |         echo -n (set_color red)"[$last_status]"$normal' '
+       "echo" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "n" variable.parameter.fish
+       "(" punctuation.section.parens.begin.fish
+       "set_color" variable.function.fish
+       ")" punctuation.section.parens.end.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.begin.fish
+       "[" string.quoted.double.fish
+       "$" variable.other.fish punctuation.definition.variable.fish
+       "last_status" variable.other.fish
+       "]" string.quoted.double.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.end.fish
+       "$" variable.other.fish punctuation.definition.variable.fish
+       "normal" variable.other.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       " " string.quoted.single.fish
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+   7 |     else if ! command -q git; or [ -z "$PWD" ]
+       "else" keyword.control.conditional.fish
+       "if" keyword.control.conditional.fish
+       "!" keyword.operator.word.bang.fish
+       "command" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "q" variable.parameter.fish
+       ";" keyword.operator.control.fish
+       "or" keyword.operator.word.fish
+       "[" support.function.test.begin.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "z" variable.parameter.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.begin.fish
+       "$" variable.other.fish punctuation.definition.variable.fish
+       "PWD" variable.other.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.end.fish
+       "]" support.function.test.end.fish
+   8 |         builtin echo -s $USER @ (prompt_hostname) ' ' (prompt_pwd) '> '
+       "builtin" support.function.fish
+       "echo" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "s" variable.parameter.fish
+       "$" variable.other.fish punctuation.definition.variable.fish
+       "USER" variable.other.fish
+       "(" punctuation.section.parens.begin.fish
+       "prompt_hostname" variable.function.fish
+       ")" punctuation.section.parens.end.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       " " string.quoted.single.fish
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+       "(" punctuation.section.parens.begin.fish
+       "prompt_pwd" variable.function.fish
+       ")" punctuation.section.parens.end.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       "> " string.quoted.single.fish
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+   9 |     end
+       "end" keyword.control.conditional.fish
+  10 | end
+       "end" keyword.control.conditional.fish
+  11 | 
+  12 | for f in ~/.config/fish/conf.d/*.fish **/*.fish -x
+       "for" keyword.control.conditional.fish
+       "in" keyword.control.conditional.fish
+       "~" keyword.operator.tilde.fish
+       "*" keyword.operator.single-star.fish
+       "**" keyword.operator.double-star.fish
+       "*" keyword.operator.single-star.fish
+  13 |     source $f 2>/dev/null; or echo "can't read $f[1..-1]" >&2
+       "source" variable.function.fish
+       "$" variable.other.fish punctuation.definition.variable.fish
+       "f" variable.other.fish
+       "2" constant.numeric.file-descriptor.fish
+       ">" keyword.operator.redirect.write.truncate.fish
+       ";" keyword.operator.control.fish
+       "or" keyword.operator.word.fish
+       "echo" variable.function.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.begin.fish
+       "can't read " string.quoted.double.fish
+       "$" variable.other.fish punctuation.definition.variable.fish
+       "f" variable.other.fish
+       "[" punctuation.section.brackets.begin.fish
+       "1" constant.numeric.fish
+       ".." keyword.operator.range.fish
+       "-1" constant.numeric.fish
+       "]" punctuation.section.brackets.end.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.end.fish
+       ">" keyword.operator.redirect.write.truncate.fish
+       "&" keyword.operator.redirect.dereference.fish
+       "2" constant.numeric.file-descriptor.fish
+  14 | end
+       "end" keyword.control.conditional.fish
+  15 | 
+  16 | switch (uname)
+       "switch" keyword.control.conditional.fish
+       "(" punctuation.section.parens.begin.fish
+       "uname" variable.function.fish
+       ")" punctuation.section.parens.end.fish
+  17 |     case Linux 'Free*'
+       "case" keyword.control.conditional.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       "Free*" string.quoted.single.fish
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+  18 |         set -gx BROWSER firefox
+       "set" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "gx" variable.parameter.fish
+  19 |     case '*'
+       "case" keyword.control.conditional.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       "*" string.quoted.single.fish
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+  20 |         return 1
+       "return" keyword.control.conditional.fish
+       "1" constant.numeric.fish
+  21 | end
+       "end" keyword.control.conditional.fish
+  22 | 
+  23 | while read -l line
+       "while" keyword.control.conditional.fish
+       "read" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "l" variable.parameter.fish
+  24 |     string match -rq '^\s*(#|$)' -- $line; and continue
+       "string" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "rq" variable.parameter.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       "^" string.quoted.single.fish keyword.control.anchor.regexp
+       "\\s" string.quoted.single.fish constant.other.character-class.escape.backslash.regexp
+       "*" string.quoted.single.fish keyword.operator.quantifier.regexp
+       "(" string.quoted.single.fish punctuation.definition.group.begin.regexp
+       "#" string.quoted.single.fish
+       "|" string.quoted.single.fish keyword.operator.or.regexp
+       "$" string.quoted.single.fish keyword.control.anchor.regexp
+       ")" string.quoted.single.fish punctuation.definition.group.end.regexp
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+       "--" variable.parameter.fish punctuation.definition.option.end.fish
+       "$" variable.other.fish punctuation.definition.variable.fish
+       "line" variable.other.fish
+       ";" keyword.operator.control.fish
+       "and" keyword.operator.word.fish
+       "continue" keyword.control.conditional.fish
+  25 |     set -l kv (string replace -r -- '^(\w+)=(.*)$' '$1 $2' $line)[1]
+       "set" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "l" variable.parameter.fish
+       "(" punctuation.section.parens.begin.fish
+       "string" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "r" variable.parameter.fish
+       "--" variable.parameter.fish punctuation.definition.option.end.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       "^" string.quoted.single.fish keyword.control.anchor.regexp
+       "(" string.quoted.single.fish punctuation.definition.group.begin.regexp
+       "\\w" string.quoted.single.fish constant.other.character-class.escape.backslash.regexp
+       "+" string.quoted.single.fish keyword.operator.quantifier.regexp
+       ")" string.quoted.single.fish punctuation.definition.group.end.regexp
+       "=" string.quoted.single.fish
+       "(" string.quoted.single.fish punctuation.definition.group.begin.regexp
+       "." string.quoted.single.fish constant.other.character-class.escape.backslash.regexp
+       "*" string.quoted.single.fish keyword.operator.quantifier.regexp
+       ")" string.quoted.single.fish punctuation.definition.group.end.regexp
+       "$" string.quoted.single.fish keyword.control.anchor.regexp
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       "$1 $2" string.quoted.single.fish
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+       "$" variable.other.fish punctuation.definition.variable.fish
+       "line" variable.other.fish
+       ")" punctuation.section.parens.end.fish
+       "[" punctuation.section.brackets.begin.fish
+       "1" constant.numeric.fish
+       "]" punctuation.section.brackets.end.fish
+  26 |     echo {a,b}{1,2} \x41\n\$HOME $$kv "$(date +%s) s" | tee -a out.log &| less
+       "echo" variable.function.fish
+       "{" punctuation.section.braces.begin.fish
+       "," punctuation.section.braces.separator.fish
+       "}" punctuation.section.braces.end.fish
+       "{" punctuation.section.braces.begin.fish
+       "," punctuation.section.braces.separator.fish
+       "}" punctuation.section.braces.end.fish
+       "\\x41\\n\\$" constant.character.escape.fish
+       "$$" variable.other.fish punctuation.definition.variable.fish
+       "kv" variable.other.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.begin.fish
+       "$" punctuation.definition.variable.fish
+       "(" punctuation.section.parens.begin.fish
+       "date" variable.function.fish
+       ")" punctuation.section.parens.end.fish
+       " s" string.quoted.double.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.end.fish
+       "|" keyword.operator.pipe.fish
+       "tee" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "a" variable.parameter.fish
+       "&|" keyword.operator.pipe.fish
+       "less" variable.function.fish
+  27 | end <input.txt >>output.txt 2>&1
+       "end" keyword.control.conditional.fish
+       "<" keyword.operator.redirect.read.fish
+       ">>" keyword.operator.redirect.write.append.fish
+       "2" constant.numeric.file-descriptor.fish
+       ">" keyword.operator.redirect.write.truncate.fish
+       "&" keyword.operator.redirect.dereference.fish
+       "1" constant.numeric.file-descriptor.fish
+  28 | 
+  29 | LANG=C FOO=(pwd) command ls --color=auto -- -not-an-option
+       "LANG" variable.parameter.fish
+       "=" keyword.operator.assignment.fish
+       "FOO" variable.parameter.fish
+       "=" keyword.operator.assignment.fish
+       "(" punctuation.section.parens.begin.fish
+       "pwd" variable.function.fish
+       ")" punctuation.section.parens.end.fish
+       "command" support.function.fish
+       "ls" variable.function.fish
+       "--" variable.parameter.fish punctuation.definition.option.long.begin.fish
+       "color" variable.parameter.fish
+       "=" variable.parameter.fish punctuation.definition.option.long.separator.fish
+       "--" variable.parameter.fish punctuation.definition.option.end.fish
+  30 | { echo one; echo two } > both.txt &
+       "{" punctuation.section.block.begin.fish
+       "echo" variable.function.fish
+       ";" keyword.operator.control.fish
+       "echo" variable.function.fish
+       "}" punctuation.section.block.end.fish
+       ">" keyword.operator.redirect.write.truncate.fish
+       "&" keyword.operator.control.fish
+  31 | make \
+       "make" variable.function.fish
+       "\\" constant.character.escape.newline.fish
+  32 |     # a comment in the middle
+       "#" comment.line.fish punctuation.definition.comment.fish
+       " a comment in the middle" comment.line.fish
+  33 |     install
+  34 | set -l long 'a string
+       "set" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "l" variable.parameter.fish
+       "'" string.quoted.single.fish punctuation.definition.string.begin.fish
+       "a string" string.quoted.single.fish
+  35 | over two lines' "and \"another\
+       "over two lines" string.quoted.single.fish
+       "'" string.quoted.single.fish punctuation.definition.string.end.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.begin.fish
+       "and " string.quoted.double.fish
+       "\\\"" string.quoted.double.fish constant.character.escape.fish
+       "another" string.quoted.double.fish
+       "\\" string.quoted.double.fish constant.character.escape.fish
+  36 | one"
+       "one" string.quoted.double.fish
+       "\"" string.quoted.double.fish punctuation.definition.string.end.fish
+  37 | echo if end function -h # keywords as words
+       "echo" variable.function.fish
+       "-" variable.parameter.fish punctuation.definition.option.short.fish
+       "h" variable.parameter.fish
+       "#" comment.line.fish punctuation.definition.comment.fish
+       " keywords as words" comment.line.fish
+  38 | begin --help; and true
+       "begin" variable.function.fish
+       "--" variable.parameter.fish punctuation.definition.option.long.begin.fish
+       "help" variable.parameter.fish
+       ";" keyword.operator.control.fish
+       "and" keyword.operator.word.fish
+       "true" variable.function.fish

@@ -197,6 +197,8 @@ pub enum Lang {
     Http,
     /// bat's `GraphQL`: executable documents and schemas (X-209).
     GraphQL,
+    /// bat's `Fish`: fish's scripts, completions and configuration (X-210).
+    Fish,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).
@@ -559,6 +561,7 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Svelte, &["svelte", "svlt"]),
     (Lang::Http, &["http"]),
     (Lang::GraphQL, &["graphql", "graphqls", "gql"]),
+    (Lang::Fish, &["fish"]),
     (Lang::Haskell, &["hs"]),
     (Lang::LiterateHaskell, &["lhs"]),
     (Lang::Elixir, &["ex", "exs"]),
@@ -772,6 +775,7 @@ impl Lang {
         Lang::Svelte,
         Lang::Http,
         Lang::GraphQL,
+        Lang::Fish,
         Lang::Haskell,
         Lang::LiterateHaskell,
         Lang::Elixir,
@@ -859,6 +863,7 @@ impl Lang {
             Lang::Svelte => "Svelte",
             Lang::Http => "HTTP Request and Response",
             Lang::GraphQL => "GraphQL",
+            Lang::Fish => "Fish",
             Lang::Haskell => "Haskell",
             Lang::LiterateHaskell => "Literate Haskell",
             Lang::Elixir => "Elixir",
@@ -956,6 +961,7 @@ impl Lang {
             Lang::Svelte => "text.html.svelte",
             Lang::Http => "text.http-request-response",
             Lang::GraphQL => "source.graphql",
+            Lang::Fish => "source.shell.fish",
             Lang::Haskell => "source.haskell",
             Lang::LiterateHaskell => "text.tex.latex.haskell",
             Lang::Elixir => "source.elixir",
@@ -1034,6 +1040,7 @@ impl Lang {
             Lang::Vue | Lang::Svelte => crate::sfc::scopes(kind),
             Lang::Http => crate::http::scopes(kind),
             Lang::GraphQL => crate::graphql::scopes(kind),
+            Lang::Fish => crate::fish::scopes(kind),
             Lang::Haskell | Lang::LiterateHaskell => crate::haskell::scopes(kind),
             Lang::Elixir => crate::elixir::scopes(kind),
             Lang::Ruby => crate::ruby::scopes(kind),
@@ -1321,10 +1328,11 @@ impl Lang {
     /// `x.X.cmake`, where `X` is an extension (or a whole name) of one of these languages
     /// (`SDLEntryTestActivity.java.cmake` Java, `AndroidManifest.xml.cmake` XML, `prefix.sh.cmake`
     /// bash, `local.properties.cmake`), read in it as bat reads a `.in` template: its `@VAR@` and
-    /// `${VAR}` as the language reads them. A C or C++ name is [`Lang::header_template`]'s. Not
-    /// the set's other syntaxes: a `.cmake` named for one of those stays CMake (`.fish.cmake`),
-    /// as do `x.toolchain.cmake`, `x.in.cmake` and the like; pkg-config's `x.pc.cmake` is
-    /// pkg-config's since X-146. bat names these CMake, by the last extension: a departure.
+    /// `${VAR}` as the language reads them (`prefix.sh.fish.cmake` Fish, since X-210). A C or C++
+    /// name is [`Lang::header_template`]'s. Not the set's other syntaxes: a `.cmake` named for one
+    /// of those stays CMake, as do `x.toolchain.cmake`, `x.in.cmake` and the like; pkg-config's
+    /// `x.pc.cmake` is pkg-config's since X-146. bat names these CMake, by the last extension: a
+    /// departure.
     #[doc(hidden)]
     pub fn configured_file(name: &str) -> Option<Lang> {
         let (stem, ext) = name.rsplit_once('.')?;
@@ -1640,7 +1648,12 @@ const FIRST_LINES: &[FirstLineRegex] = &[
         |line| Some(is_elixir_line(line)),
     ),
     // ^#!.*\b(fish)\b
-    may("Fish", |t| t.shebang() && t.has("fish")),
+    decided(
+        "Fish",
+        Lang::Fish,
+        |t| t.shebang() && t.has("fish"),
+        |line| Some(is_fish_line(line)),
+    ),
     // -[*]-( Mode:)? GLSL -[*]-
     may("GLSL", |t| t.has(" GLSL -*-")),
     // ^#!\s*/.*\b(node|js)$\n?
@@ -2089,6 +2102,16 @@ fn is_elixir_line(line: &str) -> bool {
         })
 }
 
+/// `^#!.*\b(fish)\b`: a shebang naming `fish` as a word of its own.
+fn is_fish_line(line: &str) -> bool {
+    let word = |b: Option<&u8>| b.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+    line.starts_with("#!")
+        && line.match_indices("fish").any(|(i, _)| {
+            let b = line.as_bytes();
+            !word(i.checked_sub(1).and_then(|j| b.get(j))) && !word(b.get(i + 4))
+        })
+}
+
 fn is_ruby_line(lower: &str) -> bool {
     if lower.starts_with("#!") {
         return has_word(lower, 2, "ruby") || has_word(lower, 2, "jruby");
@@ -2326,8 +2349,16 @@ mod tests {
             Lang::from_first_line("<?xml version=\"1.0\"?>"),
             Some(Lang::Xml)
         );
-        let neither = [
+        for line in [
             "#!/usr/bin/env fish",
+            "#!/usr/local/bin/fish -l",
+            "#! /bin/fish",
+        ] {
+            assert_eq!(Lang::from_first_line(line), Some(Lang::Fish), "{line}");
+        }
+        let neither = [
+            "#!/usr/bin/env fishy",
+            "#!/usr/bin/goldfish",
             "#!/home/ls/bin/sh",
             "#!/usr/bin/env node",
             "#!/bin/shell",

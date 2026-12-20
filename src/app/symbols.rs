@@ -802,6 +802,17 @@ mod tests {
         );
     }
 
+    /// Fish's functions (X-210), not the commands they call nor a function's options.
+    #[test]
+    fn fish_functions() {
+        let text = "function fish_prompt --description 'the prompt'\n    echo (prompt_pwd)\nend\n\
+                    function __done_started -e fish_preexec\n    set -g t (date)\nend\n";
+        assert_eq!(
+            names("fish", text),
+            own(&[(1, "fn", "fish_prompt"), (1, "fn", "__done_started")])
+        );
+    }
+
     #[test]
     fn a_name_split_in_spans_is_one() {
         assert_eq!(

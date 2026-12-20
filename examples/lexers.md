@@ -732,6 +732,29 @@ defmodule Greeter do
 end
 ```
 
+## Fish
+
+```fish
+function mkcd --description 'Make a directory and enter it' -a dir
+    if test -z "$dir"; or not set -q argv[1]
+        echo "usage: mkcd DIR" >&2
+        return 1
+    end
+    command mkdir -p -- $dir && cd $dir
+end
+
+for f in ~/.config/fish/conf.d/*.fish
+    set -l name (string replace -r '^.*/([^/]+)\.fish$' '$1' $f)
+    switch $name
+        case 'abbr*' '_*'
+            continue
+    end
+    source $f 2>/dev/null; or echo "can't read $f[1] ($(date +%T))" >&2
+end
+
+set -gx PATH {$HOME/.local,/opt}/bin $PATH
+```
+
 ## Haskell
 
 ```haskell

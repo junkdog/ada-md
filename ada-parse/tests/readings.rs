@@ -1146,6 +1146,59 @@ fn graphql() {
     readings("graphql", Lang::GraphQL, text);
 }
 
+/// Fish's readings (X-210, a scanner of ada's own): a shebang, functions with options, keywords
+/// where a command stands and the same words as arguments, `and`/`or`/`not`/`!`, decorators,
+/// tests' brackets, loops, `switch`, options (short, long, a long one's value, `--`), quotes and
+/// their escapes, variables and slices, command substitutions (`(…)`, `$(…)`, in a string, a slice
+/// of one), brace expansions, globs, `~`, assignments before a command, redirections and pipes,
+/// a `{ … }` block, continued lines (a comment among them), strings over lines, regexes in `string
+/// match -r` and `string replace -r`. The departures from bat's grammar are pinned in ada-parse's
+/// `fish` tests.
+#[test]
+fn fish() {
+    let text = concat!(
+        "#!/usr/bin/env fish\n",
+        "# A prompt, and its helpers\n",
+        "function fish_prompt --description 'Write out the prompt' -a last_status\n",
+        "    set -l normal (set_color normal)\n",
+        "    if test $last_status -ne 0; and not set -q __fish_quiet\n",
+        "        echo -n (set_color red)\"[$last_status]\"$normal' '\n",
+        "    else if ! command -q git; or [ -z \"$PWD\" ]\n",
+        "        builtin echo -s $USER @ (prompt_hostname) ' ' (prompt_pwd) '> '\n",
+        "    end\n",
+        "end\n",
+        "\n",
+        "for f in ~/.config/fish/conf.d/*.fish **/*.fish -x\n",
+        "    source $f 2>/dev/null; or echo \"can't read $f[1..-1]\" >&2\n",
+        "end\n",
+        "\n",
+        "switch (uname)\n",
+        "    case Linux 'Free*'\n",
+        "        set -gx BROWSER firefox\n",
+        "    case '*'\n",
+        "        return 1\n",
+        "end\n",
+        "\n",
+        "while read -l line\n",
+        "    string match -rq '^\\s*(#|$)' -- $line; and continue\n",
+        "    set -l kv (string replace -r -- '^(\\w+)=(.*)$' '$1 $2' $line)[1]\n",
+        "    echo {a,b}{1,2} \\x41\\n\\$HOME $$kv \"$(date +%s) s\" | tee -a out.log &| less\n",
+        "end <input.txt >>output.txt 2>&1\n",
+        "\n",
+        "LANG=C FOO=(pwd) command ls --color=auto -- -not-an-option\n",
+        "{ echo one; echo two } > both.txt &\n",
+        "make \\\n",
+        "    # a comment in the middle\n",
+        "    install\n",
+        "set -l long 'a string\n",
+        "over two lines' \"and \\\"another\\\n",
+        "one\"\n",
+        "echo if end function -h # keywords as words\n",
+        "begin --help; and true\n",
+    );
+    readings("fish", Lang::Fish, text);
+}
+
 /// Elixir's readings (X-138, a scanner of ada's own): a hashbang, a module's head, `@moduledoc`
 /// and `@doc` (a heredoc, a `~S` one, a string, `false`), attributes, `use`/`import`/`alias`,
 /// function heads with guards, defaults and `do:`, a head across lines, a protocol's head without

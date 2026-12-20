@@ -110,6 +110,8 @@ LANGS=(
   # X-200: HTTP, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-17): 27,093 edges, by those outside its
   # guests' modules (TypeScript's, JavaScript's, HTML's, CSS's, XML's and JSON's)
   http 3871 39
+  # X-210: Fish, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-20)
+  fish 2309 3
 )
 typeset -A weight pass
 for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done

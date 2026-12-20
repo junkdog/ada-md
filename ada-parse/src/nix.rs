@@ -222,8 +222,9 @@ const fn file(lang: Lang, size: u16, keep: [u8; SH_HELD], deep: bool, ph: u8) ->
 /// The languages a writer's file is read in, the smaller windows first (a theme's table by kind
 /// grows to the largest met). Each one's state kept as the census of its own files (`x153/foot`)
 /// uses it: SQL's levels, Python's frames, depth, open string and head (X-162), PHP's frames, its
-/// layout's tag and its mode, C's and C++'s preprocessor withs.
-static FILES: [FileLang; 21] = [
+/// layout's tag and its mode, C's and C++'s preprocessor withs, Fish's frames and statement (X-210,
+/// last: its window came after the others').
+static FILES: [FileLang; 22] = [
     file(
         Lang::Bash,
         0,
@@ -324,6 +325,15 @@ static FILES: [FileLang; 21] = [
         true,
         b'x',
     ),
+    file(
+        Lang::Fish,
+        // its leaves and the regexes of `string match -r`
+        512,
+        // eight frames, the statement's place, string and `string` stage
+        keep(&[0, 1, 2, 3, A_LO, A_HI]),
+        false,
+        b'x',
+    ),
 ];
 // Each language's slot, one more than its index in [`FILES`] (`file_slots_name_their_languages`).
 const BASH_SLOT: u8 = 1;
@@ -347,6 +357,7 @@ const JS_SLOT: u8 = 18;
 const XML_SLOT: u8 = 19;
 const PHP_SLOT: u8 = 20;
 const PY_SLOT: u8 = 21;
+const FISH_SLOT: u8 = 22;
 /// A writer's file whose language its first line's shebang says (a script's or a file's
 /// named without an extension: `writeScript "update"`): decided there ([`shebang`]), a
 /// string's text where it names none.
@@ -727,6 +738,8 @@ const WORD_LIST: &[(&[u8], u32)] = &[
     (b"writeRust", writes(RS_SLOT)),
     (b"writeRustBin", writes(RS_SLOT)),
     (b"writeCBin", writes(C_SLOT)),
+    (b"writeFish", writes(FISH_SLOT)),
+    (b"writeFishBin", writes(FISH_SLOT)),
     // and of languages ada-parse doesn't read: no shell either
     (b"writeRuby", W_TEXT),
     (b"writeRubyBin", W_TEXT),
@@ -734,8 +747,6 @@ const WORD_LIST: &[(&[u8], u32)] = &[
     (b"writePerlBin", W_TEXT),
     (b"writeNu", W_TEXT),
     (b"writeNuBin", W_TEXT),
-    (b"writeFish", W_TEXT),
-    (b"writeFishBin", W_TEXT),
     (b"writeNim", W_TEXT),
     (b"writeNimBin", W_TEXT),
     (b"writeFSharp", W_TEXT),
@@ -3446,6 +3457,8 @@ fn interpreter(w: &[u8]) -> u8 {
         JS_SLOT
     } else if name == b"php" {
         PHP_SLOT
+    } else if name == b"fish" {
+        FISH_SLOT
     } else {
         0
     }
@@ -3581,6 +3594,7 @@ const EXT_LIST: &[(&[u8], u8)] = &[
     (b"ddl", SQL_SLOT),
     (b"dml", SQL_SLOT),
     (b"lua", LUA_SLOT),
+    (b"fish", FISH_SLOT),
     (b"css", CSS_SLOT),
     (b"el", EL_SLOT),
     (b"scm", SCM_SLOT),

@@ -622,7 +622,9 @@ mod tests {
         assert_eq!(by_path("protobuf.pc.cmake"), lang("pkg-config"));
         assert_eq!(by_path("zlib.pc.in"), lang("pkg-config"));
         assert_eq!(by_path("zlib.pc"), lang("pkg-config"));
-        assert_eq!(by_path("prefix.sh.fish.cmake"), lang("CMake"));
+        // Fish's since X-210
+        assert_eq!(by_path("prefix.sh.fish.cmake"), lang("Fish"));
+        assert_eq!(by_path("conda.fish.in"), lang("Fish"));
         assert_eq!(by_path("arm.toolchain.cmake"), lang("CMake"));
         assert_eq!(by_path("lists.in.cmake"), lang("CMake"));
         assert_eq!(by_path("x.cmake.cmake"), lang("CMake"));

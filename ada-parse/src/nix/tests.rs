@@ -800,6 +800,38 @@ fn writers_files_in_their_language() {
     has(&l, "local", "source.lua storage.modifier.lua");
 }
 
+/// nixpkgs' `writeFish` and a `.fish` file in Fish (X-210), across lines, a regex among it.
+#[test]
+fn fish_writers() {
+    let l = [
+        "{",
+        "  a = writers.writeFishBin \"a\" ''",
+        "    if test \"$x\" = 1",
+        "      string match -r '^\\d+' ${pkgs.hello}/bin",
+        "    end",
+        "  '';",
+        "  b = writeText \"b.fish\" ''set -gx c 1'';",
+        "}",
+    ];
+    has(
+        &l,
+        "if",
+        "source.shell.fish keyword.control.conditional.fish",
+    );
+    has(&l, "string", "source.shell.fish variable.function.fish");
+    has(
+        &l,
+        "\\d",
+        "source.shell.fish string.quoted.single.fish constant.other.character-class.escape.backslash.regexp",
+    );
+    has(
+        &l,
+        "end",
+        "source.shell.fish keyword.control.conditional.fish",
+    );
+    has(&l, "set", "source.shell.fish variable.function.fish");
+}
+
 #[test]
 fn files_and_scripts_apart() {
     let l = [
@@ -984,6 +1016,7 @@ fn file_slots_name_their_languages() {
         (XML_SLOT, Lang::Xml),
         (PHP_SLOT, Lang::Php),
         (PY_SLOT, Lang::Python),
+        (FISH_SLOT, Lang::Fish),
     ] {
         assert_eq!(FILES[usize::from(slot) - 1].lang, lang);
     }

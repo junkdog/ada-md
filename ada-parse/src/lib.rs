@@ -39,6 +39,7 @@ mod diff;
 mod dockerfile;
 mod dotenv;
 mod emit;
+mod fish;
 mod fstab;
 // the matchers and context ids its scanner shares, from the port it replaced
 mod git;
@@ -802,6 +803,7 @@ fn carried_runs(lang: Lang) -> Option<(RunBlock, LineRuns)> {
         Lang::Svelte => (sfc::block_runs_svelte, sfc::line_runs_svelte),
         Lang::Http => (http::block_runs, http::line_runs),
         Lang::GraphQL => (graphql::block_runs, graphql::line_runs),
+        Lang::Fish => (fish::block_runs, fish::line_runs),
         Lang::Haskell => (haskell::block_runs, haskell::line_runs),
         Lang::LiterateHaskell => (haskell::lhs::block_runs, haskell::lhs::line_runs),
         Lang::Elixir => (elixir::block_runs, elixir::line_runs),
@@ -864,6 +866,7 @@ fn carried<const SPANS: bool>(lang: Lang) -> Option<Block> {
         Lang::Svelte if SPANS => sfc::block_svelte,
         Lang::Http if SPANS => http::block,
         Lang::GraphQL if SPANS => graphql::block,
+        Lang::Fish if SPANS => fish::block,
         Lang::Haskell if SPANS => haskell::block,
         Lang::LiterateHaskell if SPANS => haskell::lhs::block,
         Lang::Elixir if SPANS => elixir::block,
@@ -1181,6 +1184,8 @@ fn scanner<const SPANS: bool>(lang: Lang) -> Scanner {
         Lang::Http => out!(http::line),
         Lang::GraphQL if !SPANS => |_, _, _| unreachable!("GraphQL's runs come from its own scan"),
         Lang::GraphQL => out!(graphql::line),
+        Lang::Fish if !SPANS => |_, _, _| unreachable!("Fish's runs come from its own scan"),
+        Lang::Fish => out!(fish::line),
         Lang::Haskell if !SPANS => |_, _, _| unreachable!("Haskell's runs come from its own scan"),
         Lang::Haskell => out!(haskell::line),
         Lang::LiterateHaskell if !SPANS => {
