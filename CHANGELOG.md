@@ -36,6 +36,10 @@ diagrams draw what connects heavier than the boxes around it.
 - A cursor move to a huge column in piped colored text no longer exhausts memory.
 - An image in kitty shows again once a popup over it closes.
 - A preview's `--line` past 2,000 is printed.
+- Rust's raw strings in an attribute and literals in a type no longer leave the lines after them unhighlighted.
+- Groovy's code inside `${…}` reads as code, not as the string around it.
+- Rust's `r#type` and `c"…"` highlight as one token.
+- Rust's `bitflags!` constants and path macros (`serde_json::json!`) highlight as such.
 
 ### Library
 

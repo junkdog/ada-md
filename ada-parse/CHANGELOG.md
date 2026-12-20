@@ -21,6 +21,10 @@ change in any release.
 
 - YAML's tags and bash's runs of words lex in linear time on a long line.
 - TypeScript's and TSX's calls carry `meta.function-call`; their kind numbers from 187 on moved.
+- Rust: a raw string after an attribute's `=`, or a literal in a type, no longer runs on past its end.
+- Groovy: the code inside `${…}` lexes as code, not as the string.
+- Rust: `r#type` and `c"…"` lex as one token.
+- Rust: `bitflags!` bodies lex as items, path macros (`serde_json::json!`) as macros.
 
 ### API
 
