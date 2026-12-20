@@ -1199,6 +1199,54 @@ fn fish() {
     readings("fish", Lang::Fish, text);
 }
 
+/// Batch File's readings (X-211, a scanner of ada's own, read as `cmd.exe` parses a line): `@`,
+/// `rem` and `::` comments, labels (what follows one's name), commands where a command stands and
+/// the same words as arguments, `&`, `&&`, `||`, `|`, redirections and their handles, `nul`,
+/// `if` (`/i`, `not`, the tests, `==` glued and spaced, `EQU`), blocks over lines and `else`, a
+/// `)` closing a block wherever it stands, `for` (its options, its variable, `in`, a set over
+/// lines, `do`, a body block, `for /f`'s command line and its escaped operators), `goto` and
+/// `call` (`:eof`, a label, a script, a command), `set` (a value, a quoted one, `/p`, `/a`),
+/// variables by cmd's phases (`%name%`, a substring, a substitution, parameters, `%~dp0`, `%%`, a
+/// loop's `%%~nxf`, dynamic variables, `!delayed!`), strings (a `^` plain in them), escapes, `^`
+/// joining lines, numbers. The departures from bat's grammar are pinned in ada-parse's `batch`
+/// tests.
+#[test]
+fn batch() {
+    let text = concat!(
+        "@echo off\n",
+        "rem Builds the project (a comment) & more of it\n",
+        ":: another comment\n",
+        "setlocal EnableDelayedExpansion\n",
+        "cd /d \"%~dp0\" || exit /b 1\n",
+        "if /i not \"%1\"==\"\" (\n",
+        "    set \"TARGET=%~1\"\n",
+        ") else if %ERRORLEVEL% EQU 0 (set TARGET=all) else echo copy is an argument here\n",
+        "if exist build\\out.txt del /q build\\out.txt >nul 2>&1\n",
+        "if defined CI if errorlevel 1 goto :fail\n",
+        "for /f \"tokens=1,2 delims==\" %%a in ('set ^| findstr /b \"PATH\" 2^>nul') do (\n",
+        "    echo %%a is %%~nxb\n",
+        ")\n",
+        "for %%f in (\n",
+        "    one.txt, two.txt\n",
+        ") do call :process \"%%f\" & echo !count!\n",
+        "set /a count=(count+1)*0x10, rest%%=3\n",
+        "set /p answer=Continue (y/n)? \n",
+        "set name=%USERNAME:~0,3%-%DATE:/=-% ^& more\n",
+        "echo %CD% %random% \"a ^ b\" Done^^! 100%% ^\n",
+        "  and the next line\n",
+        "(echo inside) & type nul > empty.txt\n",
+        "goto :eof\n",
+        "\n",
+        ":process  the file to process\n",
+        "call build.bat %* | more\n",
+        "call set X=%%Y%%\n",
+        "goto eof\n",
+        ":fail\n",
+        "exit /b 2\n",
+    );
+    readings("batch", Lang::Batch, text);
+}
+
 /// Elixir's readings (X-138, a scanner of ada's own): a hashbang, a module's head, `@moduledoc`
 /// and `@doc` (a heredoc, a `~S` one, a string, `false`), attributes, `use`/`import`/`alias`,
 /// function heads with guards, defaults and `do:`, a head across lines, a protocol's head without

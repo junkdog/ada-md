@@ -199,6 +199,8 @@ pub enum Lang {
     GraphQL,
     /// bat's `Fish`: fish's scripts, completions and configuration (X-210).
     Fish,
+    /// bat's `Batch File`: `cmd.exe`'s scripts, `.bat` and `.cmd` (X-211).
+    Batch,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).
@@ -277,6 +279,13 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("http-request", "http"),
     ("http-response", "http"),
     ("https", "http"),
+    // the names fences give batch files: highlight.js' `dos`, GitHub's `batchfile`, Pygments'
+    // `batch` (X-211)
+    ("batch", "bat"),
+    ("batchfile", "bat"),
+    ("dos", "bat"),
+    ("dosbatch", "bat"),
+    ("winbatch", "bat"),
 ];
 
 /// Whole file names a syntax of bat's set that none of these is claims, where their extension
@@ -562,6 +571,7 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Http, &["http"]),
     (Lang::GraphQL, &["graphql", "graphqls", "gql"]),
     (Lang::Fish, &["fish"]),
+    (Lang::Batch, &["bat", "cmd"]),
     (Lang::Haskell, &["hs"]),
     (Lang::LiterateHaskell, &["lhs"]),
     (Lang::Elixir, &["ex", "exs"]),
@@ -776,6 +786,7 @@ impl Lang {
         Lang::Http,
         Lang::GraphQL,
         Lang::Fish,
+        Lang::Batch,
         Lang::Haskell,
         Lang::LiterateHaskell,
         Lang::Elixir,
@@ -864,6 +875,7 @@ impl Lang {
             Lang::Http => "HTTP Request and Response",
             Lang::GraphQL => "GraphQL",
             Lang::Fish => "Fish",
+            Lang::Batch => "Batch File",
             Lang::Haskell => "Haskell",
             Lang::LiterateHaskell => "Literate Haskell",
             Lang::Elixir => "Elixir",
@@ -962,6 +974,7 @@ impl Lang {
             Lang::Http => "text.http-request-response",
             Lang::GraphQL => "source.graphql",
             Lang::Fish => "source.shell.fish",
+            Lang::Batch => "source.dosbatch",
             Lang::Haskell => "source.haskell",
             Lang::LiterateHaskell => "text.tex.latex.haskell",
             Lang::Elixir => "source.elixir",
@@ -1041,6 +1054,7 @@ impl Lang {
             Lang::Http => crate::http::scopes(kind),
             Lang::GraphQL => crate::graphql::scopes(kind),
             Lang::Fish => crate::fish::scopes(kind),
+            Lang::Batch => crate::batch::scopes(kind),
             Lang::Haskell | Lang::LiterateHaskell => crate::haskell::scopes(kind),
             Lang::Elixir => crate::elixir::scopes(kind),
             Lang::Ruby => crate::ruby::scopes(kind),

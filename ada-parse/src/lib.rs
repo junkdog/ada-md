@@ -29,6 +29,7 @@
 
 mod asm;
 mod bash;
+mod batch;
 mod cc;
 mod clike;
 mod crontab;
@@ -804,6 +805,7 @@ fn carried_runs(lang: Lang) -> Option<(RunBlock, LineRuns)> {
         Lang::Http => (http::block_runs, http::line_runs),
         Lang::GraphQL => (graphql::block_runs, graphql::line_runs),
         Lang::Fish => (fish::block_runs, fish::line_runs),
+        Lang::Batch => (batch::block_runs, batch::line_runs),
         Lang::Haskell => (haskell::block_runs, haskell::line_runs),
         Lang::LiterateHaskell => (haskell::lhs::block_runs, haskell::lhs::line_runs),
         Lang::Elixir => (elixir::block_runs, elixir::line_runs),
@@ -867,6 +869,7 @@ fn carried<const SPANS: bool>(lang: Lang) -> Option<Block> {
         Lang::Http if SPANS => http::block,
         Lang::GraphQL if SPANS => graphql::block,
         Lang::Fish if SPANS => fish::block,
+        Lang::Batch if SPANS => batch::block,
         Lang::Haskell if SPANS => haskell::block,
         Lang::LiterateHaskell if SPANS => haskell::lhs::block,
         Lang::Elixir if SPANS => elixir::block,
@@ -1186,6 +1189,8 @@ fn scanner<const SPANS: bool>(lang: Lang) -> Scanner {
         Lang::GraphQL => out!(graphql::line),
         Lang::Fish if !SPANS => |_, _, _| unreachable!("Fish's runs come from its own scan"),
         Lang::Fish => out!(fish::line),
+        Lang::Batch if !SPANS => |_, _, _| unreachable!("Batch File's runs come from its own scan"),
+        Lang::Batch => out!(batch::line),
         Lang::Haskell if !SPANS => |_, _, _| unreachable!("Haskell's runs come from its own scan"),
         Lang::Haskell => out!(haskell::line),
         Lang::LiterateHaskell if !SPANS => {

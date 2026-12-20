@@ -131,6 +131,25 @@ EOF
 case $count in 0) exit 1 ;; *) echo "done" ;; esac
 ```
 
+## Batch File
+
+```bat
+@echo off
+rem Builds every project under src (a comment, its parens too)
+setlocal EnableDelayedExpansion
+cd /d "%~dp0" || exit /b 1
+if /i not "%1"=="" (set "TARGET=%~1") else set TARGET=all
+for /f "tokens=*" %%p in ('dir /b /ad src ^| findstr /v "^_"') do (
+    call :build "%%~p" && set /a ok+=1
+)
+echo Built !ok! of %TARGET% at %TIME:~0,5% > build.log 2>&1
+goto :eof
+
+:build  the project in %1
+pushd src\%~1 & nmake /nologo %TARGET% & popd
+exit /b %ERRORLEVEL%
+```
+
 ## C
 
 ```c

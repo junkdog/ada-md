@@ -113,6 +113,9 @@ const LANGS: &[(&str, Lang)] = &[
     // X-210's corpus: 334 repositories' `.fish` files and documentation's fences (fish-shell's completions
     // and functions, Fisher, Tide, fzf.fish, oh-my-fish and its themes, the tools' shell integrations…)
     ("fish", Lang::Fish),
+    // X-211's corpus: 1,610 repositories' `.bat` and `.cmd` files and documentation's fences (Windows' tools and
+    // tweaks, launchers of Apache's servers, CPython's, Node's and Flutter's build scripts, Sphinx's make.bat…)
+    ("batch", Lang::Batch),
     // X-138's corpus: 49 Elixir repositories' files (Elixir, Phoenix, Ecto, Livebook, Plausible…)
     ("elixir", Lang::Elixir),
     // X-136's corpus: 42 Haskell repositories' files

@@ -185,6 +185,8 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         "entity.name.macro" => Some(Kind::Macro),
         // what `###` titles and `# @name` names
         "entity.name.section" | "entity.name.label" if lang == Lang::Http => Some(Kind::Request),
+        // a batch file's labels, what `goto` and `call` go to (X-211)
+        "entity.name.label" if lang == Lang::Batch => Some(Kind::Function),
         // Kotlin's `val` and `var`, a class's properties; Lisp's `defvar`
         "entity.name.variable" if lang == Lang::Kotlin => Some(Kind::Field),
         "entity.name.variable" => Some(Kind::Var),
@@ -810,6 +812,16 @@ mod tests {
         assert_eq!(
             names("fish", text),
             own(&[(1, "fn", "fish_prompt"), (1, "fn", "__done_started")])
+        );
+    }
+
+    /// A batch file's labels (X-211), not what `goto` and `call` name nor a `::` comment.
+    #[test]
+    fn batch_labels() {
+        let text = ":: a comment\ncall :sub x\ngoto :eof\n:sub  the subroutine\necho %1\n:end\n";
+        assert_eq!(
+            names("bat", text),
+            own(&[(1, "fn", "sub"), (1, "fn", "end")])
         );
     }
 

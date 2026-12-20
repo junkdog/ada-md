@@ -1,0 +1,227 @@
+# Batch: ada-parse/tests/readings.rs, batch
+   1 | @echo off
+       "@" keyword.operator.at.dosbatch
+       "echo" keyword.command.dosbatch
+   2 | rem Builds the project (a comment) & more of it
+       "rem" keyword.command.rem.dosbatch
+       " Builds the project (a comment) & more of it" comment.line.rem.dosbatch
+   3 | :: another comment
+       "::" comment.line.colon.dosbatch punctuation.definition.comment.dosbatch
+       " another comment" comment.line.colon.dosbatch
+   4 | setlocal EnableDelayedExpansion
+       "setlocal" keyword.command.dosbatch
+   5 | cd /d "%~dp0" || exit /b 1
+       "cd" keyword.command.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.begin.dosbatch
+       "%" variable.parameter.dosbatch punctuation.definition.variable.dosbatch
+       "~dp0" variable.parameter.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.end.dosbatch
+       "||" keyword.operator.conditional.dosbatch
+       "exit" keyword.control.statement.dosbatch
+       "1" constant.numeric.integer.decimal.dosbatch
+   6 | if /i not "%1"=="" (
+       "if" keyword.control.conditional.dosbatch
+       "not" keyword.operator.logical.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.begin.dosbatch
+       "%" variable.parameter.dosbatch punctuation.definition.variable.dosbatch
+       "1" variable.parameter.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.end.dosbatch
+       "==" keyword.operator.comparison.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.begin.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.end.dosbatch
+       "(" punctuation.section.group.begin.dosbatch
+   7 |     set "TARGET=%~1"
+       "set" keyword.command.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.begin.dosbatch
+       "TARGET" variable.other.readwrite.dosbatch
+       "=" keyword.operator.assignment.dosbatch
+       "%" variable.parameter.dosbatch punctuation.definition.variable.dosbatch
+       "~1" variable.parameter.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.end.dosbatch
+   8 | ) else if %ERRORLEVEL% EQU 0 (set TARGET=all) else echo copy is an argument here
+       ")" punctuation.section.group.end.dosbatch
+       "else" keyword.control.conditional.dosbatch
+       "if" keyword.control.conditional.dosbatch
+       "%" variable.language.dosbatch punctuation.definition.variable.begin.dosbatch
+       "ERRORLEVEL" variable.language.dosbatch
+       "%" variable.language.dosbatch punctuation.definition.variable.end.dosbatch
+       "EQU" keyword.operator.comparison.dosbatch
+       "0" constant.numeric.integer.decimal.dosbatch
+       "(" punctuation.section.group.begin.dosbatch
+       "set" keyword.command.dosbatch
+       "TARGET" variable.other.readwrite.dosbatch
+       "=" keyword.operator.assignment.dosbatch
+       "all" string.unquoted.dosbatch
+       ")" punctuation.section.group.end.dosbatch
+       "else" keyword.control.conditional.dosbatch
+       "echo" keyword.command.dosbatch
+   9 | if exist build\out.txt del /q build\out.txt >nul 2>&1
+       "if" keyword.control.conditional.dosbatch
+       "exist" keyword.other.dosbatch
+       "del" keyword.command.dosbatch
+       ">" keyword.operator.redirection.dosbatch
+       "nul" constant.language.dosbatch
+       "2" constant.numeric.integer.decimal.dosbatch
+       ">&" keyword.operator.redirection.dosbatch
+       "1" constant.numeric.integer.decimal.dosbatch
+  10 | if defined CI if errorlevel 1 goto :fail
+       "if" keyword.control.conditional.dosbatch
+       "defined" keyword.other.dosbatch
+       "if" keyword.control.conditional.dosbatch
+       "errorlevel" keyword.other.dosbatch
+       "1" constant.numeric.integer.decimal.dosbatch
+       "goto" keyword.control.statement.dosbatch
+       ":" punctuation.separator.dosbatch
+       "fail" meta.function-call.dosbatch variable.function.dosbatch
+  11 | for /f "tokens=1,2 delims==" %%a in ('set ^| findstr /b "PATH" 2^>nul') do (
+       "for" keyword.control.repeat.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.begin.dosbatch
+       "tokens=1,2 delims==" string.quoted.double.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.end.dosbatch
+       "%%" variable.parameter.dosbatch punctuation.definition.variable.dosbatch
+       "a" variable.parameter.dosbatch
+       "in" keyword.control.repeat.dosbatch
+       "(" punctuation.section.group.begin.dosbatch
+       "set" keyword.command.dosbatch
+       "^|" constant.character.escape.dosbatch
+       "findstr" keyword.command.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.begin.dosbatch
+       "PATH" string.quoted.double.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.end.dosbatch
+       "2" constant.numeric.integer.decimal.dosbatch
+       "^>" constant.character.escape.dosbatch
+       "nul" constant.language.dosbatch
+       ")" punctuation.section.group.end.dosbatch
+       "do" keyword.control.repeat.dosbatch
+       "(" punctuation.section.group.begin.dosbatch
+  12 |     echo %%a is %%~nxb
+       "echo" keyword.command.dosbatch
+       "%%" variable.parameter.dosbatch punctuation.definition.variable.dosbatch
+       "a" variable.parameter.dosbatch
+       "%%" variable.parameter.dosbatch punctuation.definition.variable.dosbatch
+       "~nxb" variable.parameter.dosbatch
+  13 | )
+       ")" punctuation.section.group.end.dosbatch
+  14 | for %%f in (
+       "for" keyword.control.repeat.dosbatch
+       "%%" variable.parameter.dosbatch punctuation.definition.variable.dosbatch
+       "f" variable.parameter.dosbatch
+       "in" keyword.control.repeat.dosbatch
+       "(" punctuation.section.group.begin.dosbatch
+  15 |     one.txt, two.txt
+       "," punctuation.separator.dosbatch
+  16 | ) do call :process "%%f" & echo !count!
+       ")" punctuation.section.group.end.dosbatch
+       "do" keyword.control.repeat.dosbatch
+       "call" keyword.control.statement.dosbatch
+       ":" punctuation.separator.dosbatch
+       "process" meta.function-call.dosbatch variable.function.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.begin.dosbatch
+       "%%" variable.parameter.dosbatch punctuation.definition.variable.dosbatch
+       "f" variable.parameter.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.end.dosbatch
+       "&" keyword.operator.conditional.dosbatch
+       "echo" keyword.command.dosbatch
+       "!" variable.other.readwrite.dosbatch punctuation.definition.variable.begin.dosbatch
+       "count" variable.other.readwrite.dosbatch
+       "!" variable.other.readwrite.dosbatch punctuation.definition.variable.end.dosbatch
+  17 | set /a count=(count+1)*0x10, rest%%=3
+       "set" keyword.command.dosbatch
+       "count" variable.other.readwrite.dosbatch
+       "=" keyword.operator.assignment.dosbatch
+       "(" punctuation.section.group.begin.dosbatch
+       "count" variable.other.readwrite.dosbatch
+       "+" keyword.operator.arithmetic.dosbatch
+       "1" constant.numeric.integer.decimal.dosbatch
+       ")" punctuation.section.group.end.dosbatch
+       "*" keyword.operator.arithmetic.dosbatch
+       "0x" constant.numeric.integer.hexadecimal.dosbatch punctuation.definition.numeric.hexadecimal.dosbatch
+       "10" constant.numeric.integer.hexadecimal.dosbatch
+       "," punctuation.separator.dosbatch
+       "rest" variable.other.readwrite.dosbatch
+       "%%=" keyword.operator.assignment.augmented.dosbatch
+       "3" constant.numeric.integer.decimal.dosbatch
+  18 | set /p answer=Continue (y/n)? 
+       "set" keyword.command.dosbatch
+       "answer" variable.other.readwrite.dosbatch
+       "=" keyword.operator.assignment.dosbatch
+       "Continue (y/n)? " string.unquoted.dosbatch
+  19 | set name=%USERNAME:~0,3%-%DATE:/=-% ^& more
+       "set" keyword.command.dosbatch
+       "name" variable.other.readwrite.dosbatch
+       "=" keyword.operator.assignment.dosbatch
+       "%" variable.other.readwrite.dosbatch punctuation.definition.variable.begin.dosbatch
+       "USERNAME" variable.other.readwrite.dosbatch
+       ":~" variable.other.readwrite.dosbatch punctuation.separator.dosbatch
+       "0" variable.other.readwrite.dosbatch constant.numeric.dosbatch
+       "," variable.other.readwrite.dosbatch punctuation.separator.dosbatch
+       "3" variable.other.readwrite.dosbatch constant.numeric.dosbatch
+       "%" variable.other.readwrite.dosbatch punctuation.definition.variable.end.dosbatch
+       "-" string.unquoted.dosbatch
+       "%" variable.other.readwrite.dosbatch punctuation.definition.variable.begin.dosbatch
+       "DATE" variable.other.readwrite.dosbatch
+       ":" variable.other.readwrite.dosbatch punctuation.separator.dosbatch
+       "/" variable.other.readwrite.dosbatch string.unquoted.dosbatch
+       "=" variable.other.readwrite.dosbatch punctuation.separator.dosbatch
+       "-" variable.other.readwrite.dosbatch string.unquoted.dosbatch
+       "%" variable.other.readwrite.dosbatch punctuation.definition.variable.end.dosbatch
+       " " string.unquoted.dosbatch
+       "^&" constant.character.escape.dosbatch
+       " more" string.unquoted.dosbatch
+  20 | echo %CD% %random% "a ^ b" Done^^! 100%% ^
+       "echo" keyword.command.dosbatch
+       "%" variable.language.dosbatch punctuation.definition.variable.begin.dosbatch
+       "CD" variable.language.dosbatch
+       "%" variable.language.dosbatch punctuation.definition.variable.end.dosbatch
+       "%" variable.language.dosbatch punctuation.definition.variable.begin.dosbatch
+       "random" variable.language.dosbatch
+       "%" variable.language.dosbatch punctuation.definition.variable.end.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.begin.dosbatch
+       "a ^ b" string.quoted.double.dosbatch
+       "\"" string.quoted.double.dosbatch punctuation.definition.string.end.dosbatch
+       "^^!" constant.character.escape.dosbatch
+       "100" constant.numeric.integer.decimal.dosbatch
+       "%%" constant.character.escape.dosbatch
+       "^" constant.character.escape.dosbatch
+  21 |   and the next line
+  22 | (echo inside) & type nul > empty.txt
+       "(" punctuation.section.group.begin.dosbatch
+       "echo" keyword.command.dosbatch
+       ")" punctuation.section.group.end.dosbatch
+       "&" keyword.operator.conditional.dosbatch
+       "type" keyword.command.dosbatch
+       "nul" constant.language.dosbatch
+       ">" keyword.operator.redirection.dosbatch
+  23 | goto :eof
+       "goto" keyword.control.statement.dosbatch
+       ":" punctuation.separator.dosbatch
+       "eof" keyword.control.flow.return.dosbatch
+  24 | 
+  25 | :process  the file to process
+       ":" punctuation.separator.dosbatch
+       "process" entity.name.label.dosbatch
+       "  the file to process" comment.line.colon.dosbatch
+  26 | call build.bat %* | more
+       "call" keyword.control.statement.dosbatch
+       "build.bat" meta.function-call.dosbatch variable.function.dosbatch
+       "%" variable.parameter.dosbatch punctuation.definition.variable.dosbatch
+       "*" variable.parameter.dosbatch
+       "|" keyword.operator.pipe.dosbatch
+       "more" keyword.command.dosbatch
+  27 | call set X=%%Y%%
+       "call" keyword.control.statement.dosbatch
+       "set" keyword.command.dosbatch
+       "X" variable.other.readwrite.dosbatch
+       "=" keyword.operator.assignment.dosbatch
+       "%%" constant.character.escape.dosbatch
+       "Y" string.unquoted.dosbatch
+       "%%" constant.character.escape.dosbatch
+  28 | goto eof
+       "goto" keyword.control.statement.dosbatch
+       "eof" meta.function-call.dosbatch variable.function.dosbatch
+  29 | :fail
+       ":" punctuation.separator.dosbatch
+       "fail" entity.name.label.dosbatch
+  30 | exit /b 2
+       "exit" keyword.control.statement.dosbatch
+       "2" constant.numeric.integer.decimal.dosbatch

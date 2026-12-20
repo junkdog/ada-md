@@ -49,11 +49,11 @@ cargo run -p ada-parse --example incremental
 
 ## Languages
 
-- **Code:** assembly (x86 and x86-64, ARM, RISC-V, MIPS, Z80, 6502, 68k), bash, C, C++, C#,
-  Clojure, CSS, SCSS, Dart, Elixir, Fish, Go, GraphQL, Groovy, Haskell (and literate), HTML,
-  Java, JavaScript, Kotlin, Lisp (Common Lisp, Emacs Lisp, Scheme, Racket), Lua, Nix,
-  Objective-C, Objective-C++, Perl, PHP, PowerShell, Python, R, Ruby, Rust, Scala, SQL, Svelte,
-  Swift, TypeScript, TSX, Vue, Zig (and ZON).
+- **Code:** assembly (x86 and x86-64, ARM, RISC-V, MIPS, Z80, 6502, 68k), bash, batch files
+  (`.bat`, `.cmd`), C, C++, C#, Clojure, CSS, SCSS, Dart, Elixir, Fish, Go, GraphQL, Groovy,
+  Haskell (and literate), HTML, Java, JavaScript, Kotlin, Lisp (Common Lisp, Emacs Lisp, Scheme,
+  Racket), Lua, Nix, Objective-C, Objective-C++, Perl, PHP, PowerShell, Python, R, Ruby, Rust,
+  Scala, SQL, Svelte, Swift, TypeScript, TSX, Vue, Zig (and ZON).
 - **Config and data:** CMake (and its cache, and `configure_file` templates), crontab, diff,
   Dockerfile, `.env`, fstab, Git's own files (config, ignore, attributes, mailmap, link), HTTP
   messages (and IntelliJ's and VS Code's `.http` files), INI, Java properties, JSON, logs, Makefile,
