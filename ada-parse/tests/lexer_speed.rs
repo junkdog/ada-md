@@ -107,6 +107,9 @@ const LANGS: &[(&str, Lang)] = &[
     // X-200's corpus: documentation's HTTP fences (MDN, Microsoft Graph, Grafana, Hasura…) and `.http` files
     // of IntelliJ's and VS Code's clients
     ("http", Lang::Http),
+    // X-209's corpus: 133 repositories' GraphQL files and documentation's fences (GitLab, Relay, Hasura, Apollo,
+    // Saleor, Magento, GitHub's docs…), the hand-written ones; the generated schemas apart
+    ("graphql", Lang::GraphQL),
     // X-138's corpus: 49 Elixir repositories' files (Elixir, Phoenix, Ecto, Livebook, Plausible…)
     ("elixir", Lang::Elixir),
     // X-136's corpus: 42 Haskell repositories' files

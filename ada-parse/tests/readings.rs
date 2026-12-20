@@ -1081,6 +1081,71 @@ fn http() {
     readings("http", Lang::Http, text);
 }
 
+/// GraphQL's readings (X-209, a scanner of ada's own): operations with variables, defaults and
+/// directives, aliases, arguments' values of every kind, fragments, spreads and inline fragments;
+/// a schema's types, their descriptions, fields, arguments and defaults, interfaces, unions,
+/// enums, inputs, scalars, directives' definitions with their locations, extensions, the root
+/// types; strings' escapes, block strings over lines, comments. The departures from bat's grammar
+/// are pinned in ada-parse's `graphql` tests.
+#[test]
+fn graphql() {
+    let text = concat!(
+        "# An operation, a fragment\n",
+        "query HeroNameAndFriends($episode: Episode = JEDI, $first: Int! = 10) @live {\n",
+        "  hero(episode: $episode) {\n",
+        "    name\n",
+        "    smallPic: profilePic(size: 64, ratio: 1.5e0)\n",
+        "    friends(first: $first, filter: {kinds: [HUMAN, DROID], since: null}) {\n",
+        "      ...FriendParts @include(if: true)\n",
+        "      ... on Droid { primaryFunction }\n",
+        "      ... @skip(if: false) { id }\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "fragment FriendParts on Character {\n",
+        "  __typename, name\n",
+        "}\n",
+        "\n",
+        "mutation { like(id: \"a\\u00e9\\n\\q\") }\n",
+        "subscription OnReview { reviewAdded { stars } }\n",
+        "{ type: field query on }\n",
+        "\n",
+        "\"\"\"\n",
+        "The schema's root types.\n",
+        "  Indented, with a \\\"\"\" in it.\n",
+        "\"\"\"\n",
+        "schema @link(url: \"https://specs.apollo.dev/federation/v2.3\") {\n",
+        "  query: Query\n",
+        "  mutation: Mutation\n",
+        "}\n",
+        "\n",
+        "\"A character in the films\"\n",
+        "interface Character implements Node {\n",
+        "  id: ID!\n",
+        "  friends(first: Int = 10, after: String): [Character]!\n",
+        "}\n",
+        "\n",
+        "type Droid implements Character & Node @key(fields: \"id\") {\n",
+        "  \"Its id\"\n",
+        "  id: ID!\n",
+        "  primaryFunction: String @deprecated(reason: \"Use `function`.\")\n",
+        "  tags: [[String!]!]\n",
+        "}\n",
+        "\n",
+        "type Legacy implements A, B\n",
+        "union SearchResult = | Human | Droid\n",
+        "enum Episode { NEWHOPE EMPIRE @deprecated JEDI }\n",
+        "input ReviewInput @oneOf { stars: Int! = 5, commentary: String }\n",
+        "scalar DateTime @specifiedBy(url: \"https://scalars.graphql.org/andimarek/date-time\")\n",
+        "directive @auth(requires: Role = ADMIN) repeatable on OBJECT | FIELD_DEFINITION\n",
+        "  | VARIABLE_DEFINITION\n",
+        "extend type Query { droids(first: Int = -1): [Droid!]! }\n",
+        "extend schema @link(url: \"x\")\n",
+    );
+    readings("graphql", Lang::GraphQL, text);
+}
+
 /// Elixir's readings (X-138, a scanner of ada's own): a hashbang, a module's head, `@moduledoc`
 /// and `@doc` (a heredoc, a `~S` one, a string, `false`), attributes, `use`/`import`/`alias`,
 /// function heads with guards, defaults and `do:`, a head across lines, a protocol's head without

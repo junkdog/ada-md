@@ -103,20 +103,24 @@ leaves! {
 /// The other languages' first kinds here; each one's lie below the next one's, but TypeScript's bit
 /// at `0x8000`, under XML's.
 const JSON: u16 = 0x80;
+const GRAPHQL: u16 = 0x0c00;
 const TS: u16 = 0x1000;
 const HTML: u16 = 0x2000;
 const CSS: u16 = 0x5000;
 const XML: u16 = 0xa000;
 /// Each language's first kind, the last first, so that a kind's is the first at or below it.
-const GUESTS: [(u16, Lang); 6] = [
+const GUESTS: [(u16, Lang); 7] = [
     (XML, Lang::Xml),
     (0x9000, Lang::TypeScript),
     (CSS, Lang::Css),
     (HTML, Lang::Html),
     (TS, Lang::TypeScript),
+    (GRAPHQL, Lang::GraphQL),
     (JSON, Lang::Json),
 ];
-const _: () = assert!(LEAVES.len() <= JSON as usize);
+const _: () = assert!(
+    LEAVES.len() <= JSON as usize && GRAPHQL as usize + crate::graphql::KINDS <= TS as usize
+);
 
 /// The scopes under `text.http-request-response` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
@@ -146,7 +150,7 @@ const W_GAP: u8 = 3;
 /// A body of no language.
 const W_TEXT: u8 = 4;
 const W_FORM: u8 = 5;
-/// A GraphQL query; its variables, JSON, after a blank line.
+/// A GraphQL query on GraphQL's scanner (X-209); its variables, JSON, after a blank line.
 const W_GRAPHQL: u8 = 6;
 /// A script before a request (`< {%`), and one after (`> {%`).
 const W_BEFORE: u8 = 7;
@@ -190,6 +194,7 @@ fn guest(at: u8) -> (Lang, u16) {
         W_XML => (Lang::Xml, XML),
         W_HTML => (Lang::Html, HTML),
         W_CSS => (Lang::Css, CSS),
+        W_GRAPHQL => (Lang::GraphQL, GRAPHQL),
         _ => (Lang::TypeScript, TS),
     }
 }
@@ -1047,7 +1052,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 let n = trimmed(self.b, 0);
                 self.query(skip_blanks(self.b, 0), n);
             }
-            W_TEXT | W_GRAPHQL => {
+            W_GRAPHQL => self.guest_line(0, self.b.len()),
+            W_TEXT => {
                 let mut p = 0;
                 while let Some((s, e)) = variable(self.b, p) {
                     self.put_far(s, e, VARIABLE);
@@ -1555,6 +1561,7 @@ fn guest_spans(lang: Lang, b: &[u8], st: &mut State, out: &mut Out) {
         Lang::Xml => crate::xml_scan::line(b, st, out),
         Lang::Html => crate::html::line(b, st, out),
         Lang::Css => crate::css::own::line(b, st, out),
+        Lang::GraphQL => crate::graphql::line(b, st, out),
         _ => crate::typescript::line(b, false, st, out),
     }
 }

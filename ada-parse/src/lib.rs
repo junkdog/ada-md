@@ -44,6 +44,7 @@ mod fstab;
 mod git;
 mod git_config;
 mod go;
+mod graphql;
 mod header;
 mod heredoc;
 mod html;
@@ -800,6 +801,7 @@ fn carried_runs(lang: Lang) -> Option<(RunBlock, LineRuns)> {
         Lang::Vue => (sfc::block_runs_vue, sfc::line_runs_vue),
         Lang::Svelte => (sfc::block_runs_svelte, sfc::line_runs_svelte),
         Lang::Http => (http::block_runs, http::line_runs),
+        Lang::GraphQL => (graphql::block_runs, graphql::line_runs),
         Lang::Haskell => (haskell::block_runs, haskell::line_runs),
         Lang::LiterateHaskell => (haskell::lhs::block_runs, haskell::lhs::line_runs),
         Lang::Elixir => (elixir::block_runs, elixir::line_runs),
@@ -861,6 +863,7 @@ fn carried<const SPANS: bool>(lang: Lang) -> Option<Block> {
         Lang::Vue if SPANS => sfc::block_vue,
         Lang::Svelte if SPANS => sfc::block_svelte,
         Lang::Http if SPANS => http::block,
+        Lang::GraphQL if SPANS => graphql::block,
         Lang::Haskell if SPANS => haskell::block,
         Lang::LiterateHaskell if SPANS => haskell::lhs::block,
         Lang::Elixir if SPANS => elixir::block,
@@ -1176,6 +1179,8 @@ fn scanner<const SPANS: bool>(lang: Lang) -> Scanner {
         Lang::Svelte => out!(sfc::line_svelte),
         Lang::Http if !SPANS => |_, _, _| unreachable!("HTTP's runs come from its own scan"),
         Lang::Http => out!(http::line),
+        Lang::GraphQL if !SPANS => |_, _, _| unreachable!("GraphQL's runs come from its own scan"),
+        Lang::GraphQL => out!(graphql::line),
         Lang::Haskell if !SPANS => |_, _, _| unreachable!("Haskell's runs come from its own scan"),
         Lang::Haskell => out!(haskell::line),
         Lang::LiterateHaskell if !SPANS => {

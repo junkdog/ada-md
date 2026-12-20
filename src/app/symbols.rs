@@ -120,6 +120,25 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
     if LEFT_OUT.iter().any(|f| in_family(scope, f)) {
         return None;
     }
+    if lang == Lang::GraphQL {
+        // what a schema declares, its operations and fragments (X-209); not a selection's fields
+        // nor an enum's values
+        return match scope.strip_suffix(".graphql")? {
+            "entity.name.type.object" => Some(Kind::Class),
+            "entity.name.type.input" => Some(Kind::Struct),
+            "entity.name.type.interface" => Some(Kind::Interface),
+            "entity.name.type.union" => Some(Kind::Union),
+            "entity.name.type.enum" => Some(Kind::Enum),
+            "entity.name.type.scalar" => Some(Kind::Type),
+            "entity.name.definition" => Some(Kind::Macro),
+            "entity.name.query"
+            | "entity.name.mutation"
+            | "entity.name.subscription"
+            | "entity.name.fragment" => Some(Kind::Function),
+            "entity.name.field.definition" => Some(Kind::Field),
+            _ => None,
+        };
+    }
     if in_family(scope, "entity.name.function") {
         return Some(Kind::Function);
     }
@@ -748,6 +767,37 @@ mod tests {
                 (1, "var", "host"),
                 (1, "request", "Log in"),
                 (1, "request", "login"),
+            ])
+        );
+    }
+
+    /// What a GraphQL document declares (X-209): types, their fields, directives, operations and
+    /// fragments; not the fields a selection asks for, the types fields are of, nor enum values.
+    #[test]
+    fn graphql_definitions_not_references() {
+        let text = "type Query {\n  hero(id: ID!): Character\n}\n\
+                    interface Character { name: String }\n\
+                    input Filter { name: String }\n\
+                    enum Episode { JEDI }\n\
+                    union Result = Human | Droid\n\
+                    scalar Date\n\
+                    directive @auth on FIELD\n\
+                    query Hero { hero(id: 1) { ...Parts } }\n\
+                    fragment Parts on Character { name }\n";
+        assert_eq!(
+            names("graphql", text),
+            own(&[
+                (1, "class", "Query"),
+                (2, "field", "hero"),
+                (1, "interface", "Character"),
+                (2, "field", "name"),
+                (1, "struct", "Filter"),
+                (1, "enum", "Episode"),
+                (1, "union", "Result"),
+                (1, "type", "Date"),
+                (1, "macro", "auth"),
+                (1, "fn", "Hero"),
+                (1, "fn", "Parts"),
             ])
         );
     }

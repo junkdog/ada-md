@@ -17,8 +17,9 @@ impl<K: Sink> Scan<'_, '_, K> {
     pub(super) fn text_turn(&mut self, p: usize, top: u8) -> usize {
         match top {
             T_STR_D | T_STR_S => self.string_text(p, if top == T_STR_D { b'"' } else { b'\'' }),
-            T_TPL | T_TPL_PLAIN => self.template_text(p, top == T_TPL_PLAIN),
+            T_TPL => self.template_text(p),
             T_TPL_CSS => self.css_text(p),
+            T_TPL_GQL => self.gql_text(p),
             T_BLOCK | T_DOC => self.comment_text(p, top == T_DOC),
             T_JSX_TAG => self.jsx_tag(p),
             T_JSX_CHILD => self.jsx_children(p),
@@ -221,25 +222,107 @@ impl<K: Sink> Scan<'_, '_, K> {
 
     // --- templates ---
 
-    /// A template's `` ` `` at `p`; `plain`, `gql`'s, whose text is plain; at a `styled(…)` chain's
-    /// mark, a CSS template ([`Scan::css_template`]).
+    /// A template's `` ` `` at `p`; at a `styled(…)` chain's mark, a CSS template
+    /// ([`Scan::css_template`]); after a `gql` or `graphql` tag or call, or `/* GraphQL */`, or
+    /// starting `#graphql`, a GraphQL template ([`Scan::gql_template`]).
     #[inline(never)]
-    pub(super) fn template(&mut self, p: usize, plain: bool) -> usize {
-        if !plain && p == self.re_arg {
+    pub(super) fn template(&mut self, p: usize) -> usize {
+        if p == self.re_arg {
             return self.regex_arg(p, b'`');
         }
         if p == self.css_arg {
             return self.css_template(p, false);
         }
-        if plain {
-            self.tok(p, p + 1, TPL_MARK_BEGIN);
-            self.push(T_TPL_PLAIN);
-        } else {
-            self.tok(p, p + 1, TPL_BEGIN);
-            self.push(T_TPL);
+        if crate::graphql::hosted::starts(self.b, p) {
+            return self.gql_template(p);
         }
+        self.tok(p, p + 1, TPL_BEGIN);
+        self.push(T_TPL);
         self.at = p + 1;
         p + 1
+    }
+
+    /// A GraphQL template's `` ` `` at `p` (X-209): its frame over its GraphQL state's record.
+    #[inline(never)]
+    pub(super) fn gql_template(&mut self, p: usize) -> usize {
+        self.tok(p, p + 1, TPL_MARK_BEGIN);
+        for r in crate::graphql::hosted::START {
+            self.push(r);
+        }
+        self.push(T_TPL_GQL);
+        self.at = p + 1;
+        p + 1
+    }
+
+    /// A GraphQL template's text from `p`: GraphQL's scanner to the next `` ` ``, `${` or escape
+    /// (or the line's end), its state in the record under the frame (a record the state cut short
+    /// starts over); an escape is the template's, cooked before GraphQL reads the text, and the
+    /// scan goes on after it.
+    #[inline(never)]
+    fn gql_text(&mut self, mut p: usize) -> usize {
+        let b = self.b;
+        let n = b.len();
+        // the template's escape at `i`, as its text reads one
+        let esc = |i: usize| {
+            if spaces_to(b, i + 1) >= n {
+                Some((n, ESC_NL))
+            } else if let Some(e) = escape(b, i) {
+                Some((e, ESC))
+            } else if b.get(i + 1) == Some(&b'`') {
+                Some((i + 2, ESC))
+            } else {
+                None
+            }
+        };
+        let i = loop {
+            let mut i = p;
+            while i < n {
+                match b[i] {
+                    b'`' => break,
+                    b'$' if b.get(i + 1) == Some(&b'{') => break,
+                    b'\\' if esc(i).is_some() => break,
+                    _ => i += 1,
+                }
+            }
+            let whole = self.depth > GQL_RECORD + 1;
+            let mut rec = if whole {
+                let mut r = [0; GQL_RECORD];
+                r.copy_from_slice(&self.stack[self.depth - 1 - GQL_RECORD..self.depth - 1]);
+                r
+            } else {
+                crate::graphql::hosted::START
+            };
+            self.k = crate::graphql::hosted::hosted(&b[..i], p, self.out, self.k, &mut rec, i < n);
+            if whole {
+                self.stack[self.depth - 1 - GQL_RECORD..self.depth - 1].copy_from_slice(&rec);
+            }
+            self.at = i;
+            if i >= n {
+                return n;
+            }
+            match esc(i) {
+                Some((e, leaf)) if b[i] == b'\\' => {
+                    self.tok(i, e, leaf);
+                    self.at = e;
+                    p = e;
+                }
+                _ => break i,
+            }
+        };
+        if b[i] == b'`' {
+            self.tok(i, i + 1, TPL_MARK_END);
+            self.at = i + 1;
+            for _ in 0..=GQL_RECORD {
+                self.pop();
+            }
+            self.prev = P_VALUE;
+            return i + 1;
+        }
+        self.tok(i, i + 2, SUBST_BEGIN);
+        self.at = i + 2;
+        self.push(F_SUBST);
+        self.prev = P_OP;
+        i + 2
     }
 
     /// A CSS template's `` ` `` at `p` (X-126): its frame over its CSS state's record, a keyframes
@@ -304,10 +387,10 @@ impl<K: Sink> Scan<'_, '_, K> {
     }
 
     /// A template's text from `p`: to its end, a substitution, or the line's end.
-    fn template_text(&mut self, mut p: usize, plain: bool) -> usize {
+    fn template_text(&mut self, mut p: usize) -> usize {
         let b = self.b;
         let n = b.len();
-        let text = if plain { PLAIN } else { TPL_TEXT };
+        let text = TPL_TEXT;
         loop {
             let mut i = p;
             while i < n && !TPL_STOPS[usize::from(b[i])] {
@@ -320,7 +403,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             match b[i] {
                 b'`' => {
                     self.fill_as(i, text);
-                    self.tok(i, i + 1, if plain { TPL_MARK_END } else { TPL_END });
+                    self.tok(i, i + 1, TPL_END);
                     self.at = i + 1;
                     self.pop();
                     self.prev = P_VALUE;
@@ -330,7 +413,7 @@ impl<K: Sink> Scan<'_, '_, K> {
                     self.fill_as(i, text);
                     self.tok(i, i + 2, SUBST_BEGIN);
                     self.at = i + 2;
-                    self.push(if plain { F_SUBST_PLAIN } else { F_SUBST });
+                    self.push(F_SUBST);
                     self.prev = P_OP;
                     return i + 2;
                 }

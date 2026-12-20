@@ -195,6 +195,8 @@ pub enum Lang {
     /// bat's `HTTP Request and Response`: HTTP messages, and IntelliJ's and VS Code's `.http` files
     /// of requests (X-200). Their `.rest`, reStructuredText in bat's set, is ada's own.
     Http,
+    /// bat's `GraphQL`: executable documents and schemas (X-209).
+    GraphQL,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).
@@ -556,6 +558,7 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Vue, &["vue"]),
     (Lang::Svelte, &["svelte", "svlt"]),
     (Lang::Http, &["http"]),
+    (Lang::GraphQL, &["graphql", "graphqls", "gql"]),
     (Lang::Haskell, &["hs"]),
     (Lang::LiterateHaskell, &["lhs"]),
     (Lang::Elixir, &["ex", "exs"]),
@@ -768,6 +771,7 @@ impl Lang {
         Lang::Vue,
         Lang::Svelte,
         Lang::Http,
+        Lang::GraphQL,
         Lang::Haskell,
         Lang::LiterateHaskell,
         Lang::Elixir,
@@ -854,6 +858,7 @@ impl Lang {
             Lang::Vue => "Vue Component",
             Lang::Svelte => "Svelte",
             Lang::Http => "HTTP Request and Response",
+            Lang::GraphQL => "GraphQL",
             Lang::Haskell => "Haskell",
             Lang::LiterateHaskell => "Literate Haskell",
             Lang::Elixir => "Elixir",
@@ -950,6 +955,7 @@ impl Lang {
             Lang::Vue => "text.html.vue",
             Lang::Svelte => "text.html.svelte",
             Lang::Http => "text.http-request-response",
+            Lang::GraphQL => "source.graphql",
             Lang::Haskell => "source.haskell",
             Lang::LiterateHaskell => "text.tex.latex.haskell",
             Lang::Elixir => "source.elixir",
@@ -1027,6 +1033,7 @@ impl Lang {
             Lang::Protobuf | Lang::TextProto => crate::proto::scopes(kind),
             Lang::Vue | Lang::Svelte => crate::sfc::scopes(kind),
             Lang::Http => crate::http::scopes(kind),
+            Lang::GraphQL => crate::graphql::scopes(kind),
             Lang::Haskell | Lang::LiterateHaskell => crate::haskell::scopes(kind),
             Lang::Elixir => crate::elixir::scopes(kind),
             Lang::Ruby => crate::ruby::scopes(kind),

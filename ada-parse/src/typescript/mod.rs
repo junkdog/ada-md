@@ -352,6 +352,14 @@ const RE_HOSTS: [u16; 4] = [RE, STR_S, STR_D, TPL];
 
 /// The scopes under `source.ts` (`source.tsx` for TSX) a kind carries, outermost first.
 pub fn scopes(kind: u16, tsx: bool) -> Vec<&'static str> {
+    if kind & crate::graphql::hosted::HOST_KIND != 0 {
+        // a GraphQL template's (X-209), in a template's `${…}` too
+        let mut v = vec!["source.graphql"];
+        v.extend(crate::graphql::scopes(
+            kind & !(crate::graphql::hosted::HOST_KIND | WRAP),
+        ));
+        return v;
+    }
     if kind & crate::css::own::hosted::HOST_KIND != 0 {
         // a CSS template's (X-126)
         let mut v = vec!["source.css"];
@@ -513,6 +521,11 @@ const T_TPL_CSS: u8 = 74;
 /// The bottom of another language's expression read here (Vue's and Svelte's, X-198): reached once
 /// the expression's own `}` closes the [`F_J_EXPR`] above it, where the scan stops ([`hosted`]).
 const T_HOST: u8 = 75;
+/// A GraphQL template's text (X-209: ``gql`…` ``, ``graphql(`…`)``, ``/* GraphQL */ `…` ``, …) on
+/// GraphQL's scanner, its state the [`GQL_RECORD`] bytes under this frame.
+const T_TPL_GQL: u8 = 76;
+/// How many stack bytes a GraphQL template's state takes, under its frame.
+const GQL_RECORD: usize = crate::graphql::hosted::RECORD;
 /// How many stack bytes a CSS template's state takes, under its frame.
 const RECORD: usize = crate::css::own::hosted::RECORD;
 // a CSS template's kinds (X-126) above every other but the substitution's bit
@@ -3806,6 +3819,58 @@ mod tests {
         // a member named `css` before a template isn't a tag
         let o = ts(&["const t = theme.css`top: 0`;"]);
         assert!(!o.iter().any(|(_, s)| s.contains("source.css")), "{o:?}");
+    }
+
+    /// GraphQL's templates on GraphQL's scanner (X-209) in TypeScript and TSX: a tag or a call read
+    /// back from the `` ` ``, `/* GraphQL */`, `#graphql`; `${…}` code between definitions.
+    #[test]
+    fn graphql_templates() {
+        for lang in [Lang::TypeScript, Lang::TypeScriptReact] {
+            let m = marked(
+                lang,
+                &[
+                    "const Q = gql`",
+                    "  query Hero($id: ID!) { hero(id: $id) { name } }",
+                    "  ${PARTS}",
+                    "`;",
+                    "const R = graphql(`fragment F on User { id }`);",
+                    "const S = /* GraphQL */ `type T { b: Int }`, U = `#graphql",
+                    "  { c }`;",
+                    "const W = gql`type A { \"a \\` b\" e: Int }`;",
+                    "const n: number = 1;",
+                ],
+            );
+            has(
+                &m,
+                "query",
+                "source.graphql keyword.declaration.query.graphql",
+            );
+            has(&m, "hero", "source.graphql entity.name.field.graphql");
+            has(&m, "F", "source.graphql entity.name.fragment.graphql");
+            has(&m, "T", "source.graphql entity.name.type.object.graphql");
+            has(&m, "c", "source.graphql entity.name.field.graphql");
+            assert!(
+                m.iter().any(|(t, s)| *t == "\\`" && !s.contains("graphql")),
+                "{m:?}"
+            );
+            has(&m, " b", "source.graphql string.quoted.double.graphql");
+            has(
+                &m,
+                "e",
+                "source.graphql entity.name.field.definition.graphql",
+            );
+            assert!(
+                m.iter()
+                    .any(|(t, s)| *t == "number" && !s.contains("graphql")),
+                "{m:?}"
+            );
+        }
+        // a member named `gql` before a template isn't a tag
+        let o = ts(&["const t = client.gql`{ a }`;"]);
+        assert!(
+            !o.iter().any(|(_, s)| s.contains("source.graphql")),
+            "{o:?}"
+        );
     }
 
     /// A member's or a declaration's type goes on past its line's end with a union's `|` or an

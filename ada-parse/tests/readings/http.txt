@@ -390,8 +390,28 @@
        "/" punctuation.separator.path.directory.http-request-response
   73 | 
   74 | query ($n: String!) {
+       "query" source.graphql keyword.declaration.query.graphql
+       "(" source.graphql punctuation.section.group.begin.graphql
+       "$" source.graphql punctuation.definition.variable.graphql
+       "n" source.graphql variable.parameter.graphql
+       ":" source.graphql punctuation.separator.type.graphql
+       "String" source.graphql variable.type.graphql support.type.graphql
+       "!" source.graphql storage.modifier.required.graphql
+       ")" source.graphql punctuation.section.group.end.graphql
+       "{" source.graphql punctuation.section.block.begin.graphql
   75 |   user(name: $n) { id }
+       "user" source.graphql entity.name.field.graphql
+       "(" source.graphql punctuation.section.group.begin.graphql
+       "name" source.graphql variable.parameter.graphql
+       ":" source.graphql punctuation.separator.key-value.graphql
+       "$" source.graphql punctuation.definition.variable.graphql
+       "n" source.graphql variable.other.graphql
+       ")" source.graphql punctuation.section.group.end.graphql
+       "{" source.graphql punctuation.section.block.begin.graphql
+       "id" source.graphql entity.name.field.graphql
+       "}" source.graphql punctuation.section.block.end.graphql
   76 | }
+       "}" source.graphql punctuation.section.block.end.graphql
   77 | 
   78 | { "n": "x" }
        "{" source.json meta.mapping.json punctuation.section.mapping.begin.json

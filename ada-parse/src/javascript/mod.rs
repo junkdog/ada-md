@@ -217,6 +217,14 @@ const _: () =
 
 /// The scopes under `source.js` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
+    if kind & crate::graphql::hosted::HOST_KIND != 0 {
+        // a GraphQL template's (X-209)
+        let mut v = vec!["source.graphql"];
+        v.extend(crate::graphql::scopes(
+            kind & !crate::graphql::hosted::HOST_KIND,
+        ));
+        return v;
+    }
     if kind & crate::css::own::hosted::HOST_KIND != 0 {
         // a CSS template's (X-126)
         let mut v = vec!["source.css"];
@@ -436,8 +444,6 @@ const F_FUNC_HEAD: u8 = 13;
 const F_CLASS_HEAD: u8 = 14;
 /// A class field's value: code, popped at its `;`.
 const F_FIELD: u8 = 15;
-/// A `gql` template's `${`, back to its plain text at its `}`.
-const F_SUBST_PLAIN: u8 = 16;
 /// A computed key's `[` at a key's or a member's place: its `]` leaves [`P_KEYED`].
 const F_KEY_BRACKET: u8 = 17;
 /// The first of Flow's type frames ([`Scan::type_turn`]): a type annotation after its `:`, left
@@ -459,8 +465,11 @@ const T_STR_D: u8 = 32;
 const T_STR_S: u8 = 33;
 /// A template's text.
 const T_TPL: u8 = 34;
-/// A `gql` template's text: plain.
-const T_TPL_PLAIN: u8 = 35;
+/// A GraphQL template's text (X-209: ``gql`…` ``, ``graphql(`…`)``, ``/* GraphQL */ `…` ``, …) on
+/// GraphQL's scanner, its state the [`GQL_RECORD`] bytes under this frame.
+const T_TPL_GQL: u8 = 35;
+/// How many stack bytes a GraphQL template's state takes, under its frame.
+const GQL_RECORD: usize = crate::graphql::hosted::RECORD;
 /// A block comment's text.
 const T_BLOCK: u8 = 36;
 /// A doc comment's (`/**`) text.
@@ -593,7 +602,7 @@ const W_CONTEXT: u8 = 10;
 /// `extends`.
 const W_EXTENDS: u8 = 11;
 /// `styled`, `css`, `createGlobalStyle`, `injectGlobal`, `keyframes`, `gql`: a template after them is
-/// CSS on CSS's scanner (X-126), `gql`'s plain.
+/// CSS on CSS's scanner (X-126), `gql`'s GraphQL on GraphQL's (X-209).
 const W_STYLED: u8 = 12;
 /// Flow's `type` and `declare` at a statement's start.
 const W_FLOW: u8 = 13;
@@ -1088,7 +1097,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 A_STAR => self.star(p, top),
                 A_SIGN => self.sign(p, c),
                 A_LT => self.less(p),
-                A_TICK => self.template(p, false),
+                A_TICK => self.template(p),
                 A_HIGH => self.high(p, top),
                 A_AT => self.decorator(p),
                 A_BLANK => p + 1,
@@ -1636,7 +1645,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// `styled`, `css`, `createGlobalStyle`, `injectGlobal`, `keyframes`, `gql` at `p..e` before a
-    /// template: its text CSS (X-126), `gql`'s plain. `styled.x` before one is read here; a
+    /// template: its text CSS (X-126), `gql`'s GraphQL (X-209). `styled.x` before one is read here; a
     /// `styled(X)`, `.attrs(…)` or `.withConfig(…)` chain to one on its line marks the template
     /// ([`Scan::css_arg`]) and is read as code.
     #[inline(never)]
@@ -1667,7 +1676,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             return None;
         }
         if id == ID_GQL {
-            return Some(self.template(s, true));
+            self.tok(p, e, TAGGED);
+            return Some(self.gql_template(s));
         }
         self.tok(p, e, TAGGED);
         Some(self.css_template(s, id == ID_KEYFRAMES))
@@ -1888,11 +1898,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             F_SUBST => {
                 self.pop();
                 self.tok(p, p + 1, SUBST_END);
-                self.at = p + 1;
-                return p + 1;
-            }
-            F_SUBST_PLAIN => {
-                self.pop();
                 self.at = p + 1;
                 return p + 1;
             }
@@ -2704,6 +2709,60 @@ mod tests {
         }
     }
 
+    /// GraphQL's templates on GraphQL's scanner (X-209): a `gql` or `graphql` tag or call,
+    /// `/* GraphQL */`, `#graphql`; a fragment's `${…}` between definitions, a block string over lines.
+    #[test]
+    fn graphql_templates() {
+        let g = js(&[
+            "const Q = gql`",
+            "  query Hero($id: ID!) {",
+            "    hero(id: $id) { ...HeroParts }",
+            "  }",
+            "  ${HERO_PARTS}",
+            "  fragment X on Y { z }",
+            "`;",
+            "const R = graphql(`{ a }`), S = /* GraphQL */ `type T { b: Int }`;",
+            "const U = `#graphql",
+            "  \"\"\"",
+            "  doc",
+            "  \"\"\"",
+            "  query { c }`;",
+            "const V = `{ d }`;",
+            "const W = gql`type A { \"a \\` b\" e: Int }`;",
+        ]);
+        has(
+            &g,
+            "query",
+            "source.graphql keyword.declaration.query.graphql",
+        );
+        has(&g, "Hero", "source.graphql entity.name.query.graphql");
+        has(&g, "hero", "source.graphql entity.name.field.graphql");
+        has(&g, "X", "source.graphql entity.name.fragment.graphql");
+        has(&g, "a", "source.graphql entity.name.field.graphql");
+        has(&g, "T", "source.graphql entity.name.type.object.graphql");
+        has(
+            &g,
+            "  doc",
+            "source.graphql string.quoted.multiline.graphql",
+        );
+        has(&g, "c", "source.graphql entity.name.field.graphql");
+        assert!(
+            !g.iter().any(|(t, s)| *t == "d" && s.contains("graphql")),
+            "{g:?}"
+        );
+        // the template's escape is its own, and GraphQL's string goes on after it
+        assert!(
+            g.iter().any(|(t, s)| *t == "\\`" && !s.contains("graphql")),
+            "{g:?}"
+        );
+        has(&g, " b", "source.graphql string.quoted.double.graphql");
+        has(
+            &g,
+            "e",
+            "source.graphql entity.name.field.definition.graphql",
+        );
+    }
+
     /// styled-components', emotion's and Lit's templates on CSS's scanner (X-126), their `${…}`
     /// JavaScript, the CSS state across lines and islands.
     #[test]
@@ -2743,7 +2802,7 @@ mod tests {
         has(&c, "body", "source.css entity.name.tag.css");
         has(&c, "from", "source.css keyword.keyframe-selector.css");
         has(&c, "opacity", "source.css support.type.property-name.css");
-        // `gql` stays plain; a name `css` is a name
+        // `gql`'s is GraphQL (X-209); a name `css` is a name
         let g = js(&["const q = gql`query { a }`; css(x);"]);
         assert!(
             !g.iter().any(|(t, s)| *t == "a" && s.contains("css")),

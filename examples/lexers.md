@@ -606,6 +606,36 @@ func main() {
 }
 ```
 
+## GraphQL
+
+```graphql
+"""
+A character in the films.
+"""
+interface Character implements Node {
+  id: ID!
+  name: String!
+  friends(first: Int = 10): [Character] @deprecated(reason: "Use `friendsConnection`.")
+}
+
+enum Episode { NEWHOPE EMPIRE JEDI }
+
+directive @auth(requires: Role = ADMIN) repeatable on OBJECT | FIELD_DEFINITION
+
+query HeroAndFriends($episode: Episode = JEDI, $withFriends: Boolean!) {
+  hero(episode: $episode) {
+    name
+    avatar: profilePic(size: 64)
+    friends @include(if: $withFriends) {
+      ...CharacterParts
+      ... on Droid { primaryFunction }
+    }
+  }
+}
+
+fragment CharacterParts on Character { id, name }
+```
+
 ## Groovy
 
 ```groovy

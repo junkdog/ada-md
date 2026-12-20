@@ -50,10 +50,10 @@ cargo run -p ada-parse --example incremental
 ## Languages
 
 - **Code:** assembly (x86 and x86-64, ARM, RISC-V, MIPS, Z80, 6502, 68k), bash, C, C++, C#,
-  Clojure, CSS, SCSS, Dart, Elixir, Go, Groovy, Haskell (and literate), HTML, Java, JavaScript,
-  Kotlin, Lisp (Common Lisp, Emacs Lisp, Scheme, Racket), Lua, Nix, Objective-C, Objective-C++,
-  Perl, PHP, PowerShell, Python, R, Ruby, Rust, Scala, SQL, Svelte, Swift, TypeScript, TSX, Vue,
-  Zig (and ZON).
+  Clojure, CSS, SCSS, Dart, Elixir, Go, GraphQL, Groovy, Haskell (and literate), HTML, Java,
+  JavaScript, Kotlin, Lisp (Common Lisp, Emacs Lisp, Scheme, Racket), Lua, Nix, Objective-C,
+  Objective-C++, Perl, PHP, PowerShell, Python, R, Ruby, Rust, Scala, SQL, Svelte, Swift,
+  TypeScript, TSX, Vue, Zig (and ZON).
 - **Config and data:** CMake (and its cache, and `configure_file` templates), crontab, diff,
   Dockerfile, `.env`, fstab, Git's own files (config, ignore, attributes, mailmap, link), HTTP
   messages (and IntelliJ's and VS Code's `.http` files), INI, Java properties, JSON, logs, Makefile,
@@ -69,7 +69,9 @@ other languages' strings (each regex in its engine's dialect, `keyword.other.DML
 Python string's scopes), HTML's styles and scripts, Vue's and Svelte's by their `lang` and the
 expressions in their markup as TypeScript, PHP's HTML, C++, HTML, JavaScript and CSS in R's
 strings by the call that takes them, a Dockerfile's `RUN` and Nix's build phases as shell, nginx's
-Lua blocks, an HTTP message's body by its `Content-Type` and a `.http` file's scripts as TypeScript.
+Lua blocks, an HTTP message's body by its `Content-Type` (GraphQL's queries too) and a `.http`
+file's scripts as TypeScript, GraphQL in JavaScript's and TypeScript's `gql` and `graphql`
+templates.
 
 ## Performance
 

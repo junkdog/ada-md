@@ -525,6 +525,10 @@
        "," meta.delimiter.comma.js
        "q" variable.other.readwrite.js
        "=" keyword.operator.assignment.js
+       "gql" variable.function.tagged-template.js
        "`" punctuation.definition.string.template.begin.js
+       "{" source.graphql punctuation.section.block.begin.graphql
+       "a" source.graphql entity.name.field.graphql
+       "}" source.graphql punctuation.section.block.end.graphql
        "`" punctuation.definition.string.template.end.js
        ";" punctuation.terminator.statement.js

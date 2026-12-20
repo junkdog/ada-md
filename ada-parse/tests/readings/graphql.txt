@@ -1,0 +1,381 @@
+# GraphQL: ada-parse/tests/readings.rs, graphql
+   1 | # An operation, a fragment
+       "#" comment.line.graphql punctuation.definition.comment.graphql
+       " An operation, a fragment" comment.line.graphql
+   2 | query HeroNameAndFriends($episode: Episode = JEDI, $first: Int! = 10) @live {
+       "query" keyword.declaration.query.graphql
+       "HeroNameAndFriends" entity.name.query.graphql
+       "(" punctuation.section.group.begin.graphql
+       "$" punctuation.definition.variable.graphql
+       "episode" variable.parameter.graphql
+       ":" punctuation.separator.type.graphql
+       "Episode" variable.type.graphql
+       "=" punctuation.separator.key-value.graphql
+       "JEDI" constant.other.graphql
+       "," punctuation.separator.sequence.graphql
+       "$" punctuation.definition.variable.graphql
+       "first" variable.parameter.graphql
+       ":" punctuation.separator.type.graphql
+       "Int" variable.type.graphql support.type.graphql
+       "!" storage.modifier.required.graphql
+       "=" punctuation.separator.key-value.graphql
+       "10" constant.numeric.integer.graphql
+       ")" punctuation.section.group.end.graphql
+       "@" punctuation.definition.annotation.graphql
+       "live" variable.function.annotation.graphql
+       "{" punctuation.section.block.begin.graphql
+   3 |   hero(episode: $episode) {
+       "hero" entity.name.field.graphql
+       "(" punctuation.section.group.begin.graphql
+       "episode" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "$" punctuation.definition.variable.graphql
+       "episode" variable.other.graphql
+       ")" punctuation.section.group.end.graphql
+       "{" punctuation.section.block.begin.graphql
+   4 |     name
+       "name" entity.name.field.graphql
+   5 |     smallPic: profilePic(size: 64, ratio: 1.5e0)
+       "smallPic" entity.name.field.alias.graphql
+       ":" punctuation.separator.key-value.graphql
+       "profilePic" entity.name.field.graphql
+       "(" punctuation.section.group.begin.graphql
+       "size" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "64" constant.numeric.integer.graphql
+       "," punctuation.separator.sequence.graphql
+       "ratio" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "1.5e0" constant.numeric.float.graphql
+       ")" punctuation.section.group.end.graphql
+   6 |     friends(first: $first, filter: {kinds: [HUMAN, DROID], since: null}) {
+       "friends" entity.name.field.graphql
+       "(" punctuation.section.group.begin.graphql
+       "first" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "$" punctuation.definition.variable.graphql
+       "first" variable.other.graphql
+       "," punctuation.separator.sequence.graphql
+       "filter" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "{" punctuation.section.mapping.begin.graphql
+       "kinds" meta.mapping.key.graphql variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "[" punctuation.section.sequence.begin.graphql
+       "HUMAN" constant.other.graphql
+       "," punctuation.separator.sequence.graphql
+       "DROID" constant.other.graphql
+       "]" punctuation.section.sequence.end.graphql
+       "," punctuation.separator.sequence.graphql
+       "since" meta.mapping.key.graphql variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "null" constant.language.null.graphql
+       "}" punctuation.section.mapping.end.graphql
+       ")" punctuation.section.group.end.graphql
+       "{" punctuation.section.block.begin.graphql
+   7 |       ...FriendParts @include(if: true)
+       "..." keyword.operator.spread.graphql
+       "FriendParts" variable.function.fragment.graphql
+       "@" punctuation.definition.annotation.graphql
+       "include" variable.function.annotation.graphql support.function.graphql
+       "(" punctuation.section.group.begin.graphql
+       "if" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "true" constant.language.boolean.true.graphql
+       ")" punctuation.section.group.end.graphql
+   8 |       ... on Droid { primaryFunction }
+       "..." keyword.operator.spread.graphql
+       "on" keyword.other.graphql
+       "Droid" variable.type.graphql
+       "{" punctuation.section.block.begin.graphql
+       "primaryFunction" entity.name.field.graphql
+       "}" punctuation.section.block.end.graphql
+   9 |       ... @skip(if: false) { id }
+       "..." keyword.operator.spread.graphql
+       "@" punctuation.definition.annotation.graphql
+       "skip" variable.function.annotation.graphql support.function.graphql
+       "(" punctuation.section.group.begin.graphql
+       "if" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "false" constant.language.boolean.false.graphql
+       ")" punctuation.section.group.end.graphql
+       "{" punctuation.section.block.begin.graphql
+       "id" entity.name.field.graphql
+       "}" punctuation.section.block.end.graphql
+  10 |     }
+       "}" punctuation.section.block.end.graphql
+  11 |   }
+       "}" punctuation.section.block.end.graphql
+  12 | }
+       "}" punctuation.section.block.end.graphql
+  13 | 
+  14 | fragment FriendParts on Character {
+       "fragment" keyword.declaration.fragment.graphql
+       "FriendParts" entity.name.fragment.graphql
+       "on" keyword.other.graphql
+       "Character" variable.type.graphql
+       "{" punctuation.section.block.begin.graphql
+  15 |   __typename, name
+       "__typename" entity.name.field.graphql
+       "," punctuation.separator.sequence.graphql
+       "name" entity.name.field.graphql
+  16 | }
+       "}" punctuation.section.block.end.graphql
+  17 | 
+  18 | mutation { like(id: "a\u00e9\n\q") }
+       "mutation" keyword.declaration.mutation.graphql
+       "{" punctuation.section.block.begin.graphql
+       "like" entity.name.field.graphql
+       "(" punctuation.section.group.begin.graphql
+       "id" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.begin.graphql
+       "a" string.quoted.double.graphql
+       "\\u00e9\\n" string.quoted.double.graphql constant.character.escape.graphql
+       "\\q" string.quoted.double.graphql invalid.illegal.escape.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.end.graphql
+       ")" punctuation.section.group.end.graphql
+       "}" punctuation.section.block.end.graphql
+  19 | subscription OnReview { reviewAdded { stars } }
+       "subscription" keyword.declaration.subscription.graphql
+       "OnReview" entity.name.subscription.graphql
+       "{" punctuation.section.block.begin.graphql
+       "reviewAdded" entity.name.field.graphql
+       "{" punctuation.section.block.begin.graphql
+       "stars" entity.name.field.graphql
+       "}" punctuation.section.block.end.graphql
+       "}" punctuation.section.block.end.graphql
+  20 | { type: field query on }
+       "{" punctuation.section.block.begin.graphql
+       "type" entity.name.field.alias.graphql
+       ":" punctuation.separator.key-value.graphql
+       "field" entity.name.field.graphql
+       "query" entity.name.field.graphql
+       "on" entity.name.field.graphql
+       "}" punctuation.section.block.end.graphql
+  21 | 
+  22 | """
+       "\"\"\"" string.quoted.multiline.graphql string.quoted.multiline.begin.graphql
+  23 | The schema's root types.
+       "The schema's root types." string.quoted.multiline.graphql
+  24 |   Indented, with a \""" in it.
+       "  Indented, with a " string.quoted.multiline.graphql
+       "\\\"\"\"" string.quoted.multiline.graphql constant.character.escape.graphql
+       " in it." string.quoted.multiline.graphql
+  25 | """
+       "\"\"\"" string.quoted.multiline.graphql string.quoted.multiline.end.graphql
+  26 | schema @link(url: "https://specs.apollo.dev/federation/v2.3") {
+       "schema" keyword.declaration.schema.graphql
+       "@" punctuation.definition.annotation.graphql
+       "link" variable.function.annotation.graphql
+       "(" punctuation.section.group.begin.graphql
+       "url" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.begin.graphql
+       "https://specs.apollo.dev/federation/v2.3" string.quoted.double.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.end.graphql
+       ")" punctuation.section.group.end.graphql
+       "{" punctuation.section.block.begin.graphql
+  27 |   query: Query
+       "query" keyword.other.graphql
+       ":" punctuation.separator.key-value.graphql
+       "Query" variable.type.graphql
+  28 |   mutation: Mutation
+       "mutation" keyword.other.graphql
+       ":" punctuation.separator.key-value.graphql
+       "Mutation" variable.type.graphql
+  29 | }
+       "}" punctuation.section.block.end.graphql
+  30 | 
+  31 | "A character in the films"
+       "\"" string.quoted.double.graphql string.quoted.double.begin.graphql
+       "A character in the films" string.quoted.double.graphql
+       "\"" string.quoted.double.graphql string.quoted.double.end.graphql
+  32 | interface Character implements Node {
+       "interface" keyword.declaration.type.interface.graphql
+       "Character" entity.name.type.interface.graphql
+       "implements" keyword.declaration.implements.graphql
+       "Node" variable.type.graphql
+       "{" punctuation.section.block.begin.graphql
+  33 |   id: ID!
+       "id" entity.name.field.definition.graphql
+       ":" punctuation.separator.key-value.graphql
+       "ID" variable.type.graphql support.type.graphql
+       "!" storage.modifier.required.graphql
+  34 |   friends(first: Int = 10, after: String): [Character]!
+       "friends" entity.name.field.definition.graphql
+       "(" punctuation.section.group.begin.graphql
+       "first" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "Int" variable.type.graphql support.type.graphql
+       "=" punctuation.separator.key-value.graphql
+       "10" constant.numeric.integer.graphql
+       "," punctuation.separator.sequence.graphql
+       "after" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "String" variable.type.graphql support.type.graphql
+       ")" punctuation.section.group.end.graphql
+       ":" punctuation.separator.key-value.graphql
+       "[" storage.modifier.list.graphql
+       "Character" variable.type.graphql
+       "]" storage.modifier.list.graphql
+       "!" storage.modifier.required.graphql
+  35 | }
+       "}" punctuation.section.block.end.graphql
+  36 | 
+  37 | type Droid implements Character & Node @key(fields: "id") {
+       "type" keyword.declaration.type.graphql
+       "Droid" entity.name.type.object.graphql
+       "implements" keyword.declaration.implements.graphql
+       "Character" variable.type.graphql
+       "&" keyword.operator.graphql
+       "Node" variable.type.graphql
+       "@" punctuation.definition.annotation.graphql
+       "key" variable.function.annotation.graphql
+       "(" punctuation.section.group.begin.graphql
+       "fields" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.begin.graphql
+       "id" string.quoted.double.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.end.graphql
+       ")" punctuation.section.group.end.graphql
+       "{" punctuation.section.block.begin.graphql
+  38 |   "Its id"
+       "\"" string.quoted.double.graphql string.quoted.double.begin.graphql
+       "Its id" string.quoted.double.graphql
+       "\"" string.quoted.double.graphql string.quoted.double.end.graphql
+  39 |   id: ID!
+       "id" entity.name.field.definition.graphql
+       ":" punctuation.separator.key-value.graphql
+       "ID" variable.type.graphql support.type.graphql
+       "!" storage.modifier.required.graphql
+  40 |   primaryFunction: String @deprecated(reason: "Use `function`.")
+       "primaryFunction" entity.name.field.definition.graphql
+       ":" punctuation.separator.key-value.graphql
+       "String" variable.type.graphql support.type.graphql
+       "@" punctuation.definition.annotation.graphql
+       "deprecated" variable.function.annotation.graphql support.function.graphql
+       "(" punctuation.section.group.begin.graphql
+       "reason" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.begin.graphql
+       "Use `function`." string.quoted.double.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.end.graphql
+       ")" punctuation.section.group.end.graphql
+  41 |   tags: [[String!]!]
+       "tags" entity.name.field.definition.graphql
+       ":" punctuation.separator.key-value.graphql
+       "[[" storage.modifier.list.graphql
+       "String" variable.type.graphql support.type.graphql
+       "!" storage.modifier.required.graphql
+       "]" storage.modifier.list.graphql
+       "!" storage.modifier.required.graphql
+       "]" storage.modifier.list.graphql
+  42 | }
+       "}" punctuation.section.block.end.graphql
+  43 | 
+  44 | type Legacy implements A, B
+       "type" keyword.declaration.type.graphql
+       "Legacy" entity.name.type.object.graphql
+       "implements" keyword.declaration.implements.graphql
+       "A" variable.type.graphql
+       "," punctuation.separator.sequence.graphql
+       "B" variable.type.graphql
+  45 | union SearchResult = | Human | Droid
+       "union" keyword.declaration.type.union.graphql
+       "SearchResult" entity.name.type.union.graphql
+       "=" punctuation.separator.key-value.graphql
+       "|" keyword.operator.graphql
+       "Human" variable.type.graphql
+       "|" keyword.operator.graphql
+       "Droid" variable.type.graphql
+  46 | enum Episode { NEWHOPE EMPIRE @deprecated JEDI }
+       "enum" keyword.declaration.type.enum.graphql
+       "Episode" entity.name.type.enum.graphql
+       "{" punctuation.section.block.begin.graphql
+       "NEWHOPE" entity.name.constant.graphql
+       "EMPIRE" entity.name.constant.graphql
+       "@" punctuation.definition.annotation.graphql
+       "deprecated" variable.function.annotation.graphql support.function.graphql
+       "JEDI" entity.name.constant.graphql
+       "}" punctuation.section.block.end.graphql
+  47 | input ReviewInput @oneOf { stars: Int! = 5, commentary: String }
+       "input" keyword.declaration.type.input.graphql
+       "ReviewInput" entity.name.type.input.graphql
+       "@" punctuation.definition.annotation.graphql
+       "oneOf" variable.function.annotation.graphql support.function.graphql
+       "{" punctuation.section.block.begin.graphql
+       "stars" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "Int" variable.type.graphql support.type.graphql
+       "!" storage.modifier.required.graphql
+       "=" punctuation.separator.key-value.graphql
+       "5" constant.numeric.integer.graphql
+       "," punctuation.separator.sequence.graphql
+       "commentary" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "String" variable.type.graphql support.type.graphql
+       "}" punctuation.section.block.end.graphql
+  48 | scalar DateTime @specifiedBy(url: "https://scalars.graphql.org/andimarek/date-time")
+       "scalar" keyword.declaration.scalar.graphql
+       "DateTime" entity.name.type.scalar.graphql
+       "@" punctuation.definition.annotation.graphql
+       "specifiedBy" variable.function.annotation.graphql support.function.graphql
+       "(" punctuation.section.group.begin.graphql
+       "url" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.begin.graphql
+       "https://scalars.graphql.org/andimarek/date-time" string.quoted.double.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.end.graphql
+       ")" punctuation.section.group.end.graphql
+  49 | directive @auth(requires: Role = ADMIN) repeatable on OBJECT | FIELD_DEFINITION
+       "directive" keyword.declaration.directive.graphql
+       "@" punctuation.definition.annotation.graphql
+       "auth" entity.name.definition.graphql
+       "(" punctuation.section.group.begin.graphql
+       "requires" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "Role" variable.type.graphql
+       "=" punctuation.separator.key-value.graphql
+       "ADMIN" constant.other.graphql
+       ")" punctuation.section.group.end.graphql
+       "repeatable" keyword.other.repeatable.graphql
+       "on" keyword.other.graphql
+       "OBJECT" constant.language.graphql
+       "|" keyword.operator.graphql
+       "FIELD_DEFINITION" constant.language.graphql
+  50 |   | VARIABLE_DEFINITION
+       "|" keyword.operator.graphql
+       "VARIABLE_DEFINITION" constant.language.graphql
+  51 | extend type Query { droids(first: Int = -1): [Droid!]! }
+       "extend" keyword.declaration.extend.graphql
+       "type" keyword.declaration.type.graphql
+       "Query" entity.name.type.object.graphql
+       "{" punctuation.section.block.begin.graphql
+       "droids" entity.name.field.definition.graphql
+       "(" punctuation.section.group.begin.graphql
+       "first" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "Int" variable.type.graphql support.type.graphql
+       "=" punctuation.separator.key-value.graphql
+       "-1" constant.numeric.integer.graphql
+       ")" punctuation.section.group.end.graphql
+       ":" punctuation.separator.key-value.graphql
+       "[" storage.modifier.list.graphql
+       "Droid" variable.type.graphql
+       "!" storage.modifier.required.graphql
+       "]" storage.modifier.list.graphql
+       "!" storage.modifier.required.graphql
+       "}" punctuation.section.block.end.graphql
+  52 | extend schema @link(url: "x")
+       "extend" keyword.declaration.extend.graphql
+       "schema" keyword.declaration.schema.graphql
+       "@" punctuation.definition.annotation.graphql
+       "link" variable.function.annotation.graphql
+       "(" punctuation.section.group.begin.graphql
+       "url" variable.parameter.graphql
+       ":" punctuation.separator.key-value.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.begin.graphql
+       "x" string.quoted.double.graphql
+       "\"" string.quoted.double.graphql punctuation.definition.string.end.graphql
+       ")" punctuation.section.group.end.graphql

@@ -426,8 +426,10 @@ fn graphql() {
     ];
     has(&l, "GRAPHQL", M);
     has(&l, "k", JSON_KEY);
-    plain(&l, "query A {");
-    plain(&l, "b");
+    // the query on GraphQL's scanner (X-209)
+    has(&l, "query", "keyword.declaration.query.graphql");
+    has(&l, "A", "entity.name.query.graphql");
+    has(&l, "b", "entity.name.field.graphql");
     let l = [
         "POST /",
         "Content-Type: application/json",
@@ -439,7 +441,7 @@ fn graphql() {
         "{\"k\": 1}",
     ];
     has(&l, "k", JSON_KEY);
-    plain(&l, "query");
+    has(&l, "query", "keyword.declaration.query.graphql");
 }
 
 #[test]

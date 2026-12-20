@@ -96,6 +96,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             T_STR_D | T_STR_S => self.string_text(p, top),
             T_TPL => self.template_text(p),
             T_TPL_CSS => self.css_text(p),
+            T_TPL_GQL => self.gql_text(p),
             T_BLOCK | T_DOC => self.comment_text(p, top == T_DOC),
             T_DOC_INLINE => self.doc_inline_text(p),
             T_JSX_TAG => self.jsx_tag(p),
@@ -318,6 +319,9 @@ impl<K: Sink> Scan<'_, '_, K> {
         if let Some(keyframes) = css_tag_before(self.b, p) {
             return self.css_template(p, keyframes);
         }
+        if crate::graphql::hosted::starts(self.b, p) {
+            return self.gql_template(p);
+        }
         self.tok_far(p, p + 1, TPL_BEGIN);
         self.push(T_TPL);
         self.at = p + 1;
@@ -382,6 +386,76 @@ impl<K: Sink> Scan<'_, '_, K> {
             self.tok_far(i, i + 1, TPL_END);
             self.at = i + 1;
             for _ in 0..=RECORD {
+                self.pop();
+            }
+            self.prev = P_VALUE;
+            return i + 1;
+        }
+        self.tok(i, i + 2, SUBST_BEGIN);
+        self.at = i + 2;
+        self.push(F_SUBST);
+        self.substs = (self.substs + 1).min(SUBSTS_MAX);
+        self.prev = P_OP;
+        i + 2
+    }
+
+    /// A GraphQL template's `` ` `` at `p` (X-209): its frame over its GraphQL state's record.
+    #[inline(never)]
+    fn gql_template(&mut self, p: usize) -> usize {
+        self.tok_far(p, p + 1, TPL_BEGIN);
+        for r in crate::graphql::hosted::START {
+            self.push(r);
+        }
+        self.push(T_TPL_GQL);
+        self.at = p + 1;
+        p + 1
+    }
+
+    /// A GraphQL template's text from `p`: GraphQL's scanner to the next `` ` ``, `${` or `\`
+    /// (or the line's end), its state in the record under the frame (a record the state cut short
+    /// starts over); an escape is the template's, cooked before GraphQL reads the text, and the
+    /// scan goes on after it.
+    #[inline(never)]
+    fn gql_text(&mut self, mut p: usize) -> usize {
+        let b = self.b;
+        let n = b.len();
+        let i = loop {
+            let mut i = p;
+            while i < n {
+                match b[i] {
+                    b'`' | b'\\' => break,
+                    b'$' if b.get(i + 1) == Some(&b'{') => break,
+                    _ => i += 1,
+                }
+            }
+            let whole = self.depth > GQL_RECORD + 1;
+            let mut rec = if whole {
+                let mut r = [0; GQL_RECORD];
+                r.copy_from_slice(&self.stack[self.depth - 1 - GQL_RECORD..self.depth - 1]);
+                r
+            } else {
+                crate::graphql::hosted::START
+            };
+            self.k = crate::graphql::hosted::hosted(&b[..i], p, self.out, self.k, &mut rec, i < n);
+            if whole {
+                self.stack[self.depth - 1 - GQL_RECORD..self.depth - 1].copy_from_slice(&rec);
+            }
+            self.at = i;
+            if i >= n {
+                return n;
+            }
+            if b[i] != b'\\' {
+                break i;
+            }
+            let e = escape(b, i).min(n);
+            self.tok_far(i, e, TPL_ESC);
+            self.at = e;
+            p = e;
+        };
+        if b[i] == b'`' {
+            self.tok_far(i, i + 1, TPL_END);
+            self.at = i + 1;
+            for _ in 0..=GQL_RECORD {
                 self.pop();
             }
             self.prev = P_VALUE;
