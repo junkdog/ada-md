@@ -3,7 +3,7 @@
 The important changes in each release of ada, newest first. A release includes the changes of the pre-releases
 before it.
 
-## [1.4.0](https://github.com/junkdog/ada-md/compare/v1.3.0..v1.4.0) (unreleased)
+## [1.4.0](https://github.com/junkdog/ada-md/compare/v1.3.0..v1.4.0) (2026-12-20)
 
 ada 1.4 reads markdown with a parser of its own. Parsing was the largest part of opening or printing a large note,
 and a general-purpose parser couldn't stop at the first screen or redo only what a reload changed. ada's parser
