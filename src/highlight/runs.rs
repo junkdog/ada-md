@@ -136,6 +136,18 @@ impl LineRuns {
         self.sealed as usize + self.open.ends.len()
     }
 
+    /// About the bytes its lines take on the heap, which [`Highlights`](super::Highlights) weighs
+    /// a block by (PGR-013): a chunk shared with a copy counts in each.
+    pub(super) fn heap_bytes(&self) -> usize {
+        let flat =
+            |f: &Flat| f.runs.capacity() * size_of::<Run>() + f.ends.capacity() * size_of::<u32>();
+        let chunks = self.chunks.iter().map(|c| match &c.held {
+            Held::Packed(pairs) => pairs.len() * size_of::<Pair>(),
+            Held::Flat(f) => flat(f),
+        });
+        self.chunks.capacity() * size_of::<Chunk>() + chunks.sum::<usize>() + flat(&self.open)
+    }
+
     /// Line `n`'s runs, in `buf` where they're packed.
     pub(super) fn line<'a>(&'a self, n: usize, buf: &'a mut Vec<Run>) -> Option<&'a [Run]> {
         self.read(n, buf).map(|(runs, _)| runs)

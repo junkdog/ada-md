@@ -143,26 +143,10 @@ impl FileType {
     /// text struck over itself (bold, underlined) without colors too (PGR-007); `man`'s page,
     /// in either form, is highlighted as a man page (X-188).
     pub fn of(path: &Path, text: &str) -> FileType {
-        let bytes = text.as_bytes();
-        if is_stdin(path)
-            && (crate::stdin::has_escape(bytes) || crate::stdin::has_overstrike(bytes))
-        {
-            // as it shows: no escape, and no character struck over another
-            let plain = match crate::stdin::has_overstrike(bytes) {
-                true => highlight::ansi_shown(text),
-                false => crate::stdin::strip(text),
-            };
-            let filetype = FileType::of_plain(path, &plain);
-            if filetype == FileType::MANPAGE {
-                return filetype;
-            }
-            let diff = filetype == (FileType::Text { lang: Some("Diff") });
-            return match highlight::keeps_own_colors(text, diff) {
-                true => FileType::ANSI,
-                false => filetype,
-            };
+        match is_stdin(path) {
+            true => Typing::of(path, text).filetype,
+            false => FileType::of_plain(path, text),
         }
-        FileType::of_plain(path, text)
     }
 
     /// [`FileType::of`] text that shows as it is.
@@ -322,6 +306,105 @@ impl FileType {
             }
         }
         params
+    }
+}
+
+/// How piped text was typed ([`FileType::of`]), kept to type it again as it grows by whole lines
+/// without reading it all again (PGR-013): only the sniffers' sample, the first 8 KiB of the
+/// text as it shows, and a git patch's first file decide its type, and colored text's colors,
+/// [`highlight::OwnColors`], are read on from where they were.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Typing {
+    filetype: FileType,
+    /// The type of the text as it shows, without its escapes.
+    plain: FileType,
+    /// Whether it has escapes or characters struck over (`overstrike`), so is sniffed as it
+    /// shows.
+    escaped: bool,
+    overstrike: bool,
+    /// The bytes of the text as it shows.
+    shown: usize,
+    colors: highlight::OwnColors,
+}
+
+impl Typing {
+    /// Piped `text`'s type, and how it was read.
+    pub fn of(path: &Path, text: &str) -> Typing {
+        let bytes = text.as_bytes();
+        let overstrike = crate::stdin::has_overstrike(bytes);
+        let escaped = overstrike || crate::stdin::has_escape(bytes);
+        // as it shows: no escape, and no character struck over another
+        let shown = match (escaped, overstrike) {
+            (false, _) => Cow::Borrowed(text),
+            (true, true) => highlight::ansi_shown(text),
+            (true, false) => crate::stdin::strip(text),
+        };
+        let plain = FileType::of_plain(path, &shown);
+        let mut typing = Typing {
+            filetype: plain,
+            plain,
+            escaped,
+            overstrike,
+            shown: shown.len(),
+            colors: highlight::OwnColors::default(),
+        };
+        typing.read_colors(text);
+        typing
+    }
+
+    pub fn filetype(&self) -> FileType {
+        self.filetype
+    }
+
+    /// Whether `text`, the text typed so far with whole lines from `from` on after it, is still
+    /// of its type; the lines are read as part of it. Read again whole where they may change
+    /// it: while the sniffers' sample isn't full, once they bring the first escapes or
+    /// characters struck over, or a file's `diff --git` to text that isn't a diff, which may
+    /// make a log's commits a patch.
+    pub fn grows(&mut self, path: &Path, text: &str, from: usize) -> bool {
+        let more = &text.as_bytes()[from..];
+        let overstrike = crate::stdin::has_overstrike(more);
+        let escaped = overstrike || crate::stdin::has_escape(more);
+        if self.shown <= sniff::SAMPLE
+            || (escaped && !self.escaped)
+            || (overstrike && !self.overstrike)
+        {
+            return self.again(path, text);
+        }
+        let more = &text[from..];
+        let shown = match (self.escaped, self.overstrike) {
+            (false, _) => Cow::Borrowed(more),
+            (true, true) => highlight::ansi_shown(more),
+            (true, false) => crate::stdin::strip(more),
+        };
+        if self.plain != FileType::DIFF && shown.lines().any(|l| l.starts_with("diff --")) {
+            return self.again(path, text);
+        }
+        self.shown += shown.len();
+        let was = self.filetype;
+        self.read_colors(text);
+        self.filetype == was
+    }
+
+    /// Type `text` whole again: whether it's of the same type.
+    fn again(&mut self, path: &Path, text: &str) -> bool {
+        let was = self.filetype;
+        *self = Typing::of(path, text);
+        self.filetype == was
+    }
+
+    /// Read on in colored text's colors: it keeps them but for a man page, or a diff whose
+    /// colors say no more than its marks ([`highlight::keeps_own_colors`]).
+    fn read_colors(&mut self, text: &str) {
+        if !self.escaped || self.plain == FileType::MANPAGE {
+            return;
+        }
+        let diff = self.plain == FileType::DIFF;
+        self.colors.read(text, diff);
+        self.filetype = match self.colors.keeps(diff) {
+            true => FileType::ANSI,
+            false => self.plain,
+        };
     }
 }
 
@@ -744,6 +827,85 @@ mod tests {
         assert_eq!(FileType::of(stdin, man), FileType::ANSI);
         let doc = FileType::ANSI.parse(stdin, man, Dialect::CommonMark);
         assert_eq!(&*doc.code_blocks()[0].text, "NAME\n       ls - list\n");
+    }
+
+    /// PGR-013: piped text typed as it grows, a few lines at a time, is of the type it would be
+    /// typed whole as at each step, the steps where its type changes found.
+    #[test]
+    fn piped_text_is_typed_as_it_grows() {
+        let stdin = Path::new("-");
+        // the types `text` reads as, fed `lines` at a time, each checked against the text whole
+        let grown = |text: &str, lines: usize| {
+            let all: Vec<&str> = text.split_inclusive('\n').collect();
+            let mut whole = all[..lines].concat();
+            let mut typing = Typing::of(stdin, &whole);
+            let mut seen = vec![typing.filetype()];
+            for batch in all[lines..].chunks(lines) {
+                let from = whole.len();
+                whole.push_str(&batch.concat());
+                let want = FileType::of(stdin, &whole);
+                let was = *seen.last().unwrap();
+                let stays = typing.grows(stdin, &whole, from);
+                assert_eq!(stays, want == was, "{lines} a batch, at {from}: {want:?}");
+                match stays {
+                    true => assert_eq!(typing.filetype(), want),
+                    false => {
+                        typing = Typing::of(stdin, &whole);
+                        seen.push(want);
+                    }
+                }
+            }
+            seen
+        };
+        let message: String = (0..400)
+            .map(|n| format!("    line {n} of the message\n"))
+            .collect();
+        let hunk = "--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,2 @@\n ctx\n-old\n+new\n";
+        let patch = format!(
+            "commit 0123456789abcdef0123456789abcdef01234567\nAuthor: A <a@b>\n\n{message}\n\
+             diff --git a/x.rs b/x.rs\n{hunk}"
+        );
+        // its colors: git's, then words in theirs past the sniffers' sample
+        let paint = |text: &str| {
+            text.lines()
+                .map(|l| match l.as_bytes().first() {
+                    Some(b'-') => format!("\x1b[31m{l}\x1b[m\n"),
+                    Some(b'+') => format!("\x1b[32m{l}\x1b[m\n"),
+                    Some(b'@' | b'c' | b'd') => format!("\x1b[36m{l}\x1b[m\n"),
+                    _ => format!("{l}\n"),
+                })
+                .collect::<String>()
+        };
+        let hunks = format!("diff --git a/x.rs b/x.rs\n{}", hunk.repeat(300));
+        let words = format!(
+            "{}\x1b[36m@@ -1 +1 @@\x1b[m\nlet x = \x1b[31m1\x1b[m\x1b[32m2\x1b[m;\n",
+            paint(&hunks)
+        );
+        let resets = format!("{}{}", "text\x1b[m\n".repeat(3000), "\x1b[33mtext\x1b[m\n");
+        let plain_then = |tail: &str| format!("{message}{message}{tail}");
+        let diff = FileType::DIFF;
+        let cases = [
+            (patch.clone(), diff),
+            (paint(&patch), diff),
+            (words, FileType::ANSI),
+            (resets, FileType::ANSI),
+            (plain_then("a \x1b[1mbold\x1b[m word\n"), FileType::ANSI),
+            (plain_then("N\x08NA\x08AM\x08ME\x08E\n"), FileType::ANSI),
+        ];
+        for (text, last) in &cases {
+            for lines in [1, 3, 10] {
+                let seen = grown(text, lines);
+                assert!(seen.len() > 1, "a change found: {seen:?}");
+                assert_eq!(seen.last(), Some(last), "{lines} a batch: {seen:?}");
+            }
+        }
+        // a plain log stays a log
+        let log: String = (0..2000)
+            .map(|n| format!("2026-12-05T12:00:{:02}Z INFO line {n}\n", n % 60))
+            .collect();
+        let typed = FileType::of(stdin, &log);
+        assert_eq!(typed, lang(ada_parse::Lang::Log.label()).unwrap());
+        assert_eq!(grown(&log, 7), [typed]);
     }
 
     /// X-188: `man`'s page, struck over (`GROFF_NO_SGR`) or in SGR escapes, is a man page shown

@@ -825,46 +825,80 @@ const READ: usize = 1 << 20;
 /// context, more of them than the hunk has room for. Read as far as `READ`, to the last
 /// whole line in it.
 pub fn keeps_own_colors(text: &str, diff: bool) -> bool {
-    let text = match text.get(..READ) {
-        Some(head) => head.rfind('\n').map_or(head, |nl| &head[..=nl]),
-        // shorter, or `READ` inside a character: a character past ASCII is no newline
-        None if text.len() <= READ => text,
-        None => {
-            let head = &text.as_bytes()[..READ];
-            memchr::memrchr(b'\n', head).map_or(text, |nl| &text[..=nl])
-        }
-    };
-    if !colored(text) {
-        return false;
-    }
-    if !diff {
-        return true;
-    }
-    // the lines a hunk has left, the old file's and the new one's
-    let (mut old, mut new) = (0u32, 0u32);
-    for line in text.lines() {
-        let plain = strip(line);
-        if old == 0 && new == 0 {
-            if let Some(hunk) = diff_hunk(&plain) {
-                (old, new) = (hunk.old, hunk.new);
+    let mut own = OwnColors::default();
+    own.read(text, diff);
+    own.keeps(diff)
+}
+
+/// [`keeps_own_colors`]' reading of a text, kept to read on from as the text grows by whole
+/// lines (PGR-013): a growing pipe's colored diff is read once, not again for each batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnColors {
+    /// The bytes read for a color, and whether one was found.
+    read: usize,
+    colored: bool,
+    /// The bytes read as a diff's lines, which a text is only once it's colored, and whether
+    /// a hunk's line read as a word diff's.
+    scanned: usize,
+    words: bool,
+    /// The lines the hunk read last has left, the old file's and the new one's.
+    left: (u32, u32),
+}
+
+impl OwnColors {
+    /// Read on in `text`, which holds the text read before and whole lines after it, as far as
+    /// `READ`; as a diff's lines when `diff`, each time.
+    pub fn read(&mut self, text: &str, diff: bool) {
+        let text = match text.get(..READ) {
+            Some(head) => head.rfind('\n').map_or(head, |nl| &head[..=nl]),
+            // shorter, or `READ` inside a character: a character past ASCII is no newline
+            None if text.len() <= READ => text,
+            None => {
+                let head = &text.as_bytes()[..READ];
+                memchr::memrchr(b'\n', head).map_or(text, |nl| &text[..=nl])
             }
-            continue;
+        };
+        if !self.colored {
+            self.colored = text.get(self.read..).is_some_and(colored);
+            self.read = self.read.max(text.len());
         }
-        if word_diff_line(line, &plain) {
-            return true;
+        if !self.colored || !diff || self.words {
+            return;
         }
-        match plain.as_bytes().first() {
-            Some(b'+') => new = new.saturating_sub(1),
-            Some(b'-') => old = old.saturating_sub(1),
-            Some(b'\\') => {}
-            // a context line where a side has none left: a word diff's whole-line change,
-            // marked by its indentation's space and in one color, which a diff's count has
-            // no room for
-            _ if old == 0 || new == 0 => return true,
-            _ => (old, new) = (old - 1, new - 1),
+        let (old, new) = &mut self.left;
+        for line in text.get(self.scanned..).unwrap_or_default().lines() {
+            let plain = strip(line);
+            if *old == 0 && *new == 0 {
+                if let Some(hunk) = diff_hunk(&plain) {
+                    (*old, *new) = (hunk.old, hunk.new);
+                }
+                continue;
+            }
+            if word_diff_line(line, &plain) {
+                self.words = true;
+                return;
+            }
+            match plain.as_bytes().first() {
+                Some(b'+') => *new = new.saturating_sub(1),
+                Some(b'-') => *old = old.saturating_sub(1),
+                Some(b'\\') => {}
+                // a context line where a side has none left: a word diff's whole-line change,
+                // marked by its indentation's space and in one color, which a diff's count has
+                // no room for
+                _ if *old == 0 || *new == 0 => {
+                    self.words = true;
+                    return;
+                }
+                _ => (*old, *new) = (*old - 1, *new - 1),
+            }
         }
+        self.scanned = self.scanned.max(text.len());
     }
-    false
+
+    /// Whether the text read so far keeps its own colors: [`keeps_own_colors`]' answer.
+    pub fn keeps(&self, diff: bool) -> bool {
+        self.colored && (!diff || self.words)
+    }
 }
 
 /// Whether `text` has an SGR sequence that sets something, or a character struck over

@@ -31,7 +31,7 @@ use crate::doc::{
     BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, LinkKind, Rest,
     Spliced, Vault,
 };
-use crate::filetype::FileType;
+use crate::filetype::{FileType, Typing};
 use crate::git::LineMarks;
 use crate::highlight::{self, CodeSpans, Epoch, Grown, Highlights, Job, SyntaxTheme};
 use crate::images::{self, Encoded, Graphics, ImageCache, ImageKey, ImageMode, Probe, Proto, Wire};
@@ -633,6 +633,8 @@ pub struct Document {
     /// its highlighting's text then: those since the one it shows meanwhile
     /// ([`layout::CodeInfo::was`]), whose highlighting hadn't come when the block grew again.
     grew: Vec<(u64, u32)>,
+    /// How piped text without a type of `-l`'s was typed, to type it again as it grows (PGR-013).
+    typing: Option<Typing>,
 }
 
 /// What a load read beside a document's text: the file's modification time, the Obsidian vault
@@ -693,7 +695,13 @@ impl Document {
         generation: u64,
         (forced, dialect, embeds, head): Read,
     ) -> Self {
-        let filetype = forced.unwrap_or_else(|| FileType::of(&path, &text));
+        // stdin typed by its text, typed again as it grows (PGR-013)
+        let typing =
+            (forced.is_none() && path.as_os_str() == "-").then(|| Typing::of(&path, &text));
+        let filetype = match &typing {
+            Some(typing) => typing.filetype(),
+            None => forced.unwrap_or_else(|| FileType::of(&path, &text)),
+        };
         let doc = match head {
             Some(rows) => {
                 let lines = rows.saturating_mul(LINES_A_ROW);
@@ -702,7 +710,9 @@ impl Document {
             None => (filetype.parse_shared(&path, &text, dialect, &embeds), None),
         };
         let read = (filetype, dialect, embeds, doc);
-        Self::with_doc(path, mtime, text, glyphs, params, generation, read)
+        let mut doc = Self::with_doc(path, mtime, text, glyphs, params, generation, read);
+        doc.typing = typing;
+        doc
     }
 
     /// [`Document::parsed`], its IR `doc` made already, with what is left to read of it: `text` as a
@@ -763,6 +773,7 @@ impl Document {
             symbols: std::sync::OnceLock::new(),
             paths,
             grew: Vec::new(),
+            typing: None,
         }
     }
 
@@ -1604,6 +1615,7 @@ impl State {
             self.following = false;
             self.below = 0;
         }
+        self.trim_highlights();
         self.focus = None;
         self.clear_selection();
         self.scroll = 0;
@@ -1775,6 +1787,32 @@ impl State {
         Some(Grown { base })
     }
 
+    /// Once the highlighting kept weighs more than its budget, keep only that of the blocks a
+    /// document holds, the current one or one kept to go back to, what a grown block shows until
+    /// its own comes too (PGR-013): a reload's earlier versions go, and those of the documents
+    /// dropped from the history. Asked after every result and load, so only the question is
+    /// inline: the sweep's code stays out of a session's hot pages.
+    #[inline]
+    fn trim_highlights(&mut self) {
+        if self.highlights.over_budget() {
+            self.keep_live_highlights();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn keep_live_highlights(&mut self) {
+        let mut live = std::collections::HashSet::new();
+        for doc in self.doc.iter().chain(&self.cache) {
+            live.extend(doc.doc.code_blocks().into_iter().filter_map(highlight::key));
+            for info in &doc.layout.code {
+                live.extend(info.key.into_iter().chain(info.was.map(|(k, _)| k)));
+            }
+            live.extend(doc.grew.iter().map(|&(k, _)| k));
+        }
+        self.highlights.retain(|key| live.contains(&key));
+    }
+
     /// Jobs for every block not highlighted yet: the visible ones first, at the front of the
     /// worker's queue. Jobs for another document or theme are dropped.
     fn highlight_all(&mut self) -> Vec<Cmd> {
@@ -1884,6 +1922,7 @@ impl State {
             Some(spans) => {
                 let done = !spans.partial;
                 self.highlights.insert(spans);
+                self.trim_highlights();
                 // a grown block's: what it shows meanwhile moves on, and its next job goes
                 if done && let Some(doc) = &mut self.doc {
                     let highlights = &mut self.highlights;
@@ -2802,6 +2841,50 @@ mod tests {
         update(&mut state, job.run());
         assert!(state.highlights.get(job.key).is_some());
         assert!(!state.highlights.is_pending(job.key));
+    }
+
+    /// PGR-013: a file read again many times keeps the highlighting of the version it shows,
+    /// and of the documents to go back to, not of every version it was.
+    #[test]
+    fn reloads_keep_only_the_highlighting_a_document_holds() {
+        let mut state = loaded("", 80, 10);
+        let code: String = (0..300).map(|n| format!("let x{n} = \"{n}\";\n")).collect();
+        let note = code_doc();
+        let run = |state: &mut State, cmds: Vec<Cmd>| {
+            for cmd in cmds {
+                if let Cmd::Highlight(job) = cmd {
+                    update(state, job.run());
+                }
+            }
+        };
+        let cmds = load_cmds(&mut state, note.clone());
+        run(&mut state, cmds);
+        let code_of = |state: &State| state.doc.as_ref().unwrap().layout.code.clone();
+        let notes: Vec<u64> = code_of(&state).iter().filter_map(|c| c.key).collect();
+        assert!(!notes.is_empty());
+        for n in 0..40 {
+            let cmds = update(
+                &mut state,
+                Msg::DocLoaded {
+                    path: "a.rs".into(),
+                    mtime: None,
+                    text: format!("// version {n}\n{code}").into(),
+                    vault: Vault::None,
+                    embeds: Default::default(),
+                    doc: Computed(None),
+                },
+            );
+            run(&mut state, cmds);
+        }
+        let key = state.doc.as_ref().unwrap().layout.code[0].key.unwrap();
+        assert!(state.highlights.get(key).is_some_and(|s| !s.partial));
+        // the note's, kept to go back to
+        assert!(notes.iter().all(|&k| state.highlights.get(k).is_some()));
+        assert!(
+            state.highlights.kept() < notes.len() + 10,
+            "{}",
+            state.highlights.kept()
+        );
     }
 
     /// The pending job for `block`, recreated the way a fresh load would.
@@ -4767,8 +4850,15 @@ mod tests {
     #[test]
     fn the_rest_of_stdin_keeps_the_place() {
         let mut state = loaded("", 80, 20);
-        let head: String = (1..=200).map(|n| format!("line {n}\n")).collect();
+        // markdown by its front matter, each line a paragraph
+        let note = |lines| {
+            let paragraphs = (1..=lines).map(|n| format!("line {n}\n\n"));
+            format!("---\ntitle: x\n---\n{}", paragraphs.collect::<String>())
+        };
+        let head = note(200);
         load_at(&mut state, "-", &head);
+        let filetype = state.doc.as_ref().map(|d| d.filetype);
+        assert_eq!(filetype, Some(FileType::Markdown));
         update(
             &mut state,
             Msg::Scroll {
@@ -4780,7 +4870,7 @@ mod tests {
         let cmds = update(&mut state, Msg::StdinGrew { ended: true });
         assert_eq!(only_load(&cmds), Some("-"));
         assert_eq!(state.status, None);
-        let whole: String = (1..=5000).map(|n| format!("line {n}\n")).collect();
+        let whole = note(5000);
         load_at(&mut state, "-", &whole);
         assert_eq!(top_line(&state), line);
         assert_eq!(state.status, None);

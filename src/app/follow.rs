@@ -1,7 +1,9 @@
 //! Following a growing input (FEAT-027, ADR-49): a pipe that hasn't ended shows its lines as
 //! they arrive, and a file of text or code takes the lines read past its end in place, laid out
 //! after its rows and highlighted on from where its lexer stopped, so an update costs what it
-//! adds. Markdown, and text too short yet for its type to be sure, is read again whole.
+//! adds. A pipe typed by its text is typed again as it grows, only where its type can change
+//! ([`Typing::grows`](crate::filetype::Typing::grows), PGR-013). Markdown, a file whose type its
+//! name doesn't tell, and a pipe whose lines change its type are read again whole.
 
 use std::path::Path;
 
@@ -11,16 +13,20 @@ use crate::filetype::FileType;
 use crate::text::Tail;
 
 /// Text this long or longer keeps the type it was read as, as stdin's first frame types it
-/// (PGR-008); shorter text read without a type of its name's or `-l`'s is typed again whole as
-/// it grows, so that a pipe's first lines don't decide its type alone.
+/// (PGR-008); shorter text read without a type of its name's or `-l`'s is typed again as it
+/// grows, so that a pipe's first lines don't decide its type alone: a pipe's by its
+/// [`Typing`](crate::filetype::Typing), a file's whole.
 pub(super) const TYPED: usize = 1 << 20;
 
 impl Document {
     /// Whether lines read past its end are appended in place ([`Document::append`]), rather
-    /// than the whole read again: one whole file's block, of a type that won't change.
+    /// than the whole read again: one whole file's block, of a type that won't change, or a
+    /// pipe's, typed again as it grows ([`State::appended`]).
     pub(super) fn grows(&self, forced: Option<FileType>) -> bool {
-        let typed =
-            forced.is_some() || FileType::by_path(&self.path).is_some() || self.text.len() >= TYPED;
+        let typed = forced.is_some()
+            || self.typing.is_some()
+            || FileType::by_path(&self.path).is_some()
+            || self.text.len() >= TYPED;
         let block = match self.doc.blocks.first().map(|b| &b.kind) {
             Some(BlockKind::Code(code)) => code.whole_file && code.diagram.is_none(),
             _ => false,
@@ -171,6 +177,19 @@ impl State {
         }
         if more.is_empty() {
             return Vec::new();
+        }
+        // a pipe typed by its text, read again whole when its lines change its type (PGR-013)
+        let at = doc.text.len();
+        if at < TYPED
+            && let Some(typing) = &mut doc.typing
+        {
+            let stays = match tail.whole(at) {
+                Some(whole) => typing.grows(&doc.path, whole, at),
+                None => typing.grows(&doc.path, &format!("{}{more}", doc.text), at),
+            };
+            if !stays {
+                return self.read_whole();
+            }
         }
         let (lines, links) = (doc.doc.unit_count, doc.doc.links.len());
         let anchor = super::ScrollAnchor::capture(&doc.layout, self.scroll);
@@ -463,8 +482,70 @@ mod tests {
         assert_eq!(state.scroll, state.max_scroll());
     }
 
+    /// PGR-013: a pipe without `-l` takes its lines in place from its first, read again whole
+    /// only where they change its type: a log's commits become a patch at its first file.
     #[test]
-    fn short_or_markdown_input_is_read_again_whole() {
+    fn an_untyped_pipe_grows_in_place_till_its_type_changes() {
+        let mut state = State::new(Theme::builtin(), Config::default());
+        update(
+            &mut state,
+            Msg::Init {
+                size: Size { w: 80, h: 20 },
+            },
+        );
+        let message: String = (0..400)
+            .map(|n| format!("    line {n} of the message\n"))
+            .collect();
+        let head = format!("commit 0123456789abcdef0123456789abcdef01234567\n\n{message}");
+        update(
+            &mut state,
+            Msg::DocLoaded {
+                path: "-".into(),
+                mtime: None,
+                text: head.as_str().into(),
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            },
+        );
+        let filetype = |state: &State| state.doc.as_ref().unwrap().filetype;
+        let was = filetype(&state);
+        assert_ne!(was, FileType::DIFF);
+        assert_eq!(
+            update(&mut state, Msg::StdinGrew { ended: false }),
+            [Cmd::TakeStdin]
+        );
+        let generation = state.doc.as_ref().unwrap().generation;
+        assert!(!is_load(&append(&mut state, "-", "    more of it\n")));
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!((doc.generation, doc.filetype), (generation, was));
+        assert_eq!(doc.doc.unit_count, 403);
+        // the first file: a patch now, read again whole
+        let diff = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        assert!(is_load(&append(&mut state, "-", diff)));
+        let mut text = state.doc.as_ref().unwrap().text.to_string();
+        text.push_str(diff);
+        update(
+            &mut state,
+            Msg::DocLoaded {
+                path: "-".into(),
+                mtime: None,
+                text: text.into(),
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            },
+        );
+        assert_eq!(filetype(&state), FileType::DIFF);
+        // and in place again after
+        let generation = state.doc.as_ref().unwrap().generation;
+        assert!(!is_load(&append(&mut state, "-", diff)));
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!((doc.generation, doc.filetype), (generation, FileType::DIFF));
+    }
+
+    #[test]
+    fn markdown_input_is_read_again_whole() {
         let mut state = State::new(Theme::builtin(), Config::default());
         update(
             &mut state,
@@ -477,12 +558,14 @@ mod tests {
             Msg::DocLoaded {
                 path: "-".into(),
                 mtime: None,
-                text: "# Title\n\nsome text\n".into(),
+                text: "---\ntitle: x\n---\n# Title\n\nsome text\n".into(),
                 vault: Vault::None,
                 embeds: Default::default(),
                 doc: Computed(None),
             },
         );
+        let filetype = state.doc.as_ref().map(|d| d.filetype);
+        assert_eq!(filetype, Some(FileType::Markdown));
         assert!(is_load(&update(
             &mut state,
             Msg::StdinGrew { ended: false }

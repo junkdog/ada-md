@@ -180,7 +180,6 @@ core::ptr::drop_glue::<ada::app::keymap::Bindings>
 <ada::app::keymap::Key>::parse
 <core::str::iter::Split<core::str::IsWhitespace> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::find::check<&str, &mut core::str::IsNotEmpty>::{closure#0}, core::ops::control_flow::ControlFlow<&str>>
 ada::app::effects::load_doc_head
-<ada::filetype::FileType>::of
 ada::doc::slug::github
 ada::doc::parse::markdown
 <alloc::raw_vec::RawVec<ada::doc::Block>>::grow_one
@@ -319,7 +318,6 @@ ada::print::write_with
 ada::layout::lay_out_blocks
 <ada::layout::Builder>::with
 ada::layout::lay_out_extent
-<hashbrown::map::HashMap<u64, alloc::sync::Arc<ada::highlight::CodeSpans>, core::hash::BuildHasherDefault<ada::highlight::KeyHash>>>::insert
 <hashbrown::map::HashMap<u64, (), core::hash::BuildHasherDefault<ada::highlight::KeyHash>>>::insert
 <core::alloc::layout::LayoutError as core::fmt::Debug>::fmt
 std::sys::backtrace::__rust_begin_short_backtrace::<std::thread::lifecycle::spawn_unchecked<<ada::crew::Crew>::with_help<core::result::Result<(), core::io::error::Error>, ada::print::paint_pieces::{closure#5}>::{closure#0}, ()>::{closure#1}::{closure#0}::{closure#0}, ()>
@@ -417,6 +415,7 @@ __rustc::__rust_alloc
 core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>, 2, <core::ops::try_trait::NeverShortCircuit<alloc::borrow::Cow<str>>>::wrap_mut_1<usize, <alloc::borrow::Cow<str> as core::array::SpecArrayClone>::clone<2>::{closure#0}>::{closure#0}>
 <alloc::boxed::Box<str> as core::convert::From<alloc::string::String>>::from
 <alloc::raw_vec::RawVec<crossterm::event::KeyEvent>>::grow_one
+<ada::highlight::Highlights>::put
 <alloc::string::String as core::fmt::Display>::fmt
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 <std::path::Components as core::iter::traits::iterator::Iterator>::next
@@ -861,7 +860,6 @@ ada::search::seg_cells
 <ada::layout::Layout>::row_segs
 <std::sync::mpmc::Receiver<ada::app::Msg>>::try_recv
 ada::app::run::event_loop::{closure#9}
-<core::option::Option<&ada::PipedImage>>::map_or::<std::path::PathBuf, ada::run::{closure#6}>
 <alloc::sync::Arc<dyn for<'a> core::ops::function::Fn<(&'a libc::new::glibc::sysdeps::unix::linux::bits::types::siginfo_t::siginfo_t,), Output = ()> + core::marker::Send + core::marker::Sync>>::drop_slow
 <alloc::sync::Arc<dyn aho_corasick::ahocorasick::AcAutomaton>>::drop_slow
 signal_hook_registry::register::<signal_hook::low_level::pipe::register_raw::{closure#0}>::{closure#0}
@@ -872,6 +870,8 @@ core::ptr::drop_glue::<alloc::vec::Vec<alloc::string::String>>
 core::ptr::drop_glue::<alloc::collections::vec_deque::VecDeque<ada::app::Msg>>
 ada::app::run::restore_terminal
 core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::Msg>>
+<core::option::Option<&ada::PipedImage>>::map_or::<std::path::PathBuf, ada::run::{closure#7}>
+<core::result::Result<std::fs::Metadata, core::io::error::Error>>::is_ok_and::<ada::run::{closure#0}>
 <ada::search::SearchMap>::push
 <std::path::Path>::to_path_buf
 <ada::layout::table::Cells>::measure

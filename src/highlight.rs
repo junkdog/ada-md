@@ -39,8 +39,10 @@ use crate::text::Text;
 use crate::theme::Str;
 use ada_parse::{FirstLine, Lang};
 
-/// Cached blocks before the cache starts over.
-const CACHE_CAP: usize = 4096;
+/// The bytes of highlighting kept before [`Highlights::over_budget`] asks for the blocks no
+/// document holds to go, at the least (PGR-013). The tests keep 16 KiB, so that a few reloads
+/// of a small file pass it.
+const BUDGET: usize = if cfg!(test) { 16 << 10 } else { 8 << 20 };
 
 /// Code a print highlights on each thread of its own (HL-008): the blocks are highlighted while
 /// the rest is laid out, and up to this much a thread they're done before the layout is. At
@@ -350,7 +352,7 @@ pub fn run_style(rule: Rule, rules: &[(Str, Style)], palette: &[Style]) -> Optio
 /// ([`CodeBlock::colors`]).
 pub const ANSI: &str = "ANSI";
 
-pub use ansi::{keeps_own_colors, shown as ansi_shown};
+pub use ansi::{OwnColors, keeps_own_colors, shown as ansi_shown};
 
 /// The background a diff's changed line is drawn on, under its language's colors (X-174), and
 /// the stronger one under the words it changed (FEAT-023). Both are a line's first runs, in rules no
@@ -529,6 +531,12 @@ impl CodeSpans {
     /// How many lines are highlighted.
     pub fn line_count(&self) -> u32 {
         self.first + self.lines.len() as u32
+    }
+
+    /// About the bytes its own lines and styles take on the heap; a grown block's earlier
+    /// links are their own spans' (PGR-013).
+    fn heap_bytes(&self) -> usize {
+        self.lines.heap_bytes() + self.palette.capacity() * size_of::<Style>()
     }
 
     /// Spans of a block that grew (FEAT-027): `lines`, those it grew by, after `earlier`'s.
@@ -1915,13 +1923,23 @@ fn newlines(text: &str) -> usize {
     memchr::memchr_iter(b'\n', text.as_bytes()).count()
 }
 
-/// Highlighting results, and the blocks waiting for them.
+/// Highlighting results, and the blocks waiting for them. Results are kept by their block's
+/// key, so a document read again, or come back to, finds its unchanged blocks' at once. Those
+/// of blocks no document holds any longer, a reload's earlier versions and the documents
+/// dropped from the history, go once the results weigh more than a budget
+/// ([`Highlights::over_budget`], [`Highlights::retain`]): a pipe read again whole for each
+/// batch kept every version's, 696 MiB for 1.4 MB of diff (PGR-013).
 #[derive(Debug, Default)]
 pub struct Highlights {
     done: HashMap<u64, Arc<CodeSpans>, Keyed>,
     pending: HashSet<u64, Keyed>,
     /// Pending blocks already re-requested ahead of the queue.
     urged: HashSet<u64, Keyed>,
+    /// About the bytes `done`'s results take ([`CodeSpans::heap_bytes`]).
+    bytes: usize,
+    /// What `bytes` may reach before the blocks no document holds go: twice what was left the
+    /// last time, [`BUDGET`] at the least.
+    budget: usize,
 }
 
 /// [`Highlights`]' keys ([`key`]) are hashes already, as uniform as SipHash makes them: each is
@@ -1962,7 +1980,37 @@ impl Highlights {
     /// Drop `key`'s highlighting: a grown block's before it grew, once a later one is here
     /// (FEAT-027).
     pub fn remove(&mut self, key: u64) {
-        self.done.remove(&key);
+        if let Some(gone) = self.done.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(gone.heap_bytes());
+        }
+    }
+
+    /// Keep `key`'s highlighting, in place of any it had.
+    fn put(&mut self, key: u64, spans: Arc<CodeSpans>) {
+        self.bytes += spans.heap_bytes();
+        if let Some(was) = self.done.insert(key, spans) {
+            self.bytes = self.bytes.saturating_sub(was.heap_bytes());
+        }
+    }
+
+    /// Whether the results weigh more than the budget: time to keep only those of blocks a
+    /// document still holds ([`Highlights::retain`]).
+    pub fn over_budget(&self) -> bool {
+        self.bytes > self.budget.max(BUDGET)
+    }
+
+    /// Keep only the results of the blocks whose keys `live` holds (PGR-013), and allow twice
+    /// what's left before [`Highlights::over_budget`] asks again.
+    pub fn retain(&mut self, live: impl Fn(u64) -> bool) {
+        self.done.retain(|&key, _| live(key));
+        self.bytes = self.done.values().map(|s| s.heap_bytes()).sum();
+        self.budget = 2 * self.bytes;
+    }
+
+    /// How many blocks' results are kept.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        self.done.len()
     }
 
     pub fn is_pending(&self, key: u64) -> bool {
@@ -1995,16 +2043,13 @@ impl Highlights {
         if spans.partial {
             // the first lines, unless the whole block is already here
             if self.done.get(&spans.key).is_none_or(|s| s.partial) {
-                self.done.insert(spans.key, spans);
+                self.put(spans.key, spans);
             }
             return;
         }
         self.pending.remove(&spans.key);
         self.urged.remove(&spans.key);
-        if self.done.len() >= CACHE_CAP && !self.done.contains_key(&spans.key) {
-            self.done.clear();
-        }
-        self.done.insert(spans.key, spans);
+        self.put(spans.key, spans);
     }
 
     /// Highlight every block of a document before returning: [`Highlighting`], waited for at once.
@@ -2081,7 +2126,7 @@ impl Highlighting {
     pub fn finish(self) -> Highlights {
         let mut out = Highlights::default();
         self.each(&mut |spans| {
-            out.done.insert(spans.key, spans);
+            out.put(spans.key, spans);
             true
         });
         out
@@ -2153,7 +2198,7 @@ impl Arriving {
         }
         let _ended = Ended(self);
         Highlighting::start(blocks, theme).each(&mut |spans| {
-            self.lock().0.done.insert(spans.key, spans);
+            self.lock().0.put(spans.key, spans);
             self.changed.notify_all();
             !self.stopped.load(Ordering::Relaxed)
         });
@@ -2174,7 +2219,7 @@ impl Arriving {
                 }
             };
             if let Some(spans) = spans {
-                out.done.insert(key, spans);
+                out.put(key, spans);
             }
         }
         out

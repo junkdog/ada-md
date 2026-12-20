@@ -22,7 +22,7 @@ use crate::highlight::blame;
 use crate::{diagram, highlight};
 
 /// How much of the text is looked at.
-const SAMPLE: usize = 8 * 1024;
+pub(crate) const SAMPLE: usize = 8 * 1024;
 
 /// The type `text`'s contents show, or `None` when nothing stands out.
 pub fn sniff(text: &str) -> Option<FileType> {
