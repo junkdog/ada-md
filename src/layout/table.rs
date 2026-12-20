@@ -1273,7 +1273,9 @@ fn grid_row(
             let pad = 1 + right + extra;
             match mark {
                 Some(m) if k == cell.lines.len().saturating_sub(1) => m.pad(b, pad, 0),
-                _ => b.spaces(pad, StyleKey::Text),
+                // the next cell's text joins them when no border comes between
+                _ if border.is_none() && c + 1 < cells.len() => b.spaces(pad, StyleKey::Text),
+                _ => b.blanks(pad, StyleKey::Text),
             }
         }
         if b.striped {

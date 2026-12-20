@@ -30,7 +30,6 @@
 .rodata.<ada_parse::bash::Scan<ada_parse::emit::Runs> as ada_parse::CarryRuns>::next
 .rodata.<ada_parse::lang::Lang>::scopes
 .rodata.unlikely.<std::sys::sync::once::futex::Once>::call
-.rodata.<std::fs::DirBuilder>::_create
 .rodata.toml::de::parser::parse_document
 .rodata.toml::de::parser::array::on_array
 .rodata.toml::de::parser::value::on_scalar
@@ -169,7 +168,6 @@
 .rodata.ada_parse::crontab::WORD
 .rodata..Lanon.af63f44c86021554
 .rodata..Lanon.af63dc4c8601ec8c
-.rodata..Lanon.9f1c96ad2bb8f405
 .rodata..Lanon.bb62c62c9808ea37
 .rodata..Lanon.3f7f062d618bda39
 .rodata..Lanon.a9492bce43214d84
@@ -304,6 +302,9 @@
 .rodata..Lswitch.table.ada::theme::load::load_str.3032.rel
 .rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3033.rel
 .rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3124.rel
+.rodata..Lanon.2c6c3fde9b598573
+.rodata..Lanon.53b724892ea03176
+.rodata..Lanon.a3474044117b25a5
 .rodata..Lanon.d294d09aa330d0fa
 .rodata..Lanon.a93f5c6a8e748d14
 .rodata..Lanon.7703a8b6a3fc55d8
@@ -413,8 +414,6 @@
 .rodata..Lanon.212de2e86e9f16e7
 .rodata..Lanon.5a80aaee02860f16
 .rodata..Lanon.c0fd5c7c88757035
-.rodata..Lanon.095a6b07b5e703b7
-.rodata..Lanon.1e774419b5767466
 .rodata..Lanon.82ce30c07e569c8a
 .rodata..Lanon.56682e1b8871b573
 .rodata.<ada::doc::embed::Offsets>::blocks
@@ -447,7 +446,6 @@
 .rodata..Lanon.af63a94c860195e3
 .rodata..Lanon.07e47b07b4a93885
 .rodata.core::unicode::unicode_data::white_space::WHITESPACE_MAP
-.rodata.crossterm::event::sys::unix::parse::parse_csi
 .rodata.<ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::code_shared
 .rodata.<ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::word_action
 .rodata.ada_parse::kotlin::number_end

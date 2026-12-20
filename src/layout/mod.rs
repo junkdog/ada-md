@@ -223,7 +223,9 @@ impl LayoutParams {
 
 /// A styled slice of [`Layout::text`], from `start` to where the next span starts (the text's end
 /// for the last): spans cover the text in order, without gaps, so they don't keep their ends
-/// (MEM-010: 20 bytes to 12, XL's TUI held 212k of them).
+/// (MEM-010: 20 bytes to 12, XL's TUI held 212k of them). A span with no bytes and a width is
+/// that many blanks, which readers get from [`BLANKS`] (LAY-022: code's padding, tables' and
+/// indents were a quarter of XL's layout text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub start: u32,
@@ -236,6 +238,23 @@ pub struct Span {
 
 /// [`Span`]'s link for none: an `Option<LinkId>` took 8 of its bytes.
 const NO_LINK: u32 = u32::MAX;
+
+/// The most columns one [`Span`] of blanks without bytes takes: [`BLANKS`] holds as many, and the
+/// 32 more a reader may copy past a piece's end ([`file::Cut::rest`]).
+const MOST_BLANKS: u16 = 1024;
+
+/// Blanks without bytes as a reader gets them (LAY-022): `BLANKS[..width]`.
+pub static BLANKS: &str = {
+    const B: [u8; MOST_BLANKS as usize + 32] = [b' '; MOST_BLANKS as usize + 32];
+    match str::from_utf8(&B) {
+        Ok(s) => s,
+        Err(_) => panic!("spaces are ASCII"),
+    }
+};
+
+/// Blanks this many bytes or more go into a span of their own without bytes even where they'd
+/// join the span before them, or the text after them could join theirs: a span's size (LAY-022).
+const BLANKS_SPLIT: u16 = size_of::<Span>() as u16;
 
 // MEM-010: XL's layout holds 212k spans and 39k rows, so a field added here is a regression to
 // measure first.
@@ -656,16 +675,34 @@ impl Layout {
 
     /// [`Layout::spans`] of a layout that keeps them, any but a whole file's.
     pub fn kept_spans<'a>(&'a self, r: usize) -> impl Iterator<Item = (&'a str, &'a Span)> + 'a {
+        self.kept_cuts(r).map(|(cut, s)| (cut.text, s))
+    }
+
+    /// [`Layout::kept_spans`] with the text after each span's start, for a fixed-size copy: a
+    /// span of blanks without bytes reads as [`BLANKS`].
+    pub fn kept_cuts<'a>(
+        &'a self,
+        r: usize,
+    ) -> impl Iterator<Item = (file::Cut<'a>, &'a Span)> + 'a {
         let Range { start: first, end } = self.row_spans(r);
         self.spans[first..end]
             .iter()
             .enumerate()
             .map(move |(k, s)| {
-                let end = self
-                    .spans
-                    .get(first + k + 1)
+                let start = s.start as usize;
+                let end = (self.spans.get(first + k + 1))
                     .map_or(self.text.len(), |next| next.start as usize);
-                (&self.text[s.start as usize..end], s)
+                let cut = match end == start {
+                    true => file::Cut {
+                        text: &BLANKS[..usize::from(s.width)],
+                        rest: BLANKS.as_bytes(),
+                    },
+                    false => file::Cut {
+                        text: &self.text[start..end],
+                        rest: &self.text.as_bytes()[start..],
+                    },
+                };
+                (cut, s)
             })
     }
 
@@ -2007,7 +2044,8 @@ fn push_padded(out: &mut String, w: &Wrapped, segs: &[Seg]) {
 }
 
 /// A span over `start..end` of [`Layout::text`], already there, which starts where the last span
-/// ends; merged into the row's last span when that one has the same look.
+/// ends; merged into the row's last span when that one has the same look and bytes (one without
+/// is blanks, [`push_blanks`]).
 fn push_range(
     out: &mut Layout,
     row_start: u32,
@@ -2021,10 +2059,15 @@ fn push_range(
     *col = col.saturating_add(width);
     // the spans keep only their starts (MEM-010), so a gap would show in the span before it
     debug_assert_eq!(start, out.spans_end, "a gap between spans");
+    debug_assert!(
+        start < end || width == 0,
+        "blanks without bytes in push_range"
+    );
     out.spans_end = end;
     if out.spans.len() as u32 > row_start
         && let Some(last) = out.spans.last_mut()
         && (last.key, last.inline, last.link) == (key, inline, link)
+        && last.start < start
     {
         last.width = last.width.saturating_add(width);
         return;
@@ -2036,6 +2079,75 @@ fn push_range(
         key,
         inline,
     });
+}
+
+/// `text`, prefix `p`'s on this row: an indent or a bullet's hanging one as [`push_blanks`]'
+/// blanks, `more` as there.
+fn push_prefix_text(
+    out: &mut Layout,
+    row_start: u32,
+    col: &mut u16,
+    text: &str,
+    p: &Prefix,
+    more: bool,
+) {
+    match text.bytes().all(|b| b == b' ') {
+        true => push_blanks(out, row_start, col, p.width, p.key, more),
+        false => push_text(out, row_start, col, text, p.width, p.key),
+    }
+}
+
+/// `n` blanks in style `key`, in a span without bytes (LAY-022) but where bytes take less: after a
+/// span of the same look with bytes, which they join, and, when `more` (text of their look may
+/// come next, which can't join a span without bytes), as a span of their own; neither from
+/// [`BLANKS_SPLIT`] on.
+fn push_blanks(out: &mut Layout, row_start: u32, col: &mut u16, n: u16, key: StyleKey, more: bool) {
+    const SPACES: &str = "                                                                ";
+    if n == 0 {
+        return;
+    }
+    let look = (key, InlineStyle::NONE, NO_LINK);
+    let start = out.spans_end;
+    let last = (out.spans.len() as u32 > row_start)
+        .then(|| out.spans.last_mut())
+        .flatten()
+        .filter(|s| (s.key, s.inline, s.link) == look);
+    let bytes = match &last {
+        Some(s) => s.start < start && n < BLANKS_SPLIT,
+        None => more && n < BLANKS_SPLIT,
+    };
+    if bytes {
+        debug_assert!(usize::from(n) <= SPACES.len() && out.text.len() == start as usize);
+        out.text.push_str(&SPACES[..usize::from(n)]);
+        let end = out.text.len() as u32;
+        push_range(
+            out,
+            row_start,
+            col,
+            start..end,
+            n,
+            (key, InlineStyle::NONE, None),
+        );
+        return;
+    }
+    *col = col.saturating_add(n);
+    let mut left = n;
+    if let Some(s) = last.filter(|s| s.start == start) {
+        let k = left.min(MOST_BLANKS - s.width.min(MOST_BLANKS));
+        s.width += k;
+        left -= k;
+    }
+    while left > 0 {
+        let k = left.min(MOST_BLANKS);
+        out.spans.push(Span {
+            start,
+            link: NO_LINK,
+            width: k,
+            key,
+            inline: InlineStyle::NONE,
+        });
+        left -= k;
+    }
 }
 
 impl Builder<'_> {
@@ -2107,11 +2219,16 @@ impl Builder<'_> {
             out,
             col,
             row_start,
+            text_key,
             ..
         } = self;
-        for p in prefixes.iter_mut() {
+        for i in 0..prefixes.len() {
+            // the next prefix, or the prose after the last, joins an indent of its style while
+            // it's bytes
+            let next = prefixes.get(i + 1).map_or(*text_key, |n| n.key);
+            let p = &mut prefixes[i];
             let text = if p.used { &p.rest } else { &p.first };
-            push_text(out, *row_start, col, text, p.width, p.key);
+            push_prefix_text(out, *row_start, col, text, p, p.key == next);
             p.used = true;
         }
     }
@@ -2148,8 +2265,9 @@ impl Builder<'_> {
             row_start,
             ..
         } = self;
-        for p in prefixes.iter() {
-            push_text(out, *row_start, col, &p.rest, p.width, p.key);
+        for (i, p) in prefixes.iter().enumerate() {
+            let more = prefixes.get(i + 1).is_some_and(|n| n.key == p.key);
+            push_prefix_text(out, *row_start, col, &p.rest, p, more);
         }
         self.end_row(LineRange::NONE, RowKind::Blank);
     }
@@ -2166,36 +2284,24 @@ impl Builder<'_> {
         );
     }
 
-    /// Pad the row with spaces up to `width` columns past the prefixes.
+    /// Pad the row with blanks up to `width` columns past the prefixes: [`Builder::blanks`].
     fn fill(&mut self, width: u16, key: StyleKey) {
         let target = self.prefix_width.saturating_add(width);
-        self.spaces(target.saturating_sub(self.col), key);
+        self.blanks(target.saturating_sub(self.col), key);
     }
 
-    /// `n` spaces, without building them (LAY-01: a table's cells are padded on every row), or
-    /// looking for an NBSP in them (LAY-004).
+    /// `n` blanks that text of style `key` may follow, which joins them while they're bytes:
+    /// [`push_blanks`]'s, without building them (LAY-01: a table's cells are padded on every row)
+    /// or looking for an NBSP in them (LAY-004).
     fn spaces(&mut self, n: u16, key: StyleKey) {
-        const SPACES: &str = "                                                                ";
-        if n == 0 {
-            return;
-        }
-        let start = self.out.text.len() as u32;
-        let mut left = usize::from(n);
-        while left > 0 {
-            let k = left.min(SPACES.len());
-            self.out.text.push_str(&SPACES[..k]);
-            left -= k;
-        }
-        let end = self.out.text.len() as u32;
-        let look = (key, InlineStyle::NONE, None);
-        push_range(
-            &mut self.out,
-            self.row_start,
-            &mut self.col,
-            start..end,
-            n,
-            look,
-        );
+        push_blanks(&mut self.out, self.row_start, &mut self.col, n, key, true);
+    }
+
+    /// `n` blanks that end what's in style `key` on the row: a row's edge, padding before a
+    /// border or text of another style. A span without bytes, but short after text of the
+    /// same look ([`push_blanks`]).
+    fn blanks(&mut self, n: u16, key: StyleKey) {
+        push_blanks(&mut self.out, self.row_start, &mut self.col, n, key, false);
     }
 
     /// `text`, `width` columns wide and without an [`NBSP`]: a glyph of ada's own, whose width is

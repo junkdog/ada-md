@@ -73,10 +73,7 @@ thread_local! {
 impl Painter<'_> {
     /// Row `r`'s spans, each with the layout's text from its own on: of a layout that keeps them.
     fn cuts(&self, r: usize) -> impl Iterator<Item = (Cut<'_>, &Span)> {
-        self.layout.kept_spans(r).map(|(text, span)| {
-            let rest = &self.layout.text.as_bytes()[span.start as usize..];
-            (Cut { text, rest }, span)
-        })
+        self.layout.kept_cuts(r)
     }
 
     /// Paint rows starting at `scroll` into `area`.

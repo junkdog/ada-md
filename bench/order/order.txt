@@ -221,7 +221,6 @@ ada::layout::code::needs_expanding
 <ada::highlight::ParseRules>::resolve
 <ada::highlight::ParseRules>::keep
 core::ptr::drop_glue::<alloc::vec::Vec<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>>
-<ada::layout::Builder>::spaces
 <ada::layout::Builder>::repeat
 <ada::highlight::ParseRules>::lazy
 <ada::highlight::ParseRules>::cached
@@ -233,7 +232,6 @@ ada::highlight::lex_block
 <ada::highlight::Resolving as ada_parse::emit::Rules>::table
 <ada::highlight::Resolving as ada_parse::emit::Rules>::resolve
 <alloc::raw_vec::RawVec<(ada_parse::lang::Lang, u64, alloc::sync::Arc<[ada_parse::emit::Rule]>)>>::grow_one
-ada::layout::push_text
 std::sys::thread_local::native::eager::destroy::<core::cell::Cell<ada::highlight::BlockScratch>>
 <ada::highlight::BlockScratch>::put
 core::ptr::drop_glue::<std::thread::lifecycle::Packet<()>>
@@ -416,6 +414,10 @@ core::array::try_from_fn::<core::ops::try_trait::NeverShortCircuit<alloc::borrow
 <alloc::boxed::Box<str> as core::convert::From<alloc::string::String>>::from
 <alloc::raw_vec::RawVec<crossterm::event::KeyEvent>>::grow_one
 <ada::highlight::Highlights>::put
+<ada::layout::Builder>::blank_row
+ada::layout::push_prefix_text
+ada::layout::push_blanks
+ada::layout::code::layout
 <alloc::string::String as core::fmt::Display>::fmt
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 <std::path::Components as core::iter::traits::iterator::Iterator>::next
@@ -963,12 +965,14 @@ ada::doc::reparse::apply
 core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>>
 core::ptr::drop_glue::<alloc::vec::drain::Drain<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>>
 ada::layout::splice::splice
-<ada::layout::Builder>::blank_row
 <ada::search::SearchMap>::splice
 ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
 ada::search::splice::stays_in_line
 <std::sys::sync::mutex::futex::Mutex>::lock_contended
+core::ptr::drop_glue::<ada::app::keymap::Keymap>
+core::ptr::drop_glue::<std::sync::mpsc::Receiver<bool>>
+core::ptr::drop_glue::<std::sync::mpmc::counter::Counter<std::sync::mpmc::list::Channel<bool>>>
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
 ada::layout::wrap::hard_cut
@@ -1019,6 +1023,7 @@ ada_parse::java::regex_string
 ada_parse::java::scopes
 <ada::doc::parse::out::Out>::highlight
 <alloc::vec::Vec<ada::doc::LinkRef> as alloc::vec::spec_extend::SpecExtend<ada::doc::LinkRef, &mut core::iter::adapters::map::Map<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<ada::doc::LinkRef>>, ada::doc::reparse::apply::{closure#8}>>>::spec_extend
+<std::sync::mpmc::waker::SyncWaker>::unregister
 <alloc::raw_vec::RawVec<usize>>::grow_one
 <ada::crew::Crew>::finish
 core::ptr::drop_glue::<ada::layout::Kept>

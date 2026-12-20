@@ -44,7 +44,7 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
     let block = code.id;
     b.begin_row();
     if lead > 0 {
-        b.spaces(lead, StyleKey::CodeBlock);
+        b.blanks(lead, StyleKey::CodeBlock);
     }
     if let Some(lang) = code.lang.as_ref().filter(|_| b.params.code_labels) {
         b.text(cut(lang, usize::from(inner)), StyleKey::CodeLabel);
@@ -70,7 +70,7 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
                 b.begin_row();
                 if i == 0 {
                     if lead > 0 {
-                        b.spaces(lead, StyleKey::CodeBlock);
+                        b.blanks(lead, StyleKey::CodeBlock);
                     }
                 } else {
                     b.text(&g.wrap_mark, StyleKey::CodeWrapMark);
@@ -94,7 +94,7 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
         } else {
             b.begin_row();
             if lead > 0 {
-                b.spaces(lead, StyleKey::CodeBlock);
+                b.blanks(lead, StyleKey::CodeBlock);
             }
             if !line.is_empty() {
                 let col = b.col;
