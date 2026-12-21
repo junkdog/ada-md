@@ -11,8 +11,10 @@ openssl x509 -in cert.pem -outform der | ada-hex
 ada-hex -f hex firmware.bin | less -R # hex alone
 ```
 
-- **ASN.1**, DER and BER: certificates, requests, CRLs, keys, PKCS#7 and PKCS#12, with the names of 2,900
-  object identifiers, and what `OCTET STRING`s and `BIT STRING`s hold.
+- **ASN.1**, DER and BER: certificates, requests, CRLs, keys, PKCS#7 and PKCS#12, with the names of 6,200
+  object identifiers, and what `OCTET STRING`s and `BIT STRING`s hold. An identifier without a name shows the
+  nearest one above it that has one, such as which of 66,000 organizations owns its enterprise number:
+  `1.3.6.1.4.1.311.99999  under Microsoft`.
 - **CBOR** and **COSE**: header parameters, algorithms, keys and CWT claims by name, and what byte strings hold.
 - **PEM**, base64 and hex text of either: decoded first.
 - **Anything else** as hex, colored by the kind of byte.
@@ -20,4 +22,6 @@ ada-hex -f hex firmware.bin | less -R # hex alone
 ada finds `ada-hex` beside its own binary, or else on `$PATH`.
 
 The object identifiers' names are Peter Gutmann's, from
-[dumpasn1](https://github.com/cryptlib/dumpasn1) (see `NOTICE`).
+[dumpasn1](https://github.com/cryptlib/dumpasn1), then those of [IANA](https://www.iana.org/protocols)'s
+registries, [OpenSSL](https://github.com/openssl/openssl) and [OpenLDAP](https://www.openldap.org). `NOTICE` has
+their licenses.

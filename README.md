@@ -363,8 +363,9 @@ crates.io, [ada-parse](https://crates.io/crates/ada-parse), versioned with ada.
 Binary files show as hex, with a second binary, `ada-hex`, installed (`cargo install --locked ada-hex`).
 Certificates, requests, CRLs, keys, PKCS#7 and PKCS#12 (ASN.1, as DER or PEM) and CBOR with COSE show as a
 tree of their items first: `Enter` on an item marks its bytes, a byte that starts an item leads back to it,
-and `o` lists the tree. `-l hex`, `-l asn1` and `-l cbor` ask for a view of any file, `-l txt` for a PEM
-file's text. `ada-hex cert.pem` prints the same alone.
+and `o` lists the tree. ASN.1's object identifiers show their names, 6,200 of them, or the organization a
+number belongs to (their sources and licenses: `ada-hex/NOTICE`). `-l hex`, `-l asn1` and `-l cbor` ask
+for a view of any file, `-l txt` for a PEM file's text. `ada-hex cert.pem` prints the same alone.
 
 Stdin and files with no extension are judged by their first 8 KB: a diff, `git blame`, a mermaid
 diagram, JSON, YAML, TOML, HTML, a log, a config file, code, or markdown. Other piped text is shown

@@ -1,11 +1,84 @@
 //! The names of ASN.1's object identifiers and of CBOR's tags.
 
+use std::cmp::Ordering;
+
+// OIDS and NAMES, the identifiers' DER values and their names, each in one piece in the values' order; STARTS,
+// where an entry starts in both, one past the last too; LONGEST, the longest value's length; LINES, where
+// every STRIDEth line of ENTERPRISES starts
 include!(concat!(env!("OUT_DIR"), "/oids.rs"));
+
+/// The organizations with IANA's private enterprise numbers, number `n`'s on line `n`; empty for one without a
+/// name.
+static ENTERPRISES: &str = include_str!("../assets/enterprises.txt");
+
+/// 1.3.6.1.4.1, which the enterprise numbers are under.
+const ENTERPRISE: &[u8] = &[0x2b, 6, 1, 4, 1];
 
 /// The name of the object identifier with the DER value `oid`.
 pub fn oid(oid: &[u8]) -> Option<&'static str> {
-    let i = NAMES.binary_search_by(|(o, _)| (*o).cmp(oid)).ok()?;
-    Some(NAMES[i].1)
+    named(oid).or_else(|| enterprise(oid))
+}
+
+/// The name of the nearest identifier above `oid` that has one: who gave it its number, or what for. None when
+/// that says only how numbers are handed out.
+pub fn above(oid: &[u8]) -> Option<&'static str> {
+    // nothing longer has a name, and a file's identifier may be a megabyte long
+    let mut rest = &oid[..oid.len().min(LONGEST + 1)];
+    loop {
+        // an arc ends at the first byte without the high bit
+        let end = rest.split_last()?.1.iter().rposition(|b| b & 0x80 == 0)?;
+        rest = &rest[..=end];
+        if hands_out(rest) {
+            return None;
+        }
+        if let Some(name) = self::oid(rest) {
+            return Some(name);
+        }
+    }
+}
+
+/// Whether what is under `oid` has only its place in common: `iso`'s members, a country, `enterprise`.
+fn hands_out(oid: &[u8]) -> bool {
+    let arcs = oid.iter().filter(|b| **b & 0x80 == 0).count();
+    match oid {
+        // 1.3.6 to 1.3.6.1 and its parts (`mgmt`, `private`)
+        [0x2b, 6, ..] => arcs <= 4 || oid == ENTERPRISE,
+        // the countries of 1.2 and 2.16
+        [0x2a | 0x60, ..] if arcs == 2 => true,
+        // 2.16.840.1, organizations in the US
+        [0x60, 0x86, 0x48, 1] => true,
+        // the first two arcs are one number
+        _ => arcs <= 1,
+    }
+}
+
+/// The name one of the lists has for `oid`.
+fn named(oid: &[u8]) -> Option<&'static str> {
+    let value = |i: usize| &OIDS[STARTS[i].0 as usize..STARTS[i + 1].0 as usize];
+    let (mut low, mut high) = (0, STARTS.len() - 1);
+    while low < high {
+        let mid = low.midpoint(high);
+        match value(mid).cmp(oid) {
+            Ordering::Less => low = mid + 1,
+            Ordering::Greater => high = mid,
+            Ordering::Equal => {
+                return Some(&NAMES[STARTS[mid].1 as usize..STARTS[mid + 1].1 as usize]);
+            }
+        }
+    }
+    None
+}
+
+/// The organization whose private enterprise number `oid` is.
+fn enterprise(oid: &[u8]) -> Option<&'static str> {
+    let (last, more) = oid.strip_prefix(ENTERPRISE)?.split_last()?;
+    if last & 0x80 != 0 || more.len() > 3 || more.iter().any(|b| b & 0x80 == 0) {
+        return None;
+    }
+    let n = (more.iter().chain([last])).fold(0, |n, b| n << 7 | usize::from(b & 0x7f));
+    let start = *LINES.get(n / STRIDE)?;
+    let name = ENTERPRISES[start as usize..].lines().nth(n % STRIDE)?;
+    (!name.is_empty()).then_some(name)
 }
 
 /// What a CBOR tag says of its item (IANA's registry).
@@ -47,16 +120,88 @@ pub fn tag(tag: u64) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The DER value of an identifier written with dots, its first arc 0 to 2.
+    fn value(dotted: &str) -> Vec<u8> {
+        let arcs: Vec<u64> = dotted.split('.').map(|a| a.parse().unwrap()).collect();
+        let mut out = Vec::new();
+        for arc in std::iter::once(arcs[0] * 40 + arcs[1]).chain(arcs[2..].iter().copied()) {
+            let sevens = (64 - arc.leading_zeros()).div_ceil(7).max(1);
+            for i in (0..sevens).rev() {
+                out.push((arc >> (7 * i)) as u8 & 0x7f | if i > 0 { 0x80 } else { 0 });
+            }
+        }
+        out
+    }
+
     #[test]
     fn identifiers_have_names() {
-        assert_eq!(super::oid(&[0x55, 4, 3]), Some("commonName"));
-        let es256 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 2];
-        assert_eq!(super::oid(&es256), Some("ecdsaWithSHA256"));
-        assert_eq!(super::oid(&[0x55, 4, 3, 99]), None);
-        assert!(super::NAMES.is_sorted_by_key(|(oid, _)| oid));
-        // each is the value ada-tlv reads back
-        for (oid, name) in &super::NAMES {
-            assert!(ada_tlv::asn1::oid(oid).is_some(), "{name}: {oid:?}");
+        for (dotted, name) in [
+            ("2.5.4.3", "commonName"),
+            ("1.2.840.10045.4.3.2", "ecdsaWithSHA256"),
+            // IANA's, in the US spelling
+            ("0.9.2342.19200300.100.1.5", "favoriteDrink"),
+            ("1.3.6.1.5.5.7.3.1", "serverAuth"),
+            // OpenSSL's and OpenLDAP's
+            ("1.2.156.10197.1.104.1", "sm4-ecb"),
+            ("1.2.840.113556.1.4.221", "sAMAccountName"),
+            // an enterprise number, its first and its last line of a stride
+            ("1.3.6.1.4.1.311", "Microsoft"),
+            ("1.3.6.1.4.1.63", "Apple Computer, Inc."),
+            ("1.3.6.1.4.1.64", "Gandalf"),
+        ] {
+            assert_eq!(oid(&value(dotted)), Some(name), "{dotted}");
         }
+        for dotted in [
+            "2.5.4.3.99",
+            "1.3.6.1.4.1.4294967295",
+            "1.3.6.1.4.1.0",
+            "2.999",
+        ] {
+            assert_eq!(oid(&value(dotted)), None, "{dotted}");
+        }
+        // each is the value ada-tlv reads back
+        let mut last: &[u8] = &[];
+        for pair in STARTS.windows(2) {
+            let oid = &OIDS[pair[0].0 as usize..pair[1].0 as usize];
+            let name = &NAMES[pair[0].1 as usize..pair[1].1 as usize];
+            assert!(ada_tlv::asn1::oid(oid).is_some(), "{name}: {oid:?}");
+            assert!(last < oid && !name.is_empty(), "{name}: {oid:?}");
+            assert_eq!(super::oid(oid), Some(name));
+            last = oid;
+        }
+    }
+
+    #[test]
+    fn the_nearest_name_above() {
+        for (dotted, name) in [
+            // the organization, and what it calls a part of its own
+            ("1.3.6.1.4.1.63.1.2.3", "Apple Computer, Inc."),
+            ("2.5.4.3.99", "commonName"),
+            ("0.9.2342.19200300.100.1.999.1", "pilotAttributeType"),
+        ] {
+            assert_eq!(above(&value(dotted)), Some(name), "{dotted}");
+        }
+        // a country, a number no one has, what numbers are handed out under, and no more arcs
+        for dotted in [
+            "1.2.840.99999999.1",
+            "2.16.840.1.99999999",
+            "1.3.6.1.4.1.4294967295.1",
+            "1.3.6.1.4.99",
+            "1.3.6.99",
+            "2.999.1",
+            "2.999",
+        ] {
+            assert_eq!(above(&value(dotted)), None, "{dotted}");
+        }
+        // a megabyte of arcs takes no longer than a few
+        let mut long = value("1.3.6.1.4.1.311");
+        long.resize(1 << 20, 1);
+        assert_eq!(above(&long), Some("Microsoft"));
+        // no value at all, and one that ends in an arc
+        assert_eq!(above(&[]), None);
+        assert_eq!(above(&[0x2b, 0x86]), None);
+        assert_eq!(oid(&[0x2b, 6, 1, 4, 1, 0x82]), None);
     }
 }

@@ -42,6 +42,21 @@ Bytes
 }
 
 #[test]
+fn an_identifier_without_a_name_shows_whose_it_is() {
+    // 0.9.2342.19200300.100.1.5, 1.3.6.1.4.1.311.99999 and 2.999.1
+    let oids = "301d060a0992268993f22c640105060a2b060104018237868d1f0603883701";
+    let text = plain("oids.txt", oids.as_bytes(), As::named("asn1"));
+    let shown = [
+        "OBJECT IDENTIFIER  0.9.2342.19200300.100.1.5  favoriteDrink\n",
+        "OBJECT IDENTIFIER  1.3.6.1.4.1.311.99999  under Microsoft\n",
+        "OBJECT IDENTIFIER  2.999.1\n",
+    ];
+    for line in shown {
+        assert!(text.contains(line), "{line}{text}");
+    }
+}
+
+#[test]
 fn a_cose_message_in_hex_text() {
     assert_eq!(
         plain("sign1.txt", SIGN1.as_bytes(), None),

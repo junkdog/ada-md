@@ -25,6 +25,9 @@
 //! `cargo xtask names [--check]`: the names, extensions and first-line regexes of bat's syntax
 //! set in `assets/`, from two-face's (`names`, ADR-43); `--check` only compares.
 //!
+//! `cargo xtask oids DIR`: `ada-hex`'s names of object identifiers beside `dumpasn1.cfg`'s, from the
+//! registries' files in DIR (`oids`, ACT-009).
+//!
 //! `cargo xtask size`: ada-parse's bytes in the release binary, by module: code by the line
 //! tables, data by symbol (`size`, ADR-40).
 //!
@@ -36,6 +39,7 @@
 mod cover;
 mod lackey;
 mod names;
+mod oids;
 mod rodata;
 mod size;
 mod symbols;
@@ -58,6 +62,13 @@ fn main() -> ExitCode {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             names::run(root, args.any(|a| a == "--check"))
         }
+        Some("oids") => match &args.collect::<Vec<_>>()[..] {
+            [dir] => {
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+                oids::run(root, Path::new(dir))
+            }
+            _ => Err("usage: cargo xtask oids DIR".into()),
+        },
         Some("rodata") => list_rodata(&args.collect::<Vec<_>>()),
         Some("cover") => cover::run(&args.collect::<Vec<_>>()),
         Some("size") => size::run(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()),
@@ -65,7 +76,7 @@ fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS)
             .map_err(|e| e.to_string()),
         _ => Err(
-            "usage: cargo ordered [CARGO_ARGS...] | cargo xtask demangle < NAMES | cargo xtask lackey < LOG | cargo xtask rodata MAP EXE | cargo xtask names [--check] | cargo xtask size | cargo xtask cover [--covered CONTROL]... (CONTROL... | --new INPUTS FEATURES...)"
+            "usage: cargo ordered [CARGO_ARGS...] | cargo xtask demangle < NAMES | cargo xtask lackey < LOG | cargo xtask rodata MAP EXE | cargo xtask names [--check] | cargo xtask oids DIR | cargo xtask size | cargo xtask cover [--covered CONTROL]... (CONTROL... | --new INPUTS FEATURES...)"
                 .into(),
         ),
     };

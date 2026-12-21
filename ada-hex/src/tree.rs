@@ -518,6 +518,8 @@ fn asn1(line: &mut Line, tag: Tag, item: &Item, value: &[u8]) {
                 line.add(Style::Number, &oid);
                 if let Some(name) = names::oid(value) {
                     line.add(Style::Name, &format!("  {name}"));
+                } else if let Some(name) = names::above(value) {
+                    line.add(Style::Dim, &format!("  under {name}"));
                 }
             }
             None => add_bytes(line, value),
