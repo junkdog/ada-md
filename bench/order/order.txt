@@ -209,7 +209,6 @@ ada::theme::load::load
 <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
 std::sys::io::error::unix::is_interrupted
 ada::doc::diagram
-core::ptr::drop_glue::<[alloc::boxed::Box<dyn core::ops::function::FnOnce<(), Output = ()> + core::marker::Send>]>
 core::ptr::drop_glue::<ada::cli::Args>
 foldhash::hash_bytes_long
 memchr::arch::x86_64::memchr::count_raw::detect
@@ -892,6 +891,8 @@ ada::search::splice::stays_in_line
 <ada::app::State>::keep_matches_near
 ada::app::find::find_near
 <ada::app::State>::rematch_loaded
+<hashbrown::set::HashSet<u64, core::hash::BuildHasherDefault<ada::highlight::KeyHash>> as core::iter::traits::collect::Extend<u64>>::extend::<core::iter::adapters::chain::Chain<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<ada::layout::CodeInfo>, core::iter::adapters::chain::Chain<core::option::IntoIter<u64>, core::option::IntoIter<u64>>, <ada::app::Document>::code_keys::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<(u64, u32)>, <ada::app::Document>::code_keys::{closure#1}>>>
+<core::iter::adapters::map::Map<core::iter::adapters::chain::Chain<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<ada::layout::CodeInfo>, core::iter::adapters::chain::Chain<core::option::IntoIter<u64>, core::option::IntoIter<u64>>, <ada::app::Document>::code_keys::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<(u64, u32)>, <ada::app::Document>::code_keys::{closure#1}>>, <hashbrown::set::HashSet<u64, core::hash::BuildHasherDefault<ada::highlight::KeyHash>> as core::iter::traits::collect::Extend<u64>>::extend<core::iter::adapters::chain::Chain<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<ada::layout::CodeInfo>, core::iter::adapters::chain::Chain<core::option::IntoIter<u64>, core::option::IntoIter<u64>>, <ada::app::Document>::code_keys::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<(u64, u32)>, <ada::app::Document>::code_keys::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::size_hint
 <ada::search::SearchMap>::push
 <std::path::Path>::to_path_buf
 <ada::layout::table::Cells>::measure
@@ -985,6 +986,7 @@ ada::layout::splice::splice
 <ada::search::SearchMap>::splice
 ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
+<std::sys::sync::mutex::futex::Mutex>::lock_contended
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
 ada::layout::wrap::hard_cut
@@ -1295,7 +1297,6 @@ ada::layout::file::step_by_chars::<ada::layout::file::step::{closure#0}>
 <ada::layout::file::FileRows>::count
 <std::sync::mpmc::array::Channel<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>::send::{closure#0}
 <ada::highlight::runs::Flat>::shrink
-<std::sync::mpmc::array::Channel<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>::recv::{closure#1}
 ada_parse::lines_scanned
 <ada_parse::scanner<false>::{closure#2} as core::ops::function::FnOnce<(&str, &mut ada_parse::State, &mut alloc::vec::Vec<ada_parse::Span>)>>::call_once
 ada_parse::logs::datetime
@@ -1306,6 +1307,7 @@ ada_parse::logs::flagged
 ada_parse::logs::level_of
 <ada_parse::logs::Scan>::ipv4::{closure#0}
 <ada_parse::logs::Scan>::number
+<std::sync::mpmc::waker::SyncWaker>::unregister
 ada_parse::bash::makefile::scopes
 ada::layout::code::expand_block
 ada_parse::lines_run::<ada_parse::bash::makefile::RunLine>

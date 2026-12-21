@@ -40,8 +40,8 @@ use crate::theme::Str;
 use ada_parse::{FirstLine, Lang};
 
 /// The bytes of highlighting kept before [`Highlights::over_budget`] asks for the blocks no
-/// document holds to go, at the least (PGR-013). The tests keep 16 KiB, so that a few reloads
-/// of a small file pass it.
+/// document holds to go, at the least (PGR-013). The tests keep 16 KiB, so that a few small
+/// files pass it.
 const BUDGET: usize = if cfg!(test) { 16 << 10 } else { 8 << 20 };
 
 /// Code a print highlights on each thread of its own (HL-008): the blocks are highlighted while
@@ -1924,11 +1924,10 @@ fn newlines(text: &str) -> usize {
 }
 
 /// Highlighting results, and the blocks waiting for them. Results are kept by their block's
-/// key, so a document read again, or come back to, finds its unchanged blocks' at once. Those
-/// of blocks no document holds any longer, a reload's earlier versions and the documents
-/// dropped from the history, go once the results weigh more than a budget
-/// ([`Highlights::over_budget`], [`Highlights::retain`]): a pipe read again whole for each
-/// batch kept every version's, 696 MiB for 1.4 MB of diff (PGR-013).
+/// key, so a document read again, or come back to, finds its unchanged blocks' at once. A
+/// reload drops those that only the version it replaced held (HL-017). Those of the documents
+/// dropped from the history, and a result that comes after its version went, go once the results
+/// weigh more than a budget ([`Highlights::over_budget`], [`Highlights::retain`], PGR-013).
 #[derive(Debug, Default)]
 pub struct Highlights {
     done: HashMap<u64, Arc<CodeSpans>, Keyed>,
@@ -1947,9 +1946,12 @@ pub struct Highlights {
 /// SipHash each time cost a page scroll's frame +3–4% (TRM-006).
 type Keyed = BuildHasherDefault<KeyHash>;
 
+/// A set of blocks' keys ([`key`]).
+pub(crate) type Keys = HashSet<u64, Keyed>;
+
 /// The [`Hasher`] of a [`Keyed`] map: a `u64` key as it is.
 #[derive(Debug, Default)]
-struct KeyHash(u64);
+pub(crate) struct KeyHash(u64);
 
 impl Hasher for KeyHash {
     fn finish(&self) -> u64 {
@@ -1978,7 +1980,7 @@ impl Highlights {
     }
 
     /// Drop `key`'s highlighting: a grown block's before it grew, once a later one is here
-    /// (FEAT-027).
+    /// (FEAT-027), or that of a block a reload changed (HL-017).
     pub fn remove(&mut self, key: u64) {
         if let Some(gone) = self.done.remove(&key) {
             self.bytes = self.bytes.saturating_sub(gone.heap_bytes());

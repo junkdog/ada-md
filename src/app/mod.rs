@@ -895,6 +895,14 @@ impl Document {
         gone
     }
 
+    /// The keys of the highlighting it may show: its laid-out blocks', with what a grown one
+    /// shows until its own comes and those it had meanwhile (FEAT-027).
+    fn code_keys(&self) -> impl Iterator<Item = u64> + '_ {
+        let code = self.layout.code.iter();
+        code.flat_map(|i| i.key.into_iter().chain(i.was.map(|(k, _)| k)))
+            .chain(self.grew.iter().map(|&(k, _)| k))
+    }
+
     /// Whether it is a diff, whose files `n`/`N` and `o` go between (X-174): one ada colors, or
     /// git output in its own colors (a word diff, a plain `git log`) with a commit or a file in
     /// it (PGR-001, PGR-004).
@@ -1530,6 +1538,10 @@ impl State {
         let params = self.params();
         let head = self.head_rows(text.len());
         let dialect = self.config.flavor.dialect(vault);
+        // the keys of the version a reload replaces, whose layout the new one may take
+        let replaced: Option<highlight::Keys> = (self.doc.as_ref())
+            .filter(|d| d.path == path)
+            .map(|d| d.code_keys().collect());
         let cached = self
             .cache
             .iter()
@@ -1617,6 +1629,9 @@ impl State {
             // another document: what followed the last stays behind with it (FEAT-027)
             self.following = false;
             self.below = 0;
+        }
+        if let Some(keys) = replaced {
+            self.drop_highlights(keys);
         }
         self.trim_highlights();
         self.focus = None;
@@ -1790,11 +1805,36 @@ impl State {
         Some(Grown { base })
     }
 
+    /// Drop the highlighting of `keys`, those of the version a reload replaced, but for the
+    /// blocks the new version or a document kept to go back to holds (HL-017). A 300 KB source
+    /// file's takes 90 KB a version: 60 saves beside ada kept 5.3 MiB of them.
+    fn drop_highlights(&mut self, mut keys: highlight::Keys) {
+        for doc in self.doc.iter().chain(&self.cache) {
+            // most reloads change no code: the new version holds them all
+            if keys.is_empty() {
+                return;
+            }
+            for key in doc.code_keys() {
+                keys.remove(&key);
+            }
+            // a layout laid out head first has the keys of its head's blocks only (LAY-014)
+            if doc.layout.is_partial() {
+                for key in doc.doc.code_blocks().into_iter().filter_map(highlight::key) {
+                    keys.remove(&key);
+                }
+            }
+        }
+        for key in keys {
+            self.highlights.remove(key);
+        }
+    }
+
     /// Once the highlighting kept weighs more than its budget, keep only that of the blocks a
     /// document holds, the current one or one kept to go back to, what a grown block shows until
-    /// its own comes too (PGR-013): a reload's earlier versions go, and those of the documents
-    /// dropped from the history. Asked after every result and load, so only the question is
-    /// inline: the sweep's code stays out of a session's hot pages.
+    /// its own comes too (PGR-013): that of the documents dropped from the history goes, and any
+    /// that came after a reload replaced its version ([`State::drop_highlights`] takes the rest).
+    /// Asked after every result and load, so only the question is inline: the sweep's code stays
+    /// out of a session's hot pages.
     #[inline]
     fn trim_highlights(&mut self) {
         if self.highlights.over_budget() {
@@ -1805,13 +1845,10 @@ impl State {
     #[cold]
     #[inline(never)]
     fn keep_live_highlights(&mut self) {
-        let mut live = std::collections::HashSet::new();
+        let mut live = highlight::Keys::default();
         for doc in self.doc.iter().chain(&self.cache) {
             live.extend(doc.doc.code_blocks().into_iter().filter_map(highlight::key));
-            for info in &doc.layout.code {
-                live.extend(info.key.into_iter().chain(info.was.map(|(k, _)| k)));
-            }
-            live.extend(doc.grew.iter().map(|&(k, _)| k));
+            live.extend(doc.code_keys());
         }
         self.highlights.retain(|key| live.contains(&key));
     }
@@ -2853,45 +2890,82 @@ mod tests {
         assert!(!state.highlights.is_pending(job.key));
     }
 
-    /// PGR-013: a file read again many times keeps the highlighting of the version it shows,
-    /// and of the documents to go back to, not of every version it was.
+    /// Load `path` as `text` and run the highlighting it asks for, whose keys come back.
+    fn load_highlighted(state: &mut State, path: &str, text: &str) -> Vec<u64> {
+        let cmds = update(
+            state,
+            Msg::DocLoaded {
+                path: path.into(),
+                mtime: None,
+                text: text.into(),
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            },
+        );
+        let mut asked = Vec::new();
+        for cmd in cmds {
+            if let Cmd::Highlight(job) = cmd {
+                asked.push(job.key);
+                update(state, job.run());
+            }
+        }
+        asked
+    }
+
+    /// HL-017: a reload drops the highlighting only the version it replaced held, at once, and
+    /// keeps that of the blocks it left alone and of the documents to go back to.
     #[test]
-    fn reloads_keep_only_the_highlighting_a_document_holds() {
+    fn a_reload_drops_the_highlighting_only_the_last_version_held() {
+        let mut state = loaded("", 80, 10);
+        let note = code_doc();
+        let notes = load_highlighted(&mut state, "t.md", &note);
+        assert_eq!(state.highlights.kept(), notes.len());
+        // a file of code, small enough that forty versions pass no budget
+        for n in 0..40 {
+            let asked = load_highlighted(&mut state, "a.rs", &format!("let x = {n};\n"));
+            let key = state.doc.as_ref().unwrap().layout.code[0].key.unwrap();
+            assert_eq!(asked, [key]);
+            assert!(state.highlights.get(key).is_some_and(|s| !s.partial));
+            assert!(notes.iter().all(|&k| state.highlights.get(k).is_some()));
+            assert_eq!(state.highlights.kept(), notes.len() + 1, "version {n}");
+        }
+        // back to a version it was: highlighted again
+        assert_eq!(
+            load_highlighted(&mut state, "a.rs", "let x = 3;\n").len(),
+            1
+        );
+
+        // a note with one block changed: that block alone, whether the layout is spliced or not
+        for n in 0..3 {
+            let edited = format!("{note}\n```rust\nlet y = {n};\n```\n");
+            let asked = load_highlighted(&mut state, "t.md", &edited);
+            assert_eq!(asked.len(), 1, "edit {n}");
+            assert!(notes.iter().all(|&k| state.highlights.get(k).is_some()));
+            // the note's, its last block's, and the file's to go back to
+            assert_eq!(state.highlights.kept(), notes.len() + 2, "edit {n}");
+        }
+    }
+
+    /// PGR-013: many files of code opened in turn keep the highlighting of those to go back to,
+    /// not of every one.
+    #[test]
+    fn a_long_session_keeps_only_the_highlighting_a_document_holds() {
         let mut state = loaded("", 80, 10);
         let code: String = (0..300).map(|n| format!("let x{n} = \"{n}\";\n")).collect();
-        let note = code_doc();
-        let run = |state: &mut State, cmds: Vec<Cmd>| {
-            for cmd in cmds {
-                if let Cmd::Highlight(job) = cmd {
-                    update(state, job.run());
-                }
-            }
-        };
-        let cmds = load_cmds(&mut state, note.clone());
-        run(&mut state, cmds);
-        let code_of = |state: &State| state.doc.as_ref().unwrap().layout.code.clone();
-        let notes: Vec<u64> = code_of(&state).iter().filter_map(|c| c.key).collect();
-        assert!(!notes.is_empty());
-        for n in 0..40 {
-            let cmds = update(
-                &mut state,
-                Msg::DocLoaded {
-                    path: "a.rs".into(),
-                    mtime: None,
-                    text: format!("// version {n}\n{code}").into(),
-                    vault: Vault::None,
-                    embeds: Default::default(),
-                    doc: Computed(None),
-                },
-            );
-            run(&mut state, cmds);
+        for n in 0..60 {
+            let text = format!("// file {n}\n{code}");
+            let asked = load_highlighted(&mut state, &format!("{n}.rs"), &text);
+            assert_eq!(asked.len(), 1);
         }
-        let key = state.doc.as_ref().unwrap().layout.code[0].key.unwrap();
-        assert!(state.highlights.get(key).is_some_and(|s| !s.partial));
-        // the note's, kept to go back to
-        assert!(notes.iter().all(|&k| state.highlights.get(k).is_some()));
+        let held: Vec<u64> = (state.doc.iter().chain(&state.cache))
+            .flat_map(Document::code_keys)
+            .collect();
+        assert_eq!(held.len(), 16);
+        assert!(held.iter().all(|&k| state.highlights.get(k).is_some()));
+        // the budget lets them reach twice what a sweep left
         assert!(
-            state.highlights.kept() < notes.len() + 10,
+            state.highlights.kept() <= 2 * held.len() + 1,
             "{}",
             state.highlights.kept()
         );
