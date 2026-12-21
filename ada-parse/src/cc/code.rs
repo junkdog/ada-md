@@ -419,7 +419,9 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             Some(b'"' | b'\'') => return self.prefixed::<PP>(p, e),
             Some(b'<') if !self.c => return self.name_lt::<PP>(p, e, e, prev),
             // C++'s `name{…}`: a call's color, as bat has it (not a base class's before a body)
-            Some(b'{') if !self.c && self.pending == NO_PENDING => FUNCTION,
+            Some(b'{') if !self.c && self.pending == NO_PENDING => {
+                self.declared_leaf::<PP>(p, e, prev, FUNCTION)
+            }
             // not an Objective-C dictionary's key (`@{ Key: value }`)
             Some(b':')
                 if !PP
@@ -442,17 +444,111 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                 } else if b.get(q) == Some(&b'<') && !self.c {
                     return self.name_lt::<PP>(p, e, q, prev);
                 } else if b.get(q) == Some(&b'{') && !self.c && self.pending == NO_PENDING {
-                    FUNCTION
+                    self.declared_leaf::<PP>(p, e, prev, FUNCTION)
                 } else {
-                    self.value_leaf(p, e, prev)
+                    let leaf = self.value_leaf(p, e, prev);
+                    self.declared_leaf::<PP>(p, e, prev, leaf)
                 }
             }
-            _ => self.value_leaf(p, e, prev),
+            _ => {
+                let leaf = self.value_leaf(p, e, prev);
+                self.declared_leaf::<PP>(p, e, prev, leaf)
+            }
         };
         if leaf != PLAIN {
             self.put::<PP>(p, e, leaf);
         }
         e
+    }
+
+    /// The leaf of a name `p..e` that isn't called, `leaf` by its shape: a field's in a class's
+    /// body where it is declared there.
+    #[inline(always)]
+    fn declared_leaf<const PP: bool>(&mut self, p: usize, e: usize, prev: u8, leaf: u16) -> u16 {
+        if !PP && prev != P_ACCESSOR && self.level() == CLASS {
+            self.field(p, e, prev, leaf)
+        } else {
+            leaf
+        }
+    }
+
+    /// The name `p..e` in a class's body, `leaf` what it reads as: a field's where it is the one
+    /// a declaration declares, after its type (`int count;`, `Foo *next, *prev;`, `int x{0};`,
+    /// `unsigned a : 3;`) or in a function pointer's parentheses (`int (*read)(…)`), else `leaf`.
+    /// A macro's call after it (`int n GUARDED_BY(mu);`) is no definition's name.
+    #[cold]
+    #[inline(never)]
+    fn field(&mut self, p: usize, e: usize, prev: u8, leaf: u16) -> u16 {
+        let b = self.b;
+        if !matches!(prev, P_OTHER | P_CLOSE | P_STMT) || self.angle > 0 || self.decl > D_DONE {
+            return leaf;
+        }
+        let before = b[..p].trim_ascii_end();
+        let last = before.last().copied().unwrap_or(b' ');
+        if prev == P_STMT && last != b'}' {
+            // a statement's first name is its type; but `struct { … } name;`
+            return leaf;
+        }
+        let q = skip_blanks(b, e);
+        let next = next_byte(b, q);
+        let after = b.get(q + 1).copied().unwrap_or(b' ');
+        // the declared name, and the byte after it in reach
+        let named = match next {
+            b';' | b',' | b'[' => true,
+            b'=' => after != b'=',
+            b':' => after != b':',
+            _ => false,
+        };
+        let declared = if self.paren == 1 {
+            // a function's pointer, or an array's: `(*name)(`, `(*name[2])(`
+            self.decl == D_NONE
+                && matches!(last, b'*' | b'^')
+                && (next == b'['
+                    || next == b')' && matches!(next_byte(b, skip_blanks(b, q + 1)), b'(' | b'['))
+        } else if self.paren > 1 {
+            false
+        } else if last == b',' {
+            // another of the declaration's, past a value or a bit-field's width; a base list's
+            // names wait for a body, an initializer list's have their values
+            named && self.pending == NO_PENDING
+        } else if self.decl != D_NONE
+            || !(CC[usize::from(last)] & NW != 0
+                || matches!(last, b'*' | b'&' | b'>' | b')' | b']' | b'}' | b'/' | b' '))
+            || names_type(before)
+        {
+            // what doesn't end a type (or a comment, or the line before): after `::`, a name
+            // brought in (`using A::b;`), in `[[nodiscard]]`, a specialization's `struct A<B,`;
+            // after `class`, a friend
+            false
+        } else if prev == P_STMT {
+            named
+        } else if next == b'{' {
+            !self.c && self.pending == NO_PENDING
+        } else if CC[usize::from(next)] & NS0 != 0 {
+            let mut s = q;
+            while s < b.len() && CC[usize::from(b[s])] & NW != 0 {
+                s += 1;
+            }
+            let word = &b[q..s];
+            let guard = s > q + 1 && upper(word) && guards(b, skip_blanks(b, s));
+            if guard {
+                self.decl = D_DONE;
+            }
+            guard || word == b"__attribute__"
+        } else {
+            named
+        };
+        if !declared {
+            return leaf;
+        }
+        match leaf {
+            MEMBER_VAR => FIELD_MEMBER,
+            GLOBAL_MAC => FIELD_GLOBAL,
+            STATIC_MAC => FIELD_STATIC,
+            MAC_CONSTANT => FIELD_CONSTANT,
+            FUNCTION => FIELD_BRACED,
+            _ => FIELD,
+        }
     }
 
     /// A name `p..e` before `(`: a definition's (or a declaration's) name where a statement at a
@@ -467,6 +563,11 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                 || prev == P_CLOSE
                 || prev == P_STMT && self.level() == CLASS && !(e - p > 1 && upper(&self.b[p..e])))
         {
+            if points(self.b, e) && !self.b[..p].ends_with(b"<") {
+                // `Foo (*name)(int)`: the type of a function's pointer (a specialization's
+                // `struct A<R(*)(T)>` as it was: its `:` and body are read by it)
+                return PLAIN;
+            }
             (self.decl, self.angle) = (D_PARAMS, 0);
             return FUNC_DEF;
         }
@@ -514,7 +615,7 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                 && !PP
                 && self.may_define()
                 && matches!(prev, P_OTHER | P_CLOSE)
-                && next_byte(b, skip_blanks(b, open + 1)) != b'*'
+                && !points(b, open)
             {
                 self.decl = D_PARAMS;
                 FUNC_DEF
@@ -736,6 +837,10 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             b',' => {
                 if self.decl == D_DEFAULT && self.paren == 1 {
                     self.decl = D_PARAMS;
+                } else if self.prev == P_STMT && self.decl == D_NONE {
+                    // after a `}`: an initializer list's (`: a{1}, b(2) {`) or a declaration's
+                    // next (`int a[] = {1}, b;`), no definition's name after it
+                    self.decl = D_DONE;
                 }
                 (1, SEPARATOR)
             }
@@ -1760,6 +1865,45 @@ fn word_at(b: &[u8], q: usize, w: &[u8]) -> bool {
 fn after_friend(b: &[u8], p: usize) -> bool {
     let s = b[..p].trim_ascii_end();
     s.ends_with(b"friend") && (s.len() == 6 || CC[usize::from(s[s.len() - 7])] & NW == 0)
+}
+
+/// Whether the last word of `before` names what follows it as a type (`friend class Foo;`).
+fn names_type(before: &[u8]) -> bool {
+    let word = before
+        .iter()
+        .rposition(|&c| CC[usize::from(c)] & NW == 0)
+        .map_or(before, |i| &before[i + 1..]);
+    matches!(
+        word,
+        b"class" | b"struct" | b"union" | b"enum" | b"typename" | b"friend"
+    )
+}
+
+/// Whether the macro's call whose `(` is at `p` ends a field's declaration, `int n
+/// GUARDED_BY(mu);`: a `;`, `=` or `,` after its `)`, not a body (`EXPORT FOO() {`, a constructor).
+fn guards(b: &[u8], p: usize) -> bool {
+    /// How far its `)` is looked for.
+    const LOOK: usize = 256;
+    let mut depth = 0usize;
+    for (i, &c) in b.iter().enumerate().skip(p).take(LOOK) {
+        match c {
+            b'(' => depth += 1,
+            b')' if depth <= 1 => {
+                return matches!(next_byte(b, skip_blanks(b, i + 1)), b';' | b'=' | b',');
+            }
+            b')' => depth -= 1,
+            _ if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the `(` at `p`, past its blanks, opens a pointer's declarator, `Foo (*name)(int)`: the
+/// name before it is its type.
+#[inline(always)]
+fn points(b: &[u8], p: usize) -> bool {
+    next_byte(b, skip_blanks(b, skip_blanks(b, p) + 1)) == b'*'
 }
 
 /// Whether a name is a macro's by its shape: upper case, digits and `_`, no lower case.

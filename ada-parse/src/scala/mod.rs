@@ -11,6 +11,11 @@
 //! opened at ([`Scan::ty`]). A `"""` string and a block comment continued past a line's end are a
 //! mode ([`Scan::mode`]). Kinds are bat's leaves.
 //!
+//! A member's name where it's declared, for ada's `o` (X-213), carries a scope of ada's own around
+//! bat's: a `val`'s or `var`'s in a type's body or at the top level ([`Scan::member`]), a case
+//! class's parameters and a class's after `val` or `var` ([`Scan::param_kind`]). Which braces are
+//! a type's body is a bit a level ([`Scan::members`]).
+//!
 //! Scala's reading where bat's grammar has none or derails: `<` is an XML literal's only where
 //! Scala's scanner opens one (after a blank, `(` or `{`, before a name; bat's opens one at any
 //! `<` before a letter, `a<b`, and stays in XML to the next tag); a `"` string ends with its line;
@@ -132,6 +137,11 @@ const LEAF_LIST: [&str; STR_BASE as usize] = [
     "text.xml string.unquoted.cdata.xml",
     "text.xml meta.tag.xml entity.other.attribute-name.namespace.xml",
     "text.xml meta.tag.xml entity.other.attribute-name.xml punctuation.separator.namespace.xml",
+    // a member's name where it's declared (X-213): ada's scope, which no theme has a rule for,
+    // around bat's, so its color is as it was
+    "variable.other.member.declaration.scala variable.other.constant.scala",
+    "variable.other.member.declaration.scala variable.other.readwrite.scala",
+    "variable.other.member.declaration.scala variable.parameter.scala",
 ];
 
 const PLAIN: u16 = 0;
@@ -228,9 +238,15 @@ const XML_ENTITY: u16 = 90;
 const XML_CDATA: u16 = 91;
 const XML_NS: u16 = 92;
 const XML_NS_SEP: u16 = 93;
+/// A `val`'s name in a type's body or at the top level ([`Scan::member`]).
+const FIELD_VAL: u16 = 94;
+/// A `var`'s there.
+const FIELD_VAR: u16 = 95;
+/// A class's parameter that is a member: a case class's, one after `val` or `var`.
+const FIELD_PARAM: u16 = 96;
 
 /// The strings' leaves from here: a flavor's ([`DQ`]…) [`PARTS`] each, its text first.
-const STR_BASE: u16 = 94;
+const STR_BASE: u16 = 97;
 /// A string's flavor: its scope (bat's `string.quoted.*`), [`STR_BASE`] plus its first part.
 const DQ: u16 = STR_BASE;
 const TQ: u16 = STR_BASE + PARTS;
@@ -742,6 +758,8 @@ const M_TRIPLE_RE: u8 = 4;
 const MARKED: u16 = 8;
 /// [`State::arg`]'s shift to a carried head ([`Scan::carried`]), four bits.
 const CARRIED: u16 = 4;
+/// [`State::arg`]'s shift to [`Scan::body`], its high byte.
+const BODY: u16 = 8;
 /// [`Scan::nest`]'s bit: the outermost comment is a documentation comment.
 const NEST_DOC: u8 = 0x80;
 
@@ -913,6 +931,14 @@ struct Scan<'b, 'c, K: Sink> {
     frames: u128,
     /// How many frames are open, up to 255.
     depth: u8,
+    /// Which open frames hold members ([`Scan::mark_members`]), a bit a level, the outermost
+    /// lowest: a brace that is a type's body, a case class's parameters. A bit is read only for a
+    /// [`F_BRACE`] or a [`F_PARAMS`], which set or clear theirs where they open.
+    members: u32,
+    /// Where a `{` right after a `)`, or first on the next line, opens a type's body: the depth,
+    /// plus one, of a class's parameters or a parent's arguments (`extends A(x) {`,
+    /// `new A(x) {`), or of a parent its line ends in; 0 for none.
+    body: u8,
     /// What the line starts in ([`M_CODE`]…).
     mode: u8,
     /// An open block comment's depth, [`NEST_DOC`] where the outermost is a documentation one.
@@ -962,6 +988,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             b,
             frames: 0,
             depth: 0,
+            members: 0,
+            body: 0,
             mode: M_CODE,
             nest: 0,
             ctx: 0,
@@ -1009,6 +1037,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.marked = state.arg & MARKED != 0;
         self.carried = (state.arg >> CARRIED) as u8 & 15;
         self.annot = state.withs[8];
+        self.members = u32::from_le_bytes([
+            state.withs[10],
+            state.withs[11],
+            state.withs[12],
+            state.withs[13],
+        ]);
+        self.body = (state.arg >> BODY) as u8;
     }
 
     /// The state the scan's last line left: every field as it is, so a block lexes as its
@@ -1024,10 +1059,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         s.withs[3] = self.ctx;
         s.withs[4..8].copy_from_slice(&self.skinds.to_le_bytes());
         s.withs[8] = self.annot;
+        s.withs[10..].copy_from_slice(&self.members.to_le_bytes());
         s.depth = self.depth;
         s.arg = u16::from(self.mode)
             | if self.marked { MARKED } else { 0 }
-            | u16::from(self.carried) << CARRIED;
+            | u16::from(self.carried) << CARRIED
+            | u16::from(self.body) << BODY;
         s
     }
 
@@ -1120,6 +1157,71 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
     }
 
+    /// The frame just opened holds members, or doesn't ([`Scan::members`]): past 32 levels none.
+    #[inline(always)]
+    fn mark_members(&mut self, on: bool) {
+        if let Some(bit) = 1u32.checked_shl(u32::from(self.depth).wrapping_sub(1)) {
+            self.members = if on {
+                self.members | bit
+            } else {
+                self.members & !bit
+            };
+        }
+    }
+
+    /// The mark of the level just closed cleared, so that equal places have equal states (nothing
+    /// reads a closed level's: its frame sets its own where it opens again).
+    #[inline(always)]
+    fn drop_members(&mut self) {
+        self.members &= !1u32.checked_shl(u32::from(self.depth)).unwrap_or(0);
+    }
+
+    /// Whether the frame `depth` deep is marked ([`Scan::mark_members`]).
+    #[inline(always)]
+    fn holds_members(&self, depth: u8) -> bool {
+        1u32.checked_shl(u32::from(depth).wrapping_sub(1))
+            .is_some_and(|bit| self.members & bit != 0)
+    }
+
+    /// Whether a `val` or `var` here declares a member: in a type's body (a pattern's parentheses
+    /// passed over, `val (a, b) = …`), or at the top level (Scala 3's, sbt's), where a body by
+    /// indentation is too.
+    #[cold]
+    #[inline(never)]
+    fn member(&self) -> bool {
+        let (mut frames, mut depth) = (self.frames, self.depth);
+        while depth > 0 && (frames & 31) as u8 == F_PPAREN {
+            frames >>= FRAME_BITS;
+            depth -= 1;
+        }
+        depth == 0 || (frames & 31) as u8 == F_BRACE && self.holds_members(depth)
+    }
+
+    /// The kind of a `val`'s name, or a `var`'s, `kind` a local's.
+    #[inline(always)]
+    fn val_kind(&self, kind: u16) -> u16 {
+        match kind {
+            VAL_NAME if self.member() => FIELD_VAL,
+            VAR_NAME if self.member() => FIELD_VAR,
+            _ => kind,
+        }
+    }
+
+    /// The kind of a parameter's name at `p`, in a declaration's list: a member's in a case
+    /// class's, or after `val` or `var`.
+    #[inline(always)]
+    fn param_kind(&self, p: usize) -> u16 {
+        let declared = || {
+            let s = self.b[..p].trim_ascii_end();
+            s.ends_with(b"val") || s.ends_with(b"var")
+        };
+        if self.holds_members(self.depth) || self.prev == P_MOD && declared() {
+            FIELD_PARAM
+        } else {
+            PARAMETER
+        }
+    }
+
     /// The line, from what the line before left: a mode's rest first; the loop out of line
     /// where `SHARED` ([`Scan::code_shared`]).
     #[inline(always)]
@@ -1163,15 +1265,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if !SOL {
             let n = self.b.len();
             self.marked = self.mark != usize::MAX && sql::marker_holds(self.b, self.mark, n);
-            if matches!(self.head, H_DEF_NAMED | H_CLASS | H_FRESH) && self.mode == M_CODE {
-                if self.head == H_FRESH {
-                    // a block opened with nothing after it: its first token is on a later line
-                    if self.prev == P_START {
-                        self.carried = H_FRESH;
-                    }
-                } else if matches!(self.prev, P_NAME | P_VALUE) {
-                    self.carried = self.head;
-                }
+            if self.head | self.body != 0 {
+                self.head_ends();
             }
             let top = self.top();
             if top == F_CASE && self.prev != P_OP && self.mode == M_CODE {
@@ -1180,6 +1275,28 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             } else if top == F_BLTYPE {
                 // a block's typed first name with no `=>` on its line: an ascription, `{ x: Int }`
                 self.pop();
+            }
+        }
+    }
+
+    /// What a head the line ends in hands the next line ([`Scan::carried`], [`Scan::body`]).
+    #[inline(never)]
+    fn head_ends(&mut self) {
+        if self.head == H_EXTENDS || self.body > self.depth {
+            // a parent or its parentheses at the line's end: a `{` may start the next line, and
+            // nothing else goes on with them
+            let here = self.depth.saturating_add(1);
+            let ends = self.head == H_EXTENDS || self.body == here && self.prev == P_VALUE;
+            self.body = if ends { here } else { 0 };
+        }
+        if matches!(self.head, H_DEF_NAMED | H_CLASS | H_FRESH) && self.mode == M_CODE {
+            if self.head == H_FRESH {
+                // a block opened with nothing after it: its first token is on a later line
+                if self.prev == P_START {
+                    self.carried = H_FRESH;
+                }
+            } else if matches!(self.prev, P_NAME | P_VALUE) {
+                self.carried = self.head;
             }
         }
     }
@@ -1300,6 +1417,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             return p + 2;
         }
         let top = self.top();
+        // a call's, the common one, has neither
+        let members = (self.head | self.body) != 0 && self.list_opens(p, prev);
         let f = if is_type_frame(top) || (self.in_type() && prev != P_NAME) {
             F_TPAREN
         } else if is_pattern_frame(top) {
@@ -1341,7 +1460,28 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         };
         self.put_hot(p, p + 1, GROUP_BEGIN);
         self.push(f);
+        if f == F_PARAMS {
+            self.mark_members(members);
+        }
         p + 1
+    }
+
+    /// A `(` at `p` in a declaration's head, or past one ([`Scan::body`]): a class's own list, a
+    /// parent's or a new instance's sets where a `{` after it opens a body; a second list goes on
+    /// with the first, another `(` drops it, one inside its arguments (`extends A(new B(x)) {`)
+    /// leaves it the outer's. Whether the list is a case class's first, whose names are members.
+    #[cold]
+    #[inline(never)]
+    fn list_opens(&mut self, p: usize, prev: u8) -> bool {
+        let here = self.depth.saturating_add(1);
+        if matches!(self.head, H_CLASS | H_NEW | H_EXTENDS) {
+            if self.body == 0 || here <= self.body {
+                self.body = here;
+            }
+        } else if self.body == here && prev != P_VALUE {
+            self.body = 0;
+        }
+        self.head == H_CLASS && prev != P_VALUE && case_class(self.b, p)
     }
 
     /// `)` at `p`: a parenthesis's, with any bracket left open above it.
@@ -1387,8 +1527,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
         if matches!(f, F_LPARAMS | F_LPTYPE) || (f == F_PAREN && is_arrow_next(self.b, p + 1)) {
             self.prev = P_LAMBDA;
-        } else if matches!(f, F_PARAMS | F_PTYPE | F_PDEFAULT) && self.head != H_CLASS {
-            self.head = H_DEF_NAMED;
+        } else if matches!(f, F_PARAMS | F_PTYPE | F_PDEFAULT) {
+            self.drop_members();
+            if self.head != H_CLASS {
+                self.head = H_DEF_NAMED;
+            }
         }
         p + 1
     }
@@ -1416,6 +1559,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 BLOCK_BEGIN
             },
         );
+        // a type's body: after a class's head, a parent, `new A`, or their parentheses
+        let after = self.body == self.depth.saturating_add(1);
+        let body = matches!(self.head, H_CLASS | H_NEW | H_EXTENDS)
+            || after && matches!(self.prev, P_VALUE | P_START);
+        if after {
+            self.body = 0;
+        }
         self.push(f);
         if f != F_SELECT {
             self.head = H_NONE;
@@ -1423,6 +1573,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
         self.prev = P_START;
         if f == F_BRACE {
+            self.mark_members(body);
             self.head = H_FRESH;
         }
         p + 1
@@ -1449,6 +1600,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if is_brace_frame(top) {
             self.put_hot(p, p + 1, BLOCK_END);
             self.pop();
+            self.drop_members();
         } else if let Some(e) = self.unwind_brace(p) {
             return e;
         }
@@ -1467,12 +1619,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             if is_brace_frame(f) {
                 for _ in 0..=i {
                     self.pop();
+                    self.drop_members();
                 }
                 break;
             }
             if f == F_TMPL || f == F_XEXPR {
                 for _ in 0..i {
                     self.pop();
+                    self.drop_members();
                 }
                 return Some(if f == F_TMPL {
                     self.template_close(p)
@@ -1780,7 +1934,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     _ if leaf == MOD_OTHER && word_next() => MOD_OTHER,
                     _ => {
                         if is_colon_next(self.b, e) {
-                            PARAMETER
+                            self.param_kind(p)
                         } else {
                             // bat's parameter is a name before `:`
                             leaf
@@ -1924,7 +2078,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             let next = b.get(q).copied().unwrap_or(0);
             if next != b'(' && next != b'.' && b.get(e) != Some(&b'.') {
                 let kind = if self.head == H_VAL {
-                    VAL_NAME
+                    self.val_kind(VAL_NAME)
                 } else {
                     PARAMETER
                 };
@@ -1971,6 +2125,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 } else {
                     PLAIN
                 };
+                let kind = self.val_kind(kind);
                 self.put(p, e, kind);
                 self.prev = P_NAME;
                 e
@@ -2035,7 +2190,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     return self.name_again(p, e, w);
                 }
                 if is_colon_next(b, e) {
-                    self.put(p, e, VAL_NAME);
+                    self.put(p, e, self.val_kind(VAL_NAME));
                     self.head = H_DEF_NAMED;
                 } else if is_lower_name(b, p) && matches!(b.get(e), Some(b'[' | b'(')) {
                     self.put(p, e, FUNCTION);
@@ -2183,6 +2338,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             W_FOR => {
                 self.put(p, e, KW_FLOW);
+                self.body = 0;
                 let q = skip_spaces(b, e);
                 match b.get(q) {
                     Some(b'(') => {
@@ -2823,13 +2979,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             return e;
         }
         let kind = match (self.top(), self.head) {
-            (F_PARAMS, _) if is_colon_next(b, e) => PARAMETER,
+            (F_PARAMS, _) if is_colon_next(b, e) => self.param_kind(p),
             (_, H_DEF) => {
                 self.head = H_DEF_NAMED;
                 FUNCTION
             }
-            (_, H_VAL) => VAL_NAME,
-            (_, H_VAR) => VAR_NAME,
+            (_, H_VAL) => self.val_kind(VAL_NAME),
+            (_, H_VAR) => self.val_kind(VAR_NAME),
             (_, H_TYPE) => {
                 self.head = H_TYPE_NAMED;
                 TYPE_NAME
@@ -2868,6 +3024,17 @@ const O_AT: u8 = 13;
 const O_HASH: u8 = 14;
 const O_LT: u8 = 15;
 const O_QUESTION: u8 = 16;
+
+/// Whether the class whose parameters open at `p` is a case class, `case class` before them on
+/// their line.
+#[cold]
+#[inline(never)]
+fn case_class(b: &[u8], p: usize) -> bool {
+    const CASE: &[u8] = b"case class ";
+    b[p.saturating_sub(LOOK)..p]
+        .windows(CASE.len())
+        .any(|w| w == CASE)
+}
 
 /// The operator run `b[p..e]`: one of the few that read apart ([`O_EQ`]…), else [`O_OTHER`].
 #[inline(always)]

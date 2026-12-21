@@ -108,8 +108,10 @@
        "{" punctuation.section.block.begin.c
        "struct" storage.type.c
        "*" keyword.operator.c
+       "next" variable.other.member.declaration.c
        ";" punctuation.terminator.c
        "int" storage.type.c
+       "value" variable.other.member.declaration.c
        ";" punctuation.terminator.c
        "}" punctuation.section.block.end.c
        "node_t" entity.name.type.typedef.c
@@ -128,8 +130,10 @@
        "u" entity.name.union.c
        "{" punctuation.section.block.begin.c
        "int" storage.type.c
+       "i" variable.other.member.declaration.c
        ";" punctuation.terminator.c
        "float" storage.type.c
+       "f" variable.other.member.declaration.c
        ";" punctuation.terminator.c
        "}" punctuation.section.block.end.c
        ";" punctuation.terminator.c

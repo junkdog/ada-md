@@ -359,7 +359,7 @@ fn entity_names() {
     }
     plain(false, &l, "node");
     plain(false, &l, "cb_t");
-    plain(false, &l, "x");
+    has(false, &l, "x", "variable.other.member.declaration.c++");
     has(false, &l, "Alias", "entity.name.type.using.c++");
     plain(false, &l, "std");
 }
@@ -506,7 +506,13 @@ fn declared_names_calls_and_modifiers() {
     assert_eq!(k[0].1, "constant.other.variable.mac-classic.c++");
     // C++'s `name{…}` a call's color; a base class's before a body isn't
     let l = ["struct S : Base {", "  uint8_t *secret{};", "};"];
-    has(false, &l, "secret", "variable.function.c++");
+    // a field's (X-212), its color the call's still
+    has(
+        false,
+        &l,
+        "secret",
+        "variable.other.member.declaration.c++ variable.function.c++",
+    );
     plain(false, &l, "Base");
     // `= default`, `= delete` after a definition's parameters; `decltype` a type
     let l = [
@@ -1102,4 +1108,87 @@ fn objc_blocks_lex_as_their_lines() {
         crate::Lang::C,
         "sqlite3_prepare_v2(db,\n \"SELECT\"\n \" 1\", -1, &s, 0);\n",
     );
+}
+
+/// A field's name where its struct, class or union declares it (X-212), its shape's scope kept
+/// inside; what isn't one reads as before.
+#[test]
+fn fields() {
+    const F: &str = "variable.other.member.declaration.c++";
+    let l = [
+        "class Foo : public Bar, Baz {",
+        "  Foo() : a_{1}, b(2), c{3} {}",
+        "  friend class Other;",
+        "  friend struct ns::Another;",
+        "  using Base::thing;",
+        "  static constexpr int kMax = 3;",
+        "  int count, *next = nullptr, tail[3];",
+        "  int mCount;",
+        "  unsigned bits : 3, more : 4;",
+        "  int braced{0};",
+        "  int (*fp)(int, Foo named);",
+        "  Foo (*gp)(int);",
+        "  int guarded GUARDED_BY(mu);",
+        "  EXPORT INLINE RGB2HSV(const RGB2HSV&) {}",
+        "  struct Inner { int deep; } inner;",
+        "  [[nodiscard, gnu::pure]] int pure() const;",
+        "  template<class T> struct Spec<Arg, T, void> { int in_spec; };",
+        "  enum Color { Red, Green };",
+        "  void run() { int local = 1; other = local; }",
+        "};",
+        "int top;",
+    ];
+    for name in [
+        "count", "next", "tail", "bits", "more", "fp", "gp", "guarded", "deep", "inner",
+    ] {
+        has(false, &l, name, F);
+    }
+    has(
+        false,
+        &l,
+        "mCount",
+        &format!("{F} variable.other.readwrite.member.c++"),
+    );
+    has(false, &l, "braced", &format!("{F} variable.function.c++"));
+    for name in [
+        "Bar",
+        "Baz",
+        "Other",
+        "Another",
+        "thing",
+        "Red",
+        "Green",
+        "local",
+        "other",
+        "top",
+        "nodiscard",
+        "Arg",
+    ] {
+        plain(false, &l, name);
+    }
+    has(false, &l, "b", "variable.function.c++");
+    has(false, &l, "GUARDED_BY", "variable.function.c++");
+    has(false, &l, "RGB2HSV", "entity.name.function.c++");
+    let l = [
+        "struct ops {",
+        "\tssize_t (*read)(struct file *, size_t n);",
+        "\tgboolean (*close)(GObject *o);",
+        "\tTAILQ_ENTRY(foo) link;",
+        "\tstruct foo",
+        "\t    *head;",
+        "};",
+        "static struct ops my = { .read = my_read };",
+    ];
+    const C: &str = "variable.other.member.declaration.c";
+    for name in ["read", "close", "link", "head"] {
+        has(true, &l, name, C);
+    }
+    for name in ["gboolean", "n", "o", "foo", "my"] {
+        assert!(
+            !lexed(true, &l)
+                .iter()
+                .any(|(t, s)| t == name && (s == C || s.starts_with("entity.name.function"))),
+            "{name}"
+        );
+    }
 }

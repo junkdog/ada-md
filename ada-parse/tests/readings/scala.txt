@@ -62,11 +62,11 @@
        "AnyRef" storage.type.primitive.scala
        "]" punctuation.definition.generic.end.scala
        "(" punctuation.section.group.begin.scala
-       "x" variable.parameter.scala
+       "x" variable.other.member.declaration.scala variable.parameter.scala
        ":" punctuation.ascription.scala
        "Int" storage.type.primitive.scala
        "," punctuation.separator.scala
-       "y" variable.parameter.scala
+       "y" variable.other.member.declaration.scala variable.parameter.scala
        ":" punctuation.ascription.scala
        "=" keyword.operator.assignment.scala
        "\"" string.quoted.double.scala punctuation.definition.string.begin.scala
@@ -93,9 +93,9 @@
        "lazy" storage.modifier.other.scala
        "val" storage.type.stable.scala
        "(" punctuation.section.group.begin.scala
-       "a" variable.other.constant.scala
+       "a" variable.other.member.declaration.scala variable.other.constant.scala
        "," punctuation.separator.scala
-       "b" variable.other.constant.scala
+       "b" variable.other.member.declaration.scala variable.other.constant.scala
        ")" punctuation.section.group.end.scala
        "=" keyword.operator.assignment.scala
        "(" punctuation.section.group.begin.scala
@@ -106,7 +106,7 @@
        ")" punctuation.section.group.end.scala
   11 |   var count: Long = 0x1FL
        "var" storage.type.volatile.scala
-       "count" variable.other.readwrite.scala
+       "count" variable.other.member.declaration.scala variable.other.readwrite.scala
        ":" punctuation.ascription.scala
        "Long" storage.type.primitive.scala
        "=" keyword.operator.assignment.scala
@@ -374,7 +374,7 @@
        ":" punctuation.ascription.scala
   37 |   given ord: Ordering[Foo[?, ?]] = Ordering.by(_.x)
        "given" storage.modifier.other.scala
-       "ord" variable.other.constant.scala
+       "ord" variable.other.member.declaration.scala variable.other.constant.scala
        ":" punctuation.ascription.scala
        "[" punctuation.definition.generic.begin.scala
        "[" punctuation.definition.generic.begin.scala

@@ -192,9 +192,9 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         "entity.name.variable" => Some(Kind::Var),
         // a declaration's only in these; PHP's and C's are accesses (`$this->x`, `n.value`)
         "variable.other.member" if matches!(lang, Lang::Rust | Lang::CSharp) => Some(Kind::Field),
-        // the field declarations of Go, Java, Python, Zig, Protocol Buffers, TypeScript and
-        // JavaScript (a scope of the language's inside some: Java's constants', Python's builtins',
-        // TypeScript's property's)
+        // the field declarations of Go, Java, Python, Zig, Protocol Buffers, TypeScript,
+        // JavaScript, C, C++ and Scala (a scope of the language's inside some: Java's constants',
+        // Python's builtins', TypeScript's property's, C++'s `m_x`, Scala's `val`'s)
         "variable.other.member.declaration" => Some(Kind::Field),
         _ => None,
     })
@@ -264,7 +264,7 @@ pub fn symbols(lang: Lang, text: &str) -> Vec<Symbol> {
     let (mut spans, mut buf) = (Vec::new(), String::new());
     let (mut runs, mut ends) = (Vec::new(), Vec::new());
     let mut state = State::default();
-    let mut nest = Nesting::default();
+    let mut nest = Nesting::new(lang);
     let mut above = Above::default();
     let mut out = Vec::new();
     let (mut rest, mut line_no) = (text, 0u32);
@@ -475,9 +475,23 @@ struct Nesting {
     /// The indentation of C++'s `template<…>` header, from its line until the definition it
     /// heads: GNU's style indents the declaration under it, which is no deeper than the header.
     template: Option<usize>,
+    /// A field under a field is a value's local, and not listed: Scala's `val a =` with `val b`
+    /// in the block under it.
+    values: bool,
+    /// A field under a field is its declaration's next, beside it: C's `int a,` with `b;` on the
+    /// line under it.
+    continued: bool,
 }
 
 impl Nesting {
+    fn new(lang: Lang) -> Self {
+        Nesting {
+            values: lang == Lang::Scala,
+            continued: matches!(lang, Lang::C | Lang::Cpp | Lang::ObjC | Lang::ObjCpp),
+            ..Nesting::default()
+        }
+    }
+
     /// `at` is the line's number and its definitions' [`Symbol::doc`].
     fn line(&mut self, line: &str, at: (u32, u32), runs: &[Run], out: &mut Vec<Symbol>) {
         let mut names: Vec<(Kind, usize, usize)> = Vec::new();
@@ -527,6 +541,15 @@ impl Nesting {
                     let parent = self.open.last().map(|&(_, k)| k);
                     if kind.is_member() && parent == Some(Kind::Function) {
                         continue;
+                    }
+                    if kind.is_member() && parent.is_some_and(Kind::is_member) {
+                        if self.values {
+                            continue;
+                        }
+                        // a declaration's next name on a line of its own (`int a,\n    b;`)
+                        if self.continued {
+                            self.open.pop();
+                        }
                     }
                     let level = u8::try_from(self.open.len() + 1).unwrap_or(u8::MAX);
                     self.open.push((indent, kind));
@@ -845,7 +868,90 @@ mod tests {
                     int main(void) { node_t n; n.value = add(1, 2); return 0; }\n";
         assert_eq!(
             names("c", text),
-            own(&[(1, "type", "node_t"), (1, "fn", "add"), (1, "fn", "main")])
+            own(&[
+                (1, "field", "value"),
+                (1, "type", "node_t"),
+                (1, "fn", "add"),
+                (1, "fn", "main"),
+            ])
+        );
+    }
+
+    /// A struct's fields in C, functions' pointers and bit-fields among them, and a declaration's
+    /// next name on a line of its own; not a function's locals (FEAT-035).
+    #[test]
+    fn c_fields() {
+        let text = "struct ops {\n\tint (*open)(struct inode *, struct file *);\n\t\
+                    gboolean (*close)(GObject *o);\n\tstruct ops *next;\n\tunsigned a : 1, b : 2;\n\t\
+                    int first,\n\t    second;\n\tunion {\n\t\tint i;\n\t} u;\n};\n\
+                    int main(void) {\n\tint local;\n\treturn local;\n}\n";
+        assert_eq!(
+            names("c", text),
+            own(&[
+                (1, "struct", "ops"),
+                (2, "field", "open"),
+                (2, "field", "close"),
+                (2, "field", "next"),
+                (2, "field", "a"),
+                (2, "field", "b"),
+                (2, "field", "first"),
+                (2, "field", "second"),
+                (2, "field", "i"),
+                (2, "field", "u"),
+            ])
+            .into_iter()
+            .chain(own(&[(1, "fn", "main")]))
+            .collect::<Vec<_>>()
+        );
+    }
+
+    /// A C++ class's fields, constants and those by their shape (`m_x`) among them; not a
+    /// friend's name, one brought in, an initializer list's nor a method's local (FEAT-035).
+    #[test]
+    fn cpp_fields() {
+        let text = "class Foo : public Bar {\n public:\n  Foo() : m_a{1}, b_(2) { int local = 1; }\n  \
+                    friend class Other;\n  using Bar::thing;\n  static constexpr int kMax = 3;\n  \
+                    std::vector<std::pair<int, int>> pairs_;\n  int m_a, b_ = 0;\n  \
+                    int n_ GUARDED_BY(mu_);\n  void run(int q);\n};\n";
+        assert_eq!(
+            names("cpp", text),
+            own(&[
+                (1, "class", "Foo"),
+                (2, "fn", "Foo"),
+                (2, "field", "kMax"),
+                (2, "field", "pairs_"),
+                (2, "field", "m_a"),
+                (2, "field", "b_"),
+                (2, "field", "n_"),
+                (2, "fn", "run"),
+            ])
+        );
+    }
+
+    /// Scala's `val`s and `var`s in a type's body, by braces or by indentation, a case class's
+    /// parameters and a class's after `val`; not a block's, a function's nor a value's own
+    /// (FEAT-035).
+    #[test]
+    fn scala_fields() {
+        let text = "case class P(x: Int, y: Int)(implicit o: Ord[Int])\n\
+                    class C(val a: Int, b: Int)\n    extends Base(b) {\n  val (m, n) = (1, 2)\n  \
+                    test(\"t\") {\n    val inTest = 1\n  }\n  def f(z: Int) = {\n    val local = z\n  }\n}\n\
+                    object S:\n  var big =\n    val tmp = 1\n    tmp\n  def g =\n    val other = 2\n";
+        assert_eq!(
+            names("scala", text),
+            own(&[
+                (1, "class", "P"),
+                (2, "field", "x"),
+                (2, "field", "y"),
+                (1, "class", "C"),
+                (2, "field", "a"),
+                (2, "field", "m"),
+                (2, "field", "n"),
+                (2, "fn", "f"),
+                (1, "class", "S"),
+                (2, "field", "big"),
+                (2, "fn", "g"),
+            ])
         );
     }
 

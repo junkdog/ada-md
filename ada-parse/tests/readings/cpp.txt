@@ -244,32 +244,38 @@
        ":" punctuation.section.class.c++
   35 |   int x_ = 0b1010'1010, y_ = 0x1.8p3, z_ = 017, w_ = 1'000'000ull;
        "int" storage.type.c++
+       "x_" variable.other.member.declaration.c++
        "=" keyword.operator.assignment.c++
        "0b" constant.numeric.integer.binary.c++ punctuation.definition.numeric.base.c++
        "1010'1010" constant.numeric.integer.binary.c++
        "," punctuation.separator.c++
+       "y_" variable.other.member.declaration.c++
        "=" keyword.operator.assignment.c++
        "0x" constant.numeric.float.hexadecimal.c++ punctuation.definition.numeric.base.c++
        "1" constant.numeric.float.hexadecimal.c++
        "." constant.numeric.float.hexadecimal.c++ punctuation.separator.decimal.c++
        "8p3" constant.numeric.float.hexadecimal.c++
        "," punctuation.separator.c++
+       "z_" variable.other.member.declaration.c++
        "=" keyword.operator.assignment.c++
        "0" constant.numeric.integer.octal.c++ punctuation.definition.numeric.base.c++
        "17" constant.numeric.integer.octal.c++
        "," punctuation.separator.c++
+       "w_" variable.other.member.declaration.c++
        "=" keyword.operator.assignment.c++
        "1'000'000" constant.numeric.integer.decimal.c++
        "ull" constant.numeric.integer.decimal.c++ storage.type.numeric.c++
        ";" punctuation.terminator.c++
   36 |   double d_ = 1.5e-3f, e_ = .5L;
        "double" storage.type.c++
+       "d_" variable.other.member.declaration.c++
        "=" keyword.operator.assignment.c++
        "1" constant.numeric.float.decimal.c++
        "." constant.numeric.float.decimal.c++ punctuation.separator.decimal.c++
        "5e-3" constant.numeric.float.decimal.c++
        "f" constant.numeric.float.decimal.c++ storage.type.numeric.c++
        "," punctuation.separator.c++
+       "e_" variable.other.member.declaration.c++
        "=" keyword.operator.assignment.c++
        "." constant.numeric.float.decimal.c++ punctuation.separator.decimal.c++
        "5" constant.numeric.float.decimal.c++
@@ -283,7 +289,9 @@
        "Point" entity.name.struct.c++
        "{" punctuation.section.block.begin.c++
        "int" storage.type.c++
+       "x" variable.other.member.declaration.c++
        "," punctuation.separator.c++
+       "y" variable.other.member.declaration.c++
        ";" punctuation.terminator.c++
        "}" punctuation.section.block.end.c++
        ";" punctuation.terminator.c++
@@ -301,8 +309,10 @@
        "U" entity.name.union.c++
        "{" punctuation.section.block.begin.c++
        "int" storage.type.c++
+       "i" variable.other.member.declaration.c++
        ";" punctuation.terminator.c++
        "float" storage.type.c++
+       "f" variable.other.member.declaration.c++
        ";" punctuation.terminator.c++
        "}" punctuation.section.block.end.c++
        ";" punctuation.terminator.c++

@@ -25,6 +25,9 @@
 //! word before them ([`P_ENTITY`]) and the byte after. bat's rules where a line's end or a macro
 //! decides are followed as probed (vault `ada-parse.md`, X-057's R2).
 //!
+//! A name a class's, a struct's or a union's body declares (`int count;`) is a field's
+//! ([`Scan::field`], X-212), told by the type before it and the byte after, for ada's `o`.
+//!
 //! A string an engine's call takes as a pattern (`std::regex re("…")`, `regcomp(&re, "…", …)`,
 //! `QRegularExpression(…)`, X-115) is a regex on [`crate::regex`], in the dialect the call
 //! picks ([`regex_calls`]): its escapes and end the string's, the rest the regex's kinds from
@@ -199,6 +202,24 @@ leaves! {
     // paints it the directive's
     PP_CONSTANT = ["meta.preprocessor", "entity.name.constant.preprocessor"],
     LABEL = ["entity.name.label"],
+    // a field's name where its struct, class or union declares it (X-212): ada's scope, which no
+    // theme has a rule for, around the one its shape gives it, so its color is as it was
+    FIELD = ["variable.other.member.declaration"],
+    FIELD_MEMBER = ["variable.other.member.declaration", "variable.other.readwrite.member"],
+    FIELD_GLOBAL = [
+        "variable.other.member.declaration",
+        "variable.other.readwrite.global.mac-classic"
+    ],
+    FIELD_STATIC = [
+        "variable.other.member.declaration",
+        "variable.other.readwrite.static.mac-classic"
+    ],
+    FIELD_CONSTANT = [
+        "variable.other.member.declaration",
+        "constant.other.variable.mac-classic"
+    ],
+    // `int x{0};`, bat's call
+    FIELD_BRACED = ["variable.other.member.declaration", "variable.function"],
     FUNC_DEF = ["entity.name.function"],
     CLASS_NAME = ["entity.name.class"],
     STRUCT_NAME = ["entity.name.struct"],

@@ -47,7 +47,9 @@ fn plain(lines: &[&str], text: &str) {
 }
 
 const PARAM: &str = "variable.parameter.scala";
-const VAL: &str = "variable.other.constant.scala";
+/// A `val`'s name in a type's body or at the top level (X-213), and a block's.
+const VAL: &str = "variable.other.member.declaration.scala variable.other.constant.scala";
+const LOCAL_VAL: &str = "variable.other.constant.scala";
 const TYPE: &str = "support.type.scala";
 
 #[test]
@@ -73,7 +75,11 @@ fn declarations() {
     has(&l, "a.b", "entity.name.namespace.header.scala");
     has(&l, " Main", "entity.name.class.scala");
     has(&l, "x", VAL);
-    has(&l, "y", "variable.other.readwrite.scala");
+    has(
+        &l,
+        "y",
+        "variable.other.member.declaration.scala variable.other.readwrite.scala",
+    );
     has(&l, "f", "entity.name.function.scala");
     has(&l, "+", "entity.name.function.scala");
     has(&l, "y", PARAM);
@@ -598,7 +604,26 @@ fn a_block_lexes_as_its_lines() {
          val re = Pattern.compile(\"\"\"(a\n  [b\"\"\")\ndef f(a: Int)\n  (b: Int): Int = {{\n}}\n\
          @Ann(\n  x = \"\"\"a\n b\"\"\")\nval t = s\"a ${{b(\n  c)}} d $e\"\nfor {{\n  a <- b\n  c\n}} yield a\n"
     );
+    blocks_as_lines(&text);
     let one = lines(&text);
+    assert!(one[0].1.depth > LEVELS, "past the levels its frames keep");
+    assert_eq!(one.last().unwrap().1.arg & 7, u16::from(M_CODE));
+    // a type's body closed, then another bracket open where it was (X-213, the fuzzer's): the
+    // level's mark is dropped with it; and a parent's list left open, closed, its `{` next
+    blocks_as_lines("class A {\n}\nf(\n");
+    blocks_as_lines("case class A(x: Int)\nf(\n");
+    blocks_as_lines("class A extends B(\n  1\n)\n{\n  val x = 1\n}\ng(\n  h {\n");
+}
+
+/// `text` lexed as a block leaves each line's spans and state as its lines one at a time do.
+fn blocks_as_lines(text: &str) {
+    for n in 1..=text.lines().count() {
+        block_as_lines(&text.lines().take(n).collect::<Vec<_>>().join("\n"));
+    }
+}
+
+fn block_as_lines(text: &str) {
+    let one = lines(text);
     let mut state = State::default();
     let mut all = Vec::new();
     let mut v = Vec::new();
@@ -609,9 +634,7 @@ fn a_block_lexes_as_its_lines() {
         None
     });
     assert_eq!(all, one.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>());
-    assert_eq!(state, one.last().unwrap().1);
-    assert!(one[0].1.depth > LEVELS, "past the levels its frames keep");
-    assert_eq!(one.last().unwrap().1.arg & 7, u16::from(M_CODE));
+    assert_eq!(state, one.last().unwrap().1, "{text:?}");
 }
 
 #[test]
@@ -677,5 +700,58 @@ fn long_lines_lex_in_linear_time() {
         let t = std::time::Instant::now();
         lines(&l);
         assert!(t.elapsed().as_millis() < 200, "{unit:?}: {:?}", t.elapsed());
+    }
+}
+
+/// A member's name where it's declared (X-213): a type's body told from a block by its head,
+/// over lines and past a parent's arguments; a case class's first list.
+#[test]
+fn members() {
+    let var = "variable.other.member.declaration.scala variable.other.readwrite.scala";
+    let param = format!("variable.other.member.declaration.scala {PARAM}");
+    let l = [
+        "case class P[A](x: Int, private val y: A)(implicit ev: Ord[A])",
+        "class C(val a: Int, `b c`: Int) extends Base(new Foo(q), \"x\") with T {",
+        "  val m, `n o` = 1",
+        "  var v = 1",
+        "  val (t, u) = pair",
+        "  foo(1) { val block = 1 }",
+        "  for (i <- xs) { val looped = i }",
+        "  def f(z: Int) = { val local = z }",
+        "}",
+        "class D(",
+        "  plain: Int",
+        ")",
+        "    extends Base(",
+        "      1",
+        "    ) {",
+        "  val late = new Foo(3) { val inner = 1 }",
+        "  val mapped = new Foo(3).map { w => val temp = w }",
+        "}",
+        "def g(",
+        "  r: Int",
+        ") {",
+        "  val body = 1",
+        "}",
+        "class E",
+        "  extends B",
+        "{",
+        "  val allman = 1",
+        "}",
+    ];
+    for name in ["m", "`n o`", "t", "u", "late", "inner", "mapped", "allman"] {
+        has(&l, name, VAL);
+    }
+    has(&l, "v", var);
+    for name in ["x", "y", "a"] {
+        has(&l, name, &param);
+    }
+    for name in ["ev", "`b c`", "z", "plain", "r"] {
+        has(&l, name, PARAM);
+        never(&l, name, &param);
+    }
+    for name in ["block", "looped", "local", "temp", "body"] {
+        has(&l, name, LOCAL_VAL);
+        never(&l, name, VAL);
     }
 }
