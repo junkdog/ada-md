@@ -23,7 +23,7 @@ mod watch;
 
 use std::ffi::OsString;
 use std::mem;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::config::{DiagramStyle, LiveReload};
@@ -41,6 +41,7 @@ use crate::layout::{
 use crate::links::{LocalTarget, Resolved};
 use crate::search::{NewUnits, SearchMap};
 use crate::select::{self, CopyOn, Selection};
+use crate::source::Source;
 use crate::text::{Tail, Text};
 use crate::theme::{Glyphs, Theme};
 
@@ -260,7 +261,7 @@ pub enum Msg {
     Quit,
     // world → app: the payload is recorded, because these read the outside world
     DocLoaded {
-        path: PathBuf,
+        path: Source,
         /// Milliseconds since the epoch, when known.
         mtime: Option<u64>,
         text: Text,
@@ -273,7 +274,7 @@ pub enum Msg {
         doc: Computed<Prepared>,
     },
     DocFailed {
-        path: PathBuf,
+        path: Source,
         error: String,
     },
     /// The local targets of a document's links, in the order `Cmd::ResolveLinks` asked.
@@ -314,7 +315,7 @@ pub enum Msg {
     },
     /// `more`, whole lines read of `path` past the `from` bytes read of it before (FEAT-027).
     Appended {
-        path: PathBuf,
+        path: Source,
         from: u64,
         more: Tail,
     },
@@ -433,7 +434,7 @@ pub enum Cmd {
     /// checks a cached document already on screen (RLD-007). The first, with nothing on screen to
     /// answer, is read at once: the UI thread `wait`s.
     LoadDoc {
-        path: PathBuf,
+        source: Source,
         prepare: Box<Prepare>,
         wait: bool,
     },
@@ -543,11 +544,11 @@ pub struct Config {
 }
 
 impl Config {
-    /// The type `-l` forces on `path`, if any.
-    pub fn forced_type(&self, path: &Path) -> Option<FileType> {
+    /// The type `-l` forces on `source`, if any.
+    pub fn forced_type(&self, source: &Source) -> Option<FileType> {
         self.language
             .as_ref()
-            .filter(|(p, _)| p == path)
+            .filter(|(p, _)| p == source.as_path())
             .map(|&(_, t)| t)
     }
 }
@@ -588,7 +589,7 @@ const HEAD_FROM: usize = 64 << 10;
 /// reload's document comes from the loader parsed only, and is laid out as it's installed
 /// (MEM-020).
 pub struct Document {
-    pub path: PathBuf,
+    pub source: Source,
     /// Markdown, an image, or code: what the file holds decides how it's parsed and laid out.
     pub filetype: FileType,
     /// How it was read, if markdown (ADR-45).
@@ -675,7 +676,7 @@ impl Document {
     }
 
     fn new(
-        path: PathBuf,
+        source: Source,
         mtime: Option<u64>,
         text: Text,
         glyphs: &Glyphs,
@@ -684,7 +685,7 @@ impl Document {
         read: Read,
     ) -> Self {
         let head = read.3;
-        let mut doc = Self::parsed(path, mtime, text, glyphs, params, generation, read);
+        let mut doc = Self::parsed(source, mtime, text, glyphs, params, generation, read);
         doc.lay_out_parsed(glyphs, params, None, head);
         doc
     }
@@ -692,7 +693,7 @@ impl Document {
     /// [`Document::new`] without its layout, which [`Document::lay_out_parsed`] makes: with a head
     /// to lay out, a note is parsed to its first screen only (PAR-027).
     fn parsed(
-        path: PathBuf,
+        source: Source,
         mtime: Option<u64>,
         text: Text,
         glyphs: &Glyphs,
@@ -700,22 +701,22 @@ impl Document {
         generation: u64,
         (forced, dialect, embeds, head): Read,
     ) -> Self {
+        let path = source.as_path();
         // stdin typed by its text, typed again as it grows (PGR-013)
-        let typing =
-            (forced.is_none() && path.as_os_str() == "-").then(|| Typing::of(&path, &text));
+        let typing = (forced.is_none() && source.is_stdin()).then(|| Typing::of(path, &text));
         let filetype = match &typing {
             Some(typing) => typing.filetype(),
-            None => forced.unwrap_or_else(|| FileType::of(&path, &text)),
+            None => forced.unwrap_or_else(|| FileType::of(path, &text)),
         };
         let doc = match head {
             Some(rows) => {
                 let lines = rows.saturating_mul(LINES_A_ROW);
-                filetype.parse_head(&path, &text, dialect, &embeds, lines)
+                filetype.parse_head(path, &text, dialect, &embeds, lines)
             }
-            None => (filetype.parse_shared(&path, &text, dialect, &embeds), None),
+            None => (filetype.parse_shared(path, &text, dialect, &embeds), None),
         };
         let read = (filetype, dialect, embeds, doc);
-        let mut doc = Self::with_doc(path, mtime, text, glyphs, params, generation, read);
+        let mut doc = Self::with_doc(source, mtime, text, glyphs, params, generation, read);
         doc.typing = typing;
         doc
     }
@@ -723,7 +724,7 @@ impl Document {
     /// [`Document::parsed`], its IR `doc` made already, with what is left to read of it: `text` as a
     /// file of `filetype` reads in `dialect`, with `embeds`.
     fn with_doc(
-        path: PathBuf,
+        source: Source,
         mtime: Option<u64>,
         text: Text,
         glyphs: &Glyphs,
@@ -755,7 +756,7 @@ impl Document {
         let links = nav::initial_links(&doc, rest.is_none());
         let images = vec![None; doc.links.len()];
         Self {
-            path,
+            source,
             filetype,
             dialect,
             mtime,
@@ -805,7 +806,7 @@ impl Document {
         let colored = (self.filetype == FileType::ANSI).then_some(more);
         let shown = match colored {
             Some(more) => highlight::ansi_shown(more),
-            None => self.filetype.shown_text(&self.path, more),
+            None => self.filetype.shown_text(self.source.as_path(), more),
         };
         let mut text = self.text.clone();
         match whole {
@@ -923,9 +924,9 @@ impl Document {
     /// without its escapes, on its first `n` or `o`.
     pub(super) fn diff_files(&self) -> &[diffs::DiffFile] {
         match self.filetype {
-            FileType::DIFF => self
-                .diff_files
-                .get_or_init(|| diffs::files(&self.filetype.shown_text(&self.path, &self.text))),
+            FileType::DIFF => self.diff_files.get_or_init(|| {
+                diffs::files(&self.filetype.shown_text(self.source.as_path(), &self.text))
+            }),
             FileType::ANSI => self
                 .diff_files
                 .get_or_init(|| diffs::files(&crate::stdin::strip(&self.text))),
@@ -943,8 +944,9 @@ impl Document {
         if !self.is_man_page() {
             return &[];
         }
-        self.chapters
-            .get_or_init(|| manpage::chapters(&self.filetype.shown_text(&self.path, &self.text)))
+        self.chapters.get_or_init(|| {
+            manpage::chapters(&self.filetype.shown_text(self.source.as_path(), &self.text))
+        })
     }
 
     /// The language of a source file whose definitions `o` lists (FEAT-034): code in one of
@@ -969,7 +971,10 @@ impl Document {
             return &[];
         };
         self.symbols.get_or_init(|| {
-            symbols::symbols(lang, &self.filetype.shown_text(&self.path, &self.text))
+            symbols::symbols(
+                lang,
+                &self.filetype.shown_text(self.source.as_path(), &self.text),
+            )
         })
     }
 
@@ -1507,7 +1512,7 @@ impl State {
         self.reproject();
     }
 
-    /// The markdown note on screen, `path`, made `text`'s by parsing only the blocks around what
+    /// The markdown note on screen, `source`, made `text`'s by parsing only the blocks around what
     /// changed, in place (RLD-004), with the answers its local links had (RLD-002); parsed only,
     /// not laid out, with what [`Document::splice_layout`] needs to lay it out. The searchable text
     /// it had, if built, is kept but for those blocks' ([`SearchMap::splice`], SRCH-008), with what
@@ -1516,14 +1521,15 @@ impl State {
     /// is always parsed whole, and so is one piped in with a terminal's escapes.
     fn reparsed(
         &mut self,
-        path: &Path,
+        source: &Source,
         mtime: Option<u64>,
         text: &Text,
         (dialect, embeds): (Dialect, &Embeds),
     ) -> Option<(Document, (Spliced, Option<NewUnits>))> {
-        let forced = self.config.forced_type(path);
+        let forced = self.config.forced_type(source);
+        let path = source.as_path();
         let old = (self.doc.as_mut()).filter(|d| {
-            d.path == path
+            d.source == *source
                 && d.dialect == dialect
                 && d.filetype == FileType::Markdown
                 && d.embeds.is_empty()
@@ -1548,8 +1554,8 @@ impl State {
         let units = (map.as_mut()).map(|m| m.splice(&doc, &spliced));
         let read = (FileType::Markdown, dialect, embeds.clone(), (doc, None));
         let (glyphs, params) = (&self.theme.glyphs, self.params());
-        let (path, text) = (path.to_owned(), text.clone());
-        let mut new = Document::with_doc(path, mtime, text, glyphs, params, 0, read);
+        let (source, text) = (source.clone(), text.clone());
+        let mut new = Document::with_doc(source, mtime, text, glyphs, params, 0, read);
         new.keep_answers(answers);
         new.search_map = map;
         #[cfg(test)]
@@ -1562,7 +1568,7 @@ impl State {
     /// document needs.
     fn install(
         &mut self,
-        path: PathBuf,
+        source: Source,
         (mtime, vault, embeds): Loaded,
         text: Text,
         prepared: Option<Prepared>,
@@ -1572,12 +1578,12 @@ impl State {
         let dialect = self.config.flavor.dialect(vault);
         // the keys of the version a reload replaces, whose layout the new one may take
         let replaced: Option<highlight::Keys> = (self.doc.as_ref())
-            .filter(|d| d.path == path)
+            .filter(|d| d.source == source)
             .map(|d| d.code_keys().collect());
         let cached = self
             .cache
             .iter()
-            .position(|d| d.path == path && d.reads(&text, &embeds, dialect))
+            .position(|d| d.source == source && d.reads(&text, &embeds, dialect))
             .map(|i| self.cache.remove(i));
         let mut cmds = Vec::new();
         // the searchable text's new units and the layout's new rows, where a reload kept the rest
@@ -1596,7 +1602,7 @@ impl State {
                 // is, in the buffers of the layout it replaces
                 let (prepared, spliced) = match prepared {
                     None => self
-                        .reparsed(&path, mtime, &text, (dialect, &embeds))
+                        .reparsed(&source, mtime, &text, (dialect, &embeds))
                         .unzip(),
                     prepared => (prepared, None),
                 };
@@ -1605,11 +1611,11 @@ impl State {
                 let glyphs = &self.theme.glyphs;
                 // a note read again keeps its tables' sorts and its links' answers, which takes all
                 // of it (PAR-027)
-                let again = self.doc.as_ref().is_some_and(|d| d.path == path);
+                let again = self.doc.as_ref().is_some_and(|d| d.source == source);
                 let prepared = prepared.unwrap_or_else(|| {
-                    let forced = self.config.forced_type(&path);
+                    let forced = self.config.forced_type(&source);
                     let read = (forced, dialect, embeds, head.filter(|_| !again));
-                    Document::parsed(path, mtime, text, glyphs, params, self.generation, read)
+                    Document::parsed(source, mtime, text, glyphs, params, self.generation, read)
                 });
                 let mut doc = match prepared {
                     // laid out for the screen as it was: the width or the glyphs may have
@@ -1629,7 +1635,7 @@ impl State {
                     // (MEM-020), sorted first as that one
                     mut doc => {
                         doc.generation = self.generation;
-                        let mut old = self.doc.as_mut().filter(|d| d.path == doc.path);
+                        let mut old = self.doc.as_mut().filter(|d| d.source == doc.source);
                         if let (Some(old), Some(s)) = (&mut old, &spliced) {
                             kept.1 = doc.splice_layout(old, glyphs, params, s);
                         }
@@ -1643,7 +1649,7 @@ impl State {
                         doc
                     }
                 };
-                if let Some(old) = self.doc.as_ref().filter(|d| d.path == doc.path) {
+                if let Some(old) = self.doc.as_ref().filter(|d| d.source == doc.source) {
                     doc.keep_sorts(old, glyphs, params);
                     doc.keep_links(old);
                 }
@@ -1678,7 +1684,7 @@ impl State {
     ) -> Vec<Cmd> {
         let mut discard = None;
         if let Some(old) = self.doc.replace(doc)
-            && self.doc.as_ref().is_some_and(|d| d.path != old.path)
+            && self.doc.as_ref().is_some_and(|d| d.source != old.source)
         {
             discard = self.stash(old);
             // another document: what followed the last stays behind with it (FEAT-027)
@@ -1709,10 +1715,10 @@ impl State {
         let doc = self
             .doc
             .as_ref()
-            .filter(|d| d.path.as_os_str() != "-" && d.filetype != FileType::Image)?;
+            .filter(|d| d.filetype != FileType::Image)?;
         Some(Cmd::RunGit {
             doc_gen: doc.generation,
-            path: doc.path.clone(),
+            path: doc.source.file()?.to_path_buf(),
         })
     }
 
@@ -1795,16 +1801,19 @@ impl State {
     /// The first load, or one that isn't a navigation: no history.
     fn load(
         &mut self,
-        path: PathBuf,
+        source: Source,
         loaded: Loaded,
         text: Text,
         prepared: Option<Prepared>,
     ) -> Vec<Cmd> {
         // `-f` follows the file opened, read on as it grows
-        if self.config.follow && self.doc.is_none() && path.as_os_str() != "-" {
-            self.follow_file = Some(path.clone());
+        if self.config.follow
+            && self.doc.is_none()
+            && let Some(path) = source.file()
+        {
+            self.follow_file = Some(path.to_path_buf());
         }
-        let mut cmds = self.install(path, loaded, text, prepared);
+        let mut cmds = self.install(source, loaded, text, prepared);
         if let Some(line) = self.config.start_line.take() {
             cmds.extend(self.lay_out_rest());
             if let Some(doc) = &self.doc {
@@ -2278,7 +2287,10 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             cmds
         }
-        Msg::Open { path } => vec![state.load_cmd(crate::links::normalize(&path), true)],
+        Msg::Open { path } => {
+            let source = Source::of(crate::links::normalize(&path));
+            vec![state.load_cmd(source, true)]
+        }
         Msg::DocLoaded {
             path,
             mtime,
@@ -2287,14 +2299,16 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             embeds,
             doc,
         } => match state.nav.take() {
-            Some(nav) if nav.path == path => state.arrive(nav, (mtime, vault, embeds), text, doc.0),
+            Some(nav) if nav.source == path => {
+                state.arrive(nav, (mtime, vault, embeds), text, doc.0)
+            }
             _ => state.load(path, (mtime, vault, embeds), text, doc.0),
         },
         Msg::DocFailed { path, error } => {
-            if state.nav.as_ref().is_some_and(|n| n.path == path) {
+            if state.nav.as_ref().is_some_and(|n| n.source == path) {
                 state.nav = None;
             }
-            state.status = Some(format!("{}: {error}", path.display()));
+            state.status = Some(format!("{}: {error}", path.as_path().display()));
             Vec::new()
         }
         Msg::LinksResolved { doc_gen, resolved } => {
@@ -2551,7 +2565,7 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
 #[cfg(test)]
 fn only_load(cmds: &[Cmd]) -> Option<&str> {
     match cmds {
-        [Cmd::LoadDoc { path, .. }] => path.to_str(),
+        [Cmd::LoadDoc { source, .. }] => source.as_path().to_str(),
         _ => None,
     }
 }
@@ -2574,14 +2588,16 @@ fn loader_answer(cmds: &[Cmd], text: &str) -> Msg {
     let [
         ..,
         Cmd::LoadDoc {
-            path, prepare: how, ..
+            source,
+            prepare: how,
+            ..
         },
     ] = cmds
     else {
         panic!("no navigation's load in {cmds:?}");
     };
     let loaded = Msg::DocLoaded {
-        path: path.clone(),
+        path: source.clone(),
         mtime: None,
         text: text.into(),
         vault: Vault::None,
@@ -3026,7 +3042,7 @@ mod tests {
             load_highlighted(&mut state, &format!("{n}.md"), "# No code\n");
         }
         assert!(load_highlighted(&mut state, "a.md", &code_doc()).is_empty());
-        let first = state.cache.iter().find(|d| d.path == Path::new("0.md"));
+        let first = state.cache.iter().find(|d| d.source == "0.md".into());
         assert!(!first.unwrap().laid_out);
         load_highlighted(&mut state, "a.md", "# No code now\n");
         assert!(held.iter().all(|&k| state.highlights.get(k).is_some()));
@@ -3347,7 +3363,14 @@ mod tests {
     }
 
     fn path(state: &State) -> &str {
-        state.doc.as_ref().unwrap().path.to_str().unwrap()
+        state
+            .doc
+            .as_ref()
+            .unwrap()
+            .source
+            .as_path()
+            .to_str()
+            .unwrap()
     }
 
     /// RLD-002: a reload starts each link to a target the old document had where the
@@ -4082,11 +4105,11 @@ mod tests {
             load_at(&mut state, &format!("{n}.md"), &text(n));
         }
         let kept = |state: &State| -> Vec<(String, bool, bool)> {
-            (state.cache.iter().filter(|d| d.path != Path::new("t.md")))
+            (state.cache.iter().filter(|d| d.source != "t.md".into()))
                 .map(|d| {
                     let whole = d.layout.row_count() > 0;
                     assert_eq!(whole, d.laid_out);
-                    (d.path.display().to_string(), whole, d.search_map.is_some())
+                    (d.source.name().into_owned(), whole, d.search_map.is_some())
                 })
                 .collect()
         };
@@ -5845,7 +5868,7 @@ mod tests {
     /// the whole note's, whatever it starts with.
     #[test]
     fn a_note_parsed_to_its_first_screen_is_the_whole_note_once_read() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let mut notes: Vec<String> = (std::fs::read_dir(dir).expect("tests/fixtures"))
             .map(|e| e.expect("dir entry").path())
             .filter(|p| p.extension().is_some_and(|e| e == "md"))
@@ -6289,7 +6312,7 @@ mod tests {
             let d = state
                 .cache
                 .iter()
-                .find(|d| d.path == Path::new(path))
+                .find(|d| d.source == path.into())
                 .unwrap();
             (d.prev.is_some(), d.search_map.is_some())
         };
@@ -6325,7 +6348,7 @@ mod tests {
             state
                 .cache
                 .iter()
-                .map(|d| d.path.to_string_lossy().into_owned())
+                .map(|d| d.source.as_path().to_string_lossy().into_owned())
                 .collect()
         };
         assert_eq!(paths(&state), ["t.md", "small.md", "b.md", "-"]);
@@ -6860,7 +6883,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("blob.dat");
         std::fs::write(&path, b"ELF\0\0\x01").unwrap();
-        let msg = load_doc(&path, None, &crate::links::BuiltinResolver);
+        let msg = load_doc(path.clone().into(), None, &crate::links::BuiltinResolver);
         assert!(
             matches!(&msg, Msg::DocFailed { error, .. } if error == "binary file"),
             "{msg:?}"

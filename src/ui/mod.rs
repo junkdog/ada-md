@@ -447,7 +447,7 @@ fn status_bar(buf: &mut Grid, area: Rect, state: &State) {
 
     let name = match (&state.view, &state.doc) {
         (Some(view), _) => view.file.path.display().to_string(),
-        (None, Some(doc)) => display_name(doc),
+        (None, Some(doc)) => doc.source.name().into_owned(),
         (None, None) => String::new(),
     };
     let name = format!(" {} ", elide_start(&name, width / 2));
@@ -542,14 +542,6 @@ fn elide_end(s: &str, max: usize) -> String {
         return String::new();
     }
     format!("{}…", cut(s, max - 1))
-}
-
-fn display_name(doc: &Document) -> String {
-    if doc.path.as_os_str() == "-" {
-        "stdin".to_owned()
-    } else {
-        doc.path.display().to_string()
-    }
 }
 
 /// `Top`, `Bot`, `All` or a percentage, like less and vim.

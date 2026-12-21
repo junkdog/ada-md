@@ -33,6 +33,7 @@ use crate::doc::{Embeds, Vault, embed};
 use crate::grid::Grid;
 use crate::images::{self, Probe, Proto, Wire};
 use crate::links::{LocalTarget, Resolved};
+use crate::source::Source;
 use crate::text::{Tail, Text};
 use crate::ui;
 
@@ -276,6 +277,17 @@ impl Field for PathBuf {
 
     fn read(value: Value) -> Option<Self> {
         String::read(value).map(PathBuf::from)
+    }
+}
+
+/// A document's source as the path that names it: stdin's is `-` (ADR-53).
+impl Field for Source {
+    fn write(&self, key: &str, line: &mut String, blobs: &mut Vec<u8>) {
+        self.as_path().to_path_buf().write(key, line, blobs);
+    }
+
+    fn read(value: Value) -> Option<Self> {
+        PathBuf::read(value).map(Source::of)
     }
 }
 

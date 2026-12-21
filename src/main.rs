@@ -15,6 +15,7 @@ use ada::layout::{ImageFit, LayoutParams, LineNumbers};
 use ada::links::{Resolver, RootedResolver};
 use ada::print::stream::Start;
 use ada::record::{self, Recorder, ReplayOptions};
+use ada::source::Source;
 use ada::stdin::{Chunk, Chunks};
 use ada::text::Text;
 use ada::theme::Theme;
@@ -453,7 +454,7 @@ fn print_doc(
         .or_else(|| env_number("FZF_PREVIEW_LINES"))
         .map(|h| h.max(1));
     let rows = preview.map(|h| usize::from(h).max(PREVIEW_ROWS));
-    let forced = config.forced_type(path);
+    let forced = config.forced_type(&Source::of(path));
     // a note is read whole, `-l md` or not
     let head = rows
         .filter(|_| forced != Some(FileType::Markdown))
@@ -549,9 +550,11 @@ fn print_doc(
             Piped::Image(piped) => (&*image.insert(piped).path, Text::default(), Vault::None),
         }
     } else {
-        match app::load_doc_head(path, None, head) {
+        match app::load_doc_head(Source::File(path.to_owned()), None, head) {
             Msg::DocLoaded { text, vault, .. } => (path, text, vault),
-            Msg::DocFailed { path, error } => return Err(format!("{}: {error}", path.display())),
+            Msg::DocFailed { path, error } => {
+                return Err(format!("{}: {error}", path.as_path().display()));
+            }
             other => return Err(format!("unexpected {other:?}")),
         }
     };

@@ -10,6 +10,7 @@ use std::path::Path;
 use super::{Cmd, Document, Growth, Msg, State};
 use crate::doc::BlockKind;
 use crate::filetype::FileType;
+use crate::source::Source;
 use crate::text::Tail;
 
 /// Text this long or longer keeps the type it was read as, as stdin's first frame types it
@@ -25,7 +26,7 @@ impl Document {
     pub(super) fn grows(&self, forced: Option<FileType>) -> bool {
         let typed = forced.is_some()
             || self.typing.is_some()
-            || FileType::by_path(&self.path).is_some()
+            || FileType::by_path(self.source.as_path()).is_some()
             || self.text.len() >= TYPED;
         let block = match self.doc.blocks.first().map(|b| &b.kind) {
             Some(BlockKind::Code(code)) => code.whole_file && code.diagram.is_none(),
@@ -81,7 +82,7 @@ impl State {
     pub(super) fn live(&self) -> bool {
         self.doc
             .as_ref()
-            .is_some_and(|d| match d.path.as_os_str() == "-" {
+            .is_some_and(|d| match d.source.is_stdin() {
                 true => !self.stdin_ended,
                 false => self.follows(d),
             })
@@ -89,7 +90,9 @@ impl State {
 
     /// Whether `doc` is the file `-f` or `F` follows.
     pub(super) fn follows(&self, doc: &Document) -> bool {
-        self.follow_file.as_ref() == Some(&doc.path)
+        doc.source
+            .file()
+            .is_some_and(|f| self.follow_file.as_deref() == Some(f))
     }
 
     /// `F`: the bottom, following the input from there; a file is followed from now on, read
@@ -105,11 +108,13 @@ impl State {
             return Vec::new();
         }
         let mut cmds = Vec::new();
-        if doc.path.as_os_str() != "-" && !self.follows(doc) {
-            self.follow_file = Some(doc.path.clone());
+        if let Some(file) = doc.source.file()
+            && !self.follows(doc)
+        {
+            self.follow_file = Some(file.to_path_buf());
             cmds.extend(self.watch_cmd());
         }
-        if doc.path.as_os_str() == "-" && self.stdin_ended {
+        if doc.source.is_stdin() && self.stdin_ended {
             self.status = Some("stdin has ended".into());
         }
         self.following = true;
@@ -124,11 +129,11 @@ impl State {
         let doc = self
             .doc
             .as_ref()
-            .filter(|d| d.path == path && self.follows(d))?;
+            .filter(|d| d.source.file() == Some(path) && self.follows(d))?;
         if self.nav.is_some() {
             return Some(Vec::new());
         }
-        if doc.grows(self.config.forced_type(path)) {
+        if doc.grows(self.config.forced_type(&doc.source)) {
             let from = doc.text.len() as u64;
             return Some(vec![Cmd::ReadOn {
                 path: path.to_owned(),
@@ -150,25 +155,25 @@ impl State {
         if self.nav.is_some() {
             return Vec::new();
         }
-        let Some(doc) = self.doc.as_ref().filter(|d| d.path.as_os_str() == "-") else {
+        let Some(doc) = self.doc.as_ref().filter(|d| d.source.is_stdin()) else {
             return Vec::new();
         };
-        if doc.grows(self.config.forced_type(&doc.path)) {
+        if doc.grows(self.config.forced_type(&doc.source)) {
             return vec![Cmd::TakeStdin];
         }
         self.read_whole()
     }
 
-    /// `more`, whole lines of `path` read past the `from` bytes before them: appended to the
-    /// document on screen when it is `path`'s and grows, else that document is read again. A
+    /// `more`, whole lines of `source` read past the `from` bytes before them: appended to the
+    /// document on screen when it is `source`'s and grows, else that document is read again. A
     /// document that isn't on screen reads them when it's next shown.
-    pub(super) fn appended(&mut self, path: &Path, from: u64, tail: &Tail) -> Vec<Cmd> {
+    pub(super) fn appended(&mut self, source: &Source, from: u64, tail: &Tail) -> Vec<Cmd> {
         let more = tail.more();
         if self.nav.is_some() {
             return Vec::new();
         }
         let glyphs = &self.theme.glyphs;
-        let Some(doc) = self.doc.as_mut().filter(|d| d.path == path) else {
+        let Some(doc) = self.doc.as_mut().filter(|d| d.source == *source) else {
             return Vec::new();
         };
         // a file that shrank or was replaced is read again whole
@@ -184,8 +189,11 @@ impl State {
             && let Some(typing) = &mut doc.typing
         {
             let stays = match tail.whole(at) {
-                Some(whole) => typing.grows(&doc.path, whole, at),
-                None => typing.grows(&doc.path, &format!("{}{more}", doc.text), at),
+                Some(whole) => typing.grows(doc.source.as_path(), whole, at),
+                None => {
+                    let whole = format!("{}{more}", doc.text);
+                    typing.grows(doc.source.as_path(), &whole, at)
+                }
             };
             if !stays {
                 return self.read_whole();

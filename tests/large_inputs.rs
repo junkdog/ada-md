@@ -219,7 +219,7 @@ fn large_documents_hold_in_the_tui() {
             msgs.insert(
                 1,
                 Msg::DocLoaded {
-                    path: path.into(),
+                    path: path.to_path_buf().into(),
                     mtime: None,
                     text: text.into(),
                     vault: ada::doc::Vault::None,

@@ -34,6 +34,7 @@ pub mod search;
 pub mod select;
 pub mod sixel;
 pub mod sniff;
+pub mod source;
 pub mod stdin;
 pub mod style;
 pub mod text;

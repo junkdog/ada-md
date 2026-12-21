@@ -14,6 +14,7 @@ use super::{Cmd, Dir, Discarded, Document, Loaded, Prepared, ScrollAnchor, State
 use crate::doc::{AnchorId, AnchorKind, Doc, LineRange, LinkId, LinkKind};
 use crate::filetype::FileType;
 use crate::links::{self, LocalTarget, Resolved, Target};
+use crate::source::Source;
 use crate::text::Text;
 
 /// Recently visited documents kept parsed, besides the current one.
@@ -40,7 +41,7 @@ const CONTEXT: u32 = 7;
 
 /// Whether `doc` is [`BIG`]. Stdin never is: it can't be read again.
 fn big(doc: &Document) -> bool {
-    doc.text.len() >= BIG && doc.path.as_os_str() != "-"
+    doc.text.len() >= BIG && !doc.source.is_stdin()
 }
 
 /// Where a link leads.
@@ -66,7 +67,7 @@ pub enum LinkState {
 /// the width changed meanwhile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
-    path: PathBuf,
+    source: Source,
     anchor: Option<ScrollAnchor>,
     focus: Option<LinkId>,
 }
@@ -94,18 +95,18 @@ pub(super) enum Landing {
     Entry(Entry),
 }
 
-/// A navigation waiting for `path` to load.
+/// A navigation waiting for `source` to load.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Nav {
-    pub path: PathBuf,
+    pub source: Source,
     op: NavOp,
     land: Landing,
 }
 
 impl Nav {
-    /// Whether it waits for `path` only to check the document on screen ([`NavOp::Check`]).
-    pub(super) fn checks(&self, path: &Path) -> bool {
-        self.op == NavOp::Check && self.path == path
+    /// Whether it waits for `source` only to check the document on screen ([`NavOp::Check`]).
+    pub(super) fn checks(&self, source: &Source) -> bool {
+        self.op == NavOp::Check && self.source == *source
     }
 }
 
@@ -240,7 +241,7 @@ impl Document {
     /// The answers this document's local links have, by target: what [`Document::keep_links`]
     /// gives a reload of it, taken apart for one whose IR becomes the reload's (RLD-004).
     pub(super) fn link_answers(&self) -> LinkAnswers {
-        let (targets, index) = local_targets(&self.doc, &self.path);
+        let (targets, index) = local_targets(&self.doc, self.source.as_path());
         let mut known = vec![None; targets.len()];
         for (&i, state) in index.iter().zip(&self.links) {
             if let Some(i) = i
@@ -257,7 +258,7 @@ impl Document {
         if known.iter().all(Option::is_none) {
             return;
         }
-        let (targets, index) = local_targets(&self.doc, &self.path);
+        let (targets, index) = local_targets(&self.doc, self.source.as_path());
         let from_old: Vec<Option<Resolved>> = (targets.iter())
             .map(|t| {
                 let at = old_targets.iter().position(|o| o == t)?;
@@ -270,7 +271,7 @@ impl Document {
 
 /// The command that resolves a new document's local links, if it has any.
 pub(super) fn resolve_cmd(doc: &Document) -> Option<Cmd> {
-    let (targets, _) = local_targets(&doc.doc, &doc.path);
+    let (targets, _) = local_targets(&doc.doc, doc.source.as_path());
     (!targets.is_empty()).then_some(Cmd::ResolveLinks {
         doc_gen: doc.generation,
         targets,
@@ -284,7 +285,7 @@ impl State {
         };
         // an answer for fewer targets than the document has now is for the document before
         // it grew (FEAT-029): the links it added wait for the answer asked for them
-        let (_, index) = local_targets(&doc.doc, &doc.path);
+        let (_, index) = local_targets(&doc.doc, doc.source.as_path());
         doc.set_links(&index, |i| resolved.get(i).cloned());
     }
 
@@ -407,7 +408,7 @@ impl State {
     fn entry(&self) -> Option<Entry> {
         let doc = self.doc.as_ref()?;
         Some(Entry {
-            path: doc.path.clone(),
+            source: doc.source.clone(),
             anchor: ScrollAnchor::capture(&doc.layout, self.scroll),
             focus: self.focus,
         })
@@ -542,7 +543,7 @@ impl State {
             return Vec::new();
         };
         let state = doc.links.get(link as usize).cloned();
-        let same_doc = |path: &PathBuf| *path == doc.path;
+        let same_doc = |path: &PathBuf| doc.source.file() == Some(path);
         match state {
             None | Some(LinkState::Pending) => {
                 self.status = Some("still resolving links".into());
@@ -573,12 +574,13 @@ impl State {
             }
             Some(LinkState::Doc { path, frag }) => {
                 let top = frag.is_none();
+                let source = Source::File(path);
                 self.nav = Some(Nav {
-                    path: path.clone(),
+                    source: source.clone(),
                     op: NavOp::Follow,
                     land: Landing::Frag(frag),
                 });
-                vec![self.load_cmd(path, top)]
+                vec![self.load_cmd(source, top)]
             }
             Some(LinkState::File(path)) => {
                 if let Some(cmds) = self.open_view(link) {
@@ -618,8 +620,8 @@ impl State {
         if self.nav.is_some() {
             return Vec::new();
         }
-        let here = self.doc.as_ref().map(|d| &d.path);
-        match self.back.iter().rposition(|e| Some(&e.path) != here) {
+        let here = self.doc.as_ref().map(|d| &d.source);
+        match self.back.iter().rposition(|e| Some(&e.source) != here) {
             Some(i) => self.go(NavOp::Back(self.back.len() - i)),
             None if self.back.is_empty() => self.go(NavOp::Back(1)),
             None => {
@@ -648,30 +650,30 @@ impl State {
             });
             return Vec::new();
         };
-        if self.doc.as_ref().is_some_and(|d| d.path == entry.path) {
+        if self.doc.as_ref().is_some_and(|d| d.source == entry.source) {
             self.shift_history(op);
             self.restore(&entry);
             return Vec::new();
         }
-        if let Some(at) = self.cache.iter().position(|d| d.path == entry.path) {
+        if let Some(at) = self.cache.iter().position(|d| d.source == entry.source) {
             self.shift_history(op);
             let mut cmds = self.show_cached(at);
             self.restore(&entry);
             self.nav = Some(Nav {
-                path: entry.path.clone(),
+                source: entry.source.clone(),
                 op: NavOp::Check,
                 land: Landing::Entry(entry.clone()),
             });
             // after the watch, so no write falls between the two
-            cmds.push(self.load_cmd(entry.path, false));
+            cmds.push(self.load_cmd(entry.source, false));
             return cmds;
         }
         self.nav = Some(Nav {
-            path: entry.path.clone(),
+            source: entry.source.clone(),
             op,
             land: Landing::Entry(entry.clone()),
         });
-        vec![self.load_cmd(entry.path, false)]
+        vec![self.load_cmd(entry.source, false)]
     }
 
     /// Move the current place onto the stack opposite the one `op` takes from, and with it the
@@ -721,16 +723,16 @@ impl State {
         let Some(entry) = self.entry() else {
             return Vec::new();
         };
-        if entry.path.as_os_str() == "-" {
+        if entry.source.is_stdin() {
             self.status = Some("stdin can't be reloaded".into());
             return Vec::new();
         }
         self.nav = Some(Nav {
-            path: entry.path.clone(),
+            source: entry.source.clone(),
             op: NavOp::Reload,
             land: Landing::Entry(entry.clone()),
         });
-        let cmd = self.load_cmd(entry.path, false);
+        let cmd = self.load_cmd(entry.source, false);
         if let Some(doc) = &mut self.doc {
             // a reload that may parse only what changed may keep a search's text too (SRCH-008)
             let may_keep = matches!(&cmd, Cmd::LoadDoc { prepare, .. } if prepare.reparse);
@@ -747,11 +749,11 @@ impl State {
             return Vec::new();
         };
         self.nav = Some(Nav {
-            path: entry.path.clone(),
+            source: entry.source.clone(),
             op: NavOp::Reload,
             land: Landing::Entry(entry.clone()),
         });
-        vec![self.load_cmd(entry.path, false)]
+        vec![self.load_cmd(entry.source, false)]
     }
 
     /// The document a navigation waited for has loaded.
@@ -772,14 +774,14 @@ impl State {
         };
         if again {
             // the document stayed on screen while it loaded: keep the place it has now
-            if let Some(entry) = self.entry().filter(|e| e.path == nav.path) {
+            if let Some(entry) = self.entry().filter(|e| e.source == nav.source) {
                 nav.land = Landing::Entry(entry);
             }
             let dialect = self.config.flavor.dialect(vault);
             let same = (self.doc.as_mut())
-                .filter(|d| d.path == nav.path && d.reads(&text, &embeds, dialect));
+                .filter(|d| d.source == nav.source && d.reads(&text, &embeds, dialect));
             // stdin isn't reloaded, but read on (PGR-008); a check that found the same says nothing
-            if nav.path.as_os_str() != "-" && !(check && same.is_some()) {
+            if !nav.source.is_stdin() && !(check && same.is_some()) {
                 self.status = Some("reloaded".into());
             }
             self.redraw |= check && same.as_ref().is_none_or(|d| d.changed);
@@ -803,7 +805,7 @@ impl State {
             }
         }
         self.shift_history(nav.op);
-        let mut cmds = self.install(nav.path, (mtime, vault, embeds), text, prepared);
+        let mut cmds = self.install(nav.source, (mtime, vault, embeds), text, prepared);
         if !top {
             cmds.extend(self.lay_out_rest());
         }
@@ -847,7 +849,7 @@ impl State {
             discard(bytes, Box::new(map));
         }
         let one_big = big(&doc);
-        let gone = |d: &mut Document| d.path == doc.path || one_big && big(d);
+        let gone = |d: &mut Document| d.source == doc.source || one_big && big(d);
         for old in self.cache.extract_if(.., gone) {
             discard(old.text.len(), Box::new(old));
         }

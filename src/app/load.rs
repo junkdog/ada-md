@@ -27,6 +27,7 @@ use crate::doc::{Embeds, Flavor};
 use crate::filetype::FileType;
 use crate::layout::{LayoutParams, Sort};
 use crate::links::Resolver;
+use crate::source::Source;
 use crate::text::Text;
 use crate::theme::Glyphs;
 
@@ -79,7 +80,7 @@ impl Prepared {
 
 impl fmt::Debug for Prepared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Prepared({})", self.0.path.display())
+        write!(f, "Prepared({})", self.0.source.name())
     }
 }
 
@@ -107,7 +108,7 @@ pub fn prepare(msg: Msg, how: &Prepare) -> Msg {
     let known = (how.known.as_ref()).is_some_and(|(t, e)| **t == *text && *e == embeds);
     // left to `update`, which parses only what changed (RLD-004); not stdin with escapes, which it
     // would parse whole
-    let as_read = |t: &Text| FileType::Markdown.parses_as_read(&path, t);
+    let as_read = |t: &Text| FileType::Markdown.parses_as_read(path.as_path(), t);
     let reparse = how.reparse
         && embeds.is_empty()
         && (how.known.as_ref()).is_some_and(|(t, _)| {
@@ -173,7 +174,7 @@ impl Eq for Discarded {}
 /// What the loader is asked to do.
 pub enum Job {
     /// Load a document, prepared so.
-    Load(PathBuf, Box<Prepare>),
+    Load(Source, Box<Prepare>),
     /// Watch a file, with the time of its text on screen, and the notes it transcludes
     /// ([`Watcher::watch`]).
     Watch(PathBuf, Option<u64>, Files),
@@ -195,8 +196,9 @@ pub fn spawn_worker(
         let mut watcher = Watcher::new(tx.clone());
         for job in rx {
             match job {
-                Job::Load(path, how) => {
-                    let loaded = load_doc(&path, stdin_for(&stdin, &path).as_ref(), &*resolver);
+                Job::Load(source, how) => {
+                    let feed = stdin_for(&stdin, &source);
+                    let loaded = load_doc(source, feed.as_ref(), &*resolver);
                     if tx.send(prepare(loaded, &how)).is_err() {
                         return;
                     }
@@ -211,23 +213,23 @@ pub fn spawn_worker(
 }
 
 impl State {
-    /// Load `path`, prepared for the screen as it is now, and where it opens at its `top`, for the
-    /// frame there first; with nothing on screen, at once.
-    pub(super) fn load_cmd(&self, path: PathBuf, top: bool) -> Cmd {
+    /// Load `source`, prepared for the screen as it is now, and where it opens at its `top`, for
+    /// the frame there first; with nothing on screen, at once.
+    pub(super) fn load_cmd(&self, source: Source, top: bool) -> Cmd {
         let known = self
             .doc
             .iter()
             .chain(&self.cache)
-            .find(|d| d.path == path)
+            .find(|d| d.source == source)
             .map(|d| (d.text.clone(), d.embeds.clone()));
-        let on_screen = self.doc.as_ref().filter(|d| d.path == path);
+        let on_screen = self.doc.as_ref().filter(|d| d.source == source);
         let sorts = on_screen.map(Document::sorts).unwrap_or_default();
         let prepare = Prepare {
             params: self.params(),
             glyphs: self.theme.glyphs.clone(),
             sorts,
             known,
-            forced: self.config.forced_type(&path),
+            forced: self.config.forced_type(&source),
             flavor: self.config.flavor,
             lay_out: on_screen.is_none(),
             head: self.head_rows(usize::MAX).filter(|_| top),
@@ -238,7 +240,7 @@ impl State {
             }),
         };
         Cmd::LoadDoc {
-            path,
+            source,
             prepare: Box::new(prepare),
             wait: self.doc.is_none(),
         }

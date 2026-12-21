@@ -19,6 +19,7 @@ use crate::git;
 use crate::highlight::{self, Request};
 use crate::images::{self, mtime_of};
 use crate::links::{BuiltinResolver, Resolver};
+use crate::source::Source;
 use crate::stdin::{Chunk, Chunks};
 use crate::text::{Tail, Text};
 use crate::utf8;
@@ -150,18 +151,18 @@ impl Effects {
     pub fn run(&mut self, cmd: Cmd) -> Option<Msg> {
         match cmd {
             Cmd::LoadDoc {
-                path,
+                source,
                 prepare,
                 wait,
             } => {
                 // with nothing on screen there is nothing to answer meanwhile: read it here
-                let job = load::Job::Load(path, prepare);
+                let job = load::Job::Load(source, prepare);
                 let job = if wait { Some(job) } else { self.hand_over(job) };
-                let Some(load::Job::Load(path, _)) = job else {
+                let Some(load::Job::Load(source, _)) = job else {
                     return None;
                 };
-                let stdin = stdin_for(&self.stdin, &path);
-                Some(load_doc(&path, stdin.as_ref(), &*self.resolver))
+                let stdin = stdin_for(&self.stdin, &source);
+                Some(load_doc(source, stdin.as_ref(), &*self.resolver))
             }
             Cmd::Highlight(job) => match &self.highlight {
                 Some(worker) if job.first.is_none() => match worker.send(Request::Job(job)) {
@@ -263,7 +264,7 @@ impl Effects {
                 {
                     self.watched = Some((path.clone(), now));
                     return Some(Msg::Appended {
-                        path,
+                        path: Source::File(path),
                         from: u64::MAX,
                         more: Tail::default(),
                     });
@@ -418,10 +419,10 @@ fn feed(mut rest: Chunks, read: Vec<u8>, stdin: &Stdin, tx: &Sender<Msg>) {
     let _ = tx.send(Msg::StdinGrew { ended: true });
 }
 
-/// What a load of `path` reads for stdin: for `-`, its text with the whole lines read since
-/// taken onto it ([`take_stdin`]); for any other path, nothing.
-pub(crate) fn stdin_for(stdin: &Stdin, path: &Path) -> Option<Text> {
-    if path != Path::new("-") {
+/// What a load of `source` reads for stdin: stdin's text with the whole lines read since taken
+/// onto it ([`take_stdin`]); for a file, nothing.
+pub(crate) fn stdin_for(stdin: &Stdin, source: &Source) -> Option<Text> {
+    if !source.is_stdin() {
         return None;
     }
     let mut feed = stdin.lock().unwrap_or_else(PoisonError::into_inner);
@@ -448,7 +449,7 @@ pub(crate) fn take_stdin(stdin: &Stdin, tx: Option<&Sender<Msg>>) -> Msg {
         let _ = tx.send(Msg::StdinGrew { ended: false });
     }
     Msg::Appended {
-        path: "-".into(),
+        path: Source::Stdin,
         from: from as u64,
         more: Tail {
             text: feed.text.clone().unwrap_or_default(),
@@ -481,7 +482,7 @@ fn file_id(path: &Path) -> Option<FileId> {
 /// reads it; [`Effects::run`] tells a replaced one as long or longer by its inode.
 pub(crate) fn read_on(path: &Path, from: u64, tx: Option<&Sender<Msg>>) -> Msg {
     let appended = |from, more: String| Msg::Appended {
-        path: path.to_owned(),
+        path: Source::File(path.to_owned()),
         from,
         more: Tail {
             text: more.into(),
@@ -565,8 +566,8 @@ fn take(feed: &mut Feed, max: usize) -> bool {
 /// Read a document: `DocLoaded` with its text, or `DocFailed`. An image has no text, and a
 /// binary file fails. A note comes with the notes its embeds name, found by `resolver`, to be
 /// transcluded (OBS-007).
-pub fn load_doc(path: &Path, stdin: Option<&Text>, resolver: &dyn Resolver) -> Msg {
-    match load_doc_head(path, stdin, None) {
+pub fn load_doc(source: Source, stdin: Option<&Text>, resolver: &dyn Resolver) -> Msg {
+    match load_doc_head(source, stdin, None) {
         Msg::DocLoaded {
             path,
             mtime,
@@ -575,8 +576,8 @@ pub fn load_doc(path: &Path, stdin: Option<&Text>, resolver: &dyn Resolver) -> M
             doc,
             ..
         } => {
-            let embeds = match FileType::by_path(&path) {
-                Some(FileType::Markdown) => embed::gather(&path, &text, resolver),
+            let embeds = match path.file().map(|f| (f, FileType::by_path(f))) {
+                Some((file, Some(FileType::Markdown))) => embed::gather(file, &text, resolver),
                 _ => Default::default(),
             };
             Msg::DocLoaded {
@@ -603,41 +604,44 @@ pub struct Head {
 /// [`load_doc`], reading only the `head` of a file that isn't markdown. A note is read whole: a
 /// link's reference definition or a footnote can come after everything that uses it. A file
 /// that is or may be markdown comes with the Obsidian vault it's in (ADR-45).
-pub fn load_doc_head(path: &Path, stdin: Option<&Text>, head: Option<Head>) -> Msg {
-    if path == Path::new("-") {
-        return Msg::DocLoaded {
-            path: path.to_owned(),
-            mtime: None,
-            text: stdin.cloned().unwrap_or_default(),
-            vault: Vault::None,
-            embeds: Default::default(),
-            doc: Computed(None),
-        };
-    }
+pub fn load_doc_head(source: Source, stdin: Option<&Text>, head: Option<Head>) -> Msg {
+    let path = match source {
+        Source::File(path) => path,
+        Source::Stdin => {
+            return Msg::DocLoaded {
+                path: Source::Stdin,
+                mtime: None,
+                text: stdin.cloned().unwrap_or_default(),
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            };
+        }
+    };
     // The time first: a write landing while we read leaves a newer time for the watcher.
-    let mtime = mtime_of(path);
-    let filetype = FileType::by_path(path);
+    let mtime = mtime_of(&path);
+    let filetype = FileType::by_path(&path);
     // An image is read by the image worker; its document is only its name.
     let read = match (&filetype, head) {
-        (Some(FileType::Image), _) => fs::metadata(path).map(|_| Vec::new()),
-        (Some(FileType::Markdown), _) | (_, None) => read_whole(path),
-        (_, Some(head)) => read_head(path, head),
+        (Some(FileType::Image), _) => fs::metadata(&path).map(|_| Vec::new()),
+        (Some(FileType::Markdown), _) | (_, None) => read_whole(&path),
+        (_, Some(head)) => read_head(&path, head),
     };
     match read {
         Ok(bytes) if filetype != Some(FileType::Markdown) && filetype::is_binary(&bytes) => {
             Msg::DocFailed {
-                path: path.to_owned(),
+                path: Source::File(path),
                 error: "binary file".into(),
             }
         }
         Ok(bytes) => {
             // only its name or only its text says it's markdown
             let vault = match filetype {
-                Some(FileType::Markdown) | None => Vault::of(path),
+                Some(FileType::Markdown) | None => Vault::of(&path),
                 Some(_) => Vault::None,
             };
             Msg::DocLoaded {
-                path: path.to_owned(),
+                path: Source::File(path),
                 mtime,
                 // the bytes read, where they were read to (MEM-028)
                 text: utf8::lossy(bytes).into(),
@@ -647,7 +651,7 @@ pub fn load_doc_head(path: &Path, stdin: Option<&Text>, head: Option<Head>) -> M
             }
         }
         Err(e) => Msg::DocFailed {
-            path: path.to_owned(),
+            path: Source::File(path),
             error: e.to_string(),
         },
     }
@@ -967,7 +971,7 @@ mod tests {
         // sparse: nothing is written, and the size alone refuses it, nothing read
         let dir = std::env::temp_dir().join(format!("ada-huge-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let error = |path: &Path, head| match load_doc_head(path, None, head) {
+        let error = |path: &Path, head| match load_doc_head(path.to_owned().into(), None, head) {
             Msg::DocFailed { error, .. } => error,
             other => panic!("{other:?}"),
         };
@@ -1005,7 +1009,8 @@ mod tests {
     fn a_preview_reads_the_head_of_a_text_file() {
         let dir = std::env::temp_dir().join(format!("ada-head-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let text = |path: &Path, head| match load_doc_head(path, None, Some(head)) {
+        let text = |path: &Path, head| match load_doc_head(path.to_owned().into(), None, Some(head))
+        {
             Msg::DocLoaded { text, .. } => text.to_string(),
             other => panic!("{other:?}"),
         };

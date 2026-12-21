@@ -17,10 +17,9 @@ impl State {
         let doc = self
             .doc
             .as_ref()
-            .filter(|d| self.config.live_reload != LiveReload::Off || self.follows(d))
-            .filter(|d| d.path.as_os_str() != "-")?;
+            .filter(|d| self.config.live_reload != LiveReload::Off || self.follows(d))?;
         Some(Cmd::Watch {
-            path: doc.path.clone(),
+            path: doc.source.file()?.to_path_buf(),
             mtime: doc.mtime,
             embeds: doc.embeds.files(),
         })
@@ -38,7 +37,7 @@ impl State {
         };
         // the file, or a note it transcludes (OBS-007): either reads the file again
         let changed = match doc.embeds.0.iter().find(|n| n.path == path) {
-            _ if doc.path == path => doc.mtime != mtime,
+            _ if doc.source.file() == Some(path) => doc.mtime != mtime,
             Some(note) => note.mtime != mtime || doc.changed,
             None => return Vec::new(),
         };
@@ -64,17 +63,17 @@ impl State {
         let Some(doc) = &self.doc else {
             return Vec::new();
         };
-        if doc.path.as_os_str() == "-" {
+        let Some(file) = doc.source.file() else {
             self.status = Some("stdin can't be edited".into());
             return Vec::new();
-        }
+        };
         if doc.filetype == FileType::Image {
             self.status = Some("an image can't be edited".into());
             return Vec::new();
         }
         let line = ScrollAnchor::capture(&doc.layout, self.scroll).map_or(1, |a| a.line);
         vec![Cmd::SpawnEditor {
-            file: doc.path.clone(),
+            file: file.to_path_buf(),
             line,
         }]
     }
