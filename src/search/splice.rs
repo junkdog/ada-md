@@ -8,10 +8,8 @@
 
 use std::ops::Range;
 
-use regex::Regex;
-
 use super::{
-    Cells, MAX_MATCHES, Match, Projection, SearchMap, Texts, Unit, UnitKind, cells, collect,
+    Cells, MAX_MATCHES, Match, Projection, Regex, SearchMap, Texts, Unit, UnitKind, cells, collect,
 };
 use crate::doc::{Doc, Spliced};
 use crate::layout::{Cut, Layout, put, reserve};

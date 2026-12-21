@@ -18,6 +18,8 @@ dependencies = [
  "png",
  "pulldown-cmark",
  "regex",
+ "regex-automata",
+ "regex-syntax",
  "rustix",
  "syntect",
  "tikv-jemallocator",

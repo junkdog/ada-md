@@ -10,7 +10,6 @@ use std::{mem, thread};
 use crate::geom::Size;
 use crate::style::{Color, Kind, Modifier, Style};
 use image::DynamicImage;
-use regex::Regex;
 use unicode_width::UnicodeWidthChar;
 
 use crate::app;
@@ -24,7 +23,7 @@ use crate::layout::{
 };
 use crate::links::{self, Resolved, Resolver, Target};
 use crate::pixels::{self, HalfBlock};
-use crate::search::{Projection, SearchMap};
+use crate::search::{Projection, Regex, SearchMap};
 use crate::theme::{StyleKey, Theme};
 use crate::ui::{Cut, Emit, Painter};
 
@@ -2122,7 +2121,7 @@ mod tests {
     /// one (FEAT-007).
     #[test]
     fn matches_are_marked_and_the_current_line_s_as_current() {
-        let re = Regex::new("foo").unwrap();
+        let re = crate::search::compile("foo").unwrap();
         let (hit, current) = (bg_of(StyleKey::SearchMatch), bg_of(StyleKey::SearchCurrent));
         let out = marked(
             "foo bar\n\nbar [foo](x.md) baz\n\n[link](foo.md)\n",

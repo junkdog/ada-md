@@ -1066,9 +1066,9 @@ mod tests {
     /// `widths`, and its IR), and the old note's layout and searches spliced are the ones its IR
     /// gives; else what differs.
     fn compare(old: &str, new: &str, dialect: Dialect, widths: &[u16]) -> Result<bool, String> {
-        use crate::search::{Projection, SearchMap, compile, rematch};
+        use crate::search::{Projection, Regex, SearchMap, compile, rematch};
         thread_local! {
-            static COMPILED: [regex::Regex; 4] = PATTERNS.map(|p| compile(p).unwrap());
+            static COMPILED: [Regex; 4] = PATTERNS.map(|p| compile(p).unwrap());
         }
         let theme = crate::theme::Theme::builtin();
         let g = &theme.glyphs;

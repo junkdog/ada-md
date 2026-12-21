@@ -16,6 +16,8 @@ dependencies = [
  "memchr",
  "png",
  "regex",
+ "regex-automata",
+ "regex-syntax",
  "rustix",
  "tikv-jemallocator",
  "toml",

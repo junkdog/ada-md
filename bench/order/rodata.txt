@@ -301,9 +301,10 @@
 .rodata..Lanon.92e8892e500b51b4
 .rodata..Lanon.53b724892ea03176
 .rodata..Lanon.a3474044117b25a5
-.rodata..Lswitch.table.ada::theme::load::load_str.3037.rel
-.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3038.rel
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3129.rel
+.rodata..Lswitch.table.ada::theme::load::load_str.3041.rel
+.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3042.rel
+.rodata..Lswitch.table.ada::theme::load::color
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3134.rel
 .rodata..Lanon.2c6c3fde9b598573
 .rodata..Lanon.d294d09aa330d0fa
 .rodata..Lanon.a93f5c6a8e748d14
@@ -354,7 +355,6 @@
 .rodata.<regex_syntax::hir::Hir as core::ops::drop::Drop>::drop
 .rodata.<regex_syntax::ast::parse::NestLimiter<&mut regex_syntax::ast::parse::Parser>>::check
 .rodata.<regex_syntax::ast::Ast as core::ops::drop::Drop>::drop
-.rodata.<regex_syntax::ast::parse::Parser>::parse
 .rodata.<std::sys::process::unix::common::Stdio>::to_child_stdio
 .rodata..Lanon.ef048cae15062258
 .rodata..Lanon.228d889db7b1303c
@@ -414,6 +414,11 @@
 .rodata..Lanon.5a80aaee02860f16
 .rodata..Lanon.c0fd5c7c88757035
 .rodata..Lanon.82ce30c07e569c8a
+.rodata.ada::search::pattern::all_small
+.rodata.ada::search::pattern::rewritten
+.rodata.core::ptr::drop_glue::<core::result::Result<regex_automata::meta::regex::Regex, regex_automata::meta::error::BuildError>>
+.rodata.<regex_syntax::hir::Hir as core::clone::Clone>::clone
+.rodata.<regex_syntax::ast::parse::ParserI<&mut regex_syntax::ast::parse::Parser>>::parse_with_comments
 .rodata..Lanon.56682e1b8871b573
 .rodata.<ada::doc::embed::Offsets>::blocks
 .rodata.<ada::app::State>::links_resolved
@@ -480,13 +485,11 @@
 .rodata.ada_parse::java::code::WORDS
 .rodata..Lanon.b00b92323f7a4634
 .rodata..Lswitch.table.<ada_parse::kotlin::Scan<ada_parse::emit::Runs>>::code_shared
-.rodata..Lanon.8929b2ee56504eaf
 .rodata.ada_parse::java::LEAVES
 .rodata.ada_parse::lang::LABELS
-.rodata.ada_parse::groovy::FLAVORS
 .rodata.ada_parse::kotlin::LEAVES
-.rodata.ada_parse::java::doc::TAG_NAMES
 .rodata.ada_parse::java::code::KEYWORD_OF
+.rodata..Lanon.5d67d7bcf7e47c14
 .rodata..Lanon.af63f14c8602103b
 .rodata..Lswitch.table.ada::theme::load::color.rel
 .rodata..Lanon.8f9b3e3e55c5c146
@@ -683,7 +686,7 @@
 .rodata..Lanon.901c58705f270169
 .rodata..Lswitch.table.<ada_parse::lang::Lang>::label
 .rodata..Lanon.81d23fd7003c2305
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3130.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3135.rel
 .rodata.ada::highlight::names::REGEXES
 .rodata..Lanon.caa83e18f46e5f54
 .rodata..Lanon.125073191daf5431
@@ -706,6 +709,8 @@
 .rodata..Lanon.00462a191343bf78
 .rodata..Lanon.22b0f4914d88b4ff
 .rodata.ada_parse::logs::KINDS
+.rodata..Lanon.4380d624f5690fe3
+.rodata..Lanon.32bc902977d5212d
 .rodata..Lanon.5ab7f26fc80d1f8e
 .rodata.ada_parse::lines_run::<ada_parse::bash::makefile::RunLine>
 .rodata.<ada_parse::bash::makefile::Scan<ada_parse::emit::Runs>>::step

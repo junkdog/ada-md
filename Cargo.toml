@@ -57,6 +57,10 @@ pulldown-cmark = { version = "0.13.6", default-features = false, optional = true
 # Unicode's case folding (smart-case search, the sniffers' `(?i)`) and Perl's classes (`\w`, `\s`, `\d`,
 # `\b`), not the `\p{…}` classes nothing of ada's uses: those tables were a third of regex's size (BIN-004).
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+# regex's engine and parser, already in the tree through it, with the features it gives them: a search takes
+# them apart, so its small classes need no 0.4 MB map a key (SRCH-016).
+regex-automata = { version = "0.4", default-features = false, features = ["std", "meta"] }
+regex-syntax = { version = "0.8", default-features = false, features = ["std"] }
 toml = { version = "1.1", default-features = false, features = ["std", "parse"] }
 unicode-segmentation = "1.13"
 unicode-width = "0.2"

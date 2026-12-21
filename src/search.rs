@@ -8,14 +8,15 @@
 //! rest of all three (`splice`). A file of code or a log is searched in its own text (`file`).
 
 mod file;
+mod pattern;
 mod splice;
 
+pub use pattern::{Regex, compile};
 pub use splice::{NewUnits, rematch, stays_in_line};
 
 use std::ops::Range;
 
 use file::Lines;
-use regex::{Regex, RegexBuilder};
 
 use crate::doc::{Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, UnitId, code_lines};
 use crate::geom;
@@ -544,55 +545,6 @@ pub struct Match {
     pub end: u32,
 }
 
-/// Compile a user pattern. Smart-case: case-insensitive unless the pattern has an uppercase
-/// letter; `\c` forces insensitive and `\C` sensitive. `.` doesn't match a `\r`: no unit holds
-/// one, but the text of a whole file, searched as it is, may have them at its lines' ends.
-pub fn compile(pattern: &str) -> Result<Regex, String> {
-    let mut clean = String::with_capacity(pattern.len());
-    let mut force = None;
-    let mut chars = pattern.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            clean.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('c') => force = Some(true),
-            Some('C') => force = Some(false),
-            Some(n) => {
-                clean.push('\\');
-                clean.push(n);
-            }
-            None => clean.push('\\'),
-        }
-    }
-    let insensitive = force.unwrap_or_else(|| !has_uppercase(&clean));
-    RegexBuilder::new(&clean)
-        .case_insensitive(insensitive)
-        .crlf(true)
-        .size_limit(1 << 23)
-        .build()
-        .map_err(|e| match e {
-            regex::Error::Syntax(s) => s.lines().last().unwrap_or_default().trim().to_owned(),
-            other => other.to_string(),
-        })
-}
-
-/// Uppercase letters outside escapes: `\S` or `\W` don't make a pattern case-sensitive.
-fn has_uppercase(pattern: &str) -> bool {
-    let mut escaped = false;
-    for c in pattern.chars() {
-        if escaped {
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else if c.is_uppercase() {
-            return true;
-        }
-    }
-    false
-}
-
 /// Cells a match covers on one row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cells {
@@ -1081,7 +1033,9 @@ mod tests {
     fn a_search_keeps_perls_classes_and_case_folding() {
         let first = |re: &str, text: &str| {
             let re = compile(re).unwrap();
-            re.find(text).map(|m| m.as_str().to_owned())
+            re.find_iter(text)
+                .next()
+                .map(|m| text[m.range()].to_owned())
         };
         assert_eq!(first(r"\w+", "– über").as_deref(), Some("über"));
         assert_eq!(first(r"\d+", "x ١٢٣").as_deref(), Some("١٢٣"));

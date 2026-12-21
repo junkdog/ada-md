@@ -10,10 +10,8 @@
 
 use std::ops::Range;
 
-use regex::Regex;
-
 use super::splice::stays_in_line;
-use super::{MAX_MATCHES, Match, SearchMap, UnitKind};
+use super::{MAX_MATCHES, Match, Regex, SearchMap, UnitKind};
 use crate::doc::{BlockKind, CodeBlock, Doc, UnitId, line_starts};
 use crate::layout::{block_needs_expanding, expand_tabs_onto, needs_expanding, seek};
 use crate::text::Text;

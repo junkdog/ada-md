@@ -4,12 +4,10 @@
 
 use std::borrow::Cow;
 
-use regex::Regex;
-
 use super::{Cmd, Dir, Document, Growth, Input, State};
 use crate::doc::{LinkId, LinkKind, TableId, UnitId};
 use crate::layout::{Cut, RowKind};
-use crate::search::{self, Match, NewUnits, Projection, UnitKind};
+use crate::search::{self, Match, NewUnits, Projection, Regex, UnitKind};
 
 #[derive(Debug)]
 pub struct Search {
