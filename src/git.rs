@@ -5,9 +5,12 @@
 //! [`run`] reads the outside world and runs in the effect runner; its raw diff text is the
 //! recorded payload (ADR-19). Turning it into [`LineMarks`] is pure and happens in `update`.
 
+use std::env;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 
 use anpa::combinators::{map, right, succeed};
@@ -222,12 +225,40 @@ pub struct Diffs {
     pub untracked: bool,
 }
 
+/// `git`'s path, looked up in `PATH` once: given a bare name, every run would try each entry
+/// before it. A bare `git` when none of the absolute entries has one, for the OS to find.
+fn git_program() -> &'static Path {
+    static GIT: OnceLock<PathBuf> = OnceLock::new();
+    GIT.get_or_init(|| {
+        let exe = format!("git{}", env::consts::EXE_SUFFIX);
+        let runnable = |p: &Path| {
+            p.metadata().is_ok_and(|m| {
+                #[cfg(unix)]
+                let runs = std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0;
+                #[cfg(not(unix))]
+                let runs = true;
+                m.is_file() && runs
+            })
+        };
+        env::var_os("PATH")
+            .and_then(|paths| {
+                env::split_paths(&paths)
+                    .filter(|d| d.is_absolute())
+                    .map(|d| d.join(&exe))
+                    .find(|p| runnable(p))
+            })
+            .unwrap_or_else(|| PathBuf::from("git"))
+    })
+}
+
 fn git(dir: &Path, args: &[&OsStr]) -> Option<String> {
-    let out = Command::new("git")
+    let out = Command::new(git_program())
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // the file's name is a path, never a pattern: `*` or a leading `:` match only themselves
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -237,32 +268,105 @@ fn git(dir: &Path, args: &[&OsStr]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Run the two diffs for `path`, in parallel. `None` outside a work tree, and for a file git ignores: git shows
-/// nothing for one, so neither does the gutter (an ignored note isn't a new one).
+/// Whether git could find a repository from `dir`: a `.git` there or in a directory above it,
+/// along the path as given or the one its links resolve to. It only rules a repository out, so
+/// a file outside every one costs a few `stat`s and no process; git has the last word on the
+/// rest. `GIT_DIR` or `GIT_WORK_TREE` in the environment may place one anywhere.
+fn maybe_in_repo(dir: &Path) -> bool {
+    if env::var_os("GIT_DIR").is_some() || env::var_os("GIT_WORK_TREE").is_some() {
+        return true;
+    }
+    let found = |d: &Path| {
+        d.ancestors()
+            .any(|a| a.join(".git").symlink_metadata().is_ok())
+    };
+    let Ok(dir) = std::path::absolute(dir) else {
+        return true;
+    };
+    // git walks up from the resolved directory: a link into a repository is in it
+    found(&dir) || fs::canonicalize(&dir).is_ok_and(|real| real != dir && found(&real))
+}
+
+/// One file's state, from `git status --porcelain=v2`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    /// Git ignores the file, or a directory it's in.
+    Ignored,
+    Untracked,
+    /// In the index: `staged` when the index differs from `HEAD`, `unstaged` when the working
+    /// tree differs from the index. A conflict is both.
+    Tracked {
+        staged: bool,
+        unstaged: bool,
+    },
+}
+
+/// The first entry of `git status --porcelain=v2` for one file. No entry is a tracked file
+/// with no changes.
+fn status(out: &str) -> Status {
+    for line in out.lines() {
+        match line.as_bytes() {
+            [b'!', ..] => return Status::Ignored,
+            [b'?', ..] => return Status::Untracked,
+            [b'u', ..] => {
+                return Status::Tracked {
+                    staged: true,
+                    unstaged: true,
+                };
+            }
+            // `1 XY …` or `2 XY …` (renamed): X the index against `HEAD`, Y the work tree
+            [b'1' | b'2', b' ', x, y, ..] => {
+                return Status::Tracked {
+                    staged: *x != b'.',
+                    unstaged: *y != b'.',
+                };
+            }
+            _ => {}
+        }
+    }
+    Status::Tracked {
+        staged: false,
+        unstaged: false,
+    }
+}
+
+/// The diffs for `path`. One `git status` says which of them can show anything, and only those
+/// run, two at once when both do; outside every repository nothing runs (INIT-011). `None`
+/// outside a work tree, and for a file git ignores: git shows nothing for one, so neither does
+/// the gutter (an ignored note isn't a new one).
 pub fn run(path: &Path) -> Option<Diffs> {
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
     let name = path.file_name()?;
-    let os = |s: &'static str| OsStr::new(s);
-    git(dir, &[os("rev-parse"), os("--is-inside-work-tree")])?;
-    if git(
-        dir,
-        &[os("ls-files"), os("--error-unmatch"), os("--"), name],
-    )
-    .is_none()
-    {
-        // not in the index: new, unless it's ignored (`check-ignore` exits 0 for an ignored path)
-        if git(dir, &[os("check-ignore"), os("-q"), os("--"), name]).is_some() {
-            return None;
-        }
-        return Some(Diffs {
-            total: String::new(),
-            unstaged: String::new(),
-            untracked: true,
-        });
+    if !maybe_in_repo(dir) {
+        return None;
     }
+    let os = |s: &'static str| OsStr::new(s);
+    // the untracked and ignored files asked for, whatever `status.showUntrackedFiles` says
+    let out = git(
+        dir,
+        &[
+            os("status"),
+            os("--porcelain=v2"),
+            os("--untracked-files=all"),
+            os("--ignored=matching"),
+            os("--"),
+            name,
+        ],
+    )?;
+    let (staged, unstaged) = match status(&out) {
+        Status::Ignored => return None,
+        Status::Untracked => {
+            return Some(Diffs {
+                total: String::new(),
+                unstaged: String::new(),
+                untracked: true,
+            });
+        }
+        Status::Tracked { staged, unstaged } => (staged, unstaged),
+    };
     let diff = [
         os("diff"),
         os("--no-color"),
@@ -275,25 +379,40 @@ pub fn run(path: &Path) -> Option<Diffs> {
         args.extend([base, OsStr::new("--"), name]);
         args
     }
-    let (total, unstaged) = thread::scope(|s| {
-        let unstaged = s.spawn(|| {
-            let mut args = diff.to_vec();
-            args.extend([os("--"), name]);
-            git(dir, &args)
-        });
-        let total = git(dir, &with(&diff, os("HEAD"), name)).or_else(|| {
-            // no commits yet: everything is new relative to the empty tree
-            let empty = git(
-                dir,
-                &[os("hash-object"), os("-t"), os("tree"), os("/dev/null")],
-            )?;
-            git(dir, &with(&diff, OsStr::new(empty.trim()), name))
-        });
-        (total, unstaged.join().ok().flatten())
-    });
+    let unstaged_diff = || {
+        let mut args = diff.to_vec();
+        args.extend([os("--"), name]);
+        git(dir, &args).unwrap_or_default()
+    };
+    let total_diff = || {
+        git(dir, &with(&diff, os("HEAD"), name))
+            .or_else(|| {
+                // no commits yet: everything is new relative to the empty tree
+                let empty = git(
+                    dir,
+                    &[os("hash-object"), os("-t"), os("tree"), os("/dev/null")],
+                )?;
+                git(dir, &with(&diff, OsStr::new(empty.trim()), name))
+            })
+            .unwrap_or_default()
+    };
+    let (total, unstaged) = match (staged, unstaged) {
+        (false, false) => Default::default(),
+        // the index matches `HEAD`, so every change since `HEAD` is unstaged
+        (false, true) => {
+            let unstaged = unstaged_diff();
+            (unstaged.clone(), unstaged)
+        }
+        // the working tree matches the index: nothing is unstaged
+        (true, false) => (total_diff(), String::new()),
+        (true, true) => thread::scope(|s| {
+            let unstaged = s.spawn(unstaged_diff);
+            (total_diff(), unstaged.join().unwrap_or_default())
+        }),
+    };
     Some(Diffs {
-        total: total.unwrap_or_default(),
-        unstaged: unstaged.unwrap_or_default(),
+        total,
+        unstaged,
         untracked: false,
     })
 }
@@ -476,6 +595,55 @@ mod tests {
         assert!(LineMarks::new("", "", false).is_empty());
     }
 
+    #[test]
+    fn status_entries() {
+        let tracked = |staged, unstaged| Status::Tracked { staged, unstaged };
+        assert_eq!(status(""), tracked(false, false));
+        assert_eq!(status("! note.md\n"), Status::Ignored);
+        // a file in an ignored directory: git names the directory
+        assert_eq!(status("! ./\n"), Status::Ignored);
+        assert_eq!(status("? note.md\n"), Status::Untracked);
+        let entry = |xy: &str| format!("1 {xy} N... 100644 100644 100644 0123 4567 note.md\n");
+        assert_eq!(status(&entry(".M")), tracked(false, true));
+        assert_eq!(status(&entry("M.")), tracked(true, false));
+        assert_eq!(status(&entry("MM")), tracked(true, true));
+        // intent to add: nothing staged, the whole file unstaged
+        assert_eq!(status(&entry(".A")), tracked(false, true));
+        assert_eq!(
+            status("2 R. N... 100644 100644 100644 0123 0123 R100 new.md\told.md\n"),
+            tracked(true, false)
+        );
+        assert_eq!(
+            status("u UU N... 100644 100644 100644 100644 0 1 2 note.md\n"),
+            tracked(true, true)
+        );
+        assert_eq!(status("# branch.oid (initial)\n"), tracked(false, false));
+    }
+
+    #[test]
+    fn repositories_are_ruled_out_by_their_dot_git() {
+        let dir = std::env::temp_dir().join(format!("ada-git-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(dir.join("repo/a/b")).unwrap();
+        std::fs::create_dir_all(dir.join("worktree")).unwrap();
+        // a linked work tree or a submodule: `.git` is a file
+        std::fs::write(dir.join("worktree/.git"), "gitdir: elsewhere\n").unwrap();
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        let in_env = env::var_os("GIT_DIR").is_some() || env::var_os("GIT_WORK_TREE").is_some();
+        assert!(maybe_in_repo(&dir.join("repo/a/b")));
+        assert!(maybe_in_repo(&dir.join("repo")));
+        assert!(maybe_in_repo(&dir.join("worktree")));
+        assert_eq!(maybe_in_repo(&dir.join("plain")), in_env);
+        #[cfg(unix)]
+        {
+            // git resolves the directory: a link into a repository is in it
+            std::os::unix::fs::symlink(dir.join("repo/a"), dir.join("plain/link")).unwrap();
+            assert!(maybe_in_repo(&dir.join("plain/link")));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A real repository: a staged edit, then an unstaged one on top.
     #[test]
     fn staged_and_unstaged_in_a_real_repo() {
@@ -523,15 +691,34 @@ mod tests {
             })
         );
         std::fs::write(&file, "a\nb\nc\nd\n").unwrap();
-        assert!(sh(&["add", "note.md"]));
+        // a name git would read as a pattern matches only itself
+        std::fs::write(dir.join("n*.md"), "x\n").unwrap();
+        assert!(sh(&["add", "--", "note.md", ":(literal)n*.md"]));
         assert!(sh(&["commit", "-q", "-m", "init"]));
+        let marks = |path: &Path| {
+            let diffs = run(path).expect("in a repo");
+            LineMarks::new(&diffs.total, &diffs.unstaged, diffs.untracked).marks
+        };
+        use Kind::*;
+        use Stage::*;
+        assert_eq!(
+            run(&file),
+            Some(Diffs {
+                total: String::new(),
+                unstaged: String::new(),
+                untracked: false
+            }),
+            "no changes"
+        );
+        std::fs::write(&file, "a\nb\nc\nD\n").unwrap();
+        assert_eq!(marks(&file), [(4, m(Unstaged, Modified))], "unstaged only");
+        assert_eq!(marks(&dir.join("n*.md")), [], "the pattern's own file");
         std::fs::write(&file, "a\nB\nc\nd\n").unwrap();
         assert!(sh(&["add", "note.md"]));
+        assert_eq!(marks(&file), [(2, m(Staged, Modified))], "staged only");
         std::fs::write(&file, "a\nB\nc\nD\ne\n").unwrap();
         let diffs = run(&file).expect("in a repo");
         let lm = LineMarks::new(&diffs.total, &diffs.unstaged, diffs.untracked);
-        use Kind::*;
-        use Stage::*;
         assert_eq!(
             lm.marks,
             [
