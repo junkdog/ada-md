@@ -112,6 +112,10 @@ LANGS=(
   http 3871 39
   # X-210: Fish, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-20)
   fish 2309 3
+  # X-209: GraphQL, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-20; the cmin 2026-12-21)
+  graphql 1125 2
+  # X-211: Batch File, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-21)
+  batch 1874 2
 )
 typeset -A weight pass
 for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done
