@@ -14,6 +14,8 @@
 # 1.4×): ada's S, M and L jobs and adaref's run at once, one run per job per round, one build on each lane, swapping
 # lanes each round; then the XL jobs on the first lane alone, the two builds in turn, the order flipping each round
 # (two XL jobs at once on CCD0 read search 1.8× slow). 6 rounds (4 for XL), so each build has each side equally often.
+# Then BEN-026's jobs, the two builds in turn on the first lane with b2 on a core of its own (DRV), as full.zsh runs
+# them: every round's `ready` starts, then every round's typed keys, with only DRV held ready.
 # abcmp.py takes each cell's A/B from the rounds' paired ratios, balanced over the sides. With B2_PROFILE=off they take
 # turns on the lanes instead (ABBA). A REF of another layout (OUT/layout.txt: "ccd0", or none for the four lanes over
 # both CCDs before) is refused, as one of another profile, unless B2_AB_ONLY.
@@ -36,6 +38,8 @@ S=${B2_ROOT:-${0:A:h}/root}; REF=${${1:?usage: rerun.zsh REF OUT}:A}; OUT=${${2:
 H=${0:A:h}; B2=$H/target/release/b2
 L=(0,2,4,6 8,10,12,14)   # as lanes.py: CCD0's two lanes
 L2=(1,3,5,7 9,11,13,15)   # their SMT siblings, for B2_AB_PAR
+DRV=16   # b2's own core for the ready and typed jobs, on the other CCD, as full.zsh's
+hold() { [[ $PROFILE != on ]] || sudo -n /usr/local/sbin/b2-bench-profile on $1 $$ || exit 1 }
 mark() {
   local c clocks=()
   for c in 0 2 8 16 24; do clocks+=$(( $(</sys/devices/system/cpu/cpu$c/cpufreq/scaling_cur_freq) / 1000 )); done
@@ -68,13 +72,14 @@ cp $REF/lane*.json(N) $OUT/
 print "ada $(sha256sum < $ADA | cut -c1-16), adaref $(sha256sum < $ADA_REF | cut -c1-16); ref $REF${PAR:+; rounds two at a time (B2_AB_PAR)}" > $OUT/run.log
 
 # the lanes: each of ada's jobs, as mkspec.py writes it now, split into one-run jobs, one spec per round and lane
-# (OUT/run/r<round>/lane0.json and lane1.json at once, then lane-xl.json alone on lane 0's cores)
+# (OUT/run/r<round>/lane0.json and lane1.json at once, then lane-xl.json alone on lane 0's cores; lane-ready.json and
+# lane-typed.json after every round's)
 python3 -I - $H $REF $OUT/run $PROFILE "$PAR" <<'EOF' || exit 1
 import json, os, shutil, subprocess, sys
 h, ref, out, profile, par = sys.argv[1:]
-def mk(binary, name, runs, docs):
-    env = os.environ | {"ADA": binary}
-    jobs = json.loads(subprocess.check_output([sys.executable, "-I", f"{h}/mkspec.py", str(runs), docs, "ada"], env=env))
+def mk(binary, name, runs, docs, *scenario, cpus=""):
+    env = os.environ | {"ADA": binary, "B2_CPUS": cpus}
+    jobs = json.loads(subprocess.check_output([sys.executable, "-I", f"{h}/mkspec.py", str(runs), docs, "ada", *scenario], env=env))
     return [(j | {"name": j["name"].replace("ada-", name + "-", 1), "runs": 1}, runs) for j in jobs]
 ref_jobs = {j["name"] for f in os.listdir(ref) if f.startswith("lane") and f.endswith(".json")
             for j in json.load(open(f"{ref}/{f}"))}
@@ -84,9 +89,12 @@ new = mk(os.environ["ADA"], "ada", rounds[0], "s,m,l"); new_xl = mk(os.environ["
 old = mk(os.environ["ADA_REF"], "adaref", rounds[0], "s,m,l"); old_xl = mk(os.environ["ADA_REF"], "adaref", rounds[1], "xl")
 if any(j["name"] not in ref_jobs for j, _ in new + new_xl):
     sys.exit("rerun: a job of ada's isn't on REF's lanes")
-NAMES = ["lane0", "lane1", "lane-xl"]
+NAMES = ["lane0", "lane1", "lane-xl", "lane-ready", "lane-typed"]
+STARTS = 5   # ready's starts a job a round
+alone = {s: [mk(os.environ[b], n, 1, docs, s, cpus="0,2,4,6") for b, n in (("ADA", "ada"), ("ADA_REF", "adaref"))]
+         for s, docs in (("ready", "l,xl"), ("typed", "m,xl"))}
 for r in range(rounds[0]):
-    lanes = [[], [], []]
+    lanes = [[] for _ in NAMES]
     for k, ((a, n), (b, _)) in enumerate(zip(new, old)):
         if r >= n:
             continue
@@ -97,6 +105,9 @@ for r in range(rounds[0]):
     for (a, n), (b, _) in zip(new_xl, old_xl):   # XL: alone on CCD0, in turn, the order flipping each round
         if r < n:
             lanes[2] += [a, b] if r % 2 == 0 else [b, a]
+    for l, s, runs in zip(lanes[3:], ("ready", "typed"), (STARTS, 1)):
+        for (a, _), (b, _) in zip(*alone[s]):
+            l += [j | {"runs": runs} for j in ((a, b) if r % 2 == 0 else (b, a))]
     if par and r % 2 == 1:   # beside the round before: the jobs reversed, their documents copied from par/corpus;
         # not the XL lane, which runs a round at a time
         os.makedirs(f"{out}/par/corpus", exist_ok=True)
@@ -131,6 +142,17 @@ for (( k = 1; k <= $#rounds; k += step )); do
   done
   mark "b2 ${(j:+:)names} rc=$rc"
 done
+hold ${(j:,:)L},$DRV
+rc=0; for rd in $rounds; do
+  taskset -c $DRV $B2 run $rd/lane-ready.json $rd/lane-ready.jsonl > $rd/lane-ready.log 2>&1 || rc=1
+done
+mark "b2 ready rc=$rc"
+hold $DRV
+rc=0; for rd in $rounds; do
+  taskset -c $DRV $B2 run $rd/lane-typed.json $rd/lane-typed.jsonl > $rd/lane-typed.log 2>&1 || rc=1
+done
+mark "b2 typed rc=$rc"
+hold ${(j:,:)L}
 # each record tagged with its round, for abcmp.py's paired ratios
 python3 -I - $OUT/run/r<->/lane*.jsonl(N) > $OUT/run/new.jsonl <<'EOF'
 import json, sys

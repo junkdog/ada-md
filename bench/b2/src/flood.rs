@@ -95,7 +95,7 @@ pub fn cmd_flood(args: &[String]) -> io::Result<()> {
 
     // before each process when memory is low: the flood starts after startup, so a cold cache costs it nothing
     drop_caches()?;
-    let mut s = Session::spawn(&args[sep + 1..], &base_env(), cwd)?;
+    let mut s = Session::spawn(&args[sep + 1..], &base_env(), cwd, &[])?;
     s.wait_quiet(0.8, 20.0);
     let first_chunk = s.chunks.len();
     let before = threads(s.pid);

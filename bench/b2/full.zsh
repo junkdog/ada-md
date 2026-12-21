@@ -5,12 +5,17 @@
 # lane-xl.json, b2a/, b2p/, b2i/, doctables.md), so it serves as REF for rerun.zsh as it is.
 # The lanes are CCD0's two (BEN-002, 2026-11-03; OUT/layout.txt says "ccd0", none before: four lanes over both CCDs):
 # the S, M and L jobs on both at once, then the XL jobs alone on the first, so no two XL jobs share CCD0's L3.
+# After them, BEN-026's two specs, the viewer on the first lane and b2 on a core of its own (DRV): lane-ready.json
+# (when a document can be used to its end), and lane-typed.json (keys at 30 a second) with only DRV held ready, so the
+# viewer's cores sleep between keys as they do under a person's hands.
 # B2_PROFILE (on by default) holds every lane core ready for the run (b2-bench-profile: EPP performance, no idle
 # state deeper than C1, the clock floor at the top; ada-optimization experiment 28, BEN-04) and writes the profile's
 # id (or off) to OUT/profile.txt: cells made under different profiles don't mix. ADA is copied into OUT and run from there.
 S=${B2_ROOT:-${0:A:h}/root}; OUT=${${1:?usage: full.zsh OUT}:A}   # absolute: the lane specs run ADA from the corpus
 H=${0:A:h}; B2=$H/target/release/b2
 L=(0,2,4,6 8,10,12,14)   # as lanes.py: CCD0's two lanes
+DRV=16   # b2's own core for the ready and typed jobs, on the other CCD: one held ready on CCD0 keeps its L3 awake, and a cold key reads half its cost (BEN-026)
+hold() { [[ $PROFILE != on ]] || sudo -n /usr/local/sbin/b2-bench-profile on $1 $$ || exit 1 }
 [[ -e $OUT ]] && { echo "full: $OUT exists" >&2; exit 1 }
 mkdir -p $OUT/b2
 cp ${ADA:?set ADA} $OUT/ada; export ADA=$OUT/ada
@@ -40,7 +45,7 @@ mark() {
 print "ada $(sha256sum < $ADA | cut -c1-16) ($(git -C $H rev-parse --short HEAD) checked out), profile $PROFILE_ID, binaries ${${DROP:#off}:+read back}${${(M)DROP:#off}:+as cached}" > $OUT/run.log
 
 # lanes.py writes them beside itself; by name, since older layouts' lane2.json and lane3.json may still be there
-python3 -I $H/lanes.py > $OUT/lanes.txt && cp $H/{lane0,lane1,lane-xl}.json $OUT/
+python3 -I $H/lanes.py > $OUT/lanes.txt && cp $H/{lane0,lane1,lane-xl,lane-ready,lane-typed}.json $OUT/
 print ccd0 > $OUT/layout.txt
 mark "b2 start"
 pids=()
@@ -51,8 +56,14 @@ done
 rc=0; for p in $pids; do wait $p || rc=1; done
 mark "b2 lanes end rc=$rc"
 taskset -c $L[1] $B2 run $OUT/lane-xl.json $OUT/lane-xl.jsonl > $OUT/lane-xl.log 2>&1 || rc=1
+mark "b2 xl end rc=$rc"
+hold ${(j:,:)L},$DRV
+taskset -c $DRV $B2 run $OUT/lane-ready.json $OUT/lane-ready.jsonl > $OUT/lane-ready.log 2>&1 || rc=1
+hold $DRV
+taskset -c $DRV $B2 run $OUT/lane-typed.json $OUT/lane-typed.jsonl > $OUT/lane-typed.log 2>&1 || rc=1
+hold ${(j:,:)L}
 mark "b2 end rc=$rc"
-cat $OUT/{lane0,lane1,lane-xl}.jsonl > $OUT/b2/all.jsonl
+cat $OUT/{lane0,lane1,lane-xl,lane-ready,lane-typed}.jsonl > $OUT/b2/all.jsonl
 for part in b2a b2p b2i; do
   mark "$part start"
   env ${(U)part}_OUT=$OUT/$part zsh $H/$part.zsh > $OUT/$part.log 2>&1

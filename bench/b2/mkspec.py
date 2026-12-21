@@ -46,6 +46,8 @@ VIEWERS = {
 ALL = ["paint", "idle", "line", "page", "end", "search", "burst", "reload", "resize"]
 runs = int(sys.argv[1]); docs = sys.argv[2].split(","); viewers = sys.argv[3].split(",")
 scen = sys.argv[4].split(",") if len(sys.argv) > 4 else ALL
+# B2_CPUS=0,2,4,6 pins the viewers alone, for a driver on a core of its own (the typed and ready jobs, BEN-026)
+cpus = [int(c) for c in os.environ.get("B2_CPUS", "").split(",") if c]
 jobs = []
 skip = timeouts.skipped("b2")  # jobs that always hit the paint cap, while the viewer is still that version
 for v in viewers:
@@ -57,7 +59,7 @@ for v in viewers:
         home = f"{S}/home/{v}"
         jobs.append(dict(name=f"{v}-{d}", cmd=vv["cmd"] + [f"{d}.md"], cwd=S + "/corpus", file=f"{d}.md", runs=runs,
                          keys=vv["keys"], scenarios=sc, reload_from=DOCS[d]["first"], paint_cap=90 if d == "xl" else 20,
-                         idle_runs=3,
+                         idle_runs=3, **({"cpus": cpus} if cpus else {}),
                          env={"XDG_CONFIG_HOME": home + "/config", "XDG_DATA_HOME": home + "/data",
                               "XDG_STATE_HOME": home + "/state", "XDG_CACHE_HOME": home + "/cache",
                               # a viewer that writes under $HOME whatever XDG says gets its own

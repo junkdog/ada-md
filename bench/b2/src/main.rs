@@ -8,6 +8,8 @@
 //!   b2 flood CWD RATE SECS DOWN UP N -- CMD...
 //!                                            scroll at RATE keys/s (0: as fast as the pty takes them) for SECS,
 //!                                            N x DOWN then N x UP; one JSON line (see src/flood.rs)
+//!   b2 echo BYTES WORD                       a viewer that does nothing: WORD on its screen, a frame of BYTES bytes
+//!                                            for each key, `q` quits. The `typed` scenario's floor (see src/echo.rs)
 //!
 //! SPEC is a list of jobs (see mkspec.py):
 //!   {"name": "ada-l", "cmd": [...], "env": {...}, "cwd": ".../corpus", "file": "l.md", "runs": 5,
@@ -24,11 +26,23 @@
 //! `refollow_*`, and `hwm_nav1_kib` the peak after the first pass. With `nav_busy`, each document is searched for
 //! its word and resized to 90 columns and back before the first pass leaves it.
 //!
+//! Two scenarios stand alone in a job of their own, whose records hold only their own fields, so they can sit
+//! beside the other jobs' in one file (BEN-026):
+//! - `typed`: `steps` line keys, then `steps` page keys, at 30 a second, `typed_rounds` times. Each key is timed as
+//!   `line` and `page` are (`typed_line_*`, `typed_page_*`), but comes at a person's rate, on cores that may have
+//!   gone to sleep since the last one, if the caller leaves them to.
+//! - `ready`: the end key goes the moment `first` shows, and `ready_ms` is from the launch to `end_sentinel` on the
+//!   screen: when the whole document can be used, where `settle_ms` is only the last frame drawn unasked. A viewer
+//!   that drops the key while it loads gets it again every 100 ms.
+//!
+//! `cpus` pins the viewer alone, so the driver can run on cores of its own (`taskset` on `b2`).
+//!
 //! A reader thread owns the pty master's read side: it timestamps every chunk (CLOCK_MONOTONIC) and answers
 //! terminal queries the way a non-kitty truecolor terminal would. The main thread only writes input and records
 //! when. Afterwards every chunk is replayed through vt100 to find when the screen first showed each sentinel,
 //! so the emulator's cost never lands inside a measurement.
 
+mod echo;
 mod flood;
 mod pty;
 mod replay;
@@ -132,11 +146,20 @@ struct Job {
     /// than that to quit, and its exit path went untraced (BEN-025).
     #[serde(default)]
     exit_wait: f64,
+    /// The CPUs the viewer runs on; empty (the default), the driver's own.
+    #[serde(default)]
+    cpus: Vec<usize>,
+    /// For `typed`: how many times the line keys and the page keys go.
+    #[serde(default = "three")]
+    typed_rounds: usize,
 }
 
 fn two() -> f64 {
     2.0
 }
+
+/// How long the `ready` scenario asks for the end, in s.
+const READY_CAP: f64 = 10.0;
 
 fn five() -> usize {
     5
@@ -154,6 +177,11 @@ fn twenty() -> f64 {
 impl Job {
     fn has(&self, scenario: &str) -> bool {
         self.scenarios.iter().any(|s| s == scenario)
+    }
+
+    /// Whether the job is one of the scenarios that stand alone.
+    fn alone(&self) -> bool {
+        self.has("typed") || self.has("ready")
     }
 }
 
@@ -242,7 +270,7 @@ fn run_job(job: &Job, out: &mut File) -> io::Result<()> {
         let mut rec = Map::new();
         rec.insert("name".into(), json!(job.name));
         rec.insert("run".into(), json!(run));
-        let mut s = Session::spawn(&job.cmd, &env, &cwd)?;
+        let mut s = Session::spawn(&job.cmd, &env, &cwd, &job.cpus)?;
         let result = script(job, run, &mut s, &mut rec, &path, &original);
         s.close(&job.keys.quit, job.exit_wait);
         fs::write(&path, &original)?;
@@ -250,6 +278,14 @@ fn run_job(job: &Job, out: &mut File) -> io::Result<()> {
             rec.insert("error".into(), json!(e.to_string()));
         }
         analyze(job, &s, &mut rec);
+        if job.alone() {
+            // a start or a session cut to one scenario: its paint, peak and totals aren't the other jobs'
+            rec.retain(|k, _| {
+                ["name", "run", "error", "died"].contains(&k.as_str())
+                    || k.starts_with("typed_")
+                    || k.starts_with("ready_")
+            });
+        }
         writeln!(out, "{}", Value::Object(rec.clone()))?;
         out.flush()?;
         let brief: Map<String, Value> = rec
@@ -275,6 +311,21 @@ fn script(
     original: &[u8],
 ) -> io::Result<()> {
     let keys = &job.keys;
+    if job.has("ready") {
+        if !s.wait_shown(&job.first, job.paint_cap) {
+            return Err(io::Error::other("never painted"));
+        }
+        // a viewer may drop a key it gets while it loads (mdfried, leaf on XL): asked again, as a reader would
+        let end = now() + READY_CAP;
+        s.send(&(keys.setup.concat() + &keys.end), "ready");
+        while !s.wait_shown(&job.end_sentinel, 0.1) && !s.eof && now() < end {
+            s.send(&keys.end, "ready");
+        }
+        s.wait_stable(0.3, 5.0, None);
+        rec.insert("ready_cpu_ms".into(), json!(s.cpu_ms()?));
+        s.mark("done");
+        return Ok(());
+    }
     // paint: wait for the first screen, then for it to hold still for 0.6 s (as B1b)
     let settled = s.wait_stable(0.6, job.paint_cap, Some(&job.first));
     rec.insert("settle_capped".into(), json!(!settled));
@@ -311,6 +362,20 @@ fn script(
             rec.insert(format!("{kind}_cpu_ms"), json!(s.cpu_ms()? - t1));
             s.send(&keys.home, "home");
             s.wait_stable(0.3, 5.0, None);
+        }
+    }
+    if job.has("typed") {
+        for round in 0..job.typed_rounds {
+            for (kind, key) in [("typed_line", &keys.line), ("typed_page", &keys.page)] {
+                for i in 0..job.steps {
+                    let next = s.send(key, format!("{kind}:{round}:{i}")) + 1.0 / 30.0;
+                    while now() < next {
+                        s.pump(next - now());
+                    }
+                }
+                s.send(&keys.home, "home");
+                s.wait_stable(0.3, 5.0, None);
+            }
         }
     }
     if job.has("end") {
@@ -500,8 +565,19 @@ fn analyze(job: &Job, s: &Session, rec: &mut Map<String, Value>) {
             _ => None,
         };
         if [
-            "line", "page", "resize", "end", "search", "reload", "endhome", "busy", "follow",
-            "refollow", "back",
+            "line",
+            "page",
+            "resize",
+            "end",
+            "search",
+            "reload",
+            "endhome",
+            "busy",
+            "follow",
+            "refollow",
+            "back",
+            "typed_line",
+            "typed_page",
         ]
         .contains(&kind)
         {
@@ -516,6 +592,18 @@ fn analyze(job: &Job, s: &Session, rec: &mut Map<String, Value>) {
             let c0 = s.mark_cpu[idx];
             let c1 = s.mark_cpu.get(idx + 1).copied().flatten();
             push(format!("{kind}_cpu"), json!(c0.zip(c1).map(|(a, b)| b - a)));
+        } else if kind == "ready" {
+            let r = rp.scan(ch, t, t_next, Some(&job.end_sentinel));
+            let at = (t - s.t0) * 1e3;
+            rec.entry("ready_key_ms").or_insert(json!(at));
+            // the first of the keys whose span shows it
+            if rec.get("ready_ms").is_none_or(Value::is_null) {
+                rec.insert("ready_ms".into(), json!(r.shown.map(|x| x + at)));
+                rec.insert(
+                    "ready_chunk_ms".into(),
+                    json!(r.shown_chunk.map(|x| x + at)),
+                );
+            }
         } else if label == "burst:last" {
             let first_burst = marks
                 .iter()
@@ -616,7 +704,7 @@ fn cmd_probe(args: &[String]) -> io::Result<()> {
         return Err(io::Error::other("usage: b2 probe CWD KEY... -- CMD..."));
     };
     let (keys, cmd) = (&args[1..sep], &args[sep + 1..]);
-    let mut s = Session::spawn(cmd, &base_env(), cwd)?;
+    let mut s = Session::spawn(cmd, &base_env(), cwd, &[])?;
     s.wait_quiet(0.6, 20.0);
     let mut rp = Replay::new();
     let mut dump = |s: &Session, label: &str| {
@@ -684,8 +772,9 @@ fn main() {
         Some("floor") => cmd_floor(rest),
         Some("probe") => cmd_probe(rest),
         Some("flood") => flood::cmd_flood(rest),
+        Some("echo") => echo::cmd_echo(rest),
         _ => Err(io::Error::other(
-            "usage: b2 run|floor|probe|flood ... (see src/main.rs)",
+            "usage: b2 run|floor|probe|flood|echo ... (see src/main.rs)",
         )),
     };
     if let Err(e) = result {

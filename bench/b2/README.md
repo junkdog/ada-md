@@ -47,14 +47,20 @@ alone isn't enough, and the Obsidian viewers missed the 2026-11-25 run that way,
 
 ```zsh
 B2=bench/b2/target/release/b2
-python3 -I bench/b2/lanes.py   # writes lane0.json, lane1.json and lane-xl.json
+python3 -I bench/b2/lanes.py   # writes lane0.json, lane1.json, lane-xl.json, lane-ready.json and lane-typed.json
 L=(0,2,4,6 8,10,12,14)   # CCD0's two lanes, one thread per physical core
 sudo -n /usr/local/sbin/b2-bench-profile on ${(j:,:)L} $$   # hold the cores ready, as full.zsh does (below)
 for i in 0 1; do
   taskset -c $L[i+1] $B2 run bench/b2/lane$i.json $B2_ROOT/b2/lane$i.jsonl &
 done; wait
 taskset -c $L[1] $B2 run bench/b2/lane-xl.json $B2_ROOT/b2/lane-xl.jsonl   # the XL jobs after, on the first alone
-cat $B2_ROOT/b2/{lane0,lane1,lane-xl}.jsonl > $B2_ROOT/b2/all.jsonl
+# b2 on a core of the other CCD, the viewers on the first lane (their specs pin them)
+sudo -n /usr/local/sbin/b2-bench-profile on ${(j:,:)L},16 $$
+taskset -c 16 $B2 run bench/b2/lane-ready.json $B2_ROOT/b2/lane-ready.jsonl
+sudo -n /usr/local/sbin/b2-bench-profile on 16 $$   # b2's core alone: the viewers' sleep between keys
+taskset -c 16 $B2 run bench/b2/lane-typed.json $B2_ROOT/b2/lane-typed.jsonl
+sudo -n /usr/local/sbin/b2-bench-profile on ${(j:,:)L} $$
+cat $B2_ROOT/b2/{lane0,lane1,lane-xl,lane-ready,lane-typed}.jsonl > $B2_ROOT/b2/all.jsonl
 python3 -I bench/b2/report.py $B2_ROOT/b2/all.jsonl; python3 -I bench/b2/rank.py
 zsh bench/b2/b2a.zsh && python3 -I bench/b2/b2a_report.py
 zsh bench/b2/b2p.zsh   # the previewer files: code, a log, huge files; whole and under a preview's budget
@@ -73,6 +79,30 @@ jobs at once on CCD0 read search 1.8×): the S, M and L jobs on both at once, th
 run (2026-11-03: the two lanes 28.4, the XL jobs alone 14.7), where the four lanes over both CCDs before took
 about 18; print mode another 4.6, the previewer files 14.1, images 6.9 and the mermaid diagrams 3.4: about 72
 minutes in all, without the cells that always hit their cap.
+
+### Typed keys, and when a document is ready
+
+Two scenarios run in jobs of their own (BEN-026, 2026-12-21), after the XL jobs. Their records hold only their own
+fields, so they sit in `all.jsonl` beside the lanes' under the same names. `doctables.py` gives them tables of their
+own; they aren't among the 84 cells ada's rank is counted over.
+
+- **`typed`: keys at 30 a second, the viewer's cores left to sleep.** The lanes' keys find cores held awake at full
+  clock, which no one's keys do. Each run goes 3 times through 20 line keys and 20 page keys, 33 ms apart, on M (ada
+  on XL too). A key's CPU then reads 6–10× the lanes' for ada: the same instructions, on caches gone cold and a
+  clock that hasn't ramped (ada-optimization, experiment 189). So what lowers these cells is less code and data
+  touched a key. `b2 echo` runs beside the viewers as the floor: a program that answers each key with 100 bytes.
+- **`ready`: from the launch to the document's end on the screen,** the end key pressed the moment the first screen
+  shows, on L and XL, the cores held ready as in the lanes. `settle_ms` is only the last frame a viewer draws unasked:
+  ada's XL settles at 5 ms and still lays out the rest until 15. A viewer that drops keys while it loads (mdfried,
+  leaf on XL) gets the key again every 100 ms, for 10 s; leaf's XL cell stays empty, as its `end` does.
+
+`b2` runs on CPU 16, on the other CCD from the viewers, held ready so that its own wake isn't in the wall time. On the
+viewers' CCD, a core held ready keeps their L3 awake and a cold key reads half its cost.
+
+Typed keys are noisy. Of two builds that turned out level, a round's median ran from 0.20 to 0.39 ms of CPU and from
+0.26 to 0.81 of wall; 4 rounds read one of them 20–30% ahead, 8 rounds' median ratios put them within 4%. So
+`rerun.zsh` alternates the builds over 6 rounds and `abcmp.py` takes medians of the ratios: a small change still won't
+show here. `ready` holds within ±3%.
 
 ### The 2-minute cap
 
@@ -190,7 +220,8 @@ specs, `b2a/`, `b2p/`, `b2i/`; `full.zsh` writes one, `merge.py` builds one from
 becomes one, the next rerun's REF; a REF of the older four-lane layout is refused unless `B2_AB_ONLY`. ada's jobs
 are split into one-run jobs, one per round. With the profile, ada's S, M and L jobs and `adaref`'s at once on
 CCD0's two lanes, swapping lanes each round, then the XL pairs in turn on the first lane alone, the order flipping
-each round, for 6 rounds (4 for XL): an even count, so each build has each side equally often (BEN-002). Five rounds of
+each round, for 6 rounds (4 for XL): an even count, so each build has each side equally often (BEN-002). After them
+come the `ready` starts (5 a job a round) and the typed keys (once a job a round), the builds in turn. Five rounds of
 that took 15 minutes. With `B2_PROFILE=off`, the two take turns on ada's lanes, 5 rounds (3 for XL; 24 minutes).
 Print, the previewer files and images run both in one `hyperfine` call.
 
@@ -228,9 +259,10 @@ done
 | File | Purpose |
 |---|---|
 | `src/` (`b2`) | pty driver: a reader thread timestamps output and answers terminal queries in order; afterwards, vt100 replays each run to find when the screen showed what |
+| `src/echo.rs` | `b2 echo`: a viewer that only answers keys, the typed keys' floor |
 | `src/flood.rs` | `b2 flood`: keys at a fixed rate, frames, CPU per thread and latency per key |
 | `mkspec.py` | jobs: viewers, their keys, documents and sentinels |
-| `lanes.py` | splits the jobs over CCD0's two lanes, the XL jobs into a third spec run after them |
+| `lanes.py` | splits the jobs over CCD0's two lanes, the XL jobs into a third spec run after them; the `ready` and `typed` jobs into two more |
 | `report.py`, `rank.py` | tables, and where ada isn't first |
 | `doctables.py` | the vault notes' B2 tables in their layout: × columns, the best value per column bold, ranks, the cold resize |
 | `plot.py`, `plots/b2.gnuplot` | the charts' data, which the site draws (`site/perf.py`): `plots/interactive.dat`, `print.dat` (also gnuplot's `interactive.png` and `print.png`, which the README no longer shows and nothing redraws), `previewer.dat`, `images.dat` and `mermaid.dat` (the site only; `mermaid.dat` is `compare`'s, from the record set, stamped; `B2P_DIRS` and `B2I_DIRS` merge reruns as for `doctables.py`, and a second argument stamps `previewer.dat` when some files were rerun at another commit: `plot.py 137570c "137570c, logs e9ec3b7"`) |

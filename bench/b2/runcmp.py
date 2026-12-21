@@ -23,7 +23,7 @@ def load(path):
 
 def cells(runs):
     dt.runs = runs
-    return {(v, d, f): x for v in dt.V for d in dt.DOCS for f in dt.RANKED if (x := dt.val(v, d, f)) is not None}
+    return {(v, d, f): x for v in dt.V for d in dt.DOCS for f in dt.RANKED + dt.ALONE if (x := dt.val(v, d, f)) is not None}
 
 
 old, new = cells(load(sys.argv[1])), cells(load(sys.argv[2]))

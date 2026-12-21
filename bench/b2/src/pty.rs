@@ -133,7 +133,13 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn spawn(cmd: &[String], env: &BTreeMap<String, String>, cwd: &str) -> io::Result<Session> {
+    /// `cpus`: the CPUs the viewer may run on; empty, the driver's own.
+    pub fn spawn(
+        cmd: &[String],
+        env: &BTreeMap<String, String>,
+        cwd: &str,
+        cpus: &[usize],
+    ) -> io::Result<Session> {
         let (master, slave) = open_pty(ROWS, COLS)?;
         let mut c = Command::new(&cmd[0]);
         c.args(&cmd[1..])
@@ -143,8 +149,19 @@ impl Session {
             .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))
             .stderr(Stdio::from(slave));
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        for &cpu in cpus {
+            if cpu >= libc::CPU_SETSIZE as usize {
+                return Err(io::Error::other(format!("no CPU {cpu}")));
+            }
+            unsafe { libc::CPU_SET(cpu, &mut set) };
+        }
+        let pin = !cpus.is_empty();
         unsafe {
-            c.pre_exec(|| {
+            c.pre_exec(move || {
+                if pin && libc::sched_setaffinity(0, size_of_val(&set), &set) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -250,6 +267,24 @@ impl Session {
             }
         }
         false
+    }
+
+    /// Pumps until the emulated screen shows `need` (true), or `cap` s pass, looking after every chunk: for a key
+    /// that has to go the moment a word shows, where `wait_stable` first waits out the burst.
+    pub fn wait_shown(&mut self, need: &str, cap: f64) -> bool {
+        let end = now() + cap;
+        loop {
+            if self.live.i < self.chunks.len() {
+                self.live.advance_to(&self.chunks, f64::INFINITY);
+                if self.live.text().contains(need) {
+                    return true;
+                }
+            }
+            if self.eof || now() >= end {
+                return false;
+            }
+            self.pump(end - now());
+        }
     }
 
     fn mark_inner(&mut self, label: String) -> f64 {

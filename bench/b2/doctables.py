@@ -31,7 +31,7 @@ for line in open(f"{S}/b2/all.jsonl"):
 # the last, and only when every record has it, so a merge of new reruns into older records stays on one rule. Not the
 # default: ada's second frame (its git gutter) changes the text too, and a viewer's ticking status line (mdfried's
 # page count) holds "text final" back for a second.
-FRAME = os.environ.get("B2_RANK") == "frame" and bool(runs) and all("first_frame_ms" in r for rs in runs.values() for r in rs)
+FRAME = os.environ.get("B2_RANK") == "frame" and bool(runs) and all("first_frame_ms" in r for rs in runs.values() for r in rs if "first_ms" in r)
 FIRST, SHOWN = ("first_frame_ms", "frame") if FRAME else ("first_ms", "shown")
 
 
@@ -73,6 +73,10 @@ F = {
     "reload": lambda r: pr(r, "reload", SHOWN, all_shown=True), "reload CPU": lambda r: pr(r, "reload", "cpu"),
     "lag": lambda r: r.get("burst_lag_ms"), "burst CPU": lambda r: r.get("burst_cpu_ms"),
     "session CPU": lambda r: r.get("total_cpu_ms"), "session wall": lambda r: r.get("total_wall_ms"),
+    # BEN-026: keys at 30 a second on cores left to sleep, and when the end can be shown; records of their own
+    "typed line": lambda r: pr(r, "typed_line", "done", True), "typed line CPU": lambda r: pr(r, "typed_line", "cpu", True),
+    "typed page": lambda r: pr(r, "typed_page", "done", True), "typed page CPU": lambda r: pr(r, "typed_page", "cpu", True),
+    "ready": lambda r: r.get("ready_ms"), "ready CPU": lambda r: r.get("ready_cpu_ms"),
 }
 
 
@@ -87,7 +91,7 @@ def excluded(v, d, facet):
 def val(v, d, facet):
     if excluded(v, d, facet):
         return None
-    if facet in ("end CPU", "search CPU", "reload CPU") and val(v, d, facet.split()[0]) is None:
+    if facet in ("end CPU", "search CPU", "reload CPU", "ready CPU") and val(v, d, facet.split()[0]) is None:
         return None  # the sentinel never showed: the CPU measures something else
     return med([F[facet](r) for r in runs.get((v, d), [])])
 
@@ -150,6 +154,7 @@ def fm():
     print(matrix([(f"Lag {U(d)}", d, "lag", 1) for d in DOCS], times=False, bold=False))
     print()
     print(matrix([(f"CPU {U(d)}", d, "burst CPU", 1) for d in DOCS]))
+    typed_and_ready()
     print("\n#### Terminal bandwidth and whole-session CPU\n")
     rows = []
     for v in V:
@@ -161,6 +166,22 @@ def fm():
     print(table(["Viewer", "Page S (KB)", "Page L (KB)", "Session L CPU (s)", "Session L wall (s)", "Session L CPU %",
                  "Session XL CPU (s)", "Session XL wall (s)", "Session XL CPU %"], rows))
     printmode()
+
+
+def typed_and_ready():
+    """BEN-026's cells, for records that have them (since 2026-12-21)."""
+    if val("ada", "m", "typed line") is not None:
+        print("\n#### Keys at 30 a second, the viewer's cores left to sleep between them (ms)\n")
+        cols = [(f"{h} {d.upper()}", d, f, 1) for d in ("m", "xl") for k in ("line", "page")
+                for h, f in ((k.capitalize(), f"typed {k}"), (f"{k.capitalize()} CPU", f"typed {k} CPU"))]
+        print(matrix(cols))
+        f = [fmt(med([F[x](r) for r in runs.get(("floor", "m"), [])])) for x in ("typed line", "typed line CPU")]
+        if all(f):
+            print(f"\nThe floor, a program that only answers each key with 100 bytes (`b2 echo`): {f[0]} ms, {f[1]} of CPU.")
+    if val("ada", "xl", "ready") is not None:
+        print("\n#### Ready: from the launch to the document's end on the screen, asked for at first paint (ms)\n")
+        print(matrix([(f"{h} {d.upper()}", d, f, 1) for h, f in (("Ready", "ready"), ("CPU", "ready CPU"))
+                      for d in ("l", "xl")]))
 
 
 def killed(x):
@@ -248,6 +269,8 @@ STANDS = [("first paint", "first", "startup CPU"), ("line scroll", "line", "line
 RANKED = ["first", "settled", "startup CPU", "rss", "idle CPU", "wakeups", "line", "line CPU", "page", "page CPU",
           "page bytes", "end", "end CPU", "search", "search CPU", "resize", "resize CPU", "reload", "reload CPU",
           "lag", "burst CPU"]
+# measured since BEN-026 on some documents only, and not in the count of cells ada is first in
+ALONE = ["typed line", "typed line CPU", "typed page", "typed page CPU", "ready", "ready CPU"]
 
 
 def rank(d, facet):

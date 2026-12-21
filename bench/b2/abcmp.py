@@ -54,7 +54,9 @@ def show(head, rows):
 def paired(rounds, d, f):
     """new/old from the rounds' paired ratios: rerun.zsh's side-by-side rounds put ada on one lane and adaref on the
     other, swapping each round, so a lane's own pull (20–40% on single cells) multiplies one way in the odd rounds
-    and the other in the even ones; the mean of each side's mean log ratio cancels it."""
+    and the other in the even ones; the mean of each side's mean log ratio cancels it. Each side's median for the
+    typed keys, whose cores sleep: one round in eight or so reads 1.4x or more (experiment 189)."""
+    mid = st.median if f.startswith("typed") else st.mean
     logs = {0: [], 1: []}
     for rnd, runs in rounds.items():
         dt.runs = runs
@@ -63,7 +65,7 @@ def paired(rounds, d, f):
             logs[rnd % 2].append(math.log(a / b))
     if not (logs[0] and logs[1]):
         return None
-    return math.exp((st.mean(logs[0]) + st.mean(logs[1])) / 2)
+    return math.exp((mid(logs[0]) + mid(logs[1])) / 2)
 
 
 print(f"## Lanes: cells where ada's new/old is outside 1 ± {th}\n")
@@ -78,7 +80,7 @@ if by_round:
     print("new/old: each cell's paired per-round ratios, balanced over the two sides\n")
 rows = []
 for d in dt.DOCS:
-    for f in dt.RANKED:
+    for f in dt.RANKED + dt.ALONE:
         dt.runs = now
         new, old = dt.val("ada", d, f), dt.val("adaref", d, f)
         ab = paired(by_round, d, f) if by_round else ratio(new, old)

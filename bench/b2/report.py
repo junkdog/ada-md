@@ -19,7 +19,7 @@ for l in open(sys.argv[1]):
     runs[(v, d)].append(r)
 # BEN-003 (2026-11-03): first paint, end, search and reload rank on when the screen's text is final, if every record
 # has those times (doctables.py says why)
-FRAME = os.environ.get("B2_RANK") == "frame" and bool(runs) and all("first_frame_ms" in r for rs in runs.values() for r in rs)
+FRAME = os.environ.get("B2_RANK") == "frame" and bool(runs) and all("first_frame_ms" in r for rs in runs.values() for r in rs if "first_ms" in r)
 FIRST, SHOWN = ("first_frame_ms", "frame") if FRAME else ("first_ms", "shown")
 
 
