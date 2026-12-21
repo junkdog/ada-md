@@ -1624,7 +1624,7 @@ impl State {
         self.scroll = 0;
         match kept {
             (Some(units), rows) => self.rematch_new(&units, rows),
-            _ => self.rematch(),
+            _ => self.rematch_loaded(),
         }
         cmds.extend(self.highlight_all());
         cmds.extend(self.image_jobs());
@@ -2136,6 +2136,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     let comes = msg.keeps_following();
     let cmds = update_msg(state, msg);
     state.keep_following(comes);
+    state.keep_matches_near();
     cmds
 }
 
@@ -5183,6 +5184,143 @@ mod tests {
         assert!(state.take_redraw());
         update(&mut state, last);
         assert!(!state.take_redraw(), "once");
+    }
+
+    /// Past the matches that are kept, those around the screen are (SRCH-015): wherever a search
+    /// starts from, the view goes to, `n` and `N` lead or a reload comes back to, the screen shows
+    /// every match on it, those in links' hidden text too. The first frame lands where the whole
+    /// search does, and `n` and `N` wrap at the text's ends, not at those of the matches kept.
+    #[test]
+    fn past_the_matches_kept_those_near_the_screen_are_found() {
+        let paragraphs = crate::search::MAX_MATCHES / 32;
+        let note: String = (0..paragraphs)
+            .map(|i| match i % 9 {
+                0 => format!(
+                    "[link {i}](e/e{i}e.md) {}[^{i}]\n\n[^{i}]: e\n\n",
+                    "e ".repeat(40)
+                ),
+                _ => "e ".repeat(50) + "\n\n",
+            })
+            .collect();
+        let code = "e ".repeat(50) + "\n";
+        for (path, text) in [("t.md", note), ("t.txt", code.repeat(paragraphs))] {
+            let re = crate::search::compile("e").unwrap();
+            // the cells of the matches on screen, and those `search::head` finds there
+            let shows_all = |state: &State, what: &str| {
+                let doc = state.doc.as_ref().unwrap();
+                let search = state.search.as_ref().unwrap();
+                let rows = state.scroll..state.scroll + state.viewport_height();
+                let map = doc.search_map.as_ref().unwrap();
+                let (matches, shown) = crate::search::head(map, &re, &doc.layout, rows.clone());
+                let cells = |p: &crate::search::Projection, m: &[crate::search::Match]| {
+                    (p.on_rows(rows.clone()).iter())
+                        .map(|c| (c.row, c.cols.clone(), c.hidden, m[c.at as usize]))
+                        .collect::<Vec<_>>()
+                };
+                let want = cells(&shown, &matches);
+                assert!(!want.is_empty(), "{path}, {what}");
+                assert!(
+                    cells(&search.projection, &search.matches) == want,
+                    "{path}, {what}, at row {}",
+                    state.scroll
+                );
+            };
+            let picked = |state: &State| {
+                let search = state.search.as_ref().unwrap();
+                search.current.map(|at| search.matches[at as usize])
+            };
+            for at in 0..4 {
+                let open = |head_first: bool| {
+                    let mut state = loaded("", 80, 20);
+                    load_at(&mut state, path, &text);
+                    state.scroll = state.max_scroll() * at / 3;
+                    state.head_first = head_first;
+                    update(&mut state, Msg::SearchOpen);
+                    let (pattern, cursor) = ("e".into(), Cursor::END);
+                    update(&mut state, Msg::SearchInput { pattern, cursor });
+                    state
+                };
+                let what = format!("from {at}/3");
+                let (mut state, mut head) = (open(false), open(true));
+                let from = state.scroll;
+                assert_eq!(from, state.max_scroll() * at / 3, "it's on the screen");
+                assert!(head.search_partial());
+                shows_all(&state, &what);
+                assert_eq!((head.scroll, picked(&head)), (from, picked(&state)));
+                for state in [&mut state, &mut head] {
+                    update(state, Msg::SearchSubmit);
+                }
+                assert!(found(&head) == found(&state), "{path}, {what}");
+                assert_eq!((head.scroll, picked(&head)), (from, picked(&state)));
+
+                // wherever the view goes, and on from there
+                let max = state.max_scroll();
+                for to in [max / 2, max, max / 5, 0, max - max / 7] {
+                    state.scroll = to;
+                    update(
+                        &mut state,
+                        Msg::Scroll {
+                            by: ScrollBy::Rows(0),
+                        },
+                    );
+                    shows_all(&state, &format!("{what}, scrolled to {to}"));
+                    for dir in [Dir::Prev, Dir::Next, Dir::Next, Dir::Prev, Dir::Prev] {
+                        update(&mut state, Msg::SearchNext { dir });
+                        shows_all(&state, &format!("{what}, {dir:?} from {to}"));
+                    }
+                }
+
+                // around the ends
+                state.scroll = 0;
+                update(
+                    &mut state,
+                    Msg::Scroll {
+                        by: ScrollBy::Rows(0),
+                    },
+                );
+                update(&mut state, Msg::SearchNext { dir: Dir::Next });
+                let first = picked(&state).unwrap();
+                // the note's in what its first link hides, on the link; the file's in its first line
+                let map = state.doc.as_ref().unwrap().search_map.as_ref().unwrap();
+                match map.kind(first.unit) {
+                    Some(crate::search::UnitKind::Hidden { owner }) => {
+                        assert_eq!((path, owner, first.start), ("t.md", 0, 0));
+                    }
+                    kind => {
+                        assert_eq!((path, first.unit, first.start), ("t.txt", 0, 0), "{kind:?}");
+                    }
+                }
+                state.status = None;
+                update(&mut state, Msg::SearchNext { dir: Dir::Prev });
+                assert!(state.status.is_some(), "wrapped");
+                assert_eq!(state.scroll, state.max_scroll(), "{path}, {what}");
+                shows_all(&state, "the end");
+                state.status = None;
+                update(&mut state, Msg::SearchNext { dir: Dir::Next });
+                assert!(state.status.is_some(), "wrapped");
+                assert_eq!((state.scroll, picked(&state)), (0, Some(first)));
+                shows_all(&state, "the top");
+
+                // a reload, from further down
+                state.scroll = max / 2;
+                update(
+                    &mut state,
+                    Msg::Scroll {
+                        by: ScrollBy::Rows(0),
+                    },
+                );
+                load_at(&mut state, path, &(text.clone() + "\nmore\n"));
+                shows_all(&state, "read again");
+                state.scroll = max / 2;
+                update(
+                    &mut state,
+                    Msg::Resize {
+                        size: Size { w: 60, h: 20 },
+                    },
+                );
+                shows_all(&state, "resized");
+            }
+        }
     }
 
     /// The searchable text, the matches and where they show.

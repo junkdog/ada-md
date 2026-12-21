@@ -123,6 +123,14 @@ impl Lines {
         from + 1 + self.starts[from + 1..].partition_point(|&s| (s as usize) < to)
     }
 
+    /// The first of the lines before `until` that take `bytes` at most, or the one before it alone.
+    pub fn line_before(&self, until: usize, bytes: usize) -> usize {
+        let last = until.saturating_sub(1);
+        let end = (self.starts.get(until)).map_or(self.text.len(), |&s| s as usize);
+        let before = &self.starts[..last.min(self.starts.len())];
+        before.partition_point(|&s| s as usize + bytes < end)
+    }
+
     /// Line `line` as shown.
     pub fn line(&self, line: UnitId) -> &str {
         match self.copies.binary_search_by_key(&line, |c| c.line) {

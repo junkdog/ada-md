@@ -7,10 +7,12 @@
 //! they survive resize and table-mode changes. A reload that parsed only what changed keeps the
 //! rest of all three (`splice`). A file of code or a log is searched in its own text (`file`).
 
+mod around;
 mod file;
 mod pattern;
 mod splice;
 
+pub use around::{Around, Kept, merge};
 pub use pattern::{Regex, compile};
 pub use splice::{NewUnits, rematch, stays_in_line};
 
@@ -22,8 +24,9 @@ use crate::doc::{Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, Un
 use crate::geom;
 use crate::layout::{self, Layout, Row, RowKind, expand_tabs_onto, wrap};
 
-/// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI. Under Miri 2,000,
-/// so the tests that reach it finish in minutes.
+/// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI. A search in the
+/// viewer keeps those around its screen ([`Around`]). Under Miri 2,000, so the tests that reach it
+/// finish in minutes.
 pub const MAX_MATCHES: usize = if cfg!(miri) { 2_000 } else { 100_000 };
 
 /// A match in a link's hidden text shows on the link's first rows, this many stretches of them at
@@ -214,6 +217,18 @@ impl SearchMap {
         (past.max(from + 1) as UnitId).min(self.unit_count())
     }
 
+    /// The first of the units before `until` that take `bytes` at most, or the one before it alone.
+    pub fn units_before(&self, until: UnitId, bytes: usize) -> UnitId {
+        let last = (until as usize).saturating_sub(1);
+        let from = match &self.file {
+            Some(lines) => lines.line_before(until as usize, bytes),
+            None => self.units.get(last).map_or(last, |l| {
+                self.units[..last].partition_point(|u| u.start as usize + bytes < l.end as usize)
+            }),
+        };
+        from as UnitId
+    }
+
     /// The matches of `re` in units `units`, put after `out`'s, [`MAX_MATCHES`] in all: what
     /// [`SearchMap::find`] finds in them, for a pattern that [stays in a line](stays_in_line), and
     /// in all the units for any (SRCH-012).
@@ -340,6 +355,41 @@ pub fn head(
     let mut units: Vec<UnitId> = layout.segs(segs.clone()).map(|(_, s)| s.unit).collect();
     units.sort_unstable();
     units.dedup();
+    add_unseen(map, layout, rows, &mut units);
+    // runs of units one after the other, each searched as one text
+    let mut k = 0;
+    while let Some(&start) = units.get(k) {
+        let run = units[k..]
+            .iter()
+            .zip(start..)
+            .take_while(|&(&u, n)| u == n)
+            .count();
+        map.find_units(re, start..start + run as UnitId, &mut matches);
+        k += run;
+    }
+    if matches.is_empty() {
+        return (matches, Projection::default());
+    }
+    let all = 0..matches.len() as u32;
+    let shown = cells_in::<true>(map, &matches, &[all], layout, segs);
+    let projection = Projection::of(shown, matches.len());
+    (matches, projection)
+}
+
+/// The units whose matches show on rows `rows` of `layout`, in order: those of the text there, of
+/// the TeX behind their math and of the hidden text of the links there.
+pub fn units_on(map: &SearchMap, layout: &Layout, rows: Range<u32>) -> Vec<UnitId> {
+    let segs = layout.row_segs(rows.clone());
+    let mut units: Vec<UnitId> = layout.segs(segs).map(|(_, s)| s.unit).collect();
+    units.sort_unstable();
+    units.dedup();
+    add_unseen(map, layout, rows, &mut units);
+    units
+}
+
+/// Add to `units`, visible ones in order, those of the TeX behind their math and of the hidden text
+/// of the links on rows `rows`.
+fn add_unseen(map: &SearchMap, layout: &Layout, rows: Range<u32>, units: &mut Vec<UnitId>) {
     let (tex, hidden) = map.sections();
     if tex < hidden {
         // the TeX behind the math in them
@@ -373,24 +423,6 @@ pub fn head(
     }
     units.sort_unstable();
     units.dedup();
-    // runs of units one after the other, each searched as one text
-    let mut k = 0;
-    while let Some(&start) = units.get(k) {
-        let run = units[k..]
-            .iter()
-            .zip(start..)
-            .take_while(|&(&u, n)| u == n)
-            .count();
-        map.find_units(re, start..start + run as UnitId, &mut matches);
-        k += run;
-    }
-    if matches.is_empty() {
-        return (matches, Projection::default());
-    }
-    let all = 0..matches.len() as u32;
-    let shown = cells_in::<true>(map, &matches, &[all], layout, segs);
-    let projection = Projection::of(shown, matches.len());
-    (matches, projection)
 }
 
 /// The visible units [`collect`] reads, each written where the map keeps it (SRCH-007), and where

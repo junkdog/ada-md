@@ -6,8 +6,8 @@ use std::borrow::Cow;
 
 use super::{Cmd, Dir, Document, Growth, Input, State};
 use crate::doc::{LinkId, LinkKind, TableId, UnitId};
-use crate::layout::{Cut, RowKind};
-use crate::search::{self, Match, NewUnits, Projection, Regex, UnitKind};
+use crate::layout::{Cut, Layout, RowKind};
+use crate::search::{self, Around, Kept, Match, NewUnits, Projection, Regex, SearchMap, UnitKind};
 
 #[derive(Debug)]
 pub struct Search {
@@ -22,6 +22,26 @@ pub struct Search {
     /// While `matches` are only those on the screen the search landed on (SRCH-012): the rest,
     /// found once that frame is out ([`State::search_more`]).
     rest: Option<Rest>,
+    /// Where there are more matches than are kept (SRCH-015), which of them are.
+    near: Option<Near>,
+}
+
+/// The matches kept of a pattern that has more than [`search::MAX_MATCHES`]: those around a screen.
+#[derive(Debug)]
+struct Near {
+    /// The units that have all of their matches.
+    units: Kept,
+    /// The scroll position they were last looked at for, if the layout is still that one.
+    scroll: Option<u32>,
+}
+
+impl Near {
+    fn of(units: Kept) -> Self {
+        Self {
+            units,
+            scroll: None,
+        }
+    }
 }
 
 /// A search whose first frame showed only the matches on its screen (SRCH-012), and the rest of
@@ -30,13 +50,22 @@ pub struct Search {
 struct Rest {
     /// Where the prompt opened, which the search started from.
     origin: u32,
-    /// The matches found so far, from the first unit on.
-    found: Vec<Match>,
-    /// The first unit not searched yet.
-    next: UnitId,
+    /// The matches found so far, from that screen on, then before it.
+    found: Around,
 }
 
 impl Search {
+    /// The match picked.
+    fn picked(&self) -> Option<Match> {
+        self.matches.get(self.current? as usize).copied()
+    }
+
+    /// Where match `m` is in the matches.
+    fn index_of(&self, m: &Match) -> Option<u32> {
+        let at = (self.matches).binary_search_by_key(&(m.unit, m.start), |m| (m.unit, m.start));
+        at.ok().map(|at| at as u32)
+    }
+
     /// `3/17`: the current match's position among the ones on screen, and how many there are;
     /// `…` until they're all known (SRCH-012).
     pub fn counter(&self) -> String {
@@ -49,6 +78,23 @@ impl Search {
             None => format!("{total}"),
         }
     }
+}
+
+/// The matches of `re`, compiled from `pattern`, in text order, and of more than are kept, those
+/// around row `row` (SRCH-015) and the units that have all of theirs. A pattern that may match
+/// across lines, which can't be matched from there on alone, keeps the text's first.
+fn find_near(
+    (map, layout): (&SearchMap, &Layout),
+    re: &Regex,
+    pattern: &str,
+    row: u32,
+) -> (Vec<Match>, Option<Kept>) {
+    if !search::stays_in_line(pattern) {
+        return (map.find(re), None);
+    }
+    let mut around = Around::new(map, layout, row);
+    while !around.step(map, re, None) {}
+    around.finish()
 }
 
 /// The rows below the screen a search looks for its first match on before its first frame
@@ -208,9 +254,83 @@ impl State {
         let (Some(search), Some(doc)) = (&mut self.search, &mut self.doc) else {
             return;
         };
-        search.matches = doc.search_map().find(&search.regex);
+        let (map, layout) = doc.search_view();
+        let on = (map, layout);
+        let (matches, units) = find_near(on, &search.regex, &search.pattern, self.scroll);
+        search.matches = matches;
+        search.near = units.map(Near::of);
         search.current = None;
         self.reproject();
+    }
+
+    /// [`State::rematch`] for a document just loaded, whose scroll position isn't known yet: of
+    /// more matches than are kept, those near it are found once it is
+    /// ([`State::keep_matches_near`]).
+    pub(super) fn rematch_loaded(&mut self) {
+        let Some(search) = self.search.as_mut().filter(|s| s.near.is_some()) else {
+            return self.rematch();
+        };
+        search.matches = Vec::new();
+        search.projection = Projection::default();
+        search.current = None;
+        search.near = Some(Near::of(Kept::default()));
+    }
+
+    /// Where a search has more matches than are kept (SRCH-015) and the screen moved off those that
+    /// are, keep the ones around it instead. For the end of `update`, whatever moved it.
+    pub(super) fn keep_matches_near(&mut self) {
+        let height = self.viewport_height().max(1);
+        let (Some(search), Some(doc)) = (&mut self.search, &self.doc) else {
+            return;
+        };
+        let Some(near) = &mut search.near else {
+            return;
+        };
+        if doc.layout.is_partial() || near.scroll == Some(self.scroll) {
+            return;
+        }
+        near.scroll = Some(self.scroll);
+        let rows = self.scroll..self.scroll + height;
+        // matches none of which are found yet, or a unit without all of its own
+        let all_kept = near.units.iter().any(|r| !r.is_empty())
+            && doc.search_map.as_ref().is_some_and(|map| {
+                (search::units_on(map, &doc.layout, rows).iter())
+                    .all(|u| near.units.iter().any(|r| r.contains(u)))
+            });
+        if !all_kept {
+            self.search_around(self.scroll);
+        }
+    }
+
+    /// Keep the matches around row `row`, of a search that has more than are kept; the match
+    /// picked stays picked where it is one of them.
+    fn search_around(&mut self, row: u32) {
+        let height = self.viewport_height();
+        let (Some(search), Some(doc)) = (&mut self.search, &mut self.doc) else {
+            return;
+        };
+        if search.near.is_none() {
+            return;
+        }
+        let picked = search.picked();
+        let (map, layout) = doc.search_view();
+        let on = (map, layout);
+        let (mut matches, units) = find_near(on, &search.regex, &search.pattern, row);
+        if units.is_some() {
+            // and units far from those beside them on screen: a card's header, footnotes
+            let rows = row..row.saturating_add(height).min(layout.row_count());
+            search::merge(
+                &mut matches,
+                &search::head(map, &search.regex, layout, rows).0,
+            );
+        }
+        search.projection = Projection::new(map, &matches, layout);
+        search.matches = matches;
+        search.near = units.map(|units| Near {
+            units,
+            scroll: Some(self.scroll),
+        });
+        search.current = picked.and_then(|m| search.index_of(&m));
     }
 
     /// [`State::rematch`] after the document grew (FEAT-027) by the lines from `first` on: only
@@ -226,6 +346,12 @@ impl State {
         else {
             return self.rematch_kept();
         };
+        if search.near.is_none()
+            && search.matches.len() >= search::MAX_MATCHES
+            && let Some(last) = search.matches.last()
+        {
+            search.near = Some(Near::of([0..last.unit, 0..0, 0..0]));
+        }
         if grown != Growth::After {
             return self.reproject();
         }
@@ -237,10 +363,14 @@ impl State {
     /// [`State::rematch`] for the search from before the prompt, under which the document may have
     /// changed, or after it grew: the match picked stays picked.
     pub(super) fn rematch_kept(&mut self) {
-        let current = self.search.as_ref().and_then(|s| s.current);
+        let before = (self.search.as_ref()).map(|s| (s.current, s.picked(), s.near.is_some()));
         self.rematch();
-        if let Some(search) = &mut self.search {
-            search.current = current.filter(|&c| (c as usize) < search.matches.len());
+        if let (Some(search), Some((current, picked, some))) = (&mut self.search, before) {
+            search.current = match some || search.near.is_some() {
+                // not the same ones kept, perhaps
+                true => picked.and_then(|m| search.index_of(&m)),
+                false => current.filter(|&c| (c as usize) < search.matches.len()),
+            };
         }
     }
 
@@ -253,7 +383,7 @@ impl State {
         };
         let found = search::rematch(&search.regex, &search.pattern, &search.matches, units);
         let (Some((matches, cuts)), Some(map)) = (found, &doc.search_map) else {
-            return self.rematch();
+            return self.rematch_loaded();
         };
         search.matches = matches;
         search.current = None;
@@ -274,6 +404,9 @@ impl State {
         };
         let (map, layout) = doc.search_view();
         search.projection = Projection::new(map, &search.matches, layout);
+        if let Some(near) = &mut search.near {
+            near.scroll = None;
+        }
     }
 
     /// A search for `regex` from the scroll position. In the event loop, for a pattern whose
@@ -283,21 +416,25 @@ impl State {
         let head = (self.head_first && search::stays_in_line(&pattern))
             .then(|| self.search_head(&regex))
             .flatten();
-        let doc = self.doc.as_mut()?;
-        let ((matches, projection), rest) = match head {
+        let (map, layout) = self.doc.as_mut()?.search_view();
+        let ((matches, projection), rest, units) = match head {
             Some(head) => {
                 let rest = Rest {
                     origin: self.scroll,
-                    found: Vec::new(),
-                    next: 0,
+                    found: Around::new(map, layout, self.scroll),
                 };
-                (head, Some(rest))
+                (head, Some(rest), None)
             }
             None => {
-                let (map, layout) = doc.search_view();
-                let matches = map.find(&regex);
+                let (mut matches, units) = find_near((map, layout), &regex, &pattern, self.scroll);
+                if units.is_some()
+                    && let Some((on_screen, _)) = self.search_head(&regex)
+                {
+                    search::merge(&mut matches, &on_screen);
+                }
+                let (map, layout) = self.doc.as_mut()?.search_view();
                 let projection = Projection::new(map, &matches, layout);
-                ((matches, projection), None)
+                ((matches, projection), None, units)
             }
         };
         Some(Search {
@@ -307,6 +444,7 @@ impl State {
             projection,
             current: None,
             rest,
+            near: units.map(Near::of),
         })
     }
 
@@ -363,22 +501,26 @@ impl State {
             return false;
         };
         let (map, layout) = doc.search_view();
-        let units = map.unit_count();
-        while rest.next < units && rest.found.len() < search::MAX_MATCHES {
-            let to = bytes.map_or(units, |b| map.units_past(rest.next, b));
-            map.find_units(&search.regex, rest.next..to, &mut rest.found);
-            rest.next = to;
+        while !rest.found.step(map, &search.regex, bytes) {
             if bytes.is_some() {
                 return false;
             }
         }
-        let origin = rest.origin;
-        search.matches = std::mem::take(&mut rest.found);
-        search.projection = Projection::new(map, &search.matches, layout);
-        search.rest = None;
+        let Some(Rest { origin, found }) = search.rest.take() else {
+            return false;
+        };
+        let (mut matches, units) = found.finish();
+        if units.is_some() {
+            // the first frame's stay: some may be in units far from those beside them on screen
+            search::merge(&mut matches, &search.matches);
+        }
+        search.projection = Projection::new(map, &matches, layout);
+        search.matches = matches;
+        search.near = units.map(Near::of);
         search.current = None;
         self.scroll = origin;
         self.step_match(Dir::Next, false);
+        self.keep_matches_near();
         true
     }
 
@@ -554,7 +696,24 @@ impl State {
                 None => (last, true),
             },
         };
-        let at = p.order[next];
+        let mut at = p.order[next];
+        // the text's first or last match, not that of those kept (SRCH-015)
+        if wrapped && search.near.is_some() {
+            let rows = self.doc.as_ref().map_or(0, |d| d.layout.row_count());
+            self.search_around(match dir {
+                Dir::Next => 0,
+                Dir::Prev => rows.saturating_sub(self.viewport_height()),
+            });
+            let order = self.search.as_ref().map(|s| &s.projection.order[..]);
+            let end = order.and_then(|o| match dir {
+                Dir::Next => o.first(),
+                Dir::Prev => o.last(),
+            });
+            let Some(&end) = end else {
+                return;
+            };
+            at = end;
+        }
         if wrapped && from_current {
             self.status = Some(match dir {
                 Dir::Next => "search wrapped to the top".into(),
