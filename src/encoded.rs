@@ -6,7 +6,8 @@
 //! proof, being bytes whatever they are (a digest), unless it may be a number.
 //!
 //! [`find`] and [`whole`] find them, and [`decode`] reads a found one again: a document made of one
-//! (`source`) keeps its place alone, not what it was taken for.
+//! (`source`) keeps its place alone, not what it was taken for. A file or stdin that is nothing else shows
+//! as what it holds (ACT-010): [`may_be_items`] tells by its start, [`is_items`] by all of it.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -51,6 +52,8 @@ impl Form {
 pub enum Holds {
     Asn1,
     Cbor,
+    /// Text that is PEM of DER, as a Kubernetes secret has a certificate.
+    Pem,
     Json,
     Text,
     /// Nothing that is told.
@@ -69,6 +72,7 @@ impl Holds {
         match std::str::from_utf8(bytes) {
             Ok(text) if text.contains(control) || text.trim().is_empty() => Holds::Bytes,
             Ok(text) if json::is_value(text) => Holds::Json,
+            Ok(_) if is_pem(bytes) => Holds::Pem,
             Ok(_) => Holds::Text,
             Err(_) => Holds::Bytes,
         }
@@ -77,7 +81,8 @@ impl Holds {
     /// What `ada-hex` is told to read the bytes as.
     pub fn format(self) -> &'static str {
         match self {
-            Holds::Asn1 => "asn1",
+            // which reads PEM too
+            Holds::Asn1 | Holds::Pem => "asn1",
             Holds::Cbor => "cbor",
             Holds::Json | Holds::Text | Holds::Bytes => "hex",
         }
@@ -150,6 +155,70 @@ pub fn whole(text: &str) -> Option<Found> {
     let start = text.len() - text.trim_start().len();
     let decoded = decode(text)?;
     Some(decoded.found(start..start + text.trim().len()))
+}
+
+/// The lengths of digests, in bytes: MD5's, SHA-1's and SHA-2's.
+const DIGESTS: [usize; 6] = [16, 20, 28, 32, 48, 64];
+
+/// Whether `text`, all of a file, is DER, CBOR or PEM in base64 or hex, and nothing else.
+pub fn is_items(text: &str) -> bool {
+    may_be_items(text.as_bytes())
+        && whole(text).is_some_and(|found| match found.holds {
+            Holds::Asn1 | Holds::Pem => true,
+            // one digest in 7,500 reads as CBOR, and a file of one is common
+            Holds::Cbor => !DIGESTS.contains(&found.len),
+            Holds::Json | Holds::Text | Holds::Bytes => false,
+        })
+}
+
+/// Whether a file that starts with `start` may be what [`is_items`] tells: base64's letters or hex, in
+/// lines as long as each other but the last, whose first bytes start an item. Most text is told apart
+/// by its first few words.
+pub fn may_be_items(start: &[u8]) -> bool {
+    let start = start[..start.len().min(8 << 10)].trim_ascii_start();
+    let head = start[..start.len().min(32)].trim_ascii_end();
+    let starts_item = |decode: fn(&[u8]) -> Option<Vec<u8>>| {
+        // the head may be cut inside a byte
+        let mut ends = (head.len().saturating_sub(4)..=head.len()).rev();
+        let bytes = ends.find_map(|end| decode(&head[..end]));
+        bytes.is_some_and(|bytes| {
+            matches!(bytes.first(), Some(0x30 | 0x81..=0xdb)) || bytes.starts_with(BEGIN.as_bytes())
+        })
+    };
+    // words, and a log's times, are base64's letters too, but for what is between them
+    let words = head.contains(&b' ');
+    if !starts_item(hex::decode) && (words || !starts_item(base64::decode)) {
+        return false;
+    }
+    let written =
+        |b: &u8| b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || b"+/-_=:,".contains(b);
+    if !start.iter().all(written) {
+        return false;
+    }
+    let mut lines = start.split(|&b| b == b'\n').map(<[u8]>::trim_ascii);
+    let len = lines.next().unwrap_or_default().len();
+    let mut lines = lines.peekable();
+    while let Some(line) = lines.next() {
+        // the last may be shorter, or cut
+        if line.len() != len && lines.peek().is_some_and(|next| !next.is_empty()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `text` starts as PEM does and has DER in a block.
+fn is_pem(text: &[u8]) -> bool {
+    let der = |block: &pem::Block| Format::detect(&block.bytes) == Some(Format::Asn1);
+    pem::starts_der(text) && pem::blocks(text).iter().any(der)
+}
+
+/// Whether a line of `text` begins a block of PEM that may be DER.
+pub fn begins_pem(text: &[u8]) -> bool {
+    memmem::find_iter(text, BEGIN.as_bytes()).any(|at| {
+        let line = at == 0 || text[at - 1] == b'\n';
+        line && pem::starts_der(&text[at..])
+    })
 }
 
 /// The encoded bytes in `text`, in order and none in another, those over several lines of it only as
@@ -605,6 +674,72 @@ pub(crate) mod tests {
             "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ]\n}\n"
         );
         assert!(decode(DER).unwrap().text().is_err());
+    }
+
+    /// ACT-010: all of a file is a certificate, a key or CBOR, or it isn't.
+    #[test]
+    fn a_text_that_is_items_alone() {
+        let lines = |text: &str, n: usize| {
+            let lines: Vec<&str> = (0..text.len())
+                .step_by(n)
+                .map(|i| &text[i..text.len().min(i + n)])
+                .collect();
+            lines.join("\n") + "\n"
+        };
+        // {"a": [1, 2], "b": h'ff…'}, and the DER in PEM in base64
+        let cbor = "omFhggECYWJI//////////8=";
+        let pem =
+            "LS0tLS1CRUdJTiBYLS0tLS0KTUJFQ0FRVUVEUC8vLy8vLy8vLy8vLy8vL3c9PQotLS0tLUVORCBYLS0tLS0K";
+        assert_eq!(whole(pem).unwrap().holds, Holds::Pem);
+        for text in [
+            DER.to_owned(),
+            format!("\n  {DER}\r\n"),
+            lines(DER, 8),
+            lines(DER_HEX, 16),
+            lines(DER_HEX, 16).replace('\n', "\r\n"),
+            lines(cbor, 10),
+            pem.to_owned(),
+            lines(pem, 30),
+            "30 11 02 01 05 04 0c ff ff ff ff\nff ff ff ff ff ff ff ff\n".to_owned(),
+            "30:11:02:01:05:04:0c:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff".to_owned(),
+        ] {
+            assert!(is_items(&text), "{text:?}");
+            // its start says so, wherever that is cut
+            let text = text.trim_start();
+            for end in 32.min(text.len())..text.len() {
+                assert!(may_be_items(&text.as_bytes()[..end]), "{:?}", &text[..end]);
+            }
+        }
+        for none in [
+            String::new(),
+            "\n\n".to_owned(),
+            format!("{DER} and more"),
+            format!("cert: {DER}"),
+            format!("{DER}\n{DER}\n"),
+            // cut
+            DER[..20].to_owned(),
+            // text, JSON and a digest
+            "c29tZSB3b3JkcywgZW5jb2RlZA==".to_owned(),
+            "eyJhIjoxLCJiIjpbMSwyXX0=".to_owned(),
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".to_owned(),
+            JWT.to_owned(),
+            "30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n".to_owned(),
+        ] {
+            assert!(!is_items(&none), "{none:?}");
+        }
+        // one that reads as CBOR of three items, and its length says what it is
+        let digest = format!("82{}{}", "01", "51".to_owned() + &"7a".repeat(17));
+        assert_eq!(whole(&digest).unwrap().holds, Holds::Cbor, "{digest}");
+        assert!(!is_items(&digest));
+        // most text needn't be read whole to tell
+        for text in [
+            "fn main() {}\n",
+            "Some words, in a note.\n",
+            "2026-12-22 10:00:00 INFO line\n2026-12-22 10:00:01 INFO line\n",
+            "one\nthree\ntwo\nfour\n",
+        ] {
+            assert!(!may_be_items(text.as_bytes()), "{text:?}");
+        }
     }
 
     /// Long texts of what nearly is any of them are read in time to their length.

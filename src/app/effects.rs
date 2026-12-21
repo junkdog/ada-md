@@ -747,15 +747,29 @@ pub fn load_doc_head(
     if of_text && hexview::takes_large(&path, forced) {
         return view(path);
     }
+    let head = head.filter(|_| of_text);
     // An image is read by the image worker; its document is only its name.
     let read = match (&filetype, head) {
         (Some(FileType::Image), _) => fs::metadata(&path).map(|_| Vec::new()),
-        (Some(FileType::Markdown), _) | (_, None) => read_whole(&path),
-        (_, Some(head)) => read_head(&path, head),
+        (_, None) => read_whole(&path),
+        (_, Some(head)) => read_start(&path, head),
+    };
+    // told by all of the text, so by none of a longer file's start (ACT-010)
+    let takes_text = |bytes: &[u8]| match head {
+        Some(head) if bytes.len() >= head.bytes => {
+            hexview::may_take_text(&path, bytes, forced)
+                && read_whole(&path).is_ok_and(|all| hexview::takes_text(&path, &all, forced))
+        }
+        _ => hexview::takes_text(&path, bytes, forced),
     };
     match read {
-        Ok(bytes) if of_text && hexview::takes(&path, &bytes, forced) => view(path),
-        Ok(bytes) => {
+        Ok(bytes) if of_text && (hexview::takes(&path, &bytes, forced) || takes_text(&bytes)) => {
+            view(path)
+        }
+        Ok(mut bytes) => {
+            if let Some(head) = head {
+                cut_to_head(&mut bytes, head);
+            }
             // only its name or only its text says it's markdown
             let vault = match filetype {
                 Some(FileType::Markdown) | None => Vault::of(&path),
@@ -819,14 +833,12 @@ fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The first `head.lines` lines of a file, at most `head.bytes` of it and of
-/// [`MAX_DOC_BYTES`], ending on a whole character.
-fn read_head(path: &Path, head: Head) -> io::Result<Vec<u8>> {
+/// The first `head.bytes` of a file, at most [`MAX_DOC_BYTES`], for [`cut_to_head`] to cut.
+fn read_start(path: &Path, head: Head) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     fs::File::open(path)?
         .take((head.bytes as u64).min(MAX_DOC_BYTES))
         .read_to_end(&mut bytes)?;
-    cut_to_head(&mut bytes, head);
     Ok(bytes)
 }
 

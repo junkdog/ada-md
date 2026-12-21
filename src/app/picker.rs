@@ -101,6 +101,7 @@ impl What {
                     _ if found.form == Form::Jwt => "",
                     Holds::Asn1 => "ASN.1, ",
                     Holds::Cbor => "CBOR, ",
+                    Holds::Pem => "PEM, ",
                     Holds::Json => "JSON, ",
                     Holds::Text => "text, ",
                     Holds::Bytes => "",
@@ -123,6 +124,7 @@ impl What {
                 (Form::Jwt, _) => &[Act::ViewToken, Act::CopyToken, Act::Copy],
                 (_, Holds::Asn1) => &[Act::ViewAsn1, Act::Copy],
                 (_, Holds::Cbor) => &[Act::ViewCbor, Act::Copy],
+                (_, Holds::Pem) => &[Act::ViewAsn1, Act::ViewText, Act::CopyText, Act::Copy],
                 (_, Holds::Json | Holds::Text) => {
                     &[Act::ViewText, Act::CopyText, Act::ViewBytes, Act::Copy]
                 }
@@ -1773,6 +1775,31 @@ mod tests {
             line: 2,
         };
         assert_eq!(cmds, [edit]);
+    }
+
+    /// ACT-010: base64 of PEM, as a Kubernetes secret has it, is a certificate first, then text.
+    #[test]
+    fn pem_in_base64_is_a_certificate_first() {
+        let secret = include_str!("../../examples/encoded/secret.yaml");
+        let mut state = loaded("secret.yaml", secret, 100, 40);
+        let labels = labeled(&mut state);
+        assert_eq!(labels.len(), 3, "{labels:?}");
+        assert_eq!(titles(&state)[2], "base64 · PEM, 741 B");
+        typed(&mut state, "d");
+        let menu = state.picker.as_ref().unwrap().menu.as_ref().unwrap();
+        let choices: Vec<_> = menu.choices.iter().map(|c| c.label()).collect();
+        assert_eq!(
+            choices,
+            [
+                "view as ASN.1",
+                "view decoded",
+                "copy decoded",
+                "copy as written"
+            ]
+        );
+        let cmds = act(&mut state, "copy decoded");
+        let pem = include_str!("../../examples/encoded/cert.pem");
+        assert_eq!(copied(&cmds), Some(pem));
     }
 
     /// ACT-007: a whole hash is a commit's in a repository, and twenty bytes anywhere.

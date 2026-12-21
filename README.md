@@ -225,8 +225,9 @@ text selected, `a` opens it for the JSON in the selection, one written over seve
 
 Encoded data goes the same way. Base64 is found when it holds text, JSON, ASN.1 or CBOR, hex from 8
 bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`), and a PEM block over all its lines.
-Text and JSON show decoded, a JWT as its header and payload, and a certificate or other bytes as
-[`ada-hex`](#other-files) shows them, when it's installed.
+Text and JSON show decoded, a JWT as its header and payload, and a certificate (in a Kubernetes
+secret, PEM in base64) or other bytes as [`ada-hex`](#other-files) shows them, when it's installed.
+[`examples/encoded`](examples/encoded) has some of each to try.
 
 ## Configuration
 
@@ -370,7 +371,12 @@ Certificates, requests, CRLs, keys, PKCS#7 and PKCS#12 (ASN.1, as DER or PEM) an
 tree of their items first: `Enter` on an item marks its bytes, a byte that starts an item leads back to it,
 and `o` lists the tree. ASN.1's object identifiers show their names, 6,200 of them, or the organization a
 number belongs to (their sources and licenses: `ada-hex/NOTICE`). `-l hex`, `-l asn1` and `-l cbor` ask
-for a view of any file, `-l txt` for a PEM file's text. `ada-hex cert.pem` prints the same alone.
+for a view of any file, `-l txt` for the text. `ada-hex cert.pem` prints the same alone.
+
+They are told by what they hold, on stdin too, so a certificate or CBOR as base64 or hex, and nothing else,
+shows as its tree. So does PEM after other text, as `openssl x509 -text` and `openssl s_client` write it, in a
+file named as certificates are (`.pem`, `.crt`, `.key`) or in text of no other type; in a log, a note or code
+the block stays a part of the text, for `a` to pick.
 
 Stdin and files with no extension are judged by their first 8 KB: a diff, `git blame`, a mermaid
 diagram, JSON, YAML, TOML, HTML, a log, a config file, code, or markdown. Other piped text is shown

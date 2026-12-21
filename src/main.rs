@@ -1,7 +1,7 @@
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 use ada::app::{self, Config, Effects, Head, Msg, State};
@@ -326,7 +326,7 @@ impl Drop for PipedFile {
 /// Read stdin, after the bytes `read` of it already, as [`app::load_doc_head`] reads a file:
 /// whole, or with a `head` only the head of what isn't markdown, which the first bytes tell.
 /// An image is told by its first bytes and read whole, and so is what shows as a view
-/// ([`hexview::takes`]). Input over [`app::MAX_DOC_BYTES`] fails.
+/// ([`hexview::takes`], [`hexview::takes_text`]). Input over [`app::MAX_DOC_BYTES`] fails.
 fn read_stdin(
     read: Vec<u8>,
     head: Option<Head>,
@@ -367,6 +367,7 @@ fn read_stdin_from(
             .map_err(err)?;
         let sniffed = || FileType::of(Path::new("-"), &String::from_utf8_lossy(&bytes));
         if !hexview::takes(Path::new("-"), &bytes, forced)
+            && !hexview::may_take_text(Path::new("-"), &bytes, forced)
             && forced.unwrap_or_else(sniffed) != FileType::Markdown
         {
             app::cut_to_head(&mut bytes, head);
@@ -374,7 +375,8 @@ fn read_stdin_from(
         }
     }
     app::read_capped(&mut stdin, &mut bytes).map_err(err)?;
-    match hexview::takes(Path::new("-"), &bytes, forced) {
+    let stdin = Path::new("-");
+    match hexview::takes(stdin, &bytes, forced) || hexview::takes_text(stdin, &bytes, forced) {
         true => PipedFile::write(&bytes, "stdin", false).map(Piped::File),
         false => Ok(Piped::Text(utf8(bytes))),
     }
@@ -389,13 +391,18 @@ const START: usize = 1 << 20;
 /// log | ada` shows the log's last lines, not nothing until the pipe ends.
 const PAUSE: Duration = Duration::from_millis(40);
 
+/// How long the viewer waits for the end of what may be a view, which only all of it tells
+/// (ACT-010): `openssl s_client` keeps its pipe open, and shows as text then.
+const WHOLE: Duration = Duration::from_secs(1);
+
 /// The rest of stdin to read, and the bytes read of it past what's shown.
 type Rest = (Chunks, Vec<u8>);
 
 /// What the viewer shows of stdin at first: all of it when it ends within [`START`] bytes and
 /// without a pause; else its whole lines read by then, and the rest to read, after the bytes read
 /// of it past them. Its first bytes are waited for, however long they take. With `screen` (`-F`)
-/// it doesn't stop at a pause, but once it has a screen's rows of lines, which can't fit.
+/// it doesn't stop at a pause, but once it has a screen's rows of lines, which can't fit. Either way
+/// it reads on for [`WHOLE`] when what it has may be a view.
 fn read_stdin_start(
     forced: Option<FileType>,
     screen: Option<usize>,
@@ -414,6 +421,17 @@ fn read_stdin_start(
             Chunk::Ended => {
                 ended = true;
                 break;
+            }
+        }
+    }
+    if !ended && hexview::may_take_text(Path::new("-"), &bytes, forced) {
+        let until = Instant::now() + WHOLE;
+        while bytes.len() <= START && !ended {
+            let left = until.saturating_duration_since(Instant::now());
+            match stdin.next(Some(left)).map_err(err)? {
+                Chunk::Bytes(chunk) => bytes.extend_from_slice(&chunk),
+                Chunk::Paused => break,
+                Chunk::Ended => ended = true,
             }
         }
     }
@@ -657,7 +675,8 @@ fn small_file(path: &Path, forced: Option<FileType>) -> Option<Text> {
     }
     let bytes = fs::read(path).ok()?;
     let image = FileType::by_path(path) == Some(FileType::Image);
-    match !image && hexview::takes(path, &bytes, forced) {
+    let view = || hexview::takes(path, &bytes, forced) || hexview::takes_text(path, &bytes, forced);
+    match !image && view() {
         true => hexview::show(path, forced, None).ok().map(Text::from),
         // as before there were views: an image's bytes go to the viewer
         false => (!filetype::is_binary(&bytes)).then(|| utf8(bytes)),

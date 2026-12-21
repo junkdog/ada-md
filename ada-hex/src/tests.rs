@@ -164,6 +164,14 @@ Bytes
 00000000  30 03 02 01 05 30 03 02  01 05                    0....0....
 "
     );
+    // the same in base64 once more
+    let twice =
+        "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1BTUNBUVU9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K";
+    let text = plain("tls.crt", twice.as_bytes(), None);
+    assert!(
+        text.starts_with("tls.crt  ASN.1 in PEM  5 bytes\n"),
+        "{text}"
+    );
     // asked for as it is
     let text = plain("two.pem", block.as_bytes(), As::named("hex"));
     assert!(text.contains("00000000  2d 2d 2d 2d 2d 42"), "{text}");

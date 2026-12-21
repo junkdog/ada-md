@@ -10,7 +10,8 @@
 //!   - time and output are bounded by the input's length (libFuzzer's timeout, and the size asserted)
 //!
 //! And the input itself read as a view, as a file that says it is one is: the same of ada's document. What
-//! is found encoded in it (ACT-007) is in order and apart, and reads again by itself as it was found.
+//! is found encoded in it (ACT-007) is in order and apart, and reads again by itself as it was found; and
+//! when all of it is a certificate or the like (ACT-010), its start says that it may be.
 //!
 //! ```zsh
 //! cargo +nightly fuzz run -s none -a view -- -max_len=4096
@@ -123,7 +124,7 @@ fn encoded_in(text: &str) {
             "{span:?}"
         );
         // what is offered as text is
-        if matches!(found.holds, Holds::Json | Holds::Text) {
+        if matches!(found.holds, Holds::Json | Holds::Text | Holds::Pem) {
             assert!(decoded.text().is_ok(), "{span:?}");
         }
     };
@@ -134,6 +135,17 @@ fn encoded_in(text: &str) {
         again(&found);
     }
     encoded::whole(text).iter().for_each(again);
+    // a file that is items may be from its start on, as far as it has come
+    let text = text.trim_start();
+    if text.len() >= 32 && encoded::is_items(text) {
+        for end in [32, text.len() / 2, text.len() - 1] {
+            assert!(
+                encoded::may_be_items(&text.as_bytes()[..end.max(32)]),
+                "{text:?}"
+            );
+        }
+    }
+    let _ = encoded::begins_pem(text.as_bytes());
 }
 
 fuzz_target!(|data: &[u8]| {

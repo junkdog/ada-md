@@ -96,6 +96,21 @@ pub fn show(
     }
 }
 
+/// The bytes of the blocks of PEM in `text`, one after another, and a part for each; `None` without any.
+fn blocks(text: &[u8]) -> Option<(Vec<u8>, Vec<Part>)> {
+    let (mut bytes, mut parts) = (Vec::new(), Vec::new());
+    for block in pem::blocks(text) {
+        let start = bytes.len();
+        bytes.extend_from_slice(&block.bytes);
+        parts.push(Part {
+            label: Some(block.label),
+            start,
+            end: bytes.len(),
+        });
+    }
+    (!parts.is_empty()).then_some((bytes, parts))
+}
+
 /// The bytes `input` holds, or writes as text, the parts they're read in, and their format.
 fn decode<'a>(
     input: &'a [u8],
@@ -115,21 +130,9 @@ fn decode<'a>(
         Some(As::Format(format)) => Some(format),
         None => None,
     };
-    if wanted != Some(Format::Cbor) {
-        let blocks = pem::blocks(input);
-        if !blocks.is_empty() {
-            let (mut bytes, mut parts) = (Vec::new(), Vec::new());
-            for block in blocks {
-                let start = bytes.len();
-                bytes.extend_from_slice(&block.bytes);
-                parts.push(Part {
-                    label: Some(block.label),
-                    start,
-                    end: bytes.len(),
-                });
-            }
-            return (bytes.into(), parts, Some(Format::Asn1));
-        }
+    let blocks = |text: &[u8]| (wanted != Some(Format::Cbor)).then(|| blocks(text))?;
+    if let Some((bytes, parts)) = blocks(input) {
+        return (bytes.into(), parts, Some(Format::Asn1));
     }
     let told = |bytes: &[u8]| match wanted {
         Some(format) => {
@@ -143,11 +146,14 @@ fn decode<'a>(
     }
     // the text of bytes, when they are what is looked for
     if input.is_ascii() && !input.is_empty() {
-        for bytes in [ada_tlv::hex::decode(input), base64::decode(input)] {
-            if let Some(bytes) = bytes
-                && let Some(format) = told(&bytes)
-            {
+        let texts = [ada_tlv::hex::decode(input), base64::decode(input)];
+        for bytes in texts.into_iter().flatten() {
+            if let Some(format) = told(&bytes) {
                 return whole(bytes.into(), Some(format));
+            }
+            // PEM written so once more, as a Kubernetes secret has it
+            if let Some((bytes, parts)) = blocks(&bytes) {
+                return (bytes.into(), parts, Some(Format::Asn1));
             }
         }
     }

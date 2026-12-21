@@ -1,0 +1,51 @@
+Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number:
+            0a:da:00:00:00:00:00:00:00:00:00:01
+        Signature Algorithm: ecdsa-with-SHA256
+        Issuer: O=Ada's kennel, CN=Kennel root
+        Validity
+            Not Before: Jan  1 00:00:00 2026 GMT
+            Not After : Jan  1 00:00:00 2126 GMT
+        Subject: O=Ada's kennel, CN=ada.example
+        Subject Public Key Info:
+            Public Key Algorithm: id-ecPublicKey
+                Public-Key: (256 bit field, 128 bit security level)
+                pub:
+                    04:1c:e6:29:48:de:71:ba:53:18:b5:21:14:c3:fe:e3:
+                    80:97:07:53:64:a3:ec:20:6d:90:87:66:af:d0:83:e7:
+                    18:d6:ed:78:b6:11:1f:7f:f8:44:c1:e7:05:ed:63:ca:
+                    46:96:6b:95:bf:21:92:75:e7:5f:bd:93:53:20:92:84:
+                    14
+                ASN1 OID: prime256v1
+                NIST CURVE: P-256
+        X509v3 extensions:
+            X509v3 Subject Alternative Name: 
+                DNS:ada.example, DNS:*.ada.example, IP Address:192.0.2.1
+            X509v3 Extended Key Usage: 
+                TLS Web Server Authentication, TLS Web Client Authentication
+            X509v3 Key Usage: critical
+                Digital Signature
+            X509v3 Subject Key Identifier: 
+                60:D6:60:4D:50:F2:5A:71:14:77:4B:9F:63:2F:C1:BF:43:5C:F8:5A
+            X509v3 Authority Key Identifier: 
+                C5:24:6E:A7:AE:D2:6C:36:EB:C3:2D:C1:48:4F:F6:F7:33:55:C4:B4
+    Signature Algorithm: ecdsa-with-SHA256
+    Signature Value:
+        30:44:02:20:71:28:41:51:9c:b1:7c:9a:25:c4:0a:a1:15:84:57:98:6c:8c:1f:20:
+        c3:6a:59:1c:9b:8f:31:24:4d:d0:4c:44:02:20:30:5a:3d:e8:41:50:4c:e0:12:c9:
+        a5:d2:3d:07:83:03:2b:d4:ef:0d:db:dd:2a:1f:b6:86:a6:3d:a2:67:3f:d4
+-----BEGIN CERTIFICATE-----
+MIIB9TCCAZygAwIBAgIMCtoAAAAAAAAAAAABMAoGCCqGSM49BAMCMC0xFTATBgNV
+BAoMDEFkYSdzIGtlbm5lbDEUMBIGA1UEAwwLS2VubmVsIHJvb3QwIBcNMjYwMTAx
+MDAwMDAwWhgPMjEyNjAxMDEwMDAwMDBaMC0xFTATBgNVBAoMDEFkYSdzIGtlbm5l
+bDEUMBIGA1UEAwwLYWRhLmV4YW1wbGUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC
+AAQc5ilI3nG6Uxi1IRTD/uOAlwdTZKPsIG2Qh2av0IPnGNbteLYRH3/4RMHnBe1j
+ykaWa5W/IZJ151+9k1MgkoQUo4GfMIGcMCsGA1UdEQQkMCKCC2FkYS5leGFtcGxl
+gg0qLmFkYS5leGFtcGxlhwTAAAIBMB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEF
+BQcDAjAOBgNVHQ8BAf8EBAMCB4AwHQYDVR0OBBYEFGDWYE1Q8lpxFHdLn2Mvwb9D
+XPhaMB8GA1UdIwQYMBaAFMUkbqeu0mw268MtwUhP9vczVcS0MAoGCCqGSM49BAMC
+A0cAMEQCIHEoQVGcsXyaJcQKoRWEV5hsjB8gw2pZHJuPMSRN0ExEAiAwWj3oQVBM
+4BLJpdI9B4MDK9TvDdvdKh+2hqY9omc/1A==
+-----END CERTIFICATE-----

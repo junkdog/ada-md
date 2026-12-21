@@ -16,7 +16,7 @@ ada-hex -f hex firmware.bin | less -R # hex alone
   nearest one above it that has one, such as which of 66,000 organizations owns its enterprise number:
   `1.3.6.1.4.1.311.99999  under Microsoft`.
 - **CBOR** and **COSE**: header parameters, algorithms, keys and CWT claims by name, and what byte strings hold.
-- **PEM**, base64 and hex text of either: decoded first.
+- **PEM**, whatever text is around it, and base64 and hex of any of these: decoded first.
 - **Anything else** as hex, colored by the kind of byte.
 
 ada finds `ada-hex` beside its own binary, or else on `$PATH`.

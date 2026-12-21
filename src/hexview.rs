@@ -19,6 +19,7 @@ use crate::filetype::{self, FileType};
 use crate::highlight::{Rule, SyntaxTheme};
 use crate::text::Text;
 use crate::utf8;
+use crate::{encoded, sniff};
 
 /// The language of a view's block.
 pub const LANG: &str = "Bytes";
@@ -31,6 +32,13 @@ const MAX_VIEW: usize = if cfg!(test) { 4 << 10 } else { 64 << 20 };
 
 /// A file of this many bytes or more is looked at before it's read whole: a binary one needn't be.
 const LARGE: u64 = 1 << 20;
+
+/// The most text that is looked at for the bytes written in it (ACT-010): `ada-hex` makes no tree of more.
+const MAX_TEXT: usize = ada_hex::TREE_MAX;
+
+/// How much of a text is looked at for a block of PEM after other text: `openssl` writes the numbers of a
+/// 4096-bit key out in 8 KB before its block.
+const BEFORE_PEM: usize = 16 << 10;
 
 /// What a view's document has beside its lines.
 #[derive(Debug, Default)]
@@ -144,7 +152,8 @@ impl Styles {
 }
 
 /// Whether the file `path`, `bytes` of it read (all, or its start), shows as a view: one that `-l` asks one
-/// of, or one that isn't text or is DER in PEM, unless `-l` names a type.
+/// of, or one that isn't text or is DER in PEM, unless `-l` names a type. What only all of a text tells
+/// is [`takes_text`]'s.
 pub fn takes(path: &Path, bytes: &[u8], forced: Option<FileType>) -> bool {
     if let Some(forced) = forced {
         return forced.view_format().is_some();
@@ -154,6 +163,95 @@ pub fn takes(path: &Path, bytes: &[u8], forced: Option<FileType>) -> bool {
         || Format::of_file(extension, bytes).is_some()
         // text, which shows as it is without the program
         || pem::starts_der(bytes) && program().is_some()
+}
+
+/// Whether the file `path`, all of whose bytes are `text`, shows as a view for what is written in it
+/// (ACT-010): DER, CBOR or PEM in base64 or hex and nothing else, or PEM after other text
+/// (`is_around_pem`). Not when `-l` names a type, and not without the program, as the text shows as it is.
+pub fn takes_text(path: &Path, text: &[u8], forced: Option<FileType>) -> bool {
+    forced.is_none() && holds_items(path, text) && program().is_some()
+}
+
+/// Whether [`takes_text`] may take the file `path`, which starts with `start`, once all of it is read.
+pub fn may_take_text(path: &Path, start: &[u8], forced: Option<FileType>) -> bool {
+    forced.is_none()
+        && start.len() <= MAX_TEXT
+        && (encoded::may_be_items(start) || is_around_pem(path, start))
+        && program().is_some()
+}
+
+/// [`takes_text`], whether or not the program is there.
+fn holds_items(path: &Path, text: &[u8]) -> bool {
+    if text.len() > MAX_TEXT {
+        return false;
+    }
+    let items = encoded::may_be_items(text);
+    if !items && !is_around_pem(path, text) {
+        return false;
+    }
+    std::str::from_utf8(text).is_ok_and(|text| match items {
+        true => encoded::is_items(text),
+        false => encoded::pem_blocks(text).next().is_some(),
+    })
+}
+
+/// Whether the text of the file `path`, which starts with `start`, is there for the PEM that comes after some
+/// of it, as in what `openssl x509 -text` and `openssl s_client` write and in a bundle with comments: a file
+/// named as certificates and keys are, or one whose name says nothing, stdin among them, when its text isn't
+/// a log's, a diff's, a note's or code (the user, 2026-12-22). In any other the block is a part of the text.
+fn is_around_pem(path: &Path, start: &[u8]) -> bool {
+    let named = path.extension().and_then(OsStr::to_str).map(|ext| {
+        ["pem", "key"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+            || Format::by_extension(ext) == Some(Format::Asn1)
+    });
+    let start = &start[..start.len().min(BEFORE_PEM)];
+    match named {
+        Some(named) => named && encoded::begins_pem(start),
+        None => {
+            encoded::begins_pem(start)
+                && FileType::by_path(path).is_none()
+                && !is_told(&String::from_utf8_lossy(start))
+        }
+    }
+}
+
+/// What `openssl` starts the text it writes over a block of PEM with: `x509`, `req` and `crl`, `rsa` and `pkey`
+/// with `-text`, `s_client` with its errors or without, and `pkcs12`.
+const OPENSSL: [&str; 9] = [
+    "Certificate:",
+    "Certificate Request:",
+    "Certificate Revocation List",
+    "Private-Key: (",
+    "Public-Key: (",
+    "CONNECTED(",
+    "Connecting to ",
+    "depth=",
+    "Bag Attributes",
+];
+
+/// Whether `text`, which has PEM in it, is of a type that its contents tell. What `openssl` writes isn't, whatever
+/// it reads as: its fields are YAML's keys, and its rules a note's.
+fn is_told(text: &str) -> bool {
+    let start = text.trim_start();
+    if OPENSSL.iter().any(|line| start.starts_with(line)) {
+        return false;
+    }
+    sniff::sniff(text).is_some() || is_log_around(text)
+}
+
+/// Whether `text` is a log but for the lines of its blocks of PEM, which outnumber its own.
+fn is_log_around(text: &str) -> bool {
+    let mut inside = false;
+    let around = text.split_inclusive('\n').filter(|line| {
+        let (begins, was) = (line.starts_with("-----BEGIN "), inside);
+        inside = begins || inside && !line.starts_with("-----END ");
+        !begins && !was
+    });
+    let around: String = around.collect();
+    let log = FileType::Text {
+        lang: Some(ada_parse::Lang::Log.label()),
+    };
+    sniff::sniff(&around) == Some(log)
 }
 
 /// Whether the file `path` is a large one that shows as a view, told before it's read whole.
@@ -411,6 +509,93 @@ pub(crate) mod tests {
         assert_eq!(named("cbor").and_then(FileType::view_format), Some("cbor"));
         assert_eq!(named("der").and_then(FileType::view_format), Some("asn1"));
         assert_eq!(FileType::DIFF.view_format(), None);
+    }
+
+    /// ACT-010: PEM after other text, by the file's name or by what the text is.
+    #[test]
+    fn text_around_pem() {
+        let holds = |name: &str, text: &str| holds_items(Path::new(name), text.as_bytes());
+        let der = crate::encoded::tests::DER;
+        let pem = format!("-----BEGIN X-----\n{der}\n-----END X-----\n");
+        let x509 = format!("Certificate:\n    Data:\n        Version: 3 (0x2)\n{pem}");
+        for name in ["-", "stdin", "cert-text", "a.pem", "a.CRT", "site.key"] {
+            assert!(holds(name, &x509), "{name}");
+        }
+        for name in ["a.txt", "a.log", "a.rs", "a.yaml", "Makefile"] {
+            assert!(!holds(name, &x509), "{name}");
+        }
+        // its rules are a note's as well
+        let s_client = format!(
+            "CONNECTED(00000003)\n---\nCertificate chain\n 0 s:CN=x\n   i:CN=y\n---\nServer certificate\n\
+             {pem}subject=CN=x\nissuer=CN=y\n---\nNo client certificate CA names sent\n---\n"
+        );
+        assert!(holds("-", &s_client));
+        // a long key's numbers, past what the sniffers look at
+        let numbers = "        00:c2:11:ff:00:00:00:01:\n".repeat(300);
+        assert!(holds(
+            "-",
+            &x509.replace("-----BEGIN", &(numbers + "-----BEGIN"))
+        ));
+        // a bundle's comments, on stdin
+        assert!(holds("-", &format!("# Root\n{pem}\n# Site\n{pem}")));
+        // text the block is a part of, but in a file named as a certificate
+        for text in [
+            format!("# A note\n\nThe key:\n\n```\n{pem}```\n"),
+            format!("2026-12-22 10:00:00 INFO got\n{pem}2026-12-22 10:00:01 INFO ok\n"),
+            format!("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,4 @@\n x\n{pem}"),
+        ] {
+            assert!(!holds("-", &text), "{text}");
+            assert!(holds("a.pem", &text), "{text}");
+        }
+        // no DER in it, not at a line's start, or far into the text
+        for text in [
+            x509.replace("MBEC", "MBAC"),
+            x509.replace("-----BEGIN", "> -----BEGIN"),
+            format!("{}{pem}", "Some words.\n".repeat(BEFORE_PEM / 12 + 1)),
+        ] {
+            assert!(!holds("-", &text) && !holds("a.pem", &text));
+        }
+        // all of it encoded, whatever it's called, but not when there is more than a tree is made of
+        assert!(holds("a.txt", der) && holds("-", der));
+        let long = pem.clone() + &" ".repeat(MAX_TEXT);
+        assert!(!holds("a.pem", &long));
+        // -l says what the file is
+        let forced = FileType::named("txt");
+        assert!(!takes_text(Path::new("-"), x509.as_bytes(), forced));
+        assert!(!may_take_text(Path::new("-"), x509.as_bytes(), forced));
+    }
+
+    /// The files of `examples/encoded` open as its README says.
+    #[test]
+    fn the_examples_of_encoded_data() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/encoded");
+        let readme = fs::read_to_string(dir.join("README.md")).unwrap();
+        let mut seen = 0;
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if name == "README.md" {
+                continue;
+            }
+            seen += 1;
+            assert!(readme.contains(&format!("| `{name}` |")), "{name}");
+            let bytes = fs::read(&path).unwrap();
+            let as_text = ["token.jwt", "feeder.log", "secret.yaml"].contains(&name);
+            // as `takes` tells PEM, but for the program
+            let is_view = Format::of_file(None, &bytes).is_some()
+                || pem::starts_der(&bytes)
+                || holds_items(&path, &bytes);
+            assert_eq!(is_view, !as_text, "{name}");
+            let mut out = Vec::new();
+            ada_hex::show(name, &bytes[..], None, &mut Writer::new(&mut out)).unwrap();
+            let shown = String::from_utf8(out).unwrap();
+            // the title says what it was read as
+            let title = &shown[view::header(&shown).unwrap().len..];
+            let title = view::fields(title.lines().next().unwrap()).text;
+            let tree = title.contains("ASN.1") || title.contains("CBOR");
+            assert_eq!(tree, !as_text, "{name}");
+        }
+        assert_eq!(seen, 15);
     }
 
     #[test]

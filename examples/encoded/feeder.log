@@ -1,0 +1,9 @@
+2026-12-22T07:00:01.120Z INFO  feeder: starting, config {"bowl":"steel","portions":[40,40,25],"owner":{"name":"Adrian","away":false}}
+2026-12-22T07:00:01.348Z DEBUG auth: Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c
+2026-12-22T07:00:01.402Z DEBUG auth: claims=pwF1Y29hcDovL2FzLmV4YW1wbGUuY29tAmVlcmlrdwN4GGNvYXA6Ly9saWdodC5leGFtcGxlLmNvbQQaVhKusAUaVhDZ8AYaVhDZ8AdCC3E=
+2026-12-22T07:00:02.077Z INFO  tls: peer key MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHOYpSN5xulMYtSEUw/7jgJcHU2Sj7CBtkIdmr9CD5xjW7Xi2ER9/+ETB5wXtY8pGlmuVvyGSdedfvZNTIJKEFA==
+2026-12-22T07:00:02.078Z INFO  tls: peer key sha256:c2122913f8302cb55111ec55f956e5716287a9f9b5c9d1a40e8c00ae4369402c
+2026-12-22T07:14:40.901Z INFO  queue: message body=eyJkb2ciOiJBZGEiLCJ0cmVhdHMiOjMsImF0IjpbInNvZmEiLCJnYXJkZW4iXX0= type=json
+2026-12-22T07:14:41.015Z INFO  queue: message body=RmV0Y2hlZCB0aGUgYmFsbCwgdHdpY2Uu type=text
+2026-12-22T07:14:41.230Z WARN  motor: frame 48 65 6c 6c 6f 2c 20 62 6f 77 6c 21 came late
+2026-12-22T07:14:41.231Z WARN  motor: event {"code":7,"detail":"{\"stall_ms\":310,\"retries\":2}"}
