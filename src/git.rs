@@ -4,10 +4,16 @@
 //!
 //! [`run`] reads the outside world and runs in the effect runner; its raw diff text is the
 //! recorded payload (ADR-19). Turning it into [`LineMarks`] is pure and happens in `update`.
+//!
+//! A file followed from a commit's diff (`git show`, `git log -p`) has that commit's change in its
+//! gutter instead (ACT-004): the diff's own hunks ([`Change`]), whose lines are the commit's, moved
+//! onto the working tree's by one more diff, [`since`] the commit. [`show`] makes the document of
+//! a commit picked by its hash (ACT-005).
 
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -60,12 +66,81 @@ impl Mark {
     }
 }
 
-/// `@@ -a,b +c,d @@`: `b` old lines at `a` became `d` new lines at `c`. A missing count is 1.
+/// `@@ -a,b +c,d @@`: `b` old lines at `a` became `d` new lines at `c`. A missing count is 1, and
+/// a side with no lines starts after the line it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Hunk {
+    old_start: u32,
     old: u32,
     new_start: u32,
     new: u32,
+}
+
+/// Lines a diff changed together, as a `-U0` hunk counts them: `old` lines became `new` at line
+/// `new_start`, or went after it when `new` is 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub old: u32,
+    pub new_start: u32,
+    pub new: u32,
+}
+
+impl Run {
+    /// The lines it marks, a deletion before the first line on line 0.
+    fn marks(self) -> impl Iterator<Item = (u32, Kind)> {
+        let modified = self.old.min(self.new);
+        let deleted = (self.new == 0 && self.old > 0).then_some((self.new_start, Kind::Deleted));
+        let lines = self.new_start..self.new_start.saturating_add(self.new);
+        let changed = lines.map(move |l| match l - self.new_start < modified {
+            true => (l, Kind::Modified),
+            false => (l, Kind::Added),
+        });
+        deleted.into_iter().chain(changed)
+    }
+}
+
+/// What a commit changed in a file, by the lines of the file as the commit left it (ACT-004).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// The commit's hash, as the diff has it.
+    pub commit: String,
+    /// In order.
+    pub runs: Vec<Run>,
+}
+
+/// A hash short enough to read, as git abbreviates them.
+pub fn short(hash: &str) -> &str {
+    hash.get(..7).unwrap_or(hash)
+}
+
+/// Where the lines of a file as a commit left it are in the working tree's: read from the diff
+/// between the two ([`since`]).
+#[derive(Clone, Debug, Default)]
+pub struct Moved(Vec<Hunk>);
+
+impl Moved {
+    pub fn new(diff: &str) -> Self {
+        Moved(hunks(diff).collect())
+    }
+
+    /// Where line `line` is now; or, edited or gone since, the line that is where it was.
+    pub fn line(&self, line: u32) -> Result<u32, u32> {
+        // the first line past a side, which with no lines is after the one it names
+        let past = |start: u32, n: u32| start.saturating_add(n.max(1));
+        let i = self.0.partition_point(|h| past(h.old_start, h.old) <= line);
+        if let Some(h) = self.0.get(i)
+            && h.old > 0
+            && h.old_start <= line
+        {
+            let into = (line - h.old_start).min(h.new.saturating_sub(1));
+            return Err(h.new_start.saturating_add(into).max(1));
+        }
+        Ok(match i.checked_sub(1).map(|i| self.0[i]) {
+            None => line,
+            Some(h) => (line.saturating_sub(past(h.old_start, h.old)))
+                .saturating_add(past(h.new_start, h.new)),
+        })
+    }
 }
 
 fn range<'a>() -> impl StrParser<'a, (u32, u32)> {
@@ -79,7 +154,8 @@ fn range<'a>() -> impl StrParser<'a, (u32, u32)> {
 fn hunk_header<'a>() -> impl StrParser<'a, Hunk> {
     map(
         tuplify!(right(skip("@@ -"), range()), right(skip(" +"), range())),
-        |((_, old), (new_start, new))| Hunk {
+        |((old_start, old), (new_start, new))| Hunk {
+            old_start,
             old,
             new_start,
             new,
@@ -87,29 +163,30 @@ fn hunk_header<'a>() -> impl StrParser<'a, Hunk> {
     )
 }
 
+/// The hunks of a `-U0` diff.
+fn hunks(diff: &str) -> impl Iterator<Item = Hunk> + '_ {
+    (diff.lines())
+        .filter(|l| l.starts_with("@@ "))
+        .filter_map(|l| hunk_header().parse(l).result)
+}
+
 /// The working-tree lines a `-U0` diff marks, by line, unsorted.
 fn diff_marks(diff: &str) -> Vec<(u32, Kind)> {
-    let mut out = Vec::new();
-    for line in diff.lines().filter(|l| l.starts_with("@@ ")) {
-        let Some(h) = hunk_header().parse(line).result else {
-            continue;
-        };
-        let lines = |from: u32, n: u32| (from..from.saturating_add(n)).map(move |l| (l, from));
-        if h.old == 0 {
-            out.extend(lines(h.new_start, h.new).map(|(l, _)| (l, Kind::Added)));
-        } else if h.new == 0 {
-            // deleted after line `new_start`; before the first line when that is 0
-            out.push((h.new_start.max(1), Kind::Deleted));
-        } else {
-            let modified = h.old.min(h.new);
-            out.extend(lines(h.new_start, modified).map(|(l, _)| (l, Kind::Modified)));
-            let extra = h.new - modified;
-            out.extend(
-                lines(h.new_start.saturating_add(modified), extra).map(|(l, _)| (l, Kind::Added)),
-            );
-        }
-    }
-    out
+    let run = |h: Hunk| Run {
+        old: h.old,
+        new_start: h.new_start,
+        new: h.new,
+    };
+    (hunks(diff).flat_map(|h| run(h).marks()))
+        .map(|(l, kind)| (l.max(1), kind))
+        .collect()
+}
+
+/// The strongest mark of each line, in their order: unstaged wins, as the newest edit.
+fn strongest_by_line(mut marks: Vec<(u32, Mark)>) -> Vec<(u32, Mark)> {
+    marks.sort_unstable_by_key(|&(line, mark)| (line, std::cmp::Reverse(mark)));
+    marks.dedup_by_key(|&mut (line, _)| line);
+    marks
 }
 
 /// Which source lines changed, and how.
@@ -119,6 +196,8 @@ pub struct LineMarks {
     marks: Vec<(u32, Mark)>,
     /// The file isn't tracked: every line is new.
     untracked: bool,
+    /// The commit whose change they are, when it isn't the uncommitted one (ACT-004).
+    commit: Option<String>,
 }
 
 impl LineMarks {
@@ -132,10 +211,33 @@ impl LineMarks {
         };
         add(total, Stage::Staged);
         add(unstaged, Stage::Unstaged);
-        // the strongest mark of each line: unstaged wins, as the newest edit
-        marks.sort_unstable_by_key(|&(line, mark)| (line, std::cmp::Reverse(mark)));
-        marks.dedup_by_key(|&mut (line, _)| line);
-        Self { marks, untracked }
+        Self {
+            marks: strongest_by_line(marks),
+            untracked,
+            commit: None,
+        }
+    }
+
+    /// What a commit changed, on the lines where the working tree has it: a line edited since has no
+    /// mark. In the staged marks' colors, as a commit's change is settled.
+    pub fn of_change(change: &Change, moved: &Moved) -> Self {
+        let mark = |kind| Mark {
+            stage: Stage::Staged,
+            kind,
+        };
+        let marks = (change.runs.iter().flat_map(|run| run.marks()))
+            .filter_map(|(l, kind)| Some((moved.line(l).ok()?.max(1), mark(kind))))
+            .collect();
+        Self {
+            marks: strongest_by_line(marks),
+            untracked: false,
+            commit: Some(change.commit.clone()),
+        }
+    }
+
+    /// The commit whose change they are, when it isn't the uncommitted one.
+    pub fn commit(&self) -> Option<&str> {
+        self.commit.as_deref()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -251,18 +353,19 @@ fn git_program() -> &'static Path {
     })
 }
 
-fn git(dir: &Path, args: &[&OsStr]) -> Option<String> {
-    let out = Command::new(git_program())
-        .arg("-C")
-        .arg(dir)
-        .args(args)
+fn command<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Command {
+    let mut command = Command::new(git_program());
+    (command.arg("-C").arg(dir).args(args))
         .env("GIT_OPTIONAL_LOCKS", "0")
         // the file's name is a path, never a pattern: `*` or a leading `:` match only themselves
         .env("GIT_LITERAL_PATHSPECS", "1")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    command
+}
+
+fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Option<String> {
+    let out = command(dir, args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -330,15 +433,138 @@ fn status(out: &str) -> Status {
     }
 }
 
+/// A diff between a file's versions, its hunks without context.
+const DIFF: [&str; 5] = [
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "-U0",
+];
+
+/// The folder a file is in.
+fn dir_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+/// The diff from `path` as `commit` left it to the working tree's ([`Moved`]): empty when it's the
+/// same. `None` where git doesn't know the commit, as outside its repository.
+pub fn since(path: &Path, commit: &str) -> Option<String> {
+    let dir = dir_of(path);
+    if !is_id(commit) || !maybe_in_repo(dir) {
+        return None;
+    }
+    let mut args = DIFF.map(OsStr::new).to_vec();
+    args.extend([OsStr::new(commit), OsStr::new("--"), path.file_name()?]);
+    git(dir, &args)
+}
+
+/// Whether git can be handed `commit` for a commit: hex digits alone, and so no option of its.
+fn is_id(commit: &str) -> bool {
+    commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether `word` may be a commit's hash, whole or cut short: 7 to 40 lowercase hex digits.
+pub fn is_hash(word: &str) -> bool {
+    (7..=40).contains(&word.len()) && word.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The folders whose repositories a hash in `file` may be from: the file's own, then the working
+/// directory, which is all there is for text from stdin. A note may be kept in another repository
+/// than the code it's about.
+fn dirs(file: Option<&Path>) -> impl Iterator<Item = &Path> + Clone {
+    (file.map(dir_of).into_iter()).chain(std::iter::once(Path::new(".")))
+}
+
+/// Whether a hash in `file`, or in stdin's text, may name a commit: there is a repository for it to
+/// be in. A few `stat`s, and no process.
+pub fn may_have_commits(file: Option<&Path>) -> bool {
+    dirs(file).any(maybe_in_repo)
+}
+
+/// The top of the worktree `commit` is in, for a hash in `file` or in stdin's text: empty when
+/// that is the working directory, so that the paths under it read as they do on the command line.
+pub fn top(file: Option<&Path>, commit: &str) -> Option<PathBuf> {
+    if !is_id(commit) {
+        return None;
+    }
+    let commit = format!("{commit}^{{commit}}");
+    let args = ["rev-parse", "--show-toplevel", &commit, "--"];
+    let out = (dirs(file).filter(|d| maybe_in_repo(d))).find_map(|dir| git(dir, &args))?;
+    let top = PathBuf::from(out.lines().next()?);
+    let here = |top: &Path| {
+        let (top, here) = (fs::canonicalize(top), fs::canonicalize("."));
+        top.is_ok_and(|top| here.is_ok_and(|here| here == top))
+    };
+    Some(match here(&top) {
+        true => PathBuf::new(),
+        false => top,
+    })
+}
+
+/// The most of a commit's diff ada shows.
+const MAX_SHOWN: u64 = 64 << 20;
+
+/// `git show` of `hash`, a commit's or an annotated tag's found in `file` or in stdin's text; or
+/// why there is none to show. As git writes it whatever its config says, where the config would
+/// leave out what ada reads in it: the `commit <hash>` line, and paths from the worktree's top.
+pub fn show(file: Option<&Path>, hash: &str) -> Result<String, String> {
+    if !is_id(hash) {
+        return Err(format!("{hash} is no commit's hash"));
+    }
+    let mut found = (dirs(file).filter(|d| maybe_in_repo(d))).peekable();
+    if found.peek().is_none() {
+        return Err("not in a git repository".to_owned());
+    }
+    let kind = |dir| Some((dir, git(dir, &["cat-file", "-t", hash])?));
+    let Some((dir, kind)) = found.find_map(kind) else {
+        return Err(format!("the repository has no commit {hash}"));
+    };
+    match kind.trim() {
+        "commit" | "tag" => {}
+        kind => return Err(format!("{hash} is a {kind}, not a commit")),
+    }
+    let args = [
+        "-c",
+        "diff.relative=false",
+        "show",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-show-signature",
+        "--format=medium",
+        hash,
+        "--",
+    ];
+    let failed = |e: std::io::Error| format!("can't run git: {e}");
+    let mut child = (command(dir, &args).stdout(Stdio::piped()).spawn()).map_err(failed)?;
+    let mut bytes = Vec::new();
+    let read = match child.stdout.take() {
+        Some(out) => out.take(MAX_SHOWN + 1).read_to_end(&mut bytes),
+        None => Ok(0),
+    };
+    let over = bytes.len() as u64 > MAX_SHOWN;
+    if over || read.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(failed)?;
+    read.map_err(failed)?;
+    match status.success() {
+        _ if over => Err(format!("over {} MB", MAX_SHOWN >> 20)),
+        true => Ok(crate::utf8::lossy(bytes)),
+        false => Err(format!("git can't show {hash}")),
+    }
+}
+
 /// The diffs for `path`. One `git status` says which of them can show anything, and only those
 /// run, two at once when both do; outside every repository nothing runs (INIT-011). `None`
 /// outside a work tree, and for a file git ignores: git shows nothing for one, so neither does
 /// the gutter (an ignored note isn't a new one).
 pub fn run(path: &Path) -> Option<Diffs> {
-    let dir = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
+    let dir = dir_of(path);
     let name = path.file_name()?;
     if !maybe_in_repo(dir) {
         return None;
@@ -367,13 +593,7 @@ pub fn run(path: &Path) -> Option<Diffs> {
         }
         Status::Tracked { staged, unstaged } => (staged, unstaged),
     };
-    let diff = [
-        os("diff"),
-        os("--no-color"),
-        os("--no-ext-diff"),
-        os("--no-textconv"),
-        os("-U0"),
-    ];
+    let diff = DIFF.map(os);
     fn with<'a>(diff: &[&'a OsStr], base: &'a OsStr, name: &'a OsStr) -> Vec<&'a OsStr> {
         let mut args = diff.to_vec();
         args.extend([base, OsStr::new("--"), name]);
@@ -431,6 +651,7 @@ mod tests {
         assert_eq!(
             h("@@ -12,3 +12,0 @@ fn foo"),
             Some(Hunk {
+                old_start: 12,
                 old: 3,
                 new_start: 12,
                 new: 0
@@ -439,6 +660,7 @@ mod tests {
         assert_eq!(
             h("@@ -5 +7 @@"),
             Some(Hunk {
+                old_start: 5,
                 old: 1,
                 new_start: 7,
                 new: 1
@@ -472,6 +694,84 @@ mod tests {
     fn hunks_at_the_end_of_u32_saturate() {
         // found by fuzz round 2: `new_start + modified` overflowed; lines past the end drop
         assert_eq!(diff_marks("@@ -1,2 +4294967295,3 @@\n"), []);
+    }
+
+    /// Lines moved through a diff as a walk over both files moves them.
+    #[test]
+    fn lines_move_through_a_diff() {
+        let moved = Moved::new("");
+        assert_eq!((moved.line(0), moved.line(7)), (Ok(0), Ok(7)));
+        // two lines in at the top; 4 gone; 6 and 7 now one line; three in after 9
+        let diff = "@@ -0,0 +1,2 @@\n@@ -4 +5,0 @@\n@@ -6,2 +7 @@\n@@ -9,0 +10,3 @@\n";
+        let moved = Moved::new(diff);
+        let lines: Vec<_> = (0..=11).map(|l| moved.line(l)).collect();
+        assert_eq!(
+            lines,
+            [
+                Ok(0),
+                Ok(3),
+                Ok(4),
+                Ok(5),
+                Err(5),
+                Ok(6),
+                Err(7),
+                Err(7),
+                Ok(8),
+                Ok(9),
+                Ok(13),
+                Ok(14)
+            ]
+        );
+        assert_eq!(Moved::new("@@ -1,9 +0,0 @@\n").line(3), Err(1));
+        // hunks no diff has, out of order and past the last line there can be
+        let odd = "@@ -9 +4294967295,9 @@\n@@ -2,4294967295 +1 @@\n@@ -4294967295 +1 @@\n";
+        for line in [0, 1, 2, 9, 10, u32::MAX] {
+            let _ = Moved::new(odd).line(line);
+        }
+    }
+
+    /// A commit's marks go where its lines are now, but for those of lines edited since.
+    #[test]
+    fn a_commits_change_moves_with_its_lines() {
+        let run = |old, new_start, new| Run {
+            old,
+            new_start,
+            new,
+        };
+        let change = Change {
+            commit: "0123abcd".into(),
+            runs: vec![run(1, 0, 0), run(1, 3, 2), run(2, 8, 0), run(0, 20, 2)],
+        };
+        use Kind::*;
+        let marks = |diff: &str| {
+            let lm = LineMarks::of_change(&change, &Moved::new(diff));
+            assert_eq!(lm.commit(), Some("0123abcd"));
+            assert!(lm.marks.iter().all(|(_, m)| m.stage == Stage::Staged));
+            (lm.marks.iter().map(|&(l, m)| (l, m.kind))).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            marks(""),
+            [
+                (1, Deleted),
+                (3, Modified),
+                (4, Added),
+                (8, Deleted),
+                (20, Added),
+                (21, Added)
+            ]
+        );
+        assert_eq!(
+            marks("@@ -4 +4 @@\n@@ -10,0 +11,5 @@\n@@ -21,3 +25,0 @@\n"),
+            [(1, Deleted), (3, Modified), (8, Deleted), (25, Added)]
+        );
+    }
+
+    #[test]
+    fn hashes_are_hex_words() {
+        assert!(is_hash("9d552f3") && is_hash(&"a".repeat(40)));
+        for word in ["9d552f", &"a".repeat(41), "9D552F3", "9d552g3", "--hel"] {
+            assert!(!is_hash(word), "{word}");
+        }
     }
 
     #[test]
@@ -729,5 +1029,74 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(run(Path::new("/")), None, "not a repository");
+    }
+
+    /// A real repository: a commit shown by its hash, whatever git's config says, and its change
+    /// moved onto the working tree.
+    #[test]
+    fn a_commit_in_a_real_repo() {
+        let dir = std::env::temp_dir().join(format!("ada-git-show-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let sh = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output();
+            (out.ok().filter(|o| o.status.success()))
+                .map(|o| String::from_utf8(o.stdout).unwrap().trim().to_owned())
+        };
+        if sh(&["init", "-q"]).is_none() {
+            return; // no git here
+        }
+        let file = dir.join("sub/note.md");
+        let commit = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            sh(&["add", "."]).unwrap();
+            sh(&["commit", "-q", "-m", "change"]).unwrap();
+            sh(&["rev-parse", "HEAD"]).unwrap()
+        };
+        commit("a\nb\nc\nd\n");
+        let hash = commit("a\nB\nc\nd\ne\n");
+        for (key, value) in [
+            ("diff.relative", "true"),
+            ("format.pretty", "oneline"),
+            ("color.ui", "always"),
+            ("diff.external", "false"),
+        ] {
+            sh(&["config", key, value]).unwrap();
+        }
+        let shown = show(Some(&file), &hash[..8]).unwrap();
+        assert!(shown.starts_with(&format!("commit {hash}\n")), "{shown}");
+        assert!(
+            shown.contains("\ndiff --git a/sub/note.md b/sub/note.md\n"),
+            "{shown}"
+        );
+        assert!(may_have_commits(Some(&file)));
+        let top = top(Some(&file), &hash[..8]).unwrap();
+        assert_eq!(top, fs::canonicalize(&dir).unwrap());
+
+        assert_eq!(since(&file, &hash).as_deref(), Some(""));
+        std::fs::write(&file, "new\na\nB\nc\nd\nE\n").unwrap();
+        let moved = Moved::new(&since(&file, &hash).unwrap());
+        assert_eq!((moved.line(2), moved.line(5)), (Ok(3), Err(6)));
+
+        let blob = sh(&["rev-parse", "HEAD:sub/note.md"]).unwrap();
+        assert_eq!(
+            show(Some(&file), &blob),
+            Err(format!("{blob} is a blob, not a commit"))
+        );
+        let none = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            show(Some(&file), none),
+            Err(format!("the repository has no commit {none}"))
+        );
+        assert_eq!(since(&file, none), None);
+        assert_eq!(since(&file, "--output=x"), None);
+        assert_eq!(super::top(Some(&file), none), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

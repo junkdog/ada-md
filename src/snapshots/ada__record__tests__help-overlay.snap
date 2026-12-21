@@ -3,26 +3,26 @@ source: src/record.rs
 expression: frames.last().unwrap()
 ---
    Code
-           ╭─ keys ─────────────────────────────────────────────────╮
-   rust    │ View                                                   │
-   fn main(│   t               tables: auto, grid, records          │
-       prin│   s               sort a table on screen by a column   │
-       let │   w               wrap code, or scroll it sideways     │ has to
-  ↪wrap whe│   p               show or hide a note's properties     │
-   }       │   ←               scroll code left                     │
-           │   →               scroll code right                    │
-           │   #               show or hide line numbers            │
-   kotlin  │   B               theme background, or the terminal's  │
-   fun gree│   T               pick a theme, previewing each        │
-           │                                                        │
-           │ Other                                                  │
-           │   r               read the file again                  │
-   untagged│   e               edit in $VISUAL or $EDITOR           │
-           │   y               copy a selection, link or code block │
-           │   a               pick JSON on screen, to view or copy │
-           │   F2 ,            see, change and save the settings    │
-   indented│   S               save the settings to the config file │
-   block   │   M               the mouse to ada, or to the terminal │
-           ╰─────────────────────────────────────────── j/k scroll ─╯
+          ╭─ keys ───────────────────────────────────────────────────╮
+   rust   │ View                                                     │
+   fn main│   t               tables: auto, grid, records            │
+       pri│   s               sort a table on screen by a column     │
+       let│   w               wrap code, or scroll it sideways       │has to
+  ↪wrap wh│   p               show or hide a note's properties       │
+   }      │   ←               scroll code left                       │
+          │   →               scroll code right                      │
+          │   #               show or hide line numbers              │
+   kotlin │   B               theme background, or the terminal's    │
+   fun gre│   T               pick a theme, previewing each          │
+          │                                                          │
+          │ Other                                                    │
+          │   r               read the file again                    │
+   untagge│   e               edit in $VISUAL or $EDITOR             │
+          │   y               copy a selection, link or code block   │
+          │   a               pick JSON or a commit, to view or copy │
+          │   F2 ,            see, change and save the settings      │
+   indente│   S               save the settings to the config file   │
+   block  │   M               the mouse to ada, or to the terminal   │
+          ╰───────────────────────────────────────────── j/k scroll ─╯
 
  tests/fixtures/code.md  any other key closes the help                      Top

@@ -17,6 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{Document, ImageView, Input, Picking, Row, State};
+use crate::git::{self, LineMarks};
 use crate::images::{self, Entry};
 use crate::layout::wrap::cut;
 use crate::layout::{Layout, RowKind};
@@ -462,6 +463,16 @@ fn status_bar(buf: &mut Grid, area: Rect, state: &State) {
         pieces.push((
             CHANGED_MARK.to_owned(),
             theme.style(StyleKey::StatusChanged),
+        ));
+    }
+    // whose change the gutter shows, when it's a commit's (ACT-004)
+    let marks = state.doc.as_ref().and_then(|d| d.marks.as_ref());
+    if state.view.is_none()
+        && let Some(commit) = marks.and_then(LineMarks::commit)
+    {
+        pieces.push((
+            format!("{}'s change ", git::short(commit)),
+            theme.style(StyleKey::StatusFile),
         ));
     }
     let x = put(buf, area.x, area.y, usize::from(pos_x - area.x), &pieces);

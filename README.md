@@ -142,7 +142,9 @@ git config --global interactive.diffFilter 'ada --color-only'
 Diffs and `git blame` are highlighted in each file's language, changed words marked. `n` `N` step
 between files and commits, and `o` lists them. A file's path is a link when the file is there:
 `Tab` and `Enter` open it at its first change, and `BS` goes back to the diff (`S-BS` from wherever
-you went in the file). Each hunk's `+12,4` is a link to its own first line.
+you went in the file). Each hunk's `+12,4` is a link to its own first line. From `git show` or
+`git log -p` the file's gutter shows that commit's change, moved to where its lines are now. `a`
+labels the hashes in a log, a blame or any text, and shows the commit one names.
 
 ![git log -p paged by ada, its outline open: four commits and their files with the lines added and removed, the second commit's Rust picked](site/media/git-outline.png)
 
@@ -192,7 +194,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `r` | read the file again |
 | `e` | edit in `$VISUAL` or `$EDITOR` at the current line |
 | `y` | copy the selection, the focused link, or the code block on screen |
-| `a` | label the JSON on screen; a label's letter opens its menu: view it pretty-printed, or copy it |
+| `a` | label the JSON on screen, and in a repository the commits' hashes; a label's letter opens its menu: view the JSON pretty-printed or the commit's diff, or copy it |
 | `F2` `,` | the settings, changed in place |
 | `S` | save the settings in effect to the config file |
 | `M` | the mouse, or the terminal's own selection |

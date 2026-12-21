@@ -1,0 +1,147 @@
+ada-rec 1
++0 init size=110x26
++0 open path="n.md"
++0 doc-loaded path="n.md" mtime=1797890425089 text:39
+Broken since 12fd8ff, says the bisect.
+
++0 in-repo doc_gen=1
++0 graphics proto=halfblocks cell=16x32 wire=stream
++1 git-diff doc_gen=1 untracked=true total:0 unstaged:0
++986 pick-open
++1339 pick-type letter="a"
++1693 pick-do
++1695 doc-loaded path=show:1:13+7:66d597260559a1be:"n.md" mtime=none text:391
+commit 12fd8ffde4c9fb55c71cfd4651ad03fd7a9b9011
+Author: Ada <ada@example.org>
+Date:   Mon Dec 21 23:00:25 2026 +0100
+
+    zero x30
+
+diff --git a/src/x.rs b/src/x.rs
+index 2079e20..e61835c 100644
+--- a/src/x.rs
++++ b/src/x.rs
+@@ -27,8 +27,7 @@ let x26 = 26;
+ let x27 = 27;
+ let x28 = 28;
+ let x29 = 29;
+-let x30 = 30;
+-let x31 = 31;
++let x30 = 0;
+ let x32 = 32;
+ let x33 = 33;
+ let x34 = 34;
+
++1696 in-repo doc_gen=2
++1696 highlighted doc_gen=2 block=0
++1696 links-resolved doc_gen=2 resolved:17
+found "src/x.rs"
+
++2047 focus-link dir=next
++2402 focus-link dir=next
++2756 follow
++2756 doc-loaded path="src/x.rs" mtime=1797890425089 text:534
+// new
+let x1 = 1;
+let x2 = 2;
+let x3 = 3;
+let x4 = 4;
+let x5 = 5;
+let x6 = 6;
+let x7 = 7;
+let x8 = 8;
+let x9 = 9;
+let x10 = 10;
+let x11 = 11;
+let x12 = 12;
+let x13 = 13;
+let x14 = 14;
+let x15 = 15;
+let x16 = 16;
+let x17 = 17;
+let x18 = 18;
+let x19 = 19;
+let x20 = 20;
+let x21 = 21;
+let x22 = 22;
+let x23 = 23;
+let x24 = 24;
+let x25 = 25;
+let x26 = 26;
+let x27 = 27;
+let x28 = 28;
+let x29 = 29;
+let x30 = 0;
+let x32 = 32;
+let x33 = 33;
+let x34 = 34;
+let x35 = 35;
+let x36 = 36;
+let x37 = 37;
+let x38 = 38;
+let x39 = 39;
+let x40 = 40;
+
++2756 in-repo doc_gen=3
++2756 highlighted doc_gen=3 block=0
++2758 git-since doc_gen=3 commit="12fd8ffde4c9fb55c71cfd4651ad03fd7a9b9011" known=true diff:115
+diff --git a/src/x.rs b/src/x.rs
+index e61835c..298fb9c 100644
+--- a/src/x.rs
++++ b/src/x.rs
+@@ -0,0 +1 @@
++// new
+
++3113 back
++3468 forward
++3468 doc-loaded path="src/x.rs" mtime=1797890425089 text:534
+// new
+let x1 = 1;
+let x2 = 2;
+let x3 = 3;
+let x4 = 4;
+let x5 = 5;
+let x6 = 6;
+let x7 = 7;
+let x8 = 8;
+let x9 = 9;
+let x10 = 10;
+let x11 = 11;
+let x12 = 12;
+let x13 = 13;
+let x14 = 14;
+let x15 = 15;
+let x16 = 16;
+let x17 = 17;
+let x18 = 18;
+let x19 = 19;
+let x20 = 20;
+let x21 = 21;
+let x22 = 22;
+let x23 = 23;
+let x24 = 24;
+let x25 = 25;
+let x26 = 26;
+let x27 = 27;
+let x28 = 28;
+let x29 = 29;
+let x30 = 0;
+let x32 = 32;
+let x33 = 33;
+let x34 = 34;
+let x35 = 35;
+let x36 = 36;
+let x37 = 37;
+let x38 = 38;
+let x39 = 39;
+let x40 = 40;
+
++3470 git-since doc_gen=3 commit="12fd8ffde4c9fb55c71cfd4651ad03fd7a9b9011" known=true diff:115
+diff --git a/src/x.rs b/src/x.rs
+index e61835c..298fb9c 100644
+--- a/src/x.rs
++++ b/src/x.rs
+@@ -0,0 +1 @@
++// new
+
++3824 quit

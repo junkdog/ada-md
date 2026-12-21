@@ -1,7 +1,9 @@
 //! A diff's files and commits (X-174): where `n`/`N` jump to before any search, and what `o`
-//! lists in place of headings, each file with how it changed.
+//! lists in place of headings, each file with how it changed. Its paths and hunks as links
+//! (FEAT-029, FEAT-030), and what a commit changed in the file one leads to (ACT-004).
 
 use crate::doc::{CodeLink, Doc, ImageSize, LinkId, LinkKind, LinkRef, code_lines, more_lines};
+use crate::git::{Change, Run};
 use crate::layout::Layout;
 
 /// A file in a diff, or a commit in `git log -p`.
@@ -177,7 +179,7 @@ pub fn rows_of(layout: &Layout, lines: impl IntoIterator<Item = u32>) -> Vec<Opt
 }
 
 /// The hash of a `commit <hash>` line, as `git log` writes it, decorations after it.
-fn commit_hash(l: &str) -> Option<&str> {
+pub(super) fn commit_hash(l: &str) -> Option<&str> {
     let hash = l.strip_prefix("commit ")?.split(' ').next()?;
     (hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
 }
@@ -758,6 +760,107 @@ impl PathScan {
     }
 }
 
+/// What the commit over a file changed in it (ACT-004): the file whose path or hunk is on line
+/// `line` (from 1) of the diff `text`. `None` where no `commit <hash>` line is over the file, as in
+/// a `git diff`. Read back from the line to the file's `diff` line, and from there to the
+/// commit's: a hunk's lines start with their marks, so neither is one of them.
+pub fn change_at(text: &str, line: u32) -> Option<Change> {
+    let b = text.as_bytes();
+    let start = match line.checked_sub(2) {
+        None => 0,
+        Some(before) => memchr::memchr_iter(b'\n', b).nth(before as usize)? + 1,
+    };
+    // the last line that starts with `word`, among those that start before byte `end`
+    let last = |word: &str, end: usize| {
+        let mut end = end;
+        loop {
+            let at = memchr::memmem::rfind(&b[..end], word.as_bytes())?;
+            if at == 0 || b[at - 1] == b'\n' {
+                return Some(at);
+            }
+            end = at;
+        }
+    };
+    let file = match text.get(start..)?.starts_with("diff ") {
+        true => start,
+        false => last("diff ", start)?,
+    };
+    let mut end = file;
+    let commit = loop {
+        let at = last("commit ", end)?;
+        if let Some(hash) = commit_hash(text[at..].lines().next()?) {
+            break hash.to_owned();
+        }
+        end = at;
+    };
+    Some(Change {
+        commit,
+        runs: runs(&text[file..]),
+    })
+}
+
+/// The lines changed in the file whose `diff` line `text` starts with, as a `-U0` diff would have
+/// them: each `-` run with the `+` run after it. In a merge's combined diff, a line that any of its
+/// parents lacks is added, and one that any had is removed.
+fn runs(text: &str) -> Vec<Run> {
+    let mut runs = Vec::new();
+    let mut hunk = Hunk::None;
+    // the run being read, and the new file's line that comes next
+    let mut run: Option<Run> = None;
+    let mut next = 0u32;
+    for l in more_lines(text).skip(1) {
+        let mut marks = 1;
+        if let Hunk::Combined { parents } = hunk {
+            marks = parents;
+        }
+        if !hunk.takes(l, None) {
+            runs.extend(run.take());
+            if l.starts_with("diff ") || commit_hash(l).is_some() {
+                break;
+            }
+            if l.starts_with("@@") {
+                hunk = Hunk::parse(l);
+                // a side with no lines names the line before
+                next = match (new_range(l), &hunk) {
+                    (Some((_, _, at)), Hunk::Two { new: 0, .. }) => at.saturating_add(1),
+                    (Some((_, _, at)), _) => at,
+                    (None, _) => 1,
+                };
+            }
+            continue;
+        }
+        let cols = l.as_bytes().get(..marks).unwrap_or_default();
+        let (plus, minus) = (cols.contains(&b'+'), cols.contains(&b'-'));
+        if !plus && !minus {
+            // `\ No newline at end of file` is no line of the file's
+            if !cols.starts_with(b"\\") {
+                runs.extend(run.take());
+                next = next.saturating_add(1);
+            }
+            continue;
+        }
+        if minus && run.is_some_and(|r| r.new > 0) {
+            runs.extend(run.take());
+        }
+        let r = run.get_or_insert(Run {
+            old: 0,
+            new_start: next.saturating_sub(1),
+            new: 0,
+        });
+        if minus {
+            r.old += 1;
+        } else {
+            if r.new == 0 {
+                r.new_start = next;
+            }
+            r.new += 1;
+            next = next.saturating_add(1);
+        }
+    }
+    runs.extend(run);
+    runs
+}
+
 /// Add what a [`PathScan`] found to `doc` as links (FEAT-029), after those it has: each a link
 /// of [`LinkKind::Path`] and where it is in the block's lines. The links of earlier scans whose
 /// first hunk came are given its line. Those links, by [`LinkId`], with the line.
@@ -1057,6 +1160,163 @@ x
             best.1 * 1e3,
             best.2
         );
+        // the commit's change, for the last file (ACT-004), and with no commit anywhere over it
+        let last = PathScan::default().scan(&text).links.pop();
+        let line = last.expect("a link").line + 1;
+        let bare = text.replace("\ncommit ", "\nCommit ");
+        for (name, text) in [("a commit's", &*text), ("no commit's", &bare[1..])] {
+            let start = std::time::Instant::now();
+            let change = change_at(text, line);
+            let took = start.elapsed().as_secs_f64() * 1e3;
+            let runs = change.map_or(0, |c| c.runs.len());
+            println!("{name} change: {took:.1} ms, {runs} runs");
+        }
+    }
+
+    /// ACT-004: a commit's change in a file, from any of the file's lines that link to it.
+    #[test]
+    fn a_commits_change_is_read_from_its_hunks() {
+        let run = |old, new_start, new| Run {
+            old,
+            new_start,
+            new,
+        };
+        let log = "\
+commit 1111111111 (HEAD -> main)
+Author: a
+
+    commit 2222222222 is one the message names
+
+ x | 2 +-
+
+diff --git a/x b/x
+index 1..2 100644
+--- a/x
++++ b/x
+@@ -1,6 +1,7 @@
+-gone
+ a
+-b
+-c
++B
++C
++D
+ d
+ e
++commit 3333333333
+@@ -20,3 +21,2 @@ f
+ g
+-diff --git a/h b/h
+ i
+\\ No newline at end of file
+diff --git a/old b/new
+similarity index 90%
+rename from old
+rename to new
+--- a/old
++++ b/new
+@@ -4 +4,2 @@
+-x
+\\ No newline at end of file
++y
++z
+\\ No newline at end of file
+
+commit 4444444444
+Merge: 1 2
+
+diff --cc m
+index 1,2..3
+--- a/m
++++ b/m
+@@@ -1,3 -1,2 +1,4 @@@
+  a
+ -b
+++c
++ d
+ +e
+diff --git a/n b/n
+new file mode 100644
+--- /dev/null
++++ b/n
+@@ -0,0 +1,2 @@
++one
++two
+diff --git a/z b/z
+--- a/z
++++ b/z
+@@ -9,2 +8,0 @@
+-p
+-q
+";
+        let line = |needle: &str| {
+            let at = code_lines(log).position(|l| l.starts_with(needle));
+            at.unwrap_or_else(|| panic!("no {needle}")) as u32 + 1
+        };
+        let change = |needle: &str| {
+            let change = change_at(log, line(needle)).unwrap();
+            (change.commit, change.runs)
+        };
+        let x = vec![run(1, 0, 0), run(2, 2, 3), run(0, 7, 1), run(1, 21, 0)];
+        assert_eq!(change("diff --git a/x"), ("1111111111".into(), x.clone()));
+        assert_eq!(change("@@ -20"), ("1111111111".into(), x));
+        assert_eq!(
+            change("rename to"),
+            ("1111111111".into(), vec![run(1, 4, 2)])
+        );
+        assert_eq!(
+            change("diff --cc"),
+            ("4444444444".into(), vec![run(1, 2, 3)])
+        );
+        assert_eq!(change("@@ -0,0").1, [run(0, 1, 2)]);
+        assert_eq!(change("@@ -9,2").1, [run(2, 8, 0)]);
+
+        // no commit over it
+        let diff = &log[log.find("diff --git a/x").unwrap()..];
+        assert_eq!(change_at(diff, 1), None);
+        assert_eq!(change_at("", 1), None);
+        assert_eq!(change_at(diff, 9999), None);
+    }
+
+    /// What is read from a commit's hunks is what git says without their context: every file of a
+    /// history, `ADA_LOG` (`git log -p > log.diff`) and `ADA_LOG_U0` (`git log -p -U0`):
+    /// `cargo test --profile quick --lib runs_as_git_has_them -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn runs_as_git_has_them() {
+        let read = |var: &str| {
+            let path = std::env::var(var).unwrap_or_else(|_| panic!("{var} names a diff"));
+            crate::utf8::lossy(std::fs::read(path).unwrap())
+        };
+        let files = |text: &str| -> Vec<(String, Vec<Run>)> {
+            let mut at = 0;
+            let mut found = Vec::new();
+            let mut commit = "";
+            for l in text.split_inclusive('\n') {
+                commit = commit_hash(l.trim_end()).unwrap_or(commit);
+                if l.starts_with("diff ") {
+                    found.push((format!("{commit} {l}"), runs(&text[at..])));
+                }
+                at += l.len();
+            }
+            found
+        };
+        let (with, without) = (files(&read("ADA_LOG")), files(&read("ADA_LOG_U0")));
+        assert_eq!(with.len(), without.len());
+        // git may pair lines alike otherwise without the context, so runs elsewhere are counted, not
+        // refused: a wrong count of lines would show in every run after it
+        let mut slid = 0;
+        for ((name, a), (other, b)) in with.iter().zip(&without) {
+            assert_eq!(name, other);
+            let grown = |runs: &[Run]| -> i64 {
+                (runs.iter().map(|r| i64::from(r.new) - i64::from(r.old))).sum()
+            };
+            assert_eq!(grown(a), grown(b), "{name}");
+            slid += a.iter().filter(|run| !b.contains(run)).count();
+        }
+        let runs: usize = with.iter().map(|(_, runs)| runs.len()).sum();
+        println!("{} files, {runs} runs, {slid} elsewhere", with.len());
+        assert!(slid * 100 <= runs, "{slid} of {runs}");
     }
 
     /// Fed a line at a time, as a growing input comes, it finds what it finds in the whole.

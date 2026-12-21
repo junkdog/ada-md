@@ -138,6 +138,8 @@ messages! {
     "links-resolved" => LinksResolved { doc_gen, resolved },
     "open-failed" => OpenFailed { target, error },
     "git-diff" => GitDiff { doc_gen, untracked, total, unstaged },
+    "git-since" => GitSince { doc_gen, commit, known, diff },
+    "in-repo" => InRepo { doc_gen },
     "images-probed" => ImagesProbed { doc_gen, probes },
     "editor-exited" => EditorExited { status },
     "file-changed" => FileChanged { path, mtime },
@@ -1084,6 +1086,13 @@ mod tests {
             line,
             " path=json:1203:4096+5024:fffffffffffffffe:json:whole:\"a.log\""
         );
+        // a commit's (ACT-005) reads back too
+        let rec = format!("{HEADER}\n+0 doc-failed path=show:whole:\"a.log\" error=\"x\"\n");
+        let entries = parse(rec.as_bytes()).unwrap();
+        let Msg::DocFailed { path, .. } = &entries[0].msg else {
+            panic!("{:?}", entries[0].msg);
+        };
+        assert_eq!(path.derived().map(|d| d.action), Some(Action::Show));
         for path in [
             "json:\"a\"",
             "yaml:whole:\"a\"",
@@ -1241,6 +1250,13 @@ mod tests {
                 total: "@@ -1 +1 @@\n-a\n+b\n".into(),
                 unstaged: "".into(),
             },
+            Msg::GitSince {
+                doc_gen: 4,
+                commit: "9d552f3f8e79af05d0e9846ce0d836152878b047".into(),
+                known: true,
+                diff: "@@ -1 +1 @@\n-a\n+b\n".into(),
+            },
+            Msg::InRepo { doc_gen: 4 },
             Msg::OpenFailed {
                 target: "x.png".into(),
                 error: "No such file".into(),

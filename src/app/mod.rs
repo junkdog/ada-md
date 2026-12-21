@@ -33,7 +33,7 @@ use crate::doc::{
     Spliced, Vault,
 };
 use crate::filetype::{FileType, Typing};
-use crate::git::LineMarks;
+use crate::git::{self, LineMarks};
 use crate::highlight::{self, CodeSpans, Epoch, Grown, Highlights, Job, SyntaxTheme};
 use crate::images::{self, Encoded, Graphics, ImageCache, ImageKey, ImageMode, Probe, Proto, Wire};
 use crate::layout::{
@@ -221,10 +221,10 @@ pub enum Msg {
     /// `y`: copy the selection, or else the focused link's target, or the code block on screen,
     /// through OSC 52.
     Yank,
-    /// `a`: label the JSON on screen to pick from, or with text selected, open the menu of what can
-    /// be done with the JSON in it (ACT-002).
+    /// `a`: label the JSON and the commits' hashes on screen to pick from, or with text selected,
+    /// open the menu of what can be done with what is in it (ACT-002, ACT-005).
     PickOpen,
-    /// A right click on the screen's cell `col`, `row`: open the menu for the JSON there.
+    /// A right click on the screen's cell `col`, `row`: open the menu for what is there.
     PickAt {
         col: u16,
         row: u16,
@@ -239,8 +239,8 @@ pub enum Msg {
     PickMove {
         by: i32,
     },
-    /// In the picker, a left click on the screen's cell `col`, `row`: the action or the JSON there,
-    /// and anywhere else, close it.
+    /// In the picker, a left click on the screen's cell `col`, `row`: the action or the target
+    /// there, and anywhere else, close it.
     PickClick {
         col: u16,
         row: u16,
@@ -325,6 +325,19 @@ pub enum Msg {
         total: Arc<str>,
         unstaged: Arc<str>,
     },
+    /// The diff from a document's file as `commit` left it to the working tree's (ACT-004); not
+    /// `known`, and empty, when git doesn't know the commit.
+    GitSince {
+        doc_gen: u64,
+        commit: String,
+        known: bool,
+        diff: Arc<str>,
+    },
+    /// A hash in a document may name a commit (ACT-005): it, or the working directory, is in a
+    /// repository. Not sent when neither is.
+    InRepo {
+        doc_gen: u64,
+    },
     /// The headers of a document's images, in the order `Cmd::ProbeImages` asked.
     ImagesProbed {
         doc_gen: u64,
@@ -391,6 +404,8 @@ impl Msg {
                 | Msg::LinksResolved { .. }
                 | Msg::OpenFailed { .. }
                 | Msg::GitDiff { .. }
+                | Msg::GitSince { .. }
+                | Msg::InRepo { .. }
                 | Msg::ImagesProbed { .. }
                 | Msg::EditorExited { .. }
                 | Msg::FileChanged { .. }
@@ -489,10 +504,12 @@ pub enum Cmd {
     /// drops other jobs, and stops the one running if it's another's (O-05).
     HighlightOnly(Epoch),
     /// Find the files a document's links name, each relative to the file it's in: the
-    /// document's, or a note transcluded into it (OBS-007).
+    /// document's, or a note transcluded into it (OBS-007). Those of a `commit` shown (ACT-005)
+    /// are relative to the top of the worktree it's in.
     ResolveLinks {
         doc_gen: u64,
         targets: Vec<(PathBuf, LocalTarget)>,
+        commit: Option<String>,
     },
     /// Hand a file or URL to the desktop's opener: `xdg-open`, `open` on macOS, `ShellExecuteW`
     /// on Windows.
@@ -501,6 +518,18 @@ pub enum Cmd {
     RunGit {
         doc_gen: u64,
         path: PathBuf,
+    },
+    /// Diff a document's file against what `commit` left it as, off the UI thread (ACT-004).
+    GitSince {
+        doc_gen: u64,
+        path: PathBuf,
+        commit: String,
+    },
+    /// Look for a repository that a hash in a document may be from (ACT-005): that of `file`, the
+    /// one it is or is made from, or the working directory's.
+    FindRepo {
+        doc_gen: u64,
+        file: Option<PathBuf>,
     },
     /// Read the headers of the images a document's links lead to.
     ProbeImages {
@@ -671,6 +700,11 @@ pub struct Document {
     search_map: Option<SearchMap>,
     /// The git gutter; `None` outside a repository, or until git answers.
     pub marks: Option<LineMarks>,
+    /// What the commit over it in the diff it was followed from changed in it (ACT-004): what the
+    /// gutter shows in place of the uncommitted changes.
+    change: Option<Arc<git::Change>>,
+    /// There is a repository that a hash in it may name a commit of (ACT-005).
+    in_repo: bool,
     /// The image files links lead to, indexed by [`LinkId`], once their headers are read.
     pub images: Vec<Option<ImageFile>>,
     /// The file changed on disk since it was read, with `live_reload = "notify"` (FEAT-014):
@@ -822,6 +856,8 @@ impl Document {
             links,
             search_map: None,
             marks: None,
+            change: None,
+            in_repo: false,
             images,
             changed: false,
             diff_files: std::sync::OnceLock::new(),
@@ -1324,6 +1360,9 @@ pub struct State {
     /// The source lines of the heading, footnote or line a jump landed on, marked until the next
     /// key, click or scroll. Lines, not rows, so a relayout can't move the mark.
     pub landed: Option<LineRange>,
+    /// The line a commit's diff led to, as the commit left the file, until git says where it is now
+    /// (ACT-004), or the user moves on.
+    landing: Option<u32>,
     /// The definition last picked from `o` (FEAT-036), while the view stays where it led.
     picked: Option<find::Picked>,
     /// Following the input (FEAT-027): the view stays on the end as lines arrive.
@@ -1365,7 +1404,7 @@ pub struct State {
     pub selection: Option<Selection>,
     /// The press a drag selects from, while the button is down.
     drag: Option<selecting::Drag>,
-    /// The JSON on screen labeled to pick from, or the menu for what was picked (ACT-002), while
+    /// The targets on screen labeled to pick from, or the menu for what was picked (ACT-002), while
     /// it is open.
     pub picker: Option<Picker>,
     /// Whether a document is laid out head first (LAY-014), and a note parsed so (PAR-027): the rows
@@ -1414,6 +1453,7 @@ impl State {
             generation: 0,
             focus: None,
             landed: None,
+            landing: None,
             picked: None,
             following,
             below: 0,
@@ -1504,6 +1544,10 @@ impl State {
         if let (Msg::DocLoaded { path, .. }, Some(nav)) = (msg, &self.nav)
             && nav.checks(path)
         {
+            return false;
+        }
+        // only `a` asks for it
+        if let Msg::InRepo { .. } = msg {
             return false;
         }
         let (Msg::Highlighted { spans, .. }, Some(doc)) = (msg, &self.doc) else {
@@ -1619,14 +1663,15 @@ impl State {
     }
 
     /// Make a loaded document current, reusing the cached one when its text is unchanged, or
-    /// the one the loader prepared, and stash the previous one. Returns the commands a fresh
-    /// document needs.
+    /// the one the loader prepared, and stash the previous one; its gutter shows `change`, or the
+    /// uncommitted changes. Returns the commands a fresh document needs.
     fn install(
         &mut self,
         source: Source,
         (mtime, vault, embeds): Loaded,
         text: Text,
         prepared: Option<Prepared>,
+        change: Option<Arc<git::Change>>,
     ) -> Vec<Cmd> {
         let params = self.params();
         let head = self.head_rows(text.len());
@@ -1643,7 +1688,7 @@ impl State {
         let mut cmds = Vec::new();
         // the searchable text's new units and the layout's new rows, where a reload kept the rest
         let mut kept = (None, None);
-        let doc = match cached {
+        let mut doc = match cached {
             Some(mut doc) => {
                 doc.mtime = mtime;
                 doc.come_back(&self.theme.glyphs, params, head);
@@ -1715,15 +1760,17 @@ impl State {
                 doc
             }
         };
+        doc.set_change(change);
         cmds.extend(self.show(doc, replaced, kept));
         cmds
     }
 
     /// Make the cached document `at` current as it is, whole, before its file is read
-    /// ([`NavOp::Check`](nav::NavOp::Check)), and stash the previous one. Returns the commands it
-    /// needs.
-    fn show_cached(&mut self, at: usize) -> Vec<Cmd> {
+    /// ([`NavOp::Check`](nav::NavOp::Check)), and stash the previous one; its gutter shows `change`,
+    /// as [`State::install`]'s. Returns the commands it needs.
+    fn show_cached(&mut self, at: usize, change: Option<Arc<git::Change>>) -> Vec<Cmd> {
         let mut doc = self.cache.remove(at);
+        doc.set_change(change);
         doc.come_back(&self.theme.glyphs, self.params(), None);
         self.show(doc, None, (None, None))
     }
@@ -1761,20 +1808,24 @@ impl State {
         let mut cmds = self.highlight_all();
         cmds.extend(self.image_jobs());
         cmds.extend(self.git_cmd());
+        cmds.extend(self.repo_cmd());
         cmds.extend(self.watch_cmd());
         cmds.extend(discard);
         cmds
     }
 
-    /// Refresh the current document's gutter. Stdin has no file to diff, and an image no lines.
+    /// Refresh the current document's gutter.
     fn git_cmd(&self) -> Option<Cmd> {
-        let doc = self
-            .doc
-            .as_ref()
-            .filter(|d| d.filetype != FileType::Image)?;
-        Some(Cmd::RunGit {
+        self.doc.as_ref()?.git_cmd()
+    }
+
+    /// Ask whether a hash in the current document may name a commit, unless that's known: an image
+    /// has none.
+    fn repo_cmd(&self) -> Option<Cmd> {
+        let doc = (self.doc.as_ref()).filter(|d| !d.in_repo && d.filetype != FileType::Image)?;
+        Some(Cmd::FindRepo {
             doc_gen: doc.generation,
-            path: doc.source.file()?.to_path_buf(),
+            file: doc.source.origin().0.file().map(PathBuf::from),
         })
     }
 
@@ -1794,7 +1845,8 @@ impl State {
     }
 
     fn git_diff(&mut self, doc_gen: u64, total: &str, unstaged: &str, untracked: bool) {
-        if let Some(doc) = self.doc_by_gen_mut(doc_gen) {
+        // one that shows a commit's change asked for this before it was followed from its diff
+        if let Some(doc) = (self.doc_by_gen_mut(doc_gen)).filter(|d| d.change.is_none()) {
             doc.marks = Some(LineMarks::new(total, unstaged, untracked));
         }
     }
@@ -1869,7 +1921,7 @@ impl State {
         {
             self.follow_file = Some(path.to_path_buf());
         }
-        let mut cmds = self.install(source, loaded, text, prepared);
+        let mut cmds = self.install(source, loaded, text, prepared, None);
         if let Some(line) = self.config.start_line.take() {
             cmds.extend(self.lay_out_rest());
             if let Some(doc) = &self.doc {
@@ -2303,6 +2355,7 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
     // a jump's mark lasts until the next thing the user does, so no timer wakes an idle ada
     if !msg.keeps_view() {
         state.landed = None;
+        state.landing = None;
     }
     // The image view takes the keys that close it, and `Enter`; any other intent closes it and
     // goes ahead, so the keymap's idea of the mode stays right.
@@ -2400,6 +2453,22 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             unstaged,
         } => {
             state.git_diff(doc_gen, &total, &unstaged, untracked);
+            Vec::new()
+        }
+        Msg::GitSince {
+            doc_gen,
+            commit,
+            known,
+            diff,
+        } => {
+            let mut cmds = state.git_since(doc_gen, &commit, known, &diff);
+            cmds.extend(state.visible_jobs());
+            cmds
+        }
+        Msg::InRepo { doc_gen } => {
+            if let Some(doc) = state.doc_by_gen_mut(doc_gen) {
+                doc.in_repo = true;
+            }
             Vec::new()
         }
         Msg::JumpChange { dir } => {
@@ -3873,7 +3942,9 @@ mod tests {
         let mut state = loaded("", 80, 20);
         let cmds = load_at(&mut state, "-", &paged_diff());
         assert_eq!(state.doc.as_ref().unwrap().filetype, FileType::DIFF);
-        let Some(Cmd::ResolveLinks { doc_gen, targets }) = cmds
+        let Some(Cmd::ResolveLinks {
+            doc_gen, targets, ..
+        }) = cmds
             .iter()
             .find(|c| matches!(c, Cmd::ResolveLinks { .. }))
             .cloned()
@@ -3984,6 +4055,152 @@ mod tests {
         load_at(&mut state, "-", &paged_diff());
         assert_eq!(path(&state), "-");
         assert_eq!(focused_dest(&state).as_deref(), Some("src/x.rs#L12"));
+    }
+
+    /// ACT-004: a file followed from a commit's diff has that commit's change in its gutter, on the
+    /// lines where the working tree has it, and lands where the hunk's line is now. Back and forward
+    /// keep it; the file opened any other way has the usual gutter.
+    #[test]
+    fn a_commits_file_has_its_change_in_the_gutter() {
+        const HASH: &str = "9d552f3f8e79af05d0e9846ce0d836152878b047";
+        let log = format!("commit {HASH}\n\n    fix\n\n{}", paged_diff());
+        let rust: String = (1..=60).map(|n| format!("let x{n} = {n};\n")).collect();
+        let since = |state: &State, commit: &str, known: bool, diff: &str| Msg::GitSince {
+            doc_gen: state.doc.as_ref().unwrap().generation,
+            commit: commit.into(),
+            known,
+            diff: diff.into(),
+        };
+        let asked = |cmds: &[Cmd]| {
+            cmds.iter().find_map(|c| match c {
+                Cmd::GitSince { path, commit, .. } => Some((path.clone(), commit.clone())),
+                _ => None,
+            })
+        };
+        let usual = |cmds: &[Cmd]| cmds.iter().any(|c| matches!(c, Cmd::RunGit { .. }));
+        let rows = |state: &State| state.doc.as_ref().unwrap().marks.as_ref().map(mark_lines);
+        let commit = |state: &State| {
+            let marks = state.doc.as_ref().unwrap().marks.as_ref();
+            marks.and_then(|m| m.commit().map(str::to_owned))
+        };
+
+        let mut state = loaded("", 80, 20);
+        load_at(&mut state, "-", &log);
+        let doc_gen = state.generation;
+        let found = Resolved::Found("src/x.rs".into());
+        let resolved = vec![found, Resolved::Broken("gone".into())];
+        update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+        // the second hunk, `-30 +31`
+        for _ in 0..3 {
+            update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        }
+        update(&mut state, Msg::Follow);
+        let cmds = load_at(&mut state, "src/x.rs", &rust);
+        assert_eq!(asked(&cmds), Some(("src/x.rs".into(), HASH.into())));
+        assert!(!usual(&cmds));
+        assert_eq!(state.landed, Some(LineRange::line(31)));
+        // ten lines came in above it since, and the first hunk's line was edited
+        let moved = "@@ -12 +12 @@\n-b\n+B\n@@ -20,0 +21,10 @@\n+more\n";
+        // an answer about another commit is nothing to it, nor is the usual one, asked for before
+        let msg = since(&state, "0123abc", true, "");
+        update(&mut state, msg);
+        git_diff(&mut state, "@@ -1 +1 @@\n", "");
+        assert_eq!(rows(&state), None);
+        let msg = since(&state, HASH, true, moved);
+        update(&mut state, msg);
+        assert_eq!(rows(&state), Some(vec![41]));
+        assert_eq!(commit(&state).as_deref(), Some(HASH));
+        assert_eq!(state.landed, Some(LineRange::line(41)));
+        assert_eq!(state.scroll, 40 - 7);
+        let mut grid = crate::grid::Grid::empty(crate::geom::Rect::new(0, 0, 80, 20));
+        crate::ui::view(&state, &mut grid);
+        let status: String = (0..80).map(|x| grid.symbol((x, 19))).collect();
+        assert!(
+            status.starts_with(" src/x.rs 9d552f3's change "),
+            "{status}"
+        );
+
+        // once the user has moved, an answer leaves the place alone
+        update(&mut state, Msg::Scroll { by: ScrollBy::Top });
+        let msg = since(&state, HASH, true, "");
+        update(&mut state, msg);
+        assert_eq!((state.scroll, rows(&state)), (0, Some(vec![12, 31])));
+
+        // a reload keeps it, and so do back and forward
+        update(&mut state, Msg::Reload);
+        let cmds = load_at(&mut state, "src/x.rs", &format!("{rust}// more\n"));
+        assert!(asked(&cmds).is_some());
+        update(&mut state, Msg::Back);
+        load_at(&mut state, "-", &log);
+        let cmds = update(&mut state, Msg::Forward);
+        assert!(asked(&cmds).is_some() && !usual(&cmds));
+        load_at(&mut state, "src/x.rs", &format!("{rust}// more\n"));
+
+        // where git doesn't know the commit the gutter is the usual one
+        let msg = since(&state, HASH, false, "");
+        assert!(usual(&update(&mut state, msg)));
+        git_diff(&mut state, "@@ -5 +5 @@\n", "");
+        assert_eq!((rows(&state), commit(&state)), (Some(vec![5]), None));
+
+        // opened any other way it has the usual one, the cached document too
+        update(&mut state, Msg::Back);
+        load_at(&mut state, "-", &log);
+        update(&mut state, Msg::Follow);
+        assert!(asked(&load_at(&mut state, "src/x.rs", &rust)).is_some());
+        load_at(&mut state, "n.md", "[x](src/x.rs)\n");
+        let (doc_gen, found) = (state.generation, Resolved::Found("src/x.rs".into()));
+        let resolved = vec![found];
+        update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        update(&mut state, Msg::Follow);
+        let cmds = load_at(&mut state, "src/x.rs", &rust);
+        assert!(asked(&cmds).is_none() && usual(&cmds));
+    }
+
+    /// The hunk's line is past the end of a file cut short since: where it was is told once git
+    /// has.
+    #[test]
+    fn a_commits_line_past_the_files_end_is_moved_too() {
+        let log = format!("commit 0123abcd\n\n    fix\n\n{}", paged_diff());
+        for (known, diff, lands) in [
+            (true, "@@ -5,40 +4,0 @@\n", Some(LineRange::line(4))),
+            (true, "", None),
+        ] {
+            let mut state = loaded("", 80, 20);
+            load_at(&mut state, "-", &log);
+            let doc_gen = state.generation;
+            let found = Resolved::Found("src/x.rs".into());
+            let resolved = vec![found, Resolved::Broken("gone".into())];
+            update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+            update(&mut state, Msg::FocusLink { dir: Dir::Next });
+            update(&mut state, Msg::Follow);
+            load_at(&mut state, "src/x.rs", "a();\nb();\nc();\nd();\n");
+            assert_eq!((state.landed, state.status.take()), (None, None));
+            let since = Msg::GitSince {
+                doc_gen: state.generation,
+                commit: "0123abcd".into(),
+                known,
+                diff: diff.into(),
+            };
+            update(&mut state, since);
+            assert_eq!(state.landed, lands);
+            assert_eq!(state.status.is_some(), lands.is_none());
+        }
+    }
+
+    /// The lines of a file of code that `marks` mark.
+    fn mark_lines(marks: &LineMarks) -> Vec<u32> {
+        let text: String = (0..80).map(|_| "x\n").collect();
+        let state = {
+            let mut state = loaded("", 80, 20);
+            load_at(&mut state, "m.rs", &text);
+            state
+        };
+        let layout = &state.doc.as_ref().unwrap().layout;
+        (0..layout.row_count())
+            .filter(|&r| marks.row_mark(layout, r).is_some())
+            .map(|r| layout.row(r).src.start)
+            .collect()
     }
 
     /// FEAT-029: a growing diff's new paths are links after the ones it had, and one whose
@@ -6943,6 +7160,7 @@ mod tests {
         assert!(cmds.contains(&Cmd::ResolveLinks {
             doc_gen,
             targets: vec![("pics/cat.png".into(), LocalTarget::Path("cat.png".into()))],
+            commit: None,
         }));
         let resolved = vec![Resolved::Found("pics/cat.png".into())];
         let cmds = update(&mut state, Msg::LinksResolved { doc_gen, resolved });

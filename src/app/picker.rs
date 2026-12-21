@@ -1,31 +1,34 @@
-//! The picker (ACT-002): `a` labels the JSON on screen, a label opens the menu of what can be done
-//! with it, and a right click opens the menu for the JSON under it. With text selected, `a` opens the
-//! menu for the JSON in the selection.
+//! The picker (ACT-002): `a` labels the JSON on screen, and in a repository the commits' hashes
+//! (ACT-005); a label opens the menu of what can be done with it, and a right click opens the menu
+//! for what is under it. With text selected, `a` opens the menu for what is in the selection.
 //!
-//! JSON is looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
+//! Both are looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
 //! over many of them or runs out of sight sideways is found whole. What is picked is a span of the
 //! document's text as it is held ([`Source::Derived`], ADR-53): one that shows otherwise than it is
 //! written there (a table cell's `\|`, a paragraph's value broken over two lines) isn't offered.
 
 use std::borrow::Cow;
+use std::iter::from_fn;
 use std::ops::Range;
 use std::sync::Arc;
 
 use super::{Cmd, Document, State};
 use crate::doc::{BlockKind, LineRange, UnitId};
+use crate::filetype::FileType;
+use crate::git;
 use crate::json::{self, Found};
 use crate::select::{self, cut_copy};
 use crate::source::{Action, Derived, Source, Span};
 use crate::stdin::Strip;
 
-/// The most text a key press looks for JSON in: a longer line is left out.
+/// The most text a key press looks for targets in: a longer line is left out.
 const MAX_READ: usize = 8 << 20;
 
 /// The letters of the labels: the home row, then the others for a screen of more than 81.
 const LETTERS: &[u8; 26] = b"asdfghjklqwertyuiopzxcvbnm";
 const HOME: usize = 9;
 
-/// The JSON on screen labeled, or once some is picked, that with its menu.
+/// The targets on screen labeled, or once one is picked, that with its menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picker {
     pub targets: Vec<Target>,
@@ -34,15 +37,69 @@ pub struct Picker {
     pub menu: Option<Menu>,
 }
 
-/// JSON on screen that can be picked.
+/// JSON or a commit's hash on screen that can be picked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub label: String,
     /// Where it shows: rows of the layout, and columns counted from where rows start.
     pub cells: Vec<(u32, Range<u16>)>,
     made: Derived,
-    bytes: usize,
-    found: Found,
+    what: What,
+}
+
+/// What a target is, and where in its unit's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum What {
+    Json(Found),
+    Commit { range: Range<usize>, hash: String },
+}
+
+impl What {
+    fn range(&self) -> &Range<usize> {
+        match self {
+            What::Json(found) => &found.range,
+            What::Commit { range, .. } => range,
+        }
+    }
+
+    fn action(&self) -> Action {
+        match self {
+            What::Json(_) => Action::Json,
+            What::Commit { .. } => Action::Show,
+        }
+    }
+}
+
+/// The words of `text` that may be commits' hashes. A word of digits alone, or of letters alone, is
+/// a number or a word unless it's a whole hash or follows `commit `, and one that a `-` or a `#`
+/// joins to another is a part of an id or a color.
+fn hashes(text: &str) -> impl Iterator<Item = What> + '_ {
+    let b = text.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii();
+    let mut at = 0;
+    let words = std::iter::from_fn(move || {
+        let start = at + b.get(at..)?.iter().position(|&c| word(c))?;
+        let len = b[start..].iter().take_while(|&&c| word(c)).count();
+        at = start + len;
+        Some(start..at)
+    });
+    words.filter_map(move |range| {
+        let hash = text.get(range.clone()).filter(|w| git::is_hash(w))?;
+        let (before, after) = (&b[..range.start], &b[range.end..]);
+        let joined = match (before, after) {
+            ([.., b'#'], _) => true,
+            ([.., c, b'-'], _) if word(*c) => true,
+            (_, [b'-', c, ..]) if word(*c) => true,
+            _ => false,
+        };
+        let digits = hash.bytes().filter(u8::is_ascii_digit).count();
+        let mixed = (1..hash.len()).contains(&digits);
+        let named = hash.len() == 40 || before.ends_with(b"commit ");
+        (!joined && (mixed || named)).then(|| What::Commit {
+            hash: hash.to_owned(),
+            range,
+        })
+    })
 }
 
 /// What can be done with what was picked.
@@ -68,6 +125,8 @@ enum Act {
     Copy,
     CopyPretty,
     CopyMinified,
+    Show,
+    CopyHash,
 }
 
 impl Choice {
@@ -77,6 +136,8 @@ impl Choice {
             Act::Copy => "copy as written",
             Act::CopyPretty => "copy pretty-printed",
             Act::CopyMinified => "copy minified",
+            Act::Show => "show the commit",
+            Act::CopyHash => "copy the hash",
         }
     }
 }
@@ -91,22 +152,30 @@ pub enum Picking {
 }
 
 impl Target {
-    /// `JSON · 12 KB`.
+    /// `JSON · 12 KB`, `commit 9d552f3`.
     pub fn title(&self) -> String {
-        let what = match self.found.escaped {
-            true => "JSON in a string",
-            false => "JSON",
-        };
-        format!("{what} · {}", size(self.bytes))
+        match &self.what {
+            What::Json(found) => {
+                let what = match found.escaped {
+                    true => "JSON in a string",
+                    false => "JSON",
+                };
+                format!("{what} · {}", size(found.range.len()))
+            }
+            What::Commit { hash, .. } => format!("commit {}", git::short(hash)),
+        }
     }
 
     /// What can be done with it, the view first.
-    fn acts(&self) -> impl Iterator<Item = Act> {
-        // minified as written already
-        let same = self.found.compact && !self.found.escaped;
-        [Act::View, Act::Copy, Act::CopyPretty, Act::CopyMinified]
-            .into_iter()
-            .filter(move |&act| !(same && act == Act::CopyMinified))
+    fn acts(&self) -> &'static [Act] {
+        match &self.what {
+            // minified as written already
+            What::Json(found) if found.compact && !found.escaped => {
+                &[Act::View, Act::Copy, Act::CopyPretty]
+            }
+            What::Json(_) => &[Act::View, Act::Copy, Act::CopyPretty, Act::CopyMinified],
+            What::Commit { .. } => &[Act::Show, Act::CopyHash],
+        }
     }
 
     /// Whether it shows on column `col` of row `row`.
@@ -231,25 +300,46 @@ impl<'a> Written<'a> {
 }
 
 impl Target {
-    fn new(doc: &Document, span: Span, found: Found) -> Self {
+    fn new(doc: &Document, span: Span, what: What) -> Self {
         Target {
             label: String::new(),
             cells: Vec::new(),
             made: Derived {
                 from: doc.source.clone(),
                 span,
-                action: Action::Json,
+                action: what.action(),
             },
-            bytes: found.range.len(),
-            found,
+            what,
         }
     }
 }
 
-/// The JSON of `doc` that `seen`, the segments of `view` on screen, shows some of, in their order,
-/// and whether some of the text was too long to look in. With `at`, a row and a column, only what is
-/// there, the JSON in a string of it first.
-fn json_in(
+/// What can be picked in `text`, some of `doc`'s, in its order: JSON, and in a repository commits'
+/// hashes. One inside a JSON value comes after it with `nested`, else not at all: its label would
+/// be inside another.
+fn targets_in(doc: &Document, text: &str, nested: bool) -> Vec<What> {
+    let json = json::find(text);
+    // a diff's `index` line has its files' hashes, no commit's
+    if !doc.in_repo || text.starts_with("index ") && doc.filetype == FileType::DIFF {
+        return json.into_iter().map(What::Json).collect();
+    }
+    let mut hashes = hashes(text).peekable();
+    let mut found = Vec::new();
+    for json in json {
+        let (start, end) = (json.range.start, json.range.end);
+        found.extend(from_fn(|| hashes.next_if(|h| h.range().start < start)));
+        found.push(What::Json(json));
+        let inside = from_fn(|| hashes.next_if(|h| h.range().start < end));
+        found.extend(inside.filter(|_| nested));
+    }
+    found.extend(hashes);
+    found
+}
+
+/// The targets of `doc` that `seen`, the segments of `view` on screen, shows some of, in their
+/// order, and whether some of the text was too long to look in. With `at`, a row and a column, only
+/// what is there, the innermost first: a hash, the JSON in a string, the JSON around them.
+fn seen_in(
     doc: &Document,
     view: &select::View,
     seen: &[(usize, Range<u32>)],
@@ -277,7 +367,7 @@ fn json_in(
             continue;
         };
         left = rest;
-        let found = json::find(text);
+        let found = targets_in(doc, text, at.is_some());
         if found.is_empty() {
             continue;
         }
@@ -299,32 +389,38 @@ fn json_in(
         // written there twice may be found where the first is, which says the same
         let shown = segs.iter().map(|(_, on)| on.start).min().unwrap_or(0) as usize
             ..segs.iter().map(|(_, on)| on.end).max().unwrap_or(0) as usize;
-        let first = found.partition_point(|f| f.range.end <= shown.start);
-        let found = found.into_iter().skip(first);
+        let found = (found.into_iter())
+            .take_while(|w| w.range().start < shown.end)
+            .filter(|w| w.range().end > shown.start);
         let mut from = 0;
-        for found in found.take_while(|f| f.range.start < shown.end) {
-            let cells_of = cells(&found.range);
+        for what in found {
+            let range = what.range().clone();
+            let cells_of = cells(&range);
             if cells_of.is_empty() {
                 continue;
             }
-            let span = written.find(&text[found.range.clone()], from);
-            let Some((span, next)) = span else {
+            let Some((span, end)) = written.find(&text[range.clone()], from) else {
                 continue;
             };
-            let within = std::mem::replace(&mut from, next)..next;
-            let mut target = Target::new(doc, span, found);
+            // what a click is on may hold the next
+            let next = match at {
+                Some(_) => end - range.len() + 1,
+                None => end,
+            };
+            let within = std::mem::replace(&mut from, next);
+            let mut target = Target::new(doc, span, what);
             target.cells = cells_of;
             if let Some((r, c)) = at {
                 if !target.is_at(r, c) {
                     continue;
                 }
-                let inner = (view.place(r, c, false))
-                    .and_then(|pos| json::inside(text, &target.found, pos.off as usize));
-                if let Some(inner) = inner
-                    && let Some((span, _)) = written.find(&text[inner.range.clone()], within.start)
+                if let What::Json(json) = &target.what
+                    && let Some(pos) = view.place(r, c, false)
+                    && let Some(inner) = json::inside(text, json, pos.off as usize)
+                    && let Some((span, _)) = written.find(&text[inner.range.clone()], within)
                 {
                     let cells = cells(&inner.range);
-                    let inner = Target::new(doc, span, inner);
+                    let inner = Target::new(doc, span, What::Json(inner));
                     targets.push(Target { cells, ..inner });
                 }
             }
@@ -333,6 +429,9 @@ fn json_in(
                 return (targets, skipped);
             }
         }
+    }
+    if at.is_some() {
+        targets.sort_by_key(|t| t.what.range().len());
     }
     (targets, skipped)
 }
@@ -381,8 +480,16 @@ impl State {
             .filter(|_| u32::from(row) < drawn)
     }
 
-    /// The JSON on screen, or at a row and a column of the layout ([`json_in`]).
-    fn json_on_screen(&mut self, at: Option<(u32, u16)>) -> (Vec<Target>, bool) {
+    /// What the document on screen may hold to pick, for a message that there is none.
+    fn pickable(&self) -> &'static str {
+        match self.doc.as_ref().is_some_and(|d| d.in_repo) {
+            true => "JSON or commit",
+            false => "JSON",
+        }
+    }
+
+    /// The targets on screen, or at a row and a column of the layout ([`seen_in`]).
+    fn targets_on_screen(&mut self, at: Option<(u32, u16)>) -> (Vec<Target>, bool) {
         let rows = self.drawn_rows();
         let Some(doc) = &mut self.doc else {
             return (Vec::new(), false);
@@ -393,12 +500,12 @@ impl State {
             return (Vec::new(), false);
         };
         let seen: Vec<_> = rows.into_iter().flat_map(|r| view.on_screen(r)).collect();
-        json_in(doc, &view, &seen, at)
+        seen_in(doc, &view, &seen, at)
     }
 
-    /// The JSON in the selection, the longest where there is more, on the cells the selection shows
-    /// on.
-    fn json_selected(&self) -> Option<Target> {
+    /// The JSON in the selection, the longest where there is more, or else the first hash, on the
+    /// cells the selection shows on.
+    fn target_selected(&self) -> Option<Target> {
         let (doc, sel) = (self.doc.as_ref()?, self.selection.as_ref()?);
         let view = doc.built_select_view(self.code_x)?;
         let picked = view.pick(sel);
@@ -407,11 +514,14 @@ impl State {
         if text.len() > MAX_READ {
             return None;
         }
-        let found = (json::find(&text).into_iter()).max_by_key(|f| f.range.len())?;
+        let (json, hashes): (Vec<What>, Vec<What>) = (targets_in(doc, &text, false).into_iter())
+            .partition(|what| matches!(what, What::Json(_)));
+        let longest = json.into_iter().max_by_key(|what| what.range().len());
+        let what = longest.or_else(|| hashes.into_iter().next())?;
         let line = |i: usize| view.layout.get_row(view.layout.seg_row(i)).map(|r| r.src);
         let written = Written::of(doc, line(first)?.union(line(last)?))?;
-        let (span, _) = written.find(&text[found.range.clone()], 0)?;
-        let mut target = Target::new(doc, span, found);
+        let (span, _) = written.find(&text[what.range().clone()], 0)?;
+        let mut target = Target::new(doc, span, what);
         for rows in self.drawn_rows() {
             target.cells.extend(view.cells(&picked, rows));
         }
@@ -432,7 +542,7 @@ impl State {
     /// Open the menu of `targets` at the screen's cell `at`.
     fn pick_menu(&mut self, targets: Vec<Target>, at: (u16, u16)) {
         let choices = (targets.iter().enumerate())
-            .flat_map(|(target, t)| t.acts().map(move |act| Choice { target, act }))
+            .flat_map(|(target, t)| t.acts().iter().map(move |&act| Choice { target, act }))
             .collect();
         self.picker = Some(Picker {
             targets,
@@ -445,13 +555,14 @@ impl State {
         });
     }
 
-    /// Label the JSON on screen; or say why there is none to.
+    /// Label the targets on screen; or say why there is none to.
     fn pick_labels(&mut self) {
-        let (mut targets, skipped) = self.json_on_screen(None);
+        let (mut targets, skipped) = self.targets_on_screen(None);
         if targets.is_empty() {
+            let what = self.pickable();
             self.status = Some(match skipped {
-                true => format!("over {} on screen to look for JSON in", size(MAX_READ)),
-                false => "no JSON on screen".into(),
+                true => format!("over {} on screen to look for a {what} in", size(MAX_READ)),
+                false => format!("no {what} on screen"),
             });
             return;
         }
@@ -466,7 +577,7 @@ impl State {
         });
     }
 
-    /// `a`: label the JSON on screen, or open the menu for the JSON selected.
+    /// `a`: label the targets on screen, or open the menu for the one selected.
     pub(super) fn pick_open(&mut self) {
         self.picker = None;
         if !self.may_pick() {
@@ -475,17 +586,17 @@ impl State {
         if self.selection.is_none() {
             return self.pick_labels();
         }
-        match self.json_selected() {
+        match self.target_selected() {
             Some(target) => {
                 let at = self.cell_of(&target);
                 self.pick_menu(vec![target], at);
             }
-            None => self.status = Some("no JSON in the selection".into()),
+            None => self.status = Some(format!("no {} in the selection", self.pickable())),
         }
     }
 
-    /// A right click: the menu for the JSON there, that in a string of it first, or for the JSON in
-    /// the selection when that is what was clicked.
+    /// A right click: the menu for what is there, the innermost first, or for what is in the
+    /// selection when that is what was clicked.
     pub(super) fn pick_at(&mut self, col: u16, row: u16) {
         self.picker = None;
         if !self.may_pick() {
@@ -495,14 +606,14 @@ impl State {
             return;
         };
         let selected = self
-            .json_selected()
+            .target_selected()
             .filter(|target| target.is_at(cell.0, cell.1));
         let targets = match selected {
             Some(target) => vec![target],
-            None => self.json_on_screen(Some(cell)).0,
+            None => self.targets_on_screen(Some(cell)).0,
         };
         match targets.is_empty() {
-            true => self.status = Some("no JSON here".into()),
+            true => self.status = Some(format!("no {} here", self.pickable())),
             false => self.pick_menu(targets, (col, row)),
         }
     }
@@ -597,7 +708,7 @@ impl State {
         else {
             return Vec::new();
         };
-        if act == Act::View {
+        if matches!(act, Act::View | Act::Show) {
             let source = Source::Derived(Arc::new(target.made.clone()));
             self.picker = None;
             // the document is being read again: what it says there may be gone
@@ -609,24 +720,28 @@ impl State {
             return self.view_derived(source);
         }
         let copied = (target.made.span_text(&doc.text)).and_then(|span| {
-            let (text, how) = match act {
-                Act::Copy | Act::View => (Ok(span.into_owned()), "as written"),
-                Act::CopyPretty => (json::pretty(&span), "pretty-printed"),
-                Act::CopyMinified => (json::minified(&span), "minified"),
+            let (text, what) = match act {
+                Act::CopyPretty => (json::pretty(&span), "the JSON pretty-printed"),
+                Act::CopyMinified => (json::minified(&span), "the JSON minified"),
+                Act::CopyHash => (Ok(span.into_owned()), "the hash"),
+                Act::Copy | Act::View | Act::Show => (Ok(span.into_owned()), "the JSON as written"),
             };
-            text.map(|text| (text, how))
+            text.map(|text| (text, what))
                 .map_err(|_| "too long to write out".to_owned())
         });
         let mut cmds = self.pick_close();
         match copied {
-            Ok((text, how)) => {
+            Ok((text, what)) => {
                 let whole = text.len();
                 let (text, cut) = cut_copy(text);
                 let cut = match cut {
                     true => format!(", cut to {}", size(text.len())),
                     false => String::new(),
                 };
-                self.status = Some(format!("copied the JSON {how}, {}{cut}", size(whole)));
+                self.status = Some(match act {
+                    Act::CopyHash => format!("copied {text}"),
+                    _ => format!("copied {what}, {}{cut}", size(whole)),
+                });
                 cmds.push(Cmd::Osc52(text));
             }
             Err(why) => self.status = Some(why),
@@ -941,8 +1056,11 @@ mod tests {
     fn a_long_line_of_many_values_is_quick() {
         let text = format!("[{}\n", "{\"a\":1},".repeat(500_000));
         let colored = format!("\x1b[1m[\x1b[0m{}\n", "{\"a\":1},".repeat(500_000));
-        for (path, text) in [("a.log", text), ("-", colored)] {
+        let hashes = format!("{}\n", "9d552f3 ".repeat(1_000_000));
+        for (path, text) in [("a.log", text), ("-", colored), ("b.log", hashes)] {
             let mut state = loaded(path, &text, 80, 24);
+            let doc_gen = state.doc.as_ref().unwrap().generation;
+            update(&mut state, Msg::InRepo { doc_gen });
             update(
                 &mut state,
                 Msg::Scroll {
@@ -1191,6 +1309,126 @@ mod tests {
         update(&mut state, Msg::PickOpen);
         update(&mut state, doc_loaded("app.log", "gone\n"));
         assert_eq!(state.picking(), Picking::Closed);
+    }
+
+    /// ACT-005: which words are hashes.
+    #[test]
+    fn hashes_are_words_of_their_own() {
+        let full = "0123456789012345678901234567890123456789";
+        for (text, found) in [
+            ("fixed in 9d552f3.", vec!["9d552f3"]),
+            (
+                "`6bf8f4f`..28a0133b, (abc1234)",
+                vec!["6bf8f4f", "28a0133b", "abc1234"],
+            ),
+            // a number or a word, but where it can only be a hash
+            ("1234567 defaced 20261221", vec![]),
+            ("commit 1234567", vec!["1234567"]),
+            (full, vec![full]),
+            // too short, too long, another case, a part of a longer word
+            (
+                "9d552f 0123456789abcdef0123456789abcdef012345678 9D552F3",
+                vec![],
+            ),
+            ("x9d552f3 9d552f3_ 0x9d552f3 é9d552f3", vec![]),
+            // an id, a color, a file's name
+            (
+                "550e8400-e29b-41d4-a716-44665544000a #9d552f3a a-9d552f3.rs",
+                vec![],
+            ),
+            ("- 9d552f3 - 6bf8f4f-", vec!["9d552f3", "6bf8f4f"]),
+            ("", vec![]),
+        ] {
+            let words: Vec<&str> = hashes(text).map(|w| &text[w.range().clone()]).collect();
+            assert_eq!(words, found, "{text}");
+        }
+    }
+
+    /// ACT-005: a hash in a repository is labeled beside the JSON, and its commit shown as a diff
+    /// whose paths are links, from the top of the commit's worktree.
+    #[test]
+    fn a_hash_shows_its_commit() {
+        let text = "9d552f3 got {\"id\":7,\"sha\":\"6bf8f4f\"}\nand 28a0133 too\n";
+        let mut state = loaded("log/app.log", text, 80, 12);
+        assert_eq!(labeled(&mut state).len(), 1, "in no repository");
+        update(&mut state, Msg::PickClose);
+        let doc_gen = state.doc.as_ref().unwrap().generation;
+        update(&mut state, Msg::InRepo { doc_gen });
+        assert_eq!(
+            labeled(&mut state),
+            ["9d552f3", "{\"id\":7,\"sha\":\"6bf8f4f\"}", "28a0133"]
+        );
+        typed(&mut state, "d");
+        let screen = frame(&state).join("\n");
+        for line in ["commit 28a0133", "show the commit", "copy the hash"] {
+            assert!(screen.contains(line), "{screen}");
+        }
+        let cmds = act(&mut state, "copy");
+        assert_eq!(copied(&cmds), Some("28a0133"));
+        assert_eq!(state.status.as_deref(), Some("copied 28a0133"));
+
+        update(&mut state, Msg::PickOpen);
+        typed(&mut state, "a");
+        let cmds = act(&mut state, "show");
+        let diff = "commit 9d552f3f8e79\n\n    fix\n\ndiff --git a/log/x.rs b/log/x.rs\n\
+            --- a/log/x.rs\n+++ b/log/x.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        let made = loader_answer(&cmds, diff);
+        let cmds = update(&mut state, made);
+        assert_eq!(shown(&state), (diff, "commit · app.log:1".into()));
+        assert_eq!(state.doc.as_ref().unwrap().filetype, FileType::DIFF);
+        let resolve = cmds.iter().find_map(|c| match c {
+            Cmd::ResolveLinks { commit, .. } => Some(commit.clone()),
+            _ => None,
+        });
+        assert_eq!(resolve, Some(Some("9d552f3f8e79".into())));
+        let repo = cmds.iter().find_map(|c| match c {
+            Cmd::FindRepo { file, .. } => Some(file.clone()),
+            _ => None,
+        });
+        assert_eq!(repo, Some(Some("log/app.log".into())));
+        update(&mut state, Msg::Back);
+        assert_eq!(shown(&state).0, text);
+    }
+
+    /// A right click on a hash inside JSON offers both, the hash first; a selection its first hash
+    /// when it holds no JSON.
+    #[test]
+    fn a_hash_clicked_or_selected() {
+        let text = "sha {\"id\":7,\"sha\":\"6bf8f4f\"} 6bf8f4f\nat 28a0133 too\n";
+        let mut state = loaded("app.log", text, 80, 12);
+        let doc_gen = state.doc.as_ref().unwrap().generation;
+        update(&mut state, Msg::InRepo { doc_gen });
+        let titles = |state: &State| {
+            let picker = state.picker.as_ref();
+            (picker.into_iter().flat_map(|p| &p.targets))
+                .map(Target::title)
+                .collect::<Vec<_>>()
+        };
+        for (needle, found) in [
+            ("6bf8f4f\"", vec!["commit 6bf8f4f", "JSON · 24 B"]),
+            ("id", vec!["JSON · 24 B"]),
+            ("6bf8f4f ", vec!["commit 6bf8f4f"]),
+            ("too", vec![]),
+        ] {
+            let (col, row) = cell(&state, needle);
+            update(&mut state, Msg::PickAt { col, row });
+            assert_eq!(titles(&state), found, "{needle}");
+            update(&mut state, Msg::PickClose);
+        }
+        assert_eq!(state.status.as_deref(), Some("no JSON or commit here"));
+        let (col, row) = cell(&state, "at 28a");
+        update(&mut state, Msg::Press { col, row, count: 1 });
+        update(&mut state, Msg::Drag { col: col + 12, row });
+        update(&mut state, Msg::Release);
+        update(&mut state, Msg::PickOpen);
+        assert_eq!(titles(&state), ["commit 28a0133"]);
+
+        // the hashes of a diff's files are no commits'
+        let diff = "commit 9d552f3\n\ndiff --git a/x b/x\nindex 6bf8f4f..28a0133 100644\n";
+        let mut state = loaded("x.diff", diff, 80, 12);
+        let doc_gen = state.doc.as_ref().unwrap().generation;
+        update(&mut state, Msg::InRepo { doc_gen });
+        assert_eq!(labeled(&mut state), ["9d552f3"]);
     }
 
     /// `S-Backspace` counts a view as another file, and one the cache has let go of is made again

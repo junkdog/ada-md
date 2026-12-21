@@ -1,0 +1,30 @@
+---
+source: src/record.rs
+expression: frames.last().unwrap()
+---
+   let x15 = 15;
+   let x16 = 16;
+   let x17 = 17;
+   let x18 = 18;
+   let x19 = 19;
+   let x20 = 20;
+   let x21 = 21;
+   let x22 = 22;
+   let x23 = 23;
+   let x24 = 24;
+   let x25 = 25;
+   let x26 = 26;
+   let x27 = 27;
+   let x28 = 28;
+   let x29 = 29;
+▎  let x30 = 0;
+   let x32 = 32;
+   let x33 = 33;
+   let x34 = 34;
+   let x35 = 35;
+   let x36 = 36;
+   let x37 = 37;
+   let x38 = 38;
+   let x39 = 39;
+   let x40 = 40;
+ src/x.rs 12fd8ff's change                                                                                Bot

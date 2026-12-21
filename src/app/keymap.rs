@@ -117,7 +117,7 @@ actions! {
         Reload => "reload", "read the file again", ["r"],
         Edit => "edit", "edit in $VISUAL or $EDITOR", ["e"],
         Yank => "yank", "copy a selection, link or code block", ["y"],
-        Pick => "pick", "pick JSON on screen, to view or copy", ["a"],
+        Pick => "pick", "pick JSON or a commit, to view or copy", ["a"],
         Settings => "settings", "see, change and save the settings", ["f2", ","],
         SaveConfig => "save_config", "save the settings to the config file", ["S"],
         Mouse => "mouse", "the mouse to ada, or to the terminal", ["M"],

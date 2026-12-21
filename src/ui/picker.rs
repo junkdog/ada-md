@@ -1,5 +1,5 @@
-//! The picker (ACT-002): the labels over the JSON on screen, the rest dimmed, and the menu of what
-//! can be done with the one picked, under where it starts, with the JSON it is for lit.
+//! The picker (ACT-002): the labels over the targets on screen, the rest dimmed, and the menu of what
+//! can be done with the one picked, under where it starts, with the target it is for lit.
 
 use std::ops::Range;
 
@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{elide_end, popup_frame};
 
-/// The JSON on screen, in `area`, the rows' (right of the line numbers): `lines` says which layout
+/// The targets on screen, in `area`, the rows' (right of the line numbers): `lines` says which layout
 /// row each screen line shows.
 pub fn overlay(buf: &mut Grid, area: Rect, state: &State, lines: &[(u16, u32)]) {
     let Some(picker) = &state.picker else {

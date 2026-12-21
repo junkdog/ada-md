@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::filetype::FileType;
-use crate::{json, stdin};
+use crate::{git, json, stdin};
 
 /// Stdin's name where a path stands for it: on the command line, in a recording, and for the
 /// code that takes a path.
@@ -55,6 +55,8 @@ pub enum Span {
 pub enum Action {
     /// JSON written out a key or a value a line, or the JSON a string holds escaped (ACT-003).
     Json,
+    /// The commit a hash names, as `git show` writes it (ACT-005).
+    Show,
 }
 
 impl Action {
@@ -62,17 +64,21 @@ impl Action {
     pub fn name(self) -> &'static str {
         match self {
             Action::Json => "json",
+            Action::Show => "show",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Action> {
-        (name == "json").then_some(Action::Json)
+        [Action::Json, Action::Show]
+            .into_iter()
+            .find(|action| action.name() == name)
     }
 
     /// What it reads and makes, in the status line.
     fn label(self) -> &'static str {
         match self {
             Action::Json => "JSON",
+            Action::Show => "commit",
         }
     }
 
@@ -82,11 +88,13 @@ impl Action {
             Action::Json => FileType::Text {
                 lang: Some(ada_parse::Lang::Json.label()),
             },
+            Action::Show => FileType::DIFF,
         }
     }
 
-    /// The document it makes of `span`, whose escapes are gone.
-    fn run(self, span: &str) -> Result<String, String> {
+    /// The document it makes of `span`, whose escapes are gone, from `file` or, without one, from
+    /// stdin. Showing a commit runs git.
+    fn run(self, span: &str, file: Option<&Path>) -> Result<String, String> {
         match self {
             Action::Json => json::pretty(span).map_err(|e| match e {
                 json::Error::NotJson => "not JSON".to_owned(),
@@ -94,6 +102,7 @@ impl Action {
                     format!("over {} MB written out", json::MAX_PRETTY >> 20)
                 }
             }),
+            Action::Show => git::show(file, span),
         }
     }
 }
@@ -146,7 +155,7 @@ impl Derived {
     pub fn derive(&self, text: &str) -> Result<String, String> {
         let span = self.span_text(text)?;
         self.action
-            .run(&span)
+            .run(&span, self.from.origin().0.file())
             .map_err(|why| format!("{}: {why}", self.name()))
     }
 

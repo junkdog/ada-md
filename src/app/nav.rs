@@ -9,13 +9,15 @@ use std::collections::HashMap;
 use std::mem;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::load::Discard;
-use super::{Cmd, Dir, Discarded, Document, Loaded, Prepared, ScrollAnchor, State};
-use crate::doc::{AnchorId, AnchorKind, Doc, LineRange, LinkId, LinkKind};
+use super::{Cmd, Dir, Discarded, Document, Loaded, Prepared, ScrollAnchor, State, diffs};
+use crate::doc::{AnchorId, AnchorKind, BlockKind, Doc, LineRange, LinkId, LinkKind};
 use crate::filetype::FileType;
+use crate::git::{Change, LineMarks, Moved};
 use crate::links::{self, LocalTarget, Resolved, Target};
-use crate::source::Source;
+use crate::source::{self, Source};
 use crate::text::Text;
 
 /// Recently visited documents kept parsed, besides the current one.
@@ -71,6 +73,8 @@ pub(super) struct Entry {
     source: Source,
     anchor: Option<ScrollAnchor>,
     focus: Option<LinkId>,
+    /// The commit's change its gutter shows ([`Document::change`]).
+    change: Option<Arc<Change>>,
 }
 
 /// The status until stdin ends, its lines shown as they come (PGR-008, FEAT-027).
@@ -91,8 +95,12 @@ pub(super) enum NavOp {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Landing {
-    /// The top, or a heading.
-    Frag(Option<String>),
+    /// Where a link leads: the top, or its `#frag`, a heading or a line; with what the commit over
+    /// it in a diff changed in the file (ACT-004).
+    Link {
+        frag: Option<String>,
+        change: Option<Arc<Change>>,
+    },
     Entry(Entry),
 }
 
@@ -268,14 +276,59 @@ impl Document {
             .collect();
         self.set_links(&index, |i| from_old[i].clone());
     }
+
+    /// What the commit over `link`, a path or a hunk of a diff, changed in the file it leads to
+    /// (ACT-004). None for a word diff, whose lines don't say.
+    fn change_of(&self, link: LinkId) -> Option<Arc<Change>> {
+        let link = self.doc.links.get(link as usize)?;
+        if self.filetype != FileType::DIFF || link.kind != LinkKind::Path {
+            return None;
+        }
+        let Some(BlockKind::Code(code)) = self.doc.blocks.first().map(|b| &b.kind) else {
+            return None;
+        };
+        diffs::change_at(&code.text, link.src_line).map(Arc::new)
+    }
+
+    /// Have the gutter show `change`, or the uncommitted changes without one: whether git must be
+    /// asked for it.
+    pub(super) fn set_change(&mut self, change: Option<Arc<Change>>) -> bool {
+        if self.change == change {
+            return false;
+        }
+        self.change = change;
+        self.marks = None;
+        true
+    }
+
+    /// Ask git for the gutter. Stdin has no file to diff, and an image no lines.
+    pub(super) fn git_cmd(&self) -> Option<Cmd> {
+        if self.filetype == FileType::Image {
+            return None;
+        }
+        let (doc_gen, path) = (self.generation, self.source.file()?.to_path_buf());
+        Some(match &self.change {
+            Some(change) => Cmd::GitSince {
+                doc_gen,
+                path,
+                commit: change.commit.clone(),
+            },
+            None => Cmd::RunGit { doc_gen, path },
+        })
+    }
 }
 
 /// The command that resolves a new document's local links, if it has any.
 pub(super) fn resolve_cmd(doc: &Document) -> Option<Cmd> {
     let (targets, _) = local_targets(&doc.doc, doc.source.as_path());
-    (!targets.is_empty()).then_some(Cmd::ResolveLinks {
+    // the paths of a commit shown are from the top of its worktree, not the folder its hash was in
+    let shown = (doc.source.derived()).is_some_and(|d| d.action == source::Action::Show);
+    let commit = shown.then(|| doc.text.lines().find_map(diffs::commit_hash));
+    let commit = commit.flatten();
+    (!targets.is_empty()).then(|| Cmd::ResolveLinks {
         doc_gen: doc.generation,
         targets,
+        commit: commit.map(str::to_owned),
     })
 }
 
@@ -412,6 +465,7 @@ impl State {
             source: doc.source.clone(),
             anchor: ScrollAnchor::capture(&doc.layout, self.scroll),
             focus: self.focus,
+            change: doc.change.clone(),
         })
     }
 
@@ -576,10 +630,11 @@ impl State {
             Some(LinkState::Doc { path, frag }) => {
                 let top = frag.is_none();
                 let source = Source::File(path);
+                let change = doc.change_of(link);
                 self.nav = Some(Nav {
                     source: source.clone(),
                     op: NavOp::Follow,
-                    land: Landing::Frag(frag),
+                    land: Landing::Link { frag, change },
                 });
                 vec![self.load_cmd(source, top)]
             }
@@ -615,12 +670,15 @@ impl State {
     pub(super) fn view_derived(&mut self, source: Source) -> Vec<Cmd> {
         if let Some(at) = self.cache.iter().position(|d| d.source == source) {
             self.shift_history(NavOp::Follow);
-            return self.show_cached(at);
+            return self.show_cached(at, None);
         }
         self.nav = Some(Nav {
             source: source.clone(),
             op: NavOp::Follow,
-            land: Landing::Frag(None),
+            land: Landing::Link {
+                frag: None,
+                change: None,
+            },
         });
         vec![self.load_cmd(source, true)]
     }
@@ -669,11 +727,12 @@ impl State {
         if self.doc.as_ref().is_some_and(|d| d.source == entry.source) {
             self.shift_history(op);
             self.restore(&entry);
-            return Vec::new();
+            let asks = (self.doc.as_mut()).is_some_and(|d| d.set_change(entry.change));
+            return (self.git_cmd().filter(|_| asks)).into_iter().collect();
         }
         if let Some(at) = self.cache.iter().position(|d| d.source == entry.source) {
             self.shift_history(op);
-            let mut cmds = self.show_cached(at);
+            let mut cmds = self.show_cached(at, entry.change.clone());
             self.restore(&entry);
             // one made from another stays as it was made until `r` (ADR-53)
             if entry.source.derived().is_some() {
@@ -789,7 +848,7 @@ impl State {
         let check = nav.op == NavOp::Check;
         let again = check || nav.op == NavOp::Reload;
         let top = match &nav.land {
-            Landing::Frag(frag) => frag.is_none(),
+            Landing::Link { frag, .. } => frag.is_none(),
             Landing::Entry(_) => again && self.scroll == 0,
         };
         if again {
@@ -825,20 +884,78 @@ impl State {
             }
         }
         self.shift_history(nav.op);
-        let mut cmds = self.install(nav.source, (mtime, vault, embeds), text, prepared);
+        let change = match &nav.land {
+            Landing::Link { change, .. } => change.clone(),
+            Landing::Entry(entry) => entry.change.clone(),
+        };
+        // the line a commit's diff names is where the commit left it: git says where it is now
+        let moves = change.is_some();
+        let loaded = (mtime, vault, embeds);
+        let mut cmds = self.install(nav.source, loaded, text, prepared, change);
         if !top {
             cmds.extend(self.lay_out_rest());
         }
         match nav.land {
             Landing::Entry(entry) => self.restore(&entry),
-            Landing::Frag(None) => {}
-            Landing::Frag(Some(frag)) => match self.frag_row(&frag) {
-                Ok(row) => {
-                    self.scroll = self.link_top(row).min(self.max_scroll());
-                    self.land(row);
+            Landing::Link { frag: None, .. } => {}
+            Landing::Link {
+                frag: Some(frag), ..
+            } => {
+                self.landing = line_frag(&frag).filter(|_| moves);
+                match self.frag_row(&frag) {
+                    Ok(row) => self.land_top(row),
+                    Err(_) if self.landing.is_some() => {}
+                    Err(why) => self.status = Some(why),
                 }
-                Err(why) => self.status = Some(why),
-            },
+            }
+        }
+        cmds
+    }
+
+    /// Land on `row` where a link leads to it.
+    fn land_top(&mut self, row: u32) {
+        self.scroll = self.link_top(row).min(self.max_scroll());
+        self.land(row);
+    }
+
+    /// Git's answer to [`Cmd::GitSince`]: `diff`, from the file as `commit` left it to the working
+    /// tree's, puts the commit's change on the lines where it is now, and so the line a link landed
+    /// on, unless the user has moved since. Where git doesn't know the commit the gutter is the
+    /// usual one.
+    pub(super) fn git_since(
+        &mut self,
+        doc_gen: u64,
+        commit: &str,
+        known: bool,
+        diff: &str,
+    ) -> Vec<Cmd> {
+        let on_screen = (self.doc.as_ref()).is_some_and(|d| d.generation == doc_gen);
+        let Some(doc) = self.doc_by_gen_mut(doc_gen) else {
+            return Vec::new();
+        };
+        // the answer for another commit, whose diff it was followed from before
+        let Some(change) = doc.change.clone().filter(|c| c.commit == commit) else {
+            return Vec::new();
+        };
+        let moved = Moved::new(diff);
+        if known {
+            doc.marks = Some(LineMarks::of_change(&change, &moved));
+        } else {
+            doc.set_change(None);
+        }
+        if !on_screen {
+            return Vec::new();
+        }
+        let asks = (self.doc.as_ref()).filter(|_| !known);
+        let cmds = asks.and_then(Document::git_cmd).into_iter().collect();
+        if let Some(line) = self.landing.take() {
+            let to = moved.line(line).unwrap_or_else(|near| near);
+            if to != line || self.landed.is_none() {
+                match self.frag_row(&format!("L{to}")) {
+                    Ok(row) => self.land_top(row),
+                    Err(why) => self.status = Some(why),
+                }
+            }
         }
         cmds
     }

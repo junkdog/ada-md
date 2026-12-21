@@ -18,7 +18,7 @@ use crate::filetype::{self, FileType};
 use crate::git;
 use crate::highlight::{self, Request};
 use crate::images::{self, mtime_of};
-use crate::links::{BuiltinResolver, Resolver};
+use crate::links::{BuiltinResolver, LocalTarget, Resolver};
 use crate::source::{Derived, Source};
 use crate::stdin::{Chunk, Chunks};
 use crate::text::{Tail, Text};
@@ -176,11 +176,17 @@ impl Effects {
                 }
                 None
             }
-            Cmd::ResolveLinks { doc_gen, targets } => {
+            Cmd::ResolveLinks {
+                doc_gen,
+                targets,
+                commit,
+            } => {
                 let (resolver, prefix) = (Arc::clone(&self.resolver), self.git_prefix.clone());
                 let resolve = move || {
                     let mut targets = targets;
-                    if let Some(prefix) = &prefix {
+                    if let Some(commit) = commit {
+                        from_top_of(&commit, &mut targets);
+                    } else if let Some(prefix) = &prefix {
                         crate::links::from_git_prefix(&mut targets, Path::new(""), prefix);
                     }
                     Msg::LinksResolved {
@@ -205,23 +211,30 @@ impl Effects {
                     error: e.to_string(),
                 })
             }
-            Cmd::RunGit { doc_gen, path } => {
-                let diff = move || {
-                    git::run(&path).map(|d| Msg::GitDiff {
-                        doc_gen,
-                        untracked: d.untracked,
-                        total: d.total.into(),
-                        unstaged: d.unstaged.into(),
-                    })
-                };
-                match &self.git {
-                    Some(tx) => {
-                        let tx = tx.clone();
-                        thread::spawn(move || diff().map(|msg| tx.send(msg)));
-                        None
-                    }
-                    None => diff(),
-                }
+            Cmd::RunGit { doc_gen, path } => self.run_git(move || {
+                git::run(&path).map(|d| Msg::GitDiff {
+                    doc_gen,
+                    untracked: d.untracked,
+                    total: d.total.into(),
+                    unstaged: d.unstaged.into(),
+                })
+            }),
+            Cmd::GitSince {
+                doc_gen,
+                path,
+                commit,
+            } => self.run_git(move || {
+                let diff = git::since(&path, &commit);
+                Some(Msg::GitSince {
+                    doc_gen,
+                    commit,
+                    known: diff.is_some(),
+                    diff: diff.unwrap_or_default().into(),
+                })
+            }),
+            // a few `stat`s: a thread for them would take longer to start
+            Cmd::FindRepo { doc_gen, file } => {
+                git::may_have_commits(file.as_deref()).then_some(Msg::InRepo { doc_gen })
             }
             Cmd::ProbeImages { doc_gen, paths } => Some(Msg::ImagesProbed {
                 doc_gen,
@@ -286,6 +299,31 @@ impl Effects {
             | Cmd::WriteConfig { .. }
             | Cmd::Suspend
             | Cmd::Quit => None,
+        }
+    }
+
+    /// Run git for the gutter, off the UI thread once the workers have started.
+    fn run_git(&self, diff: impl FnOnce() -> Option<Msg> + Send + 'static) -> Option<Msg> {
+        let Some(tx) = self.git.clone() else {
+            return diff();
+        };
+        thread::spawn(move || diff().map(|msg| tx.send(msg)));
+        None
+    }
+}
+
+/// The paths of `commit`'s diff, shown from a hash (ACT-005), from the top of the worktree it's in:
+/// the hash's own folder may have a file of the same name. They stay as they are where git
+/// doesn't say.
+fn from_top_of(commit: &str, targets: &mut [(PathBuf, LocalTarget)]) {
+    let file = (targets.first()).map(|(source, _)| source.clone());
+    let Some(top) = git::top(file.as_deref(), commit) else {
+        return;
+    };
+    for (source, target) in targets {
+        if let LocalTarget::Exact(path) = target {
+            *path = top.join(&*path).to_string_lossy().into_owned();
+            *source = PathBuf::new();
         }
     }
 }
@@ -967,6 +1005,7 @@ mod tests {
         let cmd = Cmd::ResolveLinks {
             doc_gen: 3,
             targets: vec![("a.md".into(), LocalTarget::Path("b.md".into()))],
+            commit: None,
         };
         assert!(effects.run(cmd).is_none());
         go.send(()).unwrap();
