@@ -9,7 +9,11 @@
 //! out once that's drawn (LAY-014). So is a cached document that back or forward has put on
 //! screen, whose file is read to check it (RLD-007). A recording keeps only the text, so a replayed load parses in
 //! `update`, as a load does without a loader (ADR-19).
+//!
+//! The loader also does what else a navigation leaves the UI thread to wait for: it sets the
+//! watch on the file on screen (RLD-008), and frees what the history let go of (O-034).
 
+use std::any::Any;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +21,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use super::effects::{Stdin, stdin_for};
+use super::watch::{Files, Watcher};
 use super::{Cmd, Computed, Document, HEAD_FROM, Msg, State, load_doc};
 use crate::doc::{Embeds, Flavor};
 use crate::filetype::FileType;
@@ -136,12 +141,50 @@ pub fn prepare(msg: Msg, how: &Prepare) -> Msg {
     }
 }
 
-/// A document to load, and how.
-pub type Job = (PathBuf, Box<Prepare>);
+/// What a navigation let go of, freed on the loader (O-034): documents, layouts and searchable
+/// texts. A 2 MB note's take ~1 ms, which the frame it leaves for would wait for.
+#[derive(Clone)]
+pub struct Discarded(Arc<Vec<Discard>>);
+
+/// One of them, whatever it is.
+pub(super) type Discard = Box<dyn Any + Send + Sync>;
+
+impl Discarded {
+    /// The command that frees `discards`, if there are any.
+    pub(super) fn cmd(discards: Vec<Discard>) -> Option<Cmd> {
+        (!discards.is_empty()).then(|| Cmd::Discard(Self(Arc::new(discards))))
+    }
+}
+
+impl fmt::Debug for Discarded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Discarded({})", self.0.len())
+    }
+}
+
+impl PartialEq for Discarded {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Discarded {}
+
+/// What the loader is asked to do.
+pub enum Job {
+    /// Load a document, prepared so.
+    Load(PathBuf, Box<Prepare>),
+    /// Watch a file, with the time of its text on screen, and the notes it transcludes
+    /// ([`Watcher::watch`]).
+    Watch(PathBuf, Option<u64>, Files),
+    Unwatch,
+    Discard(Discarded),
+}
 
 /// Start the loader: it reads, parses and lays out each document it's sent (a reload parsed
 /// only, [`Prepare::lay_out`]), in order, and posts its `DocLoaded` or `DocFailed` to `tx`. It
-/// finds the notes a note embeds with `resolver`.
+/// finds the notes a note embeds with `resolver`. Between loads it moves the watch, whose
+/// `FileChanged` goes to `tx` too, and frees what's discarded.
 pub fn spawn_worker(
     stdin: Stdin,
     resolver: Arc<dyn Resolver + Send + Sync>,
@@ -149,10 +192,18 @@ pub fn spawn_worker(
 ) -> Sender<Job> {
     let (jobs, rx) = mpsc::channel::<Job>();
     thread::spawn(move || {
-        for (path, how) in rx {
-            let loaded = load_doc(&path, stdin_for(&stdin, &path).as_ref(), &*resolver);
-            if tx.send(prepare(loaded, &how)).is_err() {
-                return;
+        let mut watcher = Watcher::new(tx.clone());
+        for job in rx {
+            match job {
+                Job::Load(path, how) => {
+                    let loaded = load_doc(&path, stdin_for(&stdin, &path).as_ref(), &*resolver);
+                    if tx.send(prepare(loaded, &how)).is_err() {
+                        return;
+                    }
+                }
+                Job::Watch(path, mtime, embeds) => watcher.watch(path, mtime, embeds),
+                Job::Unwatch => watcher.unwatch(),
+                Job::Discard(discarded) => drop(discarded),
             }
         }
     });

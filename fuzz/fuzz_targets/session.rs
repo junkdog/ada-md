@@ -625,6 +625,7 @@ fn answer(
         Cmd::ReadOn { path, from } => Some(appended(u, path, from)?),
         Cmd::Watch { .. }
         | Cmd::Unwatch
+        | Cmd::Discard(_)
         | Cmd::HighlightOnly(_)
         | Cmd::Mouse(_)
         | Cmd::Suspend

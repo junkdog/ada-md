@@ -52,7 +52,7 @@ pub use find::{Listing, Outline, OutlineEntry, Prompt, Search};
 pub use imaging::{ImageFile, ImageView};
 pub use input::{Cursor, Input};
 pub use keymap::{Action, Bindings, Key, KeySeq, Keymap};
-pub use load::{Prepare, Prepared, prepare};
+pub use load::{Discarded, Prepare, Prepared, prepare};
 use nav::{Entry, Nav};
 pub use nav::{LinkState, READING};
 pub use run::{PAD_BELOW, arenas, one_arena, padded_top, run_tui};
@@ -472,7 +472,7 @@ pub enum Cmd {
     Mouse(bool),
     /// Watch `path` for changes, through inotify or by polling its modification time (ADR-26),
     /// and by polling, `embeds`, the notes it transcludes (OBS-007). Replaces the files watched
-    /// before.
+    /// before. The loader sets it (RLD-008).
     Watch {
         path: PathBuf,
         mtime: Option<u64>,
@@ -480,6 +480,8 @@ pub enum Cmd {
     },
     /// Stop watching, with live reload turned off.
     Unwatch,
+    /// Free what a navigation let go of, on the loader (O-034).
+    Discard(Discarded),
     /// Take the whole lines read of stdin since it was last read (FEAT-027): `Appended`.
     TakeStdin,
     /// Read the whole lines a followed file grew by past its first `from` bytes (FEAT-027):
@@ -1169,14 +1171,16 @@ impl Document {
         mem::replace(&mut self.layout, empty)
     }
 
-    /// Keep only what was parsed of a cached document (MEM-038), until [`Document::come_back`].
-    fn drop_layout(&mut self) {
-        drop(self.take_layout());
+    /// Keep only what was parsed of a cached document (MEM-038), until [`Document::come_back`]:
+    /// its layout and searchable text, to free.
+    fn give_up_layout(&mut self) -> (Layout, Option<Layout>, Option<SearchMap>) {
         self.laid_out = false;
+        let spare = (self.prev.take(), self.search_map.take());
+        (self.take_layout(), spare.0, spare.1)
     }
 
     /// Lay out a cached document for the screen as it is now: afresh, if it gave its layout up
-    /// ([`Document::drop_layout`]), with `head` only to its first frame's rows (LAY-014).
+    /// ([`Document::give_up_layout`]), with `head` only to its first frame's rows (LAY-014).
     fn come_back(&mut self, glyphs: &Glyphs, params: LayoutParams, head: Option<u32>) {
         if self.laid_out {
             self.relayout(glyphs, params);
@@ -1672,10 +1676,11 @@ impl State {
         replaced: Option<highlight::Keys>,
         kept: (Option<NewUnits>, Option<layout::Cut>),
     ) -> Vec<Cmd> {
+        let mut discard = None;
         if let Some(old) = self.doc.replace(doc)
             && self.doc.as_ref().is_some_and(|d| d.path != old.path)
         {
-            self.stash(old);
+            discard = self.stash(old);
             // another document: what followed the last stays behind with it (FEAT-027)
             self.following = false;
             self.below = 0;
@@ -1695,6 +1700,7 @@ impl State {
         cmds.extend(self.image_jobs());
         cmds.extend(self.git_cmd());
         cmds.extend(self.watch_cmd());
+        cmds.extend(discard);
         cmds
     }
 
@@ -6325,6 +6331,45 @@ mod tests {
         assert_eq!(paths(&state), ["t.md", "small.md", "b.md", "-"]);
         load_at(&mut state, "d.md", "# D\n");
         assert_eq!(paths(&state), ["t.md", "small.md", "-", "c.md"]);
+    }
+
+    /// O-034: what the history lets go of a document of 64 KiB or more is handed on to be freed
+    /// off the UI thread, a layout once, and a smaller one's is freed at once.
+    #[test]
+    fn the_cache_hands_on_what_it_lets_go_of() {
+        let discarded = |cmds: &[Cmd]| -> Vec<String> {
+            (cmds.iter().filter(|c| matches!(c, Cmd::Discard(_))))
+                .map(|c| format!("{c:?}"))
+                .collect()
+        };
+        let one = ["Discard(Discarded(1))"];
+        let medium = sample().repeat(nav::FREED_OFF / sample().len() + 1);
+        for (text, layouts) in [(sample(), &[][..]), (medium, &one[..])] {
+            let mut state = loaded("", 80, 20);
+            for (path, want) in [
+                ("0.md", &[][..]),
+                ("1.md", &[]),
+                ("2.md", &[]),
+                // 0.md's layout, then 1.md's
+                ("3.md", layouts),
+                ("4.md", layouts),
+            ] {
+                assert_eq!(discarded(&load_at(&mut state, path, &text)), want, "{path}");
+            }
+            let resized = Size { w: 60, h: 20 };
+            update(&mut state, Msg::Resize { size: resized });
+            // 4.md's spare layout and 2.md's, all at once
+            let last = discarded(&load_at(&mut state, "5.md", &text));
+            let both = ["Discard(Discarded(2))"];
+            assert_eq!(last, if layouts.is_empty() { &[][..] } else { &both });
+        }
+
+        // a big one goes whole as another comes to the cache
+        let big = sample().repeat(nav::BIG / sample().len() + 1);
+        let mut state = loaded("", 80, 20);
+        load_at(&mut state, "a.md", &big);
+        assert!(discarded(&load_at(&mut state, "b.md", &big)).is_empty());
+        assert_eq!(discarded(&load_at(&mut state, "c.md", "# C\n")), one);
     }
 
     #[test]

@@ -19,7 +19,7 @@ use inotify::Inotify as Native;
 use read_changes::ReadChanges as Native;
 
 /// Files to poll, each with the time of the text on screen; none stops polling.
-type Files = Vec<(PathBuf, Option<u64>)>;
+pub(super) type Files = Vec<(PathBuf, Option<u64>)>;
 
 pub struct Watcher {
     tx: Sender<Msg>,
@@ -44,11 +44,10 @@ impl Watcher {
     /// Watch `path` instead of the file watched until now, and `embeds`, the notes it
     /// transcludes (OBS-007), by polling; `mtime` is the time of the text on screen, and each
     /// note's beside it. A file already past it is posted at once, as the poll's first look
-    /// would: it changed while live reload was off, or between its read and the watch.
+    /// would: it changed while live reload was off, or between its read and the watch. The
+    /// system's watch is set before the file is looked at, so no write falls between the two,
+    /// however long after the read this runs (RLD-008).
     pub fn watch(&mut self, path: PathBuf, mut mtime: Option<u64>, mut embeds: Files) {
-        if !post_if_changed(&path, &mut mtime, &self.tx) {
-            return;
-        }
         for (note, known) in &mut embeds {
             if !post_if_changed(note, known, &self.tx) {
                 return;
@@ -67,6 +66,9 @@ impl Watcher {
                 }
                 native.stop();
             }
+        }
+        if !post_if_changed(&path, &mut mtime, &self.tx) {
+            return;
         }
         embeds.insert(0, (path, mtime));
         self.poll(embeds);
@@ -237,19 +239,22 @@ mod inotify {
     pub struct Inotify {
         fd: Arc<OwnedFd>,
         target: Arc<Mutex<Option<Target>>>,
+        tx: Sender<Msg>,
     }
 
     impl Inotify {
         pub fn spawn(tx: Sender<Msg>) -> rustix::io::Result<Self> {
             let fd = Arc::new(inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?);
             let target = Arc::new(Mutex::new(None));
-            let (reader, shared) = (fd.clone(), target.clone());
-            thread::spawn(move || read(&reader, &shared, &tx));
-            Ok(Self { fd, target })
+            let (reader, shared, post) = (fd.clone(), target.clone(), tx.clone());
+            thread::spawn(move || read(&reader, &shared, &post));
+            Ok(Self { fd, target, tx })
         }
 
         /// Watch `path` through its directory, which sees editors that save by writing a new
-        /// file and renaming it over the old one. False when inotify can't do it.
+        /// file and renaming it over the old one; then post it if it's past `mtime` already.
+        /// The kernel walks the directory's cached entries to set a watch (RLD-008). False when
+        /// inotify can't do it.
         pub fn watch(&self, path: &Path, mtime: Option<u64>) -> bool {
             // through symlinks, to the directory the writes land in
             let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -272,12 +277,18 @@ mod inotify {
             let Ok(wd) = inotify::add_watch(&*self.fd, dir, events) else {
                 return false;
             };
-            let old = lock(&self.target).replace(Target {
+            let mut new = Target {
                 wd,
                 name: name.to_owned(),
                 path: path.to_owned(),
                 known: mtime,
-            });
+            };
+            let old = {
+                // the reading thread waits for the time posted here, so it posts none twice
+                let mut target = lock(&self.target);
+                post_if_changed(&new.path, &mut new.known, &self.tx);
+                target.replace(new)
+            };
             // the same directory keeps its watch
             if let Some(old) = old.filter(|old| old.wd != wd) {
                 let _ = inotify::remove_watch(&*self.fd, old.wd);
@@ -671,7 +682,7 @@ mod read_changes {
             match woke {
                 WAIT_OBJECT_0 => loop {
                     match cmds.try_recv() {
-                        Ok(Cmd::Watch(target)) => {
+                        Ok(Cmd::Watch(mut target)) => {
                             due = None;
                             // the same directory keeps its read
                             let dir = match open.take() {
@@ -679,6 +690,10 @@ mod read_changes {
                                 _ => Dir::open(&target.dir),
                             };
                             let watched = dir.is_some();
+                            // written before the watch, posted now
+                            if watched && !post_if_changed(&target.path, &mut target.known, tx) {
+                                return;
+                            }
                             open = dir.map(|dir| (dir, target));
                             if acks.send(watched).is_err() {
                                 return;

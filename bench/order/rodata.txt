@@ -112,7 +112,6 @@
 .rodata..Lanon.f09652ecb025ecc8
 .rodata..Lanon.b54340fc98dca742
 .rodata..Lanon.3068573be647b69e
-.rodata..Lanon.ca261886491d1682
 .rodata..Lanon.0292240a8b675f7b
 .rodata..Lanon.e04755fb5a577075
 .rodata..Lanon.c927b43d9c2951fc
@@ -297,8 +296,9 @@
 .rodata..Lanon.92e8892e500b51b4
 .rodata..Lanon.53b724892ea03176
 .rodata..Lanon.a3474044117b25a5
-.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3044.rel
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3136.rel
+.rodata..Lswitch.table.ada::theme::load::load_str.3026.rel
+.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3027.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3119.rel
 .rodata..Lanon.2c6c3fde9b598573
 .rodata..Lanon.d294d09aa330d0fa
 .rodata..Lanon.a93f5c6a8e748d14
@@ -407,6 +407,8 @@
 .rodata.ada::search::pattern::rewritten
 .rodata.<regex_syntax::hir::Hir as core::clone::Clone>::clone
 .rodata.<regex_syntax::ast::parse::ParserI<&mut regex_syntax::ast::parse::Parser>>::parse_with_comments
+.rodata.<unicode_segmentation::grapheme::GraphemeIncomplete as core::fmt::Debug>::fmt
+.rodata.std::sys::backtrace::__rust_begin_short_backtrace::<ada::app::load::spawn_worker::{closure#0}, ()>
 .rodata.<ada::app::Document>::link_answers
 .rodata..Lanon.82ce30c07e569c8a
 .rodata..Lanon.56682e1b8871b573
@@ -677,7 +679,7 @@
 .rodata..Lanon.901c58705f270169
 .rodata..Lswitch.table.<ada_parse::lang::Lang>::label
 .rodata..Lanon.81d23fd7003c2305
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3137.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3120.rel
 .rodata..Lanon.caa83e18f46e5f54
 .rodata..Lanon.125073191daf5431
 .rodata.ada_parse::logs::flagged

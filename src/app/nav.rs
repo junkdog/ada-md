@@ -9,7 +9,8 @@ use std::mem;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use super::{Cmd, Dir, Document, Loaded, Prepared, ScrollAnchor, State};
+use super::load::Discard;
+use super::{Cmd, Dir, Discarded, Document, Loaded, Prepared, ScrollAnchor, State};
 use crate::doc::{AnchorId, AnchorKind, Doc, LineRange, LinkId, LinkKind};
 use crate::filetype::FileType;
 use crate::links::{self, LocalTarget, Resolved, Target};
@@ -28,6 +29,11 @@ const LAID_OUT: usize = 2;
 /// ~20 MiB; one coming back after it was dropped is read and parsed again, off the screen's
 /// thread, as when it's first opened.
 pub(super) const BIG: usize = 1 << 20;
+
+/// What the history lets go of a document of this many bytes or more is freed on the loader
+/// (O-034): a 2 MB note's takes ~1.3 ms of the navigation that drops it, 600 KB's ~0.5 ms, and
+/// 86 KB's is within the noise already.
+pub(super) const FREED_OFF: usize = 64 << 10;
 
 /// The rows a jump into a source file leaves above the line it's to (FEAT-036).
 const CONTEXT: u32 = 7;
@@ -822,23 +828,42 @@ impl State {
     /// note's 8 ms). Four 2 MB notes visited, each searched and resized: the session's peak
     /// 150 → 71 MiB (94 → 66 just visited); the most recent comes back as fast as before, the
     /// others are parsed again, ~1 → 32–40 ms. Past the last [`LAID_OUT`] a document gives up its
-    /// layout and searchable text too, and is laid out again as it comes back (MEM-038).
-    pub(super) fn stash(&mut self, mut doc: Document) {
-        doc.prev = None;
-        if self.search.is_none() {
-            doc.search_map = None;
+    /// layout and searchable text too, and is laid out again as it comes back (MEM-038). What goes
+    /// of a document of [`FREED_OFF`] bytes or more is freed by the command it returns (O-034).
+    pub(super) fn stash(&mut self, mut doc: Document) -> Option<Cmd> {
+        let mut discards: Vec<Discard> = Vec::new();
+        let mut discard = |bytes: usize, what: Discard| {
+            if bytes >= FREED_OFF {
+                discards.push(what);
+            }
+        };
+        let bytes = doc.text.len();
+        if let Some(prev) = doc.prev.take() {
+            discard(bytes, Box::new(prev));
+        }
+        if self.search.is_none()
+            && let Some(map) = doc.search_map.take()
+        {
+            discard(bytes, Box::new(map));
         }
         let one_big = big(&doc);
-        self.cache
-            .retain(|d| d.path != doc.path && !(one_big && big(d)));
+        let gone = |d: &mut Document| d.path == doc.path || one_big && big(d);
+        for old in self.cache.extract_if(.., gone) {
+            discard(old.text.len(), Box::new(old));
+        }
         self.cache.push(doc);
         if self.cache.len() > CACHE {
-            self.cache.remove(0);
+            let old = self.cache.remove(0);
+            discard(old.text.len(), Box::new(old));
         }
         // those before it gave theirs up as they came to its place
-        if let Some(i) = self.cache.len().checked_sub(LAID_OUT + 1) {
-            self.cache[i].drop_layout();
+        if let Some(i) = self.cache.len().checked_sub(LAID_OUT + 1)
+            && let old = &mut self.cache[i]
+            && old.laid_out
+        {
+            discard(old.text.len(), Box::new(old.give_up_layout()));
         }
+        Discarded::cmd(discards)
     }
 
     /// What the status line shows for the focused link: its destination as written, and why

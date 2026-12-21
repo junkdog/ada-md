@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use super::load;
-use super::watch::Watcher;
 use super::{Cmd, Computed, Msg};
 use crate::config;
 use crate::doc::{Vault, embed};
@@ -51,12 +50,10 @@ pub struct Effects {
     images: Option<Sender<images::Job>>,
     /// Where the image worker, started once the probe has answered, posts its results.
     image_results: Option<Sender<Msg>>,
-    /// The live-reload watcher; without it, nothing is watched.
-    watcher: Option<Watcher>,
-    /// Where the loader posts documents; without it, documents are read inline and parsed in
-    /// `update`.
+    /// Where the loader posts documents, and its watcher the changes to the file on screen;
+    /// without it, documents are read inline and parsed in `update`, and nothing is watched.
     loads: Option<Sender<Msg>>,
-    /// The loader's queue, from the first navigation on.
+    /// The loader's queue, from the first watch or navigation on.
     loader: Option<Sender<load::Job>>,
     /// The file watched, and which file its name held then (FEAT-027): a followed file whose name
     /// holds another since, rotated, is read again whole rather than on from its end.
@@ -79,7 +76,6 @@ impl Effects {
             encoder: None,
             images: None,
             image_results: None,
-            watcher: None,
             loads: None,
             loader: None,
             watched: None,
@@ -126,12 +122,27 @@ impl Effects {
         if let Some(encoder) = self.encoder.take() {
             self.set_encoder(encoder);
         }
-        self.watcher = Some(Watcher::new(tx.clone()));
         self.loads = Some(tx.clone());
         if let Some((rest, read)) = self.rest.take() {
             let (stdin, tx) = (Arc::clone(&self.stdin), tx.clone());
             thread::spawn(move || feed(rest, read, &stdin, &tx));
         }
+    }
+
+    /// Queue `job` for the loader, started on the first; the job back when there is none to take
+    /// it. One that panicked is replaced at the next job, so the file is watched again from the
+    /// next load on.
+    fn hand_over(&mut self, job: load::Job) -> Option<load::Job> {
+        let Some(tx) = &self.loads else {
+            return Some(job);
+        };
+        let loader = self.loader.get_or_insert_with(|| {
+            let (stdin, resolver) = (Arc::clone(&self.stdin), Arc::clone(&self.resolver));
+            load::spawn_worker(stdin, resolver, tx.clone())
+        });
+        let mpsc::SendError(job) = loader.send(job).err()?;
+        self.loader = None;
+        Some(job)
     }
 
     /// Run one command. Quick ones answer right away; slow ones go to a worker, which posts
@@ -144,24 +155,13 @@ impl Effects {
                 wait,
             } => {
                 // with nothing on screen there is nothing to answer meanwhile: read it here
-                let tx = match &self.loads {
-                    Some(tx) if !wait => tx,
-                    _ => {
-                        let stdin = stdin_for(&self.stdin, &path);
-                        return Some(load_doc(&path, stdin.as_ref(), &*self.resolver));
-                    }
+                let job = load::Job::Load(path, prepare);
+                let job = if wait { Some(job) } else { self.hand_over(job) };
+                let Some(load::Job::Load(path, _)) = job else {
+                    return None;
                 };
-                let loader = self.loader.get_or_insert_with(|| {
-                    let (stdin, resolver) = (Arc::clone(&self.stdin), Arc::clone(&self.resolver));
-                    load::spawn_worker(stdin, resolver, tx.clone())
-                });
-                match loader.send((path, prepare)) {
-                    Err(mpsc::SendError((path, _))) => {
-                        let stdin = stdin_for(&self.stdin, &path);
-                        Some(load_doc(&path, stdin.as_ref(), &*self.resolver))
-                    }
-                    Ok(()) => None,
-                }
+                let stdin = stdin_for(&self.stdin, &path);
+                Some(load_doc(&path, stdin.as_ref(), &*self.resolver))
             }
             Cmd::Highlight(job) => match &self.highlight {
                 Some(worker) if job.first.is_none() => match worker.send(Request::Job(job)) {
@@ -240,15 +240,16 @@ impl Effects {
                 embeds,
             } => {
                 self.watched = Some((path.clone(), file_id(&path)));
-                if let Some(watcher) = &mut self.watcher {
-                    watcher.watch(path, mtime, embeds);
-                }
+                self.hand_over(load::Job::Watch(path, mtime, embeds));
                 None
             }
             Cmd::Unwatch => {
-                if let Some(watcher) = &mut self.watcher {
-                    watcher.unwatch();
-                }
+                self.hand_over(load::Job::Unwatch);
+                None
+            }
+            // without a loader, freed here
+            Cmd::Discard(discarded) => {
+                self.hand_over(load::Job::Discard(discarded));
                 None
             }
             Cmd::TakeStdin => Some(take_stdin(&self.stdin, self.loads.as_ref())),
@@ -840,6 +841,51 @@ fn base64(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::links::{LocalTarget, Resolved};
+
+    /// The loop doesn't wait for the watch to be set (RLD-008), nor for what a navigation let go
+    /// of to be freed (O-034): the loader does both, in the order they came. A write between the
+    /// read and the watch is posted all the same. Without a loader, what's let go of is freed
+    /// at once.
+    #[test]
+    fn the_loader_watches_and_frees() {
+        struct Freed(Sender<thread::ThreadId>);
+        impl Drop for Freed {
+            fn drop(&mut self) {
+                let _ = self.0.send(thread::current().id());
+            }
+        }
+        let (freed, by) = mpsc::channel();
+        let discard = || load::Discarded::cmd(vec![Box::new(Freed(freed.clone()))]).unwrap();
+        let mut effects = Effects::new(None);
+        assert!(effects.run(discard()).is_none());
+        assert_eq!(by.try_recv(), Ok(thread::current().id()));
+
+        let dir = std::env::temp_dir().join(format!("ada-loader-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("w.md");
+        fs::write(&path, "a").unwrap();
+        let (tx, rx) = mpsc::channel();
+        effects.spawn_workers(&tx);
+        let watch = Cmd::Watch {
+            path: path.clone(),
+            mtime: Some(1),
+            embeds: Vec::new(),
+        };
+        assert!(effects.run(watch).is_none());
+        assert!(effects.run(discard()).is_none());
+        let soon = std::time::Duration::from_secs(10);
+        let changed = |path: &Path| Msg::FileChanged {
+            path: path.to_owned(),
+            mtime: mtime_of(path),
+        };
+        assert_eq!(rx.recv_timeout(soon), Ok(changed(&path)), "written before");
+        assert_ne!(by.recv_timeout(soon), Ok(thread::current().id()));
+        // the watch is set by now, as what was freed came after it
+        thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(&path, "b").unwrap();
+        assert_eq!(rx.recv_timeout(soon), Ok(changed(&path)), "written after");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The loop doesn't wait for a document's links: a resolver that takes its time (a vault's
     /// aliases read cold) answers on a thread of its own (RLD-001).
