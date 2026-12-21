@@ -1,8 +1,11 @@
 //! Links and navigation (ADR-13, architecture §7): link states, keyboard focus, following links,
 //! and the back and forward stacks. Documents loaded for a navigation arrive as `DocLoaded`; the
-//! history changes only once they have, so a failed load leaves it alone.
+//! history changes only once they have, so a failed load leaves it alone. Back or forward to a
+//! document the cache holds shows it at once, history and all, and its file is read behind it: the
+//! same text changes nothing, another arrives as a reload's does (RLD-007).
 
 use std::collections::HashMap;
+use std::mem;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -12,8 +15,13 @@ use crate::filetype::FileType;
 use crate::links::{self, LocalTarget, Resolved, Target};
 use crate::text::Text;
 
-/// Recently visited documents kept parsed and laid out, besides the current one.
+/// Recently visited documents kept parsed, besides the current one.
 const CACHE: usize = 15;
+
+/// The most recent of them that stay laid out too, and searchable while a search is on (MEM-038):
+/// one step back and one forward from a place in the middle of the history. A layout and the
+/// searchable text are ~70% of what a note holds, and laying one out again takes 0.2–1 ms.
+const LAID_OUT: usize = 2;
 
 /// A document of this many bytes or more is big: it keeps no spare layout (MEM-031), and the cache
 /// keeps one such document, the most recent (MEM-018). A 2 MB note parsed and laid out holds
@@ -68,6 +76,9 @@ pub(super) enum NavOp {
     Forward,
     /// The same document again: no history.
     Reload,
+    /// The file of a cached document that back or forward has put on screen already (RLD-007): a
+    /// reload, silent when it still reads the same.
+    Check,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +94,13 @@ pub(super) struct Nav {
     pub path: PathBuf,
     op: NavOp,
     land: Landing,
+}
+
+impl Nav {
+    /// Whether it waits for `path` only to check the document on screen ([`NavOp::Check`]).
+    pub(super) fn checks(&self, path: &Path) -> bool {
+        self.op == NavOp::Check && self.path == path
+    }
 }
 
 /// A document's local targets, and the answer each had, if any ([`Document::link_answers`]).
@@ -629,6 +647,19 @@ impl State {
             self.restore(&entry);
             return Vec::new();
         }
+        if let Some(at) = self.cache.iter().position(|d| d.path == entry.path) {
+            self.shift_history(op);
+            let mut cmds = self.show_cached(at);
+            self.restore(&entry);
+            self.nav = Some(Nav {
+                path: entry.path.clone(),
+                op: NavOp::Check,
+                land: Landing::Entry(entry.clone()),
+            });
+            // after the watch, so no write falls between the two
+            cmds.push(self.load_cmd(entry.path, false));
+            return cmds;
+        }
         self.nav = Some(Nav {
             path: entry.path.clone(),
             op,
@@ -659,7 +690,7 @@ impl State {
                 self.forward.pop();
                 self.back.extend(current);
             }
-            NavOp::Reload => {}
+            NavOp::Reload | NavOp::Check => {}
         }
     }
 
@@ -727,25 +758,34 @@ impl State {
     ) -> Vec<Cmd> {
         // a reload at the top lands at the top, as a link without a `#frag` does, where a document
         // laid out head first has its rows (LAY-014, PAR-027); any other place is laid out whole first
+        let check = nav.op == NavOp::Check;
+        let again = check || nav.op == NavOp::Reload;
         let top = match &nav.land {
             Landing::Frag(frag) => frag.is_none(),
-            Landing::Entry(_) => nav.op == NavOp::Reload && self.scroll == 0,
+            Landing::Entry(_) => again && self.scroll == 0,
         };
-        if nav.op == NavOp::Reload {
+        if again {
             // the document stayed on screen while it loaded: keep the place it has now
             if let Some(entry) = self.entry().filter(|e| e.path == nav.path) {
                 nav.land = Landing::Entry(entry);
             }
-            // stdin isn't reloaded, but read on (PGR-008)
-            if nav.path.as_os_str() != "-" {
+            let dialect = self.config.flavor.dialect(vault);
+            let same = (self.doc.as_mut())
+                .filter(|d| d.path == nav.path && d.reads(&text, &embeds, dialect));
+            // stdin isn't reloaded, but read on (PGR-008); a check that found the same says nothing
+            if nav.path.as_os_str() != "-" && !(check && same.is_some()) {
                 self.status = Some("reloaded".into());
             }
-            if let Some(doc) = &mut self.doc
-                && doc.path == nav.path
-                && doc.reads(&text, &embeds, self.config.flavor.dialect(vault))
-            {
-                doc.mtime = mtime;
+            self.redraw |= check && same.as_ref().is_none_or(|d| d.changed);
+            if let Some(doc) = same {
+                let written = mem::replace(&mut doc.mtime, mtime) != mtime;
                 doc.changed = false;
+                if check {
+                    // git, its images and the watch were asked for as it came back: the watch
+                    // again where the file was written meanwhile
+                    let watch = written.then(|| self.watch_cmd()).flatten();
+                    return watch.into_iter().collect();
+                }
                 // images may have changed even if the note hasn't
                 let doc_gen = doc.generation;
                 return self
@@ -781,7 +821,8 @@ impl State {
     /// again; while a search goes on the text stays, since coming back matches it at once (a 2 MB
     /// note's 8 ms). Four 2 MB notes visited, each searched and resized: the session's peak
     /// 150 → 71 MiB (94 → 66 just visited); the most recent comes back as fast as before, the
-    /// others are parsed again, ~1 → 32–40 ms.
+    /// others are parsed again, ~1 → 32–40 ms. Past the last [`LAID_OUT`] a document gives up its
+    /// layout and searchable text too, and is laid out again as it comes back (MEM-038).
     pub(super) fn stash(&mut self, mut doc: Document) {
         doc.prev = None;
         if self.search.is_none() {
@@ -793,6 +834,10 @@ impl State {
         self.cache.push(doc);
         if self.cache.len() > CACHE {
             self.cache.remove(0);
+        }
+        // those before it gave theirs up as they came to its place
+        if let Some(i) = self.cache.len().checked_sub(LAID_OUT + 1) {
+            self.cache[i].drop_layout();
         }
     }
 

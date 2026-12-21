@@ -384,7 +384,8 @@ impl Msg {
     }
 
     /// Messages that would start a load, or that `update` turns away while a navigation waits
-    /// for its document: the interactive loop holds them until it has arrived (O-32).
+    /// for its document, or a cached one shown again for its file's check (RLD-007): the
+    /// interactive loop holds them until it has arrived (O-32).
     pub fn waits_for_load(&self) -> bool {
         matches!(
             self,
@@ -428,8 +429,9 @@ impl Msg {
 pub enum Cmd {
     /// Read a document. A navigation's goes to the effect runner's loader, which also parses it
     /// and lays it out for `prepare`, off the UI thread, while the document on screen answers
-    /// (O-32); a reload's it parses only, laid out as installed (MEM-020). The first, with nothing
-    /// on screen to answer, is read at once: the UI thread `wait`s.
+    /// (O-32); a reload's it parses only, laid out as installed (MEM-020), and so the one that
+    /// checks a cached document already on screen (RLD-007). The first, with nothing on screen to
+    /// answer, is read at once: the UI thread `wait`s.
     LoadDoc {
         path: PathBuf,
         prepare: Box<Prepare>,
@@ -605,7 +607,8 @@ pub struct Document {
     /// ([`nav::BIG`]).
     prev: Option<Layout>,
     /// False while `layout` is an empty one: the loader parsed a reload's document only, which
-    /// `install` lays out in the buffers of the layout it replaces (MEM-020).
+    /// `install` lays out in the buffers of the layout it replaces (MEM-020), or a cached document
+    /// gave its layout up (MEM-038).
     laid_out: bool,
     pub generation: u64,
     /// Where each link leads, indexed by [`LinkId`].
@@ -1166,6 +1169,22 @@ impl Document {
         mem::replace(&mut self.layout, empty)
     }
 
+    /// Keep only what was parsed of a cached document (MEM-038), until [`Document::come_back`].
+    fn drop_layout(&mut self) {
+        drop(self.take_layout());
+        self.laid_out = false;
+    }
+
+    /// Lay out a cached document for the screen as it is now: afresh, if it gave its layout up
+    /// ([`Document::drop_layout`]), with `head` only to its first frame's rows (LAY-014).
+    fn come_back(&mut self, glyphs: &Glyphs, params: LayoutParams, head: Option<u32>) {
+        if self.laid_out {
+            self.relayout(glyphs, params);
+        } else {
+            self.lay_out_parsed(glyphs, params, None, head);
+        }
+    }
+
     /// Lay out again after the measurements changed, dropping the previous layout.
     fn relayout_now(&mut self, glyphs: &Glyphs, params: LayoutParams) {
         self.read_rest(glyphs);
@@ -1259,9 +1278,10 @@ pub struct State {
     back: Vec<Entry>,
     forward: Vec<Entry>,
     /// Recently visited documents, most recent last, without the current one; one big one at
-    /// most (`nav::stash`).
+    /// most, and only the last two laid out (`nav::stash`).
     cache: Vec<Document>,
-    /// A navigation waiting for its document to load.
+    /// A navigation waiting for its document to load, or a cached document shown again whose file
+    /// is being read to check it.
     nav: Option<Nav>,
     pub search: Option<Search>,
     /// The search prompt, while it is open.
@@ -1292,8 +1312,9 @@ pub struct State {
     /// `update` alone reads, lays out and searches whole.
     head_first: bool,
     /// The rest of a document showed that the frame drawn of its head shows otherwise
-    /// ([`Document::read_rest`]), or `update` found the rest of a search whose frame showed only
-    /// its screen's matches (SRCH-012): the event loop draws another.
+    /// ([`Document::read_rest`]), `update` found the rest of a search whose frame showed only
+    /// its screen's matches (SRCH-012), or the file of a cached document on screen had changed
+    /// (RLD-007): the event loop draws another.
     redraw: bool,
 }
 
@@ -1406,15 +1427,22 @@ impl State {
     }
 
     /// Whether the frame drawn of a document's head, or of a search's first matches, is to be drawn
-    /// again, the rest read or found: once.
+    /// again, the rest read or found, or that of a cached document, its file changed: once.
     pub(super) fn take_redraw(&mut self) -> bool {
         mem::take(&mut self.redraw)
     }
 
     /// Whether `msg` may change what the screen shows: any message but a block's highlighting
-    /// that no code on the screen shows, which the worker sends for every block, mostly off it.
+    /// that no code on the screen shows, which the worker sends for every block, mostly off it,
+    /// and the read that checks a cached document already on screen (RLD-007), which asks for a
+    /// frame itself when it changed something ([`State::take_redraw`]).
     /// A frame that changes nothing costs as much to build: on L, 2–9 of them a first paint.
     pub(super) fn may_show(&self, msg: &Msg) -> bool {
+        if let (Msg::DocLoaded { path, .. }, Some(nav)) = (msg, &self.nav)
+            && nav.checks(path)
+        {
+            return false;
+        }
         let (Msg::Highlighted { spans, .. }, Some(doc)) = (msg, &self.doc) else {
             return true;
         };
@@ -1553,7 +1581,7 @@ impl State {
         let doc = match cached {
             Some(mut doc) => {
                 doc.mtime = mtime;
-                doc.relayout(&self.theme.glyphs, params);
+                doc.come_back(&self.theme.glyphs, params, head);
                 doc
             }
             None => {
@@ -1622,6 +1650,28 @@ impl State {
                 doc
             }
         };
+        cmds.extend(self.show(doc, replaced, kept));
+        cmds
+    }
+
+    /// Make the cached document `at` current as it is, whole, before its file is read
+    /// ([`NavOp::Check`](nav::NavOp::Check)), and stash the previous one. Returns the commands it
+    /// needs.
+    fn show_cached(&mut self, at: usize) -> Vec<Cmd> {
+        let mut doc = self.cache.remove(at);
+        doc.come_back(&self.theme.glyphs, self.params(), None);
+        self.show(doc, None, (None, None))
+    }
+
+    /// Put `doc`, laid out, on screen at its top, and stash the document it takes the place of
+    /// unless it's the same file, whose highlighting's keys are `replaced`. `kept` says what a
+    /// reload kept of the searchable text and the layout.
+    fn show(
+        &mut self,
+        doc: Document,
+        replaced: Option<highlight::Keys>,
+        kept: (Option<NewUnits>, Option<layout::Cut>),
+    ) -> Vec<Cmd> {
         if let Some(old) = self.doc.replace(doc)
             && self.doc.as_ref().is_some_and(|d| d.path != old.path)
         {
@@ -1641,7 +1691,7 @@ impl State {
             (Some(units), rows) => self.rematch_new(&units, rows),
             _ => self.rematch_loaded(),
         }
-        cmds.extend(self.highlight_all());
+        let mut cmds = self.highlight_all();
         cmds.extend(self.image_jobs());
         cmds.extend(self.git_cmd());
         cmds.extend(self.watch_cmd());
@@ -1817,8 +1867,9 @@ impl State {
             for key in doc.code_keys() {
                 keys.remove(&key);
             }
-            // a layout laid out head first has the keys of its head's blocks only (LAY-014)
-            if doc.layout.is_partial() {
+            // a layout laid out head first has the keys of its head's blocks only (LAY-014), and a
+            // cached document that gave its layout up has none (MEM-038)
+            if doc.layout.is_partial() || !doc.laid_out {
                 for key in doc.doc.code_blocks().into_iter().filter_map(highlight::key) {
                     keys.remove(&key);
                 }
@@ -2499,11 +2550,23 @@ fn only_load(cmds: &[Cmd]) -> Option<&str> {
     }
 }
 
-/// What the loader posts for a navigation's lone `LoadDoc` among `cmds`, when the file holds
+/// The file read last, to check the cached document `cmds` show (RLD-007).
+#[cfg(test)]
+fn check_of(cmds: &[Cmd]) -> Option<&str> {
+    match cmds {
+        [rest @ .., load] if rest.iter().all(|c| !matches!(c, Cmd::LoadDoc { .. })) => {
+            only_load(std::slice::from_ref(load))
+        }
+        _ => None,
+    }
+}
+
+/// What the loader posts for a navigation's `LoadDoc`, the last of `cmds`, when the file holds
 /// `text`.
 #[cfg(test)]
 fn loader_answer(cmds: &[Cmd], text: &str) -> Msg {
     let [
+        ..,
         Cmd::LoadDoc {
             path, prepare: how, ..
         },
@@ -2947,6 +3010,22 @@ mod tests {
         }
     }
 
+    /// MEM-038: a document to go back to that gave its layout up keeps its highlighting too.
+    #[test]
+    fn a_reload_keeps_the_highlighting_of_a_document_without_its_layout() {
+        let mut state = loaded("", 80, 10);
+        let held = load_highlighted(&mut state, "0.md", &code_doc());
+        assert!(!held.is_empty());
+        for n in 1..4 {
+            load_highlighted(&mut state, &format!("{n}.md"), "# No code\n");
+        }
+        assert!(load_highlighted(&mut state, "a.md", &code_doc()).is_empty());
+        let first = state.cache.iter().find(|d| d.path == Path::new("0.md"));
+        assert!(!first.unwrap().laid_out);
+        load_highlighted(&mut state, "a.md", "# No code now\n");
+        assert!(held.iter().all(|&k| state.highlights.get(k).is_some()));
+    }
+
     /// PGR-013: many files of code opened in turn keep the highlighting of those to go back to,
     /// not of every one.
     #[test]
@@ -2959,7 +3038,7 @@ mod tests {
             assert_eq!(asked.len(), 1);
         }
         let held: Vec<u64> = (state.doc.iter().chain(&state.cache))
-            .flat_map(Document::code_keys)
+            .flat_map(|d| d.doc.code_blocks().into_iter().filter_map(highlight::key))
             .collect();
         assert_eq!(held.len(), 16);
         assert!(held.iter().all(|&k| state.highlights.get(k).is_some()));
@@ -3590,7 +3669,7 @@ mod tests {
         assert!(top_line(&state) >= 120, "landed on #part-two");
         assert_eq!(state.focus, None);
 
-        assert_eq!(only_load(&update(&mut state, Msg::Back)), Some("a.md"));
+        assert_eq!(check_of(&update(&mut state, Msg::Back)), Some("a.md"));
         let cmds = load_at(&mut state, "a.md", &linked());
         assert!(
             !cmds.iter().any(|c| matches!(c, Cmd::ResolveLinks { .. })),
@@ -3601,7 +3680,7 @@ mod tests {
         assert_eq!(state.scroll, 1);
         assert_eq!(focused_dest(&state).as_deref(), Some("b.md#part-two"));
 
-        assert_eq!(only_load(&update(&mut state, Msg::Forward)), Some("b.md"));
+        assert_eq!(check_of(&update(&mut state, Msg::Forward)), Some("b.md"));
         load_at(&mut state, "b.md", &b_doc());
         assert!(top_line(&state) >= 120);
         update(&mut state, Msg::Forward);
@@ -3628,15 +3707,15 @@ mod tests {
         state.jump_local(9);
         assert_eq!(state.back.len(), 3);
 
-        assert_eq!(only_load(&update(&mut state, Msg::BackFile)), Some("a.md"));
-        assert_eq!(path(&state), "b.md", "nothing changes until a.md arrives");
-        assert_eq!(state.back.len(), 3);
+        assert_eq!(check_of(&update(&mut state, Msg::BackFile)), Some("a.md"));
+        assert_eq!(path(&state), "a.md", "cached, so shown before it's read");
+        assert_eq!((state.back.len(), state.forward.len()), (0, 3));
         load_at(&mut state, "a.md", &linked());
         assert_eq!(state.scroll, 1);
         assert_eq!(focused_dest(&state).as_deref(), Some("b.md#part-two"));
         assert!(state.back.is_empty());
 
-        assert_eq!(only_load(&update(&mut state, Msg::Forward)), Some("b.md"));
+        assert_eq!(check_of(&update(&mut state, Msg::Forward)), Some("b.md"));
         load_at(&mut state, "b.md", &b_doc());
         assert_eq!(state.scroll, landed);
         update(&mut state, Msg::Forward);
@@ -3783,7 +3862,7 @@ mod tests {
             "landed on the hunk's line"
         );
 
-        assert_eq!(only_load(&update(&mut state, Msg::Back)), Some("-"));
+        assert_eq!(check_of(&update(&mut state, Msg::Back)), Some("-"));
         load_at(&mut state, "-", &paged_diff());
         assert_eq!(path(&state), "-");
         assert_eq!(focused_dest(&state).as_deref(), Some("src/x.rs#L12"));
@@ -3891,9 +3970,160 @@ mod tests {
         let rust: String = (1..=40).map(|n| format!("let x{n} = {n};\n")).collect();
         load_at(&mut state, "src/x.rs", &rust);
         assert_eq!(state.landed, Some(LineRange::line(31)));
-        assert_eq!(only_load(&update(&mut state, Msg::Back)), Some("-"));
+        assert_eq!(check_of(&update(&mut state, Msg::Back)), Some("-"));
         load_at(&mut state, "-", &paged_diff());
         assert_eq!(state.focus, Some(2));
+    }
+
+    /// `a.md`, its first link focused, one row down, with `b.md` followed from it.
+    fn followed() -> State {
+        let mut state = walker();
+        let by = ScrollBy::Rows(1);
+        update(&mut state, Msg::Scroll { by });
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        update(&mut state, Msg::Follow);
+        load_at(&mut state, "b.md", &b_doc());
+        state
+    }
+
+    /// RLD-007: back and forward show a cached document at the key, history and all, and read its
+    /// file behind it: the same text says and changes nothing, nor asks for a frame.
+    #[test]
+    fn a_cached_document_comes_back_before_its_file_is_read() {
+        let mut state = followed();
+        for (key, to, text, stacks) in [
+            (Msg::Back, "a.md", linked(), (0, 1)),
+            (Msg::Forward, "b.md", b_doc(), (1, 0)),
+            (Msg::BackFile, "a.md", linked(), (0, 1)),
+        ] {
+            let cmds = update(&mut state, key);
+            assert_eq!(check_of(&cmds), Some(to));
+            assert_eq!(path(&state), to);
+            assert_eq!((state.back.len(), state.forward.len()), stacks);
+            assert!(cmds.iter().any(|c| matches!(c, Cmd::Watch { .. })));
+            // another step waits for the check, in the event loop
+            assert!(state.loading());
+
+            let (scroll, focus) = (state.scroll, state.focus);
+            let msg = loader_answer(&cmds, &text);
+            assert!(!is_prepared(&msg) && !state.may_show(&msg));
+            assert!(update(&mut state, msg).is_empty(), "{to}");
+            assert!(!state.loading() && !state.take_redraw());
+            assert_eq!((state.scroll, state.focus), (scroll, focus));
+            assert_eq!(state.status, None);
+        }
+        assert_eq!(state.scroll, 1);
+        assert_eq!(focused_dest(&state).as_deref(), Some("b.md#part-two"));
+
+        // written meanwhile with the same text: watched from its new time
+        let cmds = update(&mut state, Msg::Forward);
+        let mut msg = loader_answer(&cmds, &b_doc());
+        if let Msg::DocLoaded { mtime, .. } = &mut msg {
+            *mtime = Some(7);
+        }
+        let cmds = update(&mut state, msg);
+        assert!(matches!(&cmds[..], [Cmd::Watch { mtime: Some(7), .. }]));
+    }
+
+    /// RLD-007: a cached document whose file changed arrives as a reload does, at the place it has
+    /// by then; one whose file is gone stays, with the error.
+    #[test]
+    fn a_cached_document_whose_file_changed_is_read_again() {
+        let mut state = followed();
+        let cmds = update(&mut state, Msg::Back);
+        let by = ScrollBy::Rows(30);
+        update(&mut state, Msg::Scroll { by });
+        let line = top_line(&state);
+        let edited = linked().replacen("paragraph 1 ", "paragraph one ", 1);
+        let msg = loader_answer(&cmds, &edited);
+        assert!(!state.may_show(&msg), "it asks for its frame itself");
+        let cmds = update(&mut state, msg);
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::ResolveLinks { .. })));
+        assert!(state.take_redraw());
+        assert_eq!(state.status.as_deref(), Some("reloaded"));
+        assert_eq!(*state.doc.as_ref().unwrap().text, *edited);
+        assert_eq!(top_line(&state), line);
+        assert_eq!((state.back.len(), state.forward.len()), (0, 1));
+
+        update(&mut state, Msg::Forward);
+        let gone = Msg::DocFailed {
+            path: "b.md".into(),
+            error: "gone".into(),
+        };
+        assert!(state.may_show(&gone));
+        update(&mut state, gone);
+        assert_eq!(path(&state), "b.md");
+        assert_eq!(state.status.as_deref(), Some("b.md: gone"));
+        assert!(!state.loading());
+        assert_eq!((state.back.len(), state.forward.len()), (1, 0));
+    }
+
+    /// MEM-038: only the last two documents left stay laid out, and searchable while a search is
+    /// on; an older one comes back laid out for the screen as it is by then, matched, where it was.
+    #[test]
+    fn the_cache_keeps_two_layouts() {
+        let mut state = loaded("", 80, 20);
+        let text = |n: usize| format!("# Note {n}\n\n{}\n{}", sample(), code_doc());
+        load_at(&mut state, "0.md", &text(0));
+        search(&mut state, "paragraph");
+        update(&mut state, Msg::SearchSubmit);
+        let matches = state.search.as_ref().unwrap().matches.len();
+        assert!(matches > 0);
+        for n in 1..6 {
+            // each a step in the history, as a followed link's is
+            state.scroll = 20;
+            state.jump_local(0);
+            load_at(&mut state, &format!("{n}.md"), &text(n));
+        }
+        let kept = |state: &State| -> Vec<(String, bool, bool)> {
+            (state.cache.iter().filter(|d| d.path != Path::new("t.md")))
+                .map(|d| {
+                    let whole = d.layout.row_count() > 0;
+                    assert_eq!(whole, d.laid_out);
+                    (d.path.display().to_string(), whole, d.search_map.is_some())
+                })
+                .collect()
+        };
+        let want = [
+            ("0.md", false),
+            ("1.md", false),
+            ("2.md", false),
+            ("3.md", true),
+            ("4.md", true),
+        ];
+        let want = want.map(|(p, whole)| (p.to_owned(), whole, whole));
+        assert_eq!(kept(&state), want);
+
+        // the probe of an image's header doesn't lay one out
+        let hidden = state.cache.iter().find(|d| !d.laid_out).unwrap().generation;
+        state.images_probed(hidden, &[]);
+        assert!(!state.doc_by_gen(hidden).unwrap().laid_out);
+
+        update(
+            &mut state,
+            Msg::Resize {
+                size: Size { w: 60, h: 20 },
+            },
+        );
+        for n in (0..5).rev() {
+            let cmds = update(&mut state, Msg::Back);
+            assert_eq!(path(&state), format!("{n}.md"));
+            let doc = state.doc.as_ref().unwrap();
+            let want = layout::layout_measured(
+                &doc.doc,
+                &doc.measure,
+                &state.theme.glyphs,
+                doc.layout.params,
+            );
+            assert_eq!(doc.layout.params.width, 60);
+            assert_eq!(format!("{:?}", doc.layout), format!("{want:?}"), "{n}.md");
+            assert!(state.scroll > 0);
+            assert_eq!(state.search.as_ref().unwrap().matches.len(), matches);
+            update(&mut state, loader_answer(&cmds, &text(n)));
+            assert_eq!(state.status, None);
+        }
+        let whole = kept(&state).iter().filter(|(_, whole, _)| *whole).count();
+        assert_eq!(whole, 2);
     }
 
     #[test]

@@ -108,7 +108,6 @@
 .rodata..Lanon.835b11d8d259c2cc
 .rodata..Lanon.ddf9e9ed662afdfa
 .rodata..Lanon.bc6362b231279c2b
-.rodata..Lanon.e1ca2f33a24a884e
 .rodata..Lanon.c381c6581b3cf331
 .rodata..Lanon.f09652ecb025ecc8
 .rodata..Lanon.b54340fc98dca742
@@ -121,7 +120,6 @@
 .rodata..Lanon.7ae2a52af58c1777
 .rodata..Lanon.afadbe061450c380
 .rodata..Lanon.7513ca7e2c23d3b7
-.rodata..Lanon.7015c0ccc76f7c74
 .rodata..Lanon.edd79f1365fd134d
 .rodata..Lanon.5668301b8871b8d9
 .rodata..Lanon.0bfbb6e26c65011b
@@ -299,9 +297,7 @@
 .rodata..Lanon.92e8892e500b51b4
 .rodata..Lanon.53b724892ea03176
 .rodata..Lanon.a3474044117b25a5
-.rodata..Lswitch.table.ada::theme::load::load_str.3043.rel
 .rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3044.rel
-.rodata..Lswitch.table.ada::theme::load::color
 .rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3136.rel
 .rodata..Lanon.2c6c3fde9b598573
 .rodata..Lanon.d294d09aa330d0fa
@@ -327,9 +323,7 @@
 .rodata.<ada::doc::Doc>::each_block::walk::<<ada::doc::Doc>::code_blocks::{closure#0}>
 .rodata.ada::app::update
 .rodata.<ada::app::State>::scroll_by
-.rodata.<ada::app::State>::open_outline
 .rodata.<ada::app::State>::shift_history
-.rodata.<ada::app::Document>::link_answers
 .rodata.ada::app::run::run_tui
 .rodata.ada::app::run::run_cmd
 .rodata.ada::app::run::enqueue
@@ -409,11 +403,12 @@
 .rodata..Lanon.212de2e86e9f16e7
 .rodata..Lanon.5a80aaee02860f16
 .rodata..Lanon.c0fd5c7c88757035
-.rodata..Lanon.82ce30c07e569c8a
 .rodata.ada::search::pattern::all_small
 .rodata.ada::search::pattern::rewritten
 .rodata.<regex_syntax::hir::Hir as core::clone::Clone>::clone
 .rodata.<regex_syntax::ast::parse::ParserI<&mut regex_syntax::ast::parse::Parser>>::parse_with_comments
+.rodata.<ada::app::Document>::link_answers
+.rodata..Lanon.82ce30c07e569c8a
 .rodata..Lanon.56682e1b8871b573
 .rodata.<ada::doc::embed::Offsets>::blocks
 .rodata.<ada::app::State>::links_resolved
@@ -485,6 +480,7 @@
 .rodata.ada_parse::kotlin::LEAVES
 .rodata.ada_parse::java::code::KEYWORD_OF
 .rodata..Lanon.5d67d7bcf7e47c14
+.rodata..Lswitch.table.ada::theme::load::color
 .rodata..Lanon.af63f14c8602103b
 .rodata..Lswitch.table.ada::theme::load::color.rel
 .rodata..Lanon.8f9b3e3e55c5c146
@@ -682,7 +678,6 @@
 .rodata..Lswitch.table.<ada_parse::lang::Lang>::label
 .rodata..Lanon.81d23fd7003c2305
 .rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3137.rel
-.rodata.ada::highlight::names::REGEXES
 .rodata..Lanon.caa83e18f46e5f54
 .rodata..Lanon.125073191daf5431
 .rodata.ada_parse::logs::flagged

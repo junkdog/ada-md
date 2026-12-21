@@ -893,6 +893,8 @@ ada::app::find::find_near
 <ada::app::State>::rematch_loaded
 <hashbrown::set::HashSet<u64, core::hash::BuildHasherDefault<ada::highlight::KeyHash>> as core::iter::traits::collect::Extend<u64>>::extend::<core::iter::adapters::chain::Chain<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<ada::layout::CodeInfo>, core::iter::adapters::chain::Chain<core::option::IntoIter<u64>, core::option::IntoIter<u64>>, <ada::app::Document>::code_keys::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<(u64, u32)>, <ada::app::Document>::code_keys::{closure#1}>>>
 <core::iter::adapters::map::Map<core::iter::adapters::chain::Chain<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<ada::layout::CodeInfo>, core::iter::adapters::chain::Chain<core::option::IntoIter<u64>, core::option::IntoIter<u64>>, <ada::app::Document>::code_keys::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<(u64, u32)>, <ada::app::Document>::code_keys::{closure#1}>>, <hashbrown::set::HashSet<u64, core::hash::BuildHasherDefault<ada::highlight::KeyHash>> as core::iter::traits::collect::Extend<u64>>::extend<core::iter::adapters::chain::Chain<core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<ada::layout::CodeInfo>, core::iter::adapters::chain::Chain<core::option::IntoIter<u64>, core::option::IntoIter<u64>>, <ada::app::Document>::code_keys::{closure#0}>, core::iter::adapters::map::Map<core::slice::iter::Iter<(u64, u32)>, <ada::app::Document>::code_keys::{closure#1}>>>::{closure#0}> as core::iter::traits::iterator::Iterator>::size_hint
+<ada::app::State>::show
+<ada::app::State>::may_show
 <ada::search::SearchMap>::push
 <std::path::Path>::to_path_buf
 <ada::layout::table::Cells>::measure
@@ -1037,6 +1039,7 @@ ada_parse::java::regex_string
 ada_parse::java::scopes
 <ada::doc::parse::out::Out>::highlight
 <alloc::vec::Vec<ada::doc::LinkRef> as alloc::vec::spec_extend::SpecExtend<ada::doc::LinkRef, &mut core::iter::adapters::map::Map<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<ada::doc::LinkRef>>, ada::doc::reparse::apply::{closure#8}>>>::spec_extend
+<std::sync::mpmc::waker::SyncWaker>::unregister
 <alloc::raw_vec::RawVec<usize>>::grow_one
 <ada::crew::Crew>::finish
 core::ptr::drop_glue::<ada::layout::Kept>
@@ -1307,7 +1310,6 @@ ada_parse::logs::flagged
 ada_parse::logs::level_of
 <ada_parse::logs::Scan>::ipv4::{closure#0}
 <ada_parse::logs::Scan>::number
-<std::sync::mpmc::waker::SyncWaker>::unregister
 ada_parse::bash::makefile::scopes
 ada::layout::code::expand_block
 ada_parse::lines_run::<ada_parse::bash::makefile::RunLine>

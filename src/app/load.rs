@@ -6,7 +6,8 @@
 //! parsed only: `update` lays it out as it installs it, in the buffers of the layout it replaces,
 //! so a reload holds one layout, not two (MEM-020); the screen waits for that layout, not for the
 //! parse, and for a large note at the top only for the rows of its first frame, the rest laid
-//! out once that's drawn (LAY-014). A recording keeps only the text, so a replayed load parses in
+//! out once that's drawn (LAY-014). So is a cached document that back or forward has put on
+//! screen, whose file is read to check it (RLD-007). A recording keeps only the text, so a replayed load parses in
 //! `update`, as a load does without a loader (ADR-19).
 
 use std::fmt;

@@ -110,7 +110,10 @@ impl State {
                 .set_image(id as LinkId, file.as_ref().map(|f| f.px));
             doc.images[id] = file;
         }
-        doc.relayout_now(&self.theme.glyphs, params);
+        // a cached document that gave its layout up (MEM-038) is laid out as it comes back
+        if doc.laid_out {
+            doc.relayout_now(&self.theme.glyphs, params);
+        }
         if current {
             let layout = &doc.layout;
             self.scroll = anchor.map_or(0, |a| a.restore(layout));
