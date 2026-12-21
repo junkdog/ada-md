@@ -1284,7 +1284,8 @@ pub struct State {
     /// `update` alone reads, lays out and searches whole.
     head_first: bool,
     /// The rest of a document showed that the frame drawn of its head shows otherwise
-    /// ([`Document::read_rest`]): the event loop draws another.
+    /// ([`Document::read_rest`]), or `update` found the rest of a search whose frame showed only
+    /// its screen's matches (SRCH-012): the event loop draws another.
     redraw: bool,
 }
 
@@ -1396,7 +1397,8 @@ impl State {
         cmds
     }
 
-    /// Whether the frame drawn of a document's head is to be drawn again, its rest read: once.
+    /// Whether the frame drawn of a document's head, or of a search's first matches, is to be drawn
+    /// again, the rest read or found: once.
     pub(super) fn take_redraw(&mut self) -> bool {
         mem::take(&mut self.redraw)
     }
@@ -2126,9 +2128,10 @@ impl ScrollAnchor {
 /// The only place state changes. Deterministic: no clock, environment or filesystem.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     // a search whose frame showed only its screen's matches (SRCH-012) is found whole before
-    // anything reads it, unless a newer pattern takes its place
+    // anything reads it, unless a newer pattern takes its place; its counter and where it lands
+    // take a frame, though `msg` may take none
     if !matches!(msg, Msg::SearchInput { .. }) && state.search_partial() {
-        state.search_more(None);
+        state.redraw |= state.search_more(None);
     }
     let comes = msg.keeps_following();
     let cmds = update_msg(state, msg);
@@ -5105,6 +5108,81 @@ mod tests {
             partial > 100,
             "{partial} searches found on their screens first"
         );
+    }
+
+    /// From the notes under a diagram, whose labels its drawing shows further up, a search found on
+    /// its screen first picks the match a whole one does, and scrolls to it: a label's match is
+    /// where it shows first, in the drawing.
+    #[test]
+    fn a_search_from_a_diagrams_notes_picks_what_a_whole_one_does() {
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/diagrams.md");
+        let text = std::fs::read_to_string(fixture).unwrap();
+        let mut from_notes = 0;
+        for w in [40, 60, 80] {
+            let open = |head_first: bool, scroll: u32| {
+                let mut state = loaded("", w, 20);
+                load_at(&mut state, "t.md", &text);
+                state.scroll = scroll.min(state.max_scroll());
+                state.head_first = head_first;
+                update(&mut state, Msg::SearchOpen);
+                state
+            };
+            let state = open(false, 0);
+            let layout = &state.doc.as_ref().unwrap().layout;
+            let drawn = |r: u32| matches!(layout.row(r).kind, RowKind::Diagram { .. });
+            // the rows after each drawing: its notes, where it has some, and what follows
+            let below = (1..layout.row_count())
+                .filter(|&r| drawn(r - 1) && !drawn(r))
+                .flat_map(|r| r..r + 6);
+            for scroll in below.filter(|&r| r <= state.max_scroll()) {
+                from_notes += u32::from(
+                    layout.row(scroll).kind == RowKind::Text
+                        && drawn(layout.line_rows(scroll).start),
+                );
+                for pat in ["Validate", "the", "e", "transfer", "funds", "a.*b", "zqzq"] {
+                    let [whole, head] = [false, true].map(|head_first| {
+                        let mut state = open(head_first, scroll);
+                        let (pattern, cursor) = (pat.to_owned(), Cursor::END);
+                        update(&mut state, Msg::SearchInput { pattern, cursor });
+                        let search = state.search.as_ref().unwrap();
+                        let current = search.current.map(|at| search.matches[at as usize]);
+                        (state.scroll, current)
+                    });
+                    assert_eq!(head, whole, "/{pat}/ at {w}, from row {scroll}");
+                }
+            }
+        }
+        assert!(from_notes > 5, "{from_notes} rows of notes");
+    }
+
+    /// A search whose first frame showed only its screen's matches takes another once the rest are
+    /// found, whatever message has them found: a block's highlighting off the screen, which takes
+    /// none itself, left the counter at `…`.
+    #[test]
+    fn a_search_finished_by_a_message_takes_a_frame() {
+        let mut state = loaded("", 80, 20);
+        let last = (load_at(&mut state, "a.md", &long_note()).into_iter())
+            .filter_map(|c| match c {
+                Cmd::Highlight(job) => Some(job),
+                _ => None,
+            })
+            .next_back()
+            .unwrap()
+            .run();
+        update(&mut state, Msg::SearchOpen);
+        state.head_first = true;
+        let (pattern, cursor) = ("words".into(), Cursor::END);
+        update(&mut state, Msg::SearchInput { pattern, cursor });
+        assert!(state.search_partial() && !state.take_redraw());
+        assert_eq!(counter(&state), "…");
+        assert!(!state.may_show(&last), "off the screen");
+        update(&mut state, last.clone());
+        assert!(!state.search_partial());
+        assert_ne!(counter(&state), "…");
+        assert!(state.take_redraw());
+        update(&mut state, last);
+        assert!(!state.take_redraw(), "once");
     }
 
     /// The searchable text, the matches and where they show.

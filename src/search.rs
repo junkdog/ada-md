@@ -267,8 +267,9 @@ impl SearchMap {
 /// A match's first cells, which tell its place in the screen's order, are where they'd be among
 /// all: in a note, the segments are walked from the first of the unit the rows start in, and
 /// from the first row of a table or a diagram they start in, whose units show on rows apart (a
-/// card's header, cells wrapped side by side, labels drawn twice); a match in a link's hidden text
-/// shows on the link's first rows, wherever they are.
+/// card's header, cells wrapped side by side, labels drawn twice, or cut and listed in full in the
+/// notes under the drawing); a match in a link's hidden text shows on the link's first rows,
+/// wherever they are.
 pub fn head(
     map: &SearchMap,
     re: &Regex,
@@ -295,6 +296,25 @@ pub fn head(
     let table = layout.tables.partition_point(|t| t.rows.end <= from);
     if let Some(t) = layout.tables.get(table).filter(|t| t.rows.contains(&from)) {
         from = t.rows.start;
+    }
+    // a diagram's notes are text under its drawing, of the same source, and what they say in full
+    // the drawing may show further up
+    if let Some(Row {
+        kind: RowKind::Text,
+        src,
+        ..
+    }) = layout.get_row(from)
+    {
+        let mut above = from;
+        while above > 0
+            && layout.row(above).kind == RowKind::Text
+            && layout.row(above - 1).src.start == src.start
+        {
+            above -= 1;
+        }
+        if matches!(layout.row(above).kind, RowKind::Diagram { .. }) {
+            from = above;
+        }
     }
     if let Some(Row {
         kind: RowKind::Diagram { block, .. },
