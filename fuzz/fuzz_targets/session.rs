@@ -12,7 +12,8 @@
 //! says stdin grew, until it says stdin ended (FEAT-027). `S` and the settings popup (`F2`, `,`)
 //! read a fuzzed config file, answered at once as the interactive loop does. The picker (`a`, a right
 //! click) hears through the keymap what it has open, and what it views must be made from the text it
-//! was picked in (ACT-002), but for a commit (ACT-005), which the stub world makes up. The config
+//! was picked in (ACT-002), but for a commit (ACT-005) and `ada-hex`'s view of encoded bytes (ACT-007),
+//! which the stub world makes up. The config
 //! file is never written: what `S` would write, and what the
 //! popup's `s` writes, must read back with nothing left to save. Every step is painted, and the rows
 //! kept on quit replay to the last frame. Nothing may panic. A `Graphics` intent sets the image encoder too, as the interactive loop does, so images
@@ -413,16 +414,17 @@ fn appended(u: &mut Unstructured, path: Source, from: u64) -> Result<Msg> {
 
 /// Whether `cmd` loads a document made from another.
 fn made(cmd: &Cmd) -> bool {
-    // a commit (ACT-005) is git's to show, which the stub world answers for
+    // a commit (ACT-005) is git's to show and bytes (ACT-007) ada-hex's, which the stub world answers for
     let Cmd::LoadDoc { source, .. } = cmd else {
         return false;
     };
-    (source.derived()).is_some_and(|d| d.action != Action::Show && !shown(&d.from))
+    source.derived().is_some() && !shown(source)
 }
 
-/// Whether `source` is a commit git shows, or made from one.
+/// Whether `source` is what a program shows, a commit or bytes, or made from one.
 fn shown(source: &Source) -> bool {
-    (source.derived()).is_some_and(|d| d.action == Action::Show || shown(&d.from))
+    let run = |action| matches!(action, Action::Show | Action::Bytes);
+    (source.derived()).is_some_and(|d| run(d.action) || shown(&d.from))
 }
 
 /// The stub world's answer to a command, if it has one. `drawn`: the encoder draws images for a

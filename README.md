@@ -195,7 +195,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `r` | read the file again |
 | `e` | edit in `$VISUAL` or `$EDITOR` at the current line |
 | `y` | copy the selection, the focused link, or the code block on screen |
-| `a` | label the JSON on screen, and in a repository the commits' hashes; a label's letter opens its menu: view the JSON pretty-printed or the commit's diff, or copy it |
+| `a` | label the JSON and the encoded data (base64, hex, PEM, JWTs) on screen, and in a repository the commits' hashes; a label's letter opens its menu: view the JSON pretty-printed, the data decoded or the commit's diff, or copy it |
 | `F2` `,` | the settings, changed in place |
 | `S` | save the settings in effect to the config file |
 | `M` | the mouse, or the terminal's own selection |
@@ -222,6 +222,11 @@ with `Shift` held; `M` hands them the mouse, and `mouse = false` starts that way
 the screen, and JSON escaped inside a string too. Its view is a document like any other, to search
 and copy from; `BS` goes back to the line. A right click on the JSON opens the same menu, and with
 text selected, `a` opens it for the JSON in the selection, one written over several lines included.
+
+Encoded data goes the same way. Base64 is found when it holds text, JSON, ASN.1 or CBOR, hex from 8
+bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`), and a PEM block over all its lines.
+Text and JSON show decoded, a JWT as its header and payload, and a certificate or other bytes as
+[`ada-hex`](#other-files) shows them, when it's installed.
 
 ## Configuration
 

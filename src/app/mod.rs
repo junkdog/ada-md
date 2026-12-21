@@ -620,10 +620,10 @@ pub struct Config {
 
 impl Config {
     /// The type `-l` forces on `source`, if any, or the one of what makes it from another document
-    /// (ADR-53).
+    /// (ADR-53), if it's always the same.
     pub fn forced_type(&self, source: &Source) -> Option<FileType> {
         if let Some(derived) = source.derived() {
-            return Some(derived.action.filetype());
+            return derived.action.filetype();
         }
         self.language
             .as_ref()
@@ -791,6 +791,8 @@ impl Document {
         let typing = sniffed.then(|| Typing::of(path, &text));
         let filetype = match &typing {
             Some(typing) => typing.filetype(),
+            // the path is its origin's, which says nothing of it
+            None if forced.is_none() && source.derived().is_some() => FileType::of_decoded(&text),
             None => FileType::read_as(forced, path, &text),
         };
         let doc = match head {

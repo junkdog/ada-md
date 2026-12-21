@@ -130,6 +130,15 @@ impl FileType {
         }
     }
 
+    /// The type of `text`, decoded from another document's (ACT-007): what it is told by, never
+    /// markdown, which text is taken for by too little.
+    pub fn of_decoded(text: &str) -> FileType {
+        match sniff::sniff(text) {
+            Some(FileType::Text { lang }) => FileType::Text { lang },
+            _ => FileType::Text { lang: None },
+        }
+    }
+
     /// What the path alone says, or `None` when only the contents can tell, as for stdin (`-`).
     pub fn by_path(path: &Path) -> Option<FileType> {
         if path.as_os_str() == "-" {

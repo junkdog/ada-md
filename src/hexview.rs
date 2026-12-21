@@ -6,10 +6,10 @@
 //! what styles and links it, which the highlighting reads (as text in its own colors is held, FEAT-022).
 
 use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::{env, fs};
+use std::{env, fs, thread};
 
 use ada_hex::view::{self, Geometry, Line, Sink, Style, To, Writer};
 use ada_tlv::{Format, pem};
@@ -190,12 +190,32 @@ fn program() -> Option<PathBuf> {
 /// more. Without `ada-hex`, a view that says so.
 pub fn show(path: &Path, forced: Option<FileType>, lines: Option<usize>) -> Result<String, String> {
     match program() {
-        Some(program) => run(&program, path, forced, lines),
+        Some(program) => {
+            let format = forced.and_then(FileType::view_format);
+            run(&program, Input::File(path), format, lines)
+        }
         None => {
             let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
             Ok(placeholder(path, size))
         }
     }
+}
+
+/// The view of `bytes`, named `name`, read as `format`, `ada-hex`'s name of it.
+pub fn show_bytes(name: &str, bytes: &[u8], format: &str) -> Result<String, String> {
+    let program = program().ok_or("ada-hex shows bytes: cargo install ada-hex")?;
+    run(&program, Input::Bytes { name, bytes }, Some(format), None)
+}
+
+/// What a view is written of.
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    File(&'a Path),
+    /// Bytes the program is handed on its stdin.
+    Bytes {
+        name: &'a str,
+        bytes: &'a [u8],
+    },
 }
 
 /// What shows of the binary file `path`, of `size` bytes, without `ada-hex`.
@@ -218,35 +238,52 @@ fn placeholder(path: &Path, size: u64) -> String {
     utf8::lossy(out)
 }
 
-/// The view `program` writes of the file `path`.
+/// The view `program` writes of `input`, read as `format`.
 fn run(
     program: &Path,
-    path: &Path,
-    forced: Option<FileType>,
+    input: Input,
+    format: Option<&str>,
     lines: Option<usize>,
 ) -> Result<String, String> {
     let failed = |e: io::Error| format!("{PROGRAM}: {e}");
     let mut command = Command::new(program);
     command.arg("--view");
-    if let Some(format) = forced.and_then(FileType::view_format) {
+    if let Some(format) = format {
         command.args(["-f", format]);
     }
+    let (stdin, bytes) = match input {
+        Input::File(path) => {
+            command.arg("--").arg(path);
+            (Stdio::null(), None)
+        }
+        Input::Bytes { name, bytes } => {
+            command.args(["--name", name, "-"]);
+            (Stdio::piped(), Some(bytes))
+        }
+    };
     let mut child = command
-        .arg("--")
-        .arg(path)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(failed)?;
     let mut read = Vec::new();
-    let whole = match child.stdout.take() {
-        Some(out) => read_view(out, &mut read, lines),
-        None => Ok(true),
-    };
-    if !matches!(whole, Ok(true)) {
-        let _ = child.kill();
-    }
+    let (to, out) = (child.stdin.take(), child.stdout.take());
+    let whole = thread::scope(|scope| {
+        // beside the reading, as the program writes before it has read all
+        if let Some((mut to, bytes)) = to.zip(bytes) {
+            // one that stops reading says why itself
+            scope.spawn(move || to.write_all(bytes));
+        }
+        let whole = match out {
+            Some(out) => read_view(out, &mut read, lines),
+            None => Ok(true),
+        };
+        if !matches!(whole, Ok(true)) {
+            let _ = child.kill();
+        }
+        whole
+    });
     let ended = child.wait_with_output().map_err(failed)?;
     if whole.map_err(failed)? && !ended.status.success() {
         let said = String::from_utf8_lossy(&ended.stderr);
@@ -407,10 +444,17 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_program_that_fails_says_why() {
-        let sh = |path: &str| run(Path::new(path), Path::new("/nonexistent"), None, None);
+        let sh = |path: &str| {
+            let input = Input::File(Path::new("/nonexistent"));
+            run(Path::new(path), input, None, None)
+        };
         // it writes nothing, or something else, or isn't there
         assert!(sh("/bin/false").unwrap_err().starts_with("ada-hex: "));
         assert!(sh("/bin/echo").unwrap_err().contains("another version"));
         assert!(sh("/nonexistent").is_err());
+        // one that reads none of what it is handed
+        let bytes = &[7; 1 << 20][..];
+        let input = Input::Bytes { name: "x", bytes };
+        assert!(run(Path::new("/bin/false"), input, None, None).is_err());
     }
 }

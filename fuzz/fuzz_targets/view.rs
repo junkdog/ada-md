@@ -9,7 +9,8 @@
 //!     to the same number of lines, runs in order on characters of the line
 //!   - time and output are bounded by the input's length (libFuzzer's timeout, and the size asserted)
 //!
-//! And the input itself read as a view, as a file that says it is one is: the same of ada's document.
+//! And the input itself read as a view, as a file that says it is one is: the same of ada's document. What
+//! is found encoded in it (ACT-007) is in order and apart, and reads again by itself as it was found.
 //!
 //! ```zsh
 //! cargo +nightly fuzz run -s none -a view -- -max_len=4096
@@ -17,6 +18,7 @@
 
 #![no_main]
 
+use ada::encoded::{self, Found, Holds};
 use ada::hexview;
 use ada::highlight::{SyntaxTheme, highlight};
 use ada_hex::view::{self, To, Writer};
@@ -110,6 +112,30 @@ fn views(input: &[u8], theme: &SyntaxTheme) {
     }
 }
 
+/// What is found encoded in `text`, and in all of it.
+fn encoded_in(text: &str) {
+    let again = |found: &Found| {
+        let span = &text[found.range.clone()];
+        let decoded = encoded::decode(span).unwrap_or_else(|| panic!("{found:?}: {span:?}"));
+        assert_eq!(
+            (decoded.form, decoded.holds, decoded.bytes.len()),
+            (found.form, found.holds, found.len),
+            "{span:?}"
+        );
+        // what is offered as text is
+        if matches!(found.holds, Holds::Json | Holds::Text) {
+            assert!(decoded.text().is_ok(), "{span:?}");
+        }
+    };
+    let mut from = 0;
+    for found in encoded::find(text) {
+        assert!(from <= found.range.start && found.range.start < found.range.end);
+        from = found.range.end;
+        again(&found);
+    }
+    encoded::whole(text).iter().for_each(again);
+}
+
 fuzz_target!(|data: &[u8]| {
     thread_local! {
         static THEME: SyntaxTheme = SyntaxTheme::new(&ada::theme::Theme::builtin().syntax);
@@ -128,6 +154,7 @@ fuzz_target!(|data: &[u8]| {
     THEME.with(|theme| {
         views(data, theme);
         if let Ok(text) = std::str::from_utf8(data) {
+            encoded_in(text);
             document(text, theme);
             document(&format!("{}{text}", view::MAGIC), theme);
         }

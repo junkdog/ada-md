@@ -14,6 +14,7 @@ pub mod config;
 pub mod crew;
 pub mod diagram;
 pub mod doc;
+pub mod encoded;
 pub mod filetype;
 pub mod geom;
 pub mod git;

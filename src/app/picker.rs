@@ -1,11 +1,13 @@
-//! The picker (ACT-002): `a` labels the JSON on screen, and in a repository the commits' hashes
-//! (ACT-005); a label opens the menu of what can be done with it, and a right click opens the menu
-//! for what is under it. With text selected, `a` opens the menu for what is in the selection.
+//! The picker (ACT-002): `a` labels the JSON and the encoded data (ACT-007) on screen, and in a
+//! repository the commits' hashes (ACT-005); a label opens the menu of what can be done with it, and
+//! a right click opens the menu for what is under it. With text selected, `a` opens the menu for what
+//! is in the selection.
 //!
-//! Both are looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
-//! over many of them or runs out of sight sideways is found whole. What is picked is a span of the
-//! document's text as it is held ([`Source::Derived`], ADR-53): one that shows otherwise than it is
-//! written there (a table cell's `\|`, a paragraph's value broken over two lines) isn't offered.
+//! All are looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
+//! over many of them or runs out of sight sideways is found whole; a block of PEM, a unit a line, in
+//! the document's text. What is picked is a span of that text as it is held ([`Source::Derived`],
+//! ADR-53): one that shows otherwise than it is written there (a table cell's `\|`, a paragraph's
+//! value broken over two lines) isn't offered.
 
 use std::borrow::Cow;
 use std::iter::from_fn;
@@ -14,6 +16,7 @@ use std::sync::Arc;
 
 use super::{Cmd, Document, State};
 use crate::doc::{BlockKind, LineRange, UnitId};
+use crate::encoded::{self, Form, Holds};
 use crate::filetype::FileType;
 use crate::git;
 use crate::json::{self, Found};
@@ -23,6 +26,9 @@ use crate::stdin::Strip;
 
 /// The most text a key press looks for targets in: a longer line is left out.
 const MAX_READ: usize = 8 << 20;
+
+/// How far off the screen a block of PEM is looked for, either way.
+const MAX_PEM: usize = 1 << 20;
 
 /// The letters of the labels: the home row, then the others for a screen of more than 81.
 const LETTERS: &[u8; 26] = b"asdfghjklqwertyuiopzxcvbnm";
@@ -37,14 +43,29 @@ pub struct Picker {
     pub menu: Option<Menu>,
 }
 
-/// JSON or a commit's hash on screen that can be picked.
+/// JSON, a commit's hash or encoded data on screen that can be picked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub label: String,
     /// Where it shows: rows of the layout, and columns counted from where rows start.
     pub cells: Vec<(u32, Range<u16>)>,
-    made: Derived,
+    /// Its document, and its place in the text of it.
+    from: Source,
+    span: Span,
+    is: Is,
+}
+
+/// What a target may be: a whole hash is bytes in hex too. The likelier first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Is {
     what: What,
+    or: Option<What>,
+}
+
+impl From<What> for Is {
+    fn from(what: What) -> Is {
+        Is { what, or: None }
+    }
 }
 
 /// What a target is, and where in its unit's text.
@@ -52,6 +73,7 @@ pub struct Target {
 enum What {
     Json(Found),
     Commit { range: Range<usize>, hash: String },
+    Encoded(encoded::Found),
 }
 
 impl What {
@@ -59,15 +81,97 @@ impl What {
         match self {
             What::Json(found) => &found.range,
             What::Commit { range, .. } => range,
+            What::Encoded(found) => &found.range,
         }
     }
 
-    fn action(&self) -> Action {
+    /// `JSON · 12 KB`, `commit 9d552f3`, `base64 · CBOR, 340 B`.
+    fn title(&self) -> String {
         match self {
-            What::Json(_) => Action::Json,
-            What::Commit { .. } => Action::Show,
+            What::Json(found) => {
+                let what = match found.escaped {
+                    true => "JSON in a string",
+                    false => "JSON",
+                };
+                format!("{what} · {}", size(found.range.len()))
+            }
+            What::Commit { hash, .. } => format!("commit {}", git::short(hash)),
+            What::Encoded(found) => {
+                let holds = match found.holds {
+                    _ if found.form == Form::Jwt => "",
+                    Holds::Asn1 => "ASN.1, ",
+                    Holds::Cbor => "CBOR, ",
+                    Holds::Json => "JSON, ",
+                    Holds::Text => "text, ",
+                    Holds::Bytes => "",
+                };
+                format!("{} · {holds}{}", found.form.name(), size(found.len))
+            }
         }
     }
+
+    /// What can be done with it, the view first.
+    fn acts(&self) -> &'static [Act] {
+        match self {
+            // minified as written already
+            What::Json(found) if found.compact && !found.escaped => {
+                &[Act::View, Act::Copy, Act::CopyPretty]
+            }
+            What::Json(_) => &[Act::View, Act::Copy, Act::CopyPretty, Act::CopyMinified],
+            What::Commit { .. } => &[Act::Show, Act::CopyHash],
+            What::Encoded(found) => match (found.form, found.holds) {
+                (Form::Jwt, _) => &[Act::ViewToken, Act::CopyToken, Act::Copy],
+                (_, Holds::Asn1) => &[Act::ViewAsn1, Act::Copy],
+                (_, Holds::Cbor) => &[Act::ViewCbor, Act::Copy],
+                (_, Holds::Json | Holds::Text) => {
+                    &[Act::ViewText, Act::CopyText, Act::ViewBytes, Act::Copy]
+                }
+                (_, Holds::Bytes) => &[Act::ViewBytes, Act::Copy],
+            },
+        }
+    }
+
+    /// What makes a document of it.
+    fn action(&self) -> Action {
+        self.acts()[0].action().unwrap_or(Action::Json)
+    }
+
+    /// What a copy of it as written is called.
+    fn name(&self) -> &'static str {
+        match self {
+            What::Json(_) => "JSON",
+            What::Commit { .. } => "hash",
+            What::Encoded(found) => found.form.name(),
+        }
+    }
+}
+
+/// `hashes` and `encoded`, each in order, in one: a whole hash is both, and is bytes first only when
+/// they hold something. One that is a part of encoded data is no hash.
+fn either(hashes: impl Iterator<Item = What>, encoded: Vec<encoded::Found>) -> Vec<Is> {
+    let mut hashes = hashes.peekable();
+    let mut found = Vec::new();
+    for bytes in encoded {
+        let (start, end) = (bytes.range.start, bytes.range.end);
+        found.extend(from_fn(|| hashes.next_if(|h| h.range().end <= start)).map(Is::from));
+        let told = bytes.holds != Holds::Bytes;
+        let same = hashes.next_if(|h| *h.range() == bytes.range);
+        let bytes = What::Encoded(bytes);
+        found.push(match same {
+            Some(hash) if told => Is {
+                what: bytes,
+                or: Some(hash),
+            },
+            Some(hash) => Is {
+                what: hash,
+                or: Some(bytes),
+            },
+            None => bytes.into(),
+        });
+        while hashes.next_if(|h| h.range().start < end).is_some() {}
+    }
+    found.extend(hashes.map(Is::from));
+    found
 }
 
 /// The words of `text` that may be commits' hashes. A word of digits alone, or of letters alone, is
@@ -127,6 +231,32 @@ enum Act {
     CopyMinified,
     Show,
     CopyHash,
+    ViewAsn1,
+    ViewCbor,
+    ViewBytes,
+    ViewText,
+    CopyText,
+    ViewToken,
+    CopyToken,
+}
+
+impl Act {
+    /// What makes the document it shows; none for a copy.
+    fn action(self) -> Option<Action> {
+        match self {
+            Act::View => Some(Action::Json),
+            Act::Show => Some(Action::Show),
+            Act::ViewAsn1 | Act::ViewCbor | Act::ViewBytes => Some(Action::Bytes),
+            Act::ViewText => Some(Action::Text),
+            Act::ViewToken => Some(Action::Token),
+            Act::Copy
+            | Act::CopyPretty
+            | Act::CopyMinified
+            | Act::CopyHash
+            | Act::CopyText
+            | Act::CopyToken => None,
+        }
+    }
 }
 
 impl Choice {
@@ -138,6 +268,13 @@ impl Choice {
             Act::CopyMinified => "copy minified",
             Act::Show => "show the commit",
             Act::CopyHash => "copy the hash",
+            Act::ViewAsn1 => "view as ASN.1",
+            Act::ViewCbor => "view as CBOR",
+            Act::ViewBytes => "view the bytes",
+            Act::ViewText => "view decoded",
+            Act::CopyText => "copy decoded",
+            Act::ViewToken => "view its header and payload",
+            Act::CopyToken => "copy its header and payload",
         }
     }
 }
@@ -152,29 +289,29 @@ pub enum Picking {
 }
 
 impl Target {
-    /// `JSON · 12 KB`, `commit 9d552f3`.
+    /// What it is, or may be: `commit 9d552f3 · hex · 20 B`.
     pub fn title(&self) -> String {
-        match &self.what {
-            What::Json(found) => {
-                let what = match found.escaped {
-                    true => "JSON in a string",
-                    false => "JSON",
-                };
-                format!("{what} · {}", size(found.range.len()))
-            }
-            What::Commit { hash, .. } => format!("commit {}", git::short(hash)),
+        let title = self.is.what.title();
+        match &self.is.or {
+            Some(or) => format!("{title} · {}", or.title()),
+            None => title,
         }
     }
 
-    /// What can be done with it, the view first.
-    fn acts(&self) -> &'static [Act] {
-        match &self.what {
-            // minified as written already
-            What::Json(found) if found.compact && !found.escaped => {
-                &[Act::View, Act::Copy, Act::CopyPretty]
-            }
-            What::Json(_) => &[Act::View, Act::Copy, Act::CopyPretty, Act::CopyMinified],
-            What::Commit { .. } => &[Act::Show, Act::CopyHash],
+    /// What can be done with it, the likeliest first. One that may be two things is copied as
+    /// written once.
+    fn acts(&self) -> impl Iterator<Item = Act> + '_ {
+        let or = self.is.or.iter().flat_map(What::acts);
+        let or = or.filter(|act| !matches!(act, Act::Copy | Act::CopyHash));
+        self.is.what.acts().iter().chain(or).copied()
+    }
+
+    /// The document `action` makes of it.
+    fn made(&self, action: Action) -> Derived {
+        Derived {
+            from: self.from.clone(),
+            span: self.span.clone(),
+            action,
         }
     }
 
@@ -236,28 +373,73 @@ fn kept(raw: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
         .filter(move |&(i, c)| strip.byte(c) && !(c == b'\r' && b.get(i + 1) == Some(&b'\n')))
 }
 
+/// The bytes of lines `lines` of `doc`'s text as it is held.
+fn bytes_of(doc: &Document, lines: LineRange) -> Option<Range<usize>> {
+    let text: &str = &doc.text;
+    let shown = match doc.doc.blocks.first().map(|b| &b.kind) {
+        Some(BlockKind::Code(code)) if code.whole_file => &code.text,
+        _ => &doc.doc.text.note,
+    };
+    let first = lines.start.checked_sub(1)? as usize;
+    // the lines are of the text without its escapes, which has as many
+    if shown.as_ptr() == text.as_ptr() {
+        let starts = &doc.doc.line_starts;
+        let start = *starts.get(first)? as usize;
+        return Some(start..(starts.get(lines.end as usize)).map_or(text.len(), |&s| s as usize));
+    }
+    let mut ends = memchr::memchr_iter(b'\n', text.as_bytes()).map(|i| i + 1);
+    let start = match first.checked_sub(1) {
+        Some(before) => ends.nth(before)?,
+        None => 0,
+    };
+    Some(start..(ends.nth(lines.end as usize - first - 1)).unwrap_or(text.len()))
+}
+
+/// A block of PEM with some of its lines on screen, which no unit holds whole.
+struct PemBlock {
+    lines: LineRange,
+    target: Target,
+}
+
+/// The blocks of PEM over several of `doc`'s lines that `lines`, those on screen, have some of. As the
+/// text is held: one whose lines are written with something before them, a quote's or a diff's, is
+/// none.
+fn pem_blocks(doc: &Document, lines: LineRange) -> Vec<PemBlock> {
+    let text: &str = &doc.text;
+    let Some(shown) = bytes_of(doc, lines) else {
+        return Vec::new();
+    };
+    // the one that the first line is in began before it
+    let before = text.floor_char_boundary(shown.start.saturating_sub(MAX_PEM));
+    let begin = memchr::memmem::rfind(&text.as_bytes()[before..shown.start], b"-----BEGIN ");
+    let from = begin.map_or(shown.start, |i| before + i);
+    let to = text.ceil_char_boundary(shown.end.saturating_add(MAX_PEM).min(text.len()));
+    let newlines =
+        |range: Range<usize>| memchr::memchr_iter(b'\n', &text.as_bytes()[range]).count() as u32;
+    (encoded::pem_blocks(&text[from..to]))
+        .map(|found| (from + found.range.start..from + found.range.end, found))
+        .take_while(|(range, _)| range.start < shown.end)
+        .filter(|(range, _)| range.end > shown.start)
+        .filter_map(|(range, found)| {
+            let first = match range.start < shown.start {
+                true => lines.start - newlines(range.start..shown.start),
+                false => lines.start + newlines(shown.start..range.start),
+            };
+            let last = first + newlines(range.clone());
+            let span = Span::of(text, range, first);
+            (last > first).then(|| PemBlock {
+                lines: LineRange::new(first, last),
+                target: Target::new(doc, span, What::Encoded(found).into()),
+            })
+        })
+        .collect()
+}
+
 impl<'a> Written<'a> {
     /// Lines `lines` of `doc`'s text.
     fn of(doc: &'a Document, lines: LineRange) -> Option<Self> {
         let text: &str = &doc.text;
-        let shown = match doc.doc.blocks.first().map(|b| &b.kind) {
-            Some(BlockKind::Code(code)) if code.whole_file => &code.text,
-            _ => &doc.doc.text.note,
-        };
-        let first = lines.start.checked_sub(1)? as usize;
-        // the lines are of the text without its escapes, which has as many
-        let bytes = if shown.as_ptr() == text.as_ptr() {
-            let starts = &doc.doc.line_starts;
-            let start = *starts.get(first)? as usize;
-            start..(starts.get(lines.end as usize)).map_or(text.len(), |&s| s as usize)
-        } else {
-            let mut ends = memchr::memchr_iter(b'\n', text.as_bytes()).map(|i| i + 1);
-            let start = match first.checked_sub(1) {
-                Some(before) => ends.nth(before)?,
-                None => 0,
-            };
-            start..(ends.nth(lines.end as usize - first - 1)).unwrap_or(text.len())
-        };
+        let bytes = bytes_of(doc, lines)?;
         let raw = text.get(bytes.clone())?;
         let (plain, at) = match memchr::memchr2(0x1b, b'\r', raw.as_bytes()) {
             None => (Cow::Borrowed(raw), Vec::new()),
@@ -300,39 +482,37 @@ impl<'a> Written<'a> {
 }
 
 impl Target {
-    fn new(doc: &Document, span: Span, what: What) -> Self {
+    fn new(doc: &Document, span: Span, is: Is) -> Self {
         Target {
             label: String::new(),
             cells: Vec::new(),
-            made: Derived {
-                from: doc.source.clone(),
-                span,
-                action: what.action(),
-            },
-            what,
+            from: doc.source.clone(),
+            span,
+            is,
         }
     }
 }
 
-/// What can be picked in `text`, some of `doc`'s, in its order: JSON, and in a repository commits'
-/// hashes. One inside a JSON value comes after it with `nested`, else not at all: its label would
-/// be inside another.
-fn targets_in(doc: &Document, text: &str, nested: bool) -> Vec<What> {
-    let json = json::find(text);
-    // a diff's `index` line has its files' hashes, no commit's
-    if !doc.in_repo || text.starts_with("index ") && doc.filetype == FileType::DIFF {
-        return json.into_iter().map(What::Json).collect();
+/// What can be picked in `text`, some of `doc`'s, in its order: JSON, encoded data, and in a
+/// repository commits' hashes. One inside a JSON value comes after it with `nested`, else not at
+/// all: its label would be inside another.
+fn targets_in(doc: &Document, text: &str, nested: bool) -> Vec<Is> {
+    let json = json::find(text).into_iter().map(What::Json);
+    // a diff's `index` line has its files' hashes, no commit's, and a view's lines are bytes in hex
+    if doc.is_view() || text.starts_with("index ") && doc.filetype == FileType::DIFF {
+        return json.map(Is::from).collect();
     }
-    let mut hashes = hashes(text).peekable();
+    let hashes = doc.in_repo.then(|| hashes(text)).into_iter().flatten();
+    let mut others = either(hashes, encoded::find(text)).into_iter().peekable();
     let mut found = Vec::new();
     for json in json {
-        let (start, end) = (json.range.start, json.range.end);
-        found.extend(from_fn(|| hashes.next_if(|h| h.range().start < start)));
-        found.push(What::Json(json));
-        let inside = from_fn(|| hashes.next_if(|h| h.range().start < end));
+        let (start, end) = (json.range().start, json.range().end);
+        found.extend(from_fn(|| others.next_if(|o| o.what.range().start < start)));
+        found.push(json.into());
+        let inside = from_fn(|| others.next_if(|o| o.what.range().start < end));
         found.extend(inside.filter(|_| nested));
     }
-    found.extend(hashes);
+    found.extend(others);
     found
 }
 
@@ -355,13 +535,44 @@ fn seen_in(
             None => units.push((unit, vec![(*i, range.clone())])),
         }
     }
-    let (mut targets, mut left, mut skipped) = (Vec::new(), MAX_READ, false);
+    let (mut targets, mut left, mut skipped) = (Vec::<Target>::new(), MAX_READ, false);
+    let row = |i: usize| view.layout.seg_row(i);
+    let lines_of = |segs: &Segs| {
+        (segs.iter())
+            .filter_map(|&(i, _)| view.layout.get_row(row(i)))
+            .fold(LineRange::NONE, |lines, r| lines.union(r.src))
+    };
+    let on_screen =
+        (units.iter()).fold(LineRange::NONE, |all, (_, segs)| all.union(lines_of(segs)));
+    let blocks = match doc.is_view() {
+        true => Vec::new(),
+        false => pem_blocks(doc, on_screen),
+    };
+    // where each is among the targets, once one of its lines has come
+    let mut placed = vec![None; blocks.len()];
     for (unit, segs) in units {
-        let row = |i: usize| view.layout.seg_row(i);
+        let text = view.map.unit_text(unit);
+        let lines = lines_of(&segs);
+        let block = blocks.iter().position(|b| {
+            b.lines.contains(lines.start)
+                && b.lines.contains(lines.end)
+                // a note shown in this one has lines of its own
+                && b.target.span.read(&doc.text).is_some_and(|pem| pem.contains(text.trim()))
+        });
+        if let Some(b) = block {
+            let at = *placed[b].get_or_insert(targets.len());
+            if at == targets.len() {
+                targets.push(blocks[b].target.clone());
+            }
+            let shows = segs
+                .iter()
+                .filter_map(|(i, on)| view.stretch(*i, on.clone()));
+            targets[at].cells.extend(shows);
+            continue;
+        }
         if at.is_some_and(|(r, _)| segs.iter().all(|&(i, _)| row(i) != r)) {
             continue;
         }
-        let text = view.map.unit_text(unit);
         let Some(rest) = left.checked_sub(text.len()) else {
             skipped = true;
             continue;
@@ -371,9 +582,6 @@ fn seen_in(
         if found.is_empty() {
             continue;
         }
-        let lines = (segs.iter())
-            .filter_map(|&(i, _)| view.layout.get_row(row(i)))
-            .fold(LineRange::NONE, |lines, r| lines.union(r.src));
         let Some(written) = Written::of(doc, lines) else {
             continue;
         };
@@ -390,11 +598,11 @@ fn seen_in(
         let shown = segs.iter().map(|(_, on)| on.start).min().unwrap_or(0) as usize
             ..segs.iter().map(|(_, on)| on.end).max().unwrap_or(0) as usize;
         let found = (found.into_iter())
-            .take_while(|w| w.range().start < shown.end)
-            .filter(|w| w.range().end > shown.start);
+            .take_while(|is| is.what.range().start < shown.end)
+            .filter(|is| is.what.range().end > shown.start);
         let mut from = 0;
-        for what in found {
-            let range = what.range().clone();
+        for is in found {
+            let range = is.what.range().clone();
             let cells_of = cells(&range);
             if cells_of.is_empty() {
                 continue;
@@ -408,19 +616,19 @@ fn seen_in(
                 None => end,
             };
             let within = std::mem::replace(&mut from, next);
-            let mut target = Target::new(doc, span, what);
+            let mut target = Target::new(doc, span, is);
             target.cells = cells_of;
             if let Some((r, c)) = at {
                 if !target.is_at(r, c) {
                     continue;
                 }
-                if let What::Json(json) = &target.what
+                if let What::Json(json) = &target.is.what
                     && let Some(pos) = view.place(r, c, false)
                     && let Some(inner) = json::inside(text, json, pos.off as usize)
                     && let Some((span, _)) = written.find(&text[inner.range.clone()], within)
                 {
                     let cells = cells(&inner.range);
-                    let inner = Target::new(doc, span, What::Json(inner));
+                    let inner = Target::new(doc, span, What::Json(inner).into());
                     targets.push(Target { cells, ..inner });
                 }
             }
@@ -430,8 +638,10 @@ fn seen_in(
             }
         }
     }
-    if at.is_some() {
-        targets.sort_by_key(|t| t.what.range().len());
+    if let Some((r, c)) = at {
+        // a block of PEM is there by any of its lines
+        targets.retain(|t| t.is_at(r, c));
+        targets.sort_by_key(|t| t.is.what.range().len());
     }
     (targets, skipped)
 }
@@ -483,8 +693,8 @@ impl State {
     /// What the document on screen may hold to pick, for a message that there is none.
     fn pickable(&self) -> &'static str {
         match self.doc.as_ref().is_some_and(|d| d.in_repo) {
-            true => "JSON or commit",
-            false => "JSON",
+            true => "JSON, commit or encoded data",
+            false => "JSON or encoded data",
         }
     }
 
@@ -503,8 +713,9 @@ impl State {
         seen_in(doc, &view, &seen, at)
     }
 
-    /// The JSON in the selection, the longest where there is more, or else the first hash, on the
-    /// cells the selection shows on.
+    /// The JSON in the selection, the longest where there is more, or else the longest encoded data,
+    /// or else the first hash, on the cells the selection shows on. All of it may be encoded data over
+    /// several lines, which nothing else tells.
     fn target_selected(&self) -> Option<Target> {
         let (doc, sel) = (self.doc.as_ref()?, self.selection.as_ref()?);
         let view = doc.built_select_view(self.code_x)?;
@@ -514,14 +725,24 @@ impl State {
         if text.len() > MAX_READ {
             return None;
         }
-        let (json, hashes): (Vec<What>, Vec<What>) = (targets_in(doc, &text, false).into_iter())
-            .partition(|what| matches!(what, What::Json(_)));
-        let longest = json.into_iter().max_by_key(|what| what.range().len());
-        let what = longest.or_else(|| hashes.into_iter().next())?;
+        let mut found = targets_in(doc, &text, false);
+        let whole = encoded::whole(&text).filter(|_| !doc.is_view());
+        if let Some(whole) = whole
+            && found.iter().all(|is| *is.what.range() != whole.range)
+        {
+            found.push(What::Encoded(whole).into());
+        }
+        // a hash's length says nothing: the first of them
+        let rank = |is: &Is| match &is.what {
+            What::Json(json) => (2, json.range.len()),
+            What::Encoded(found) => (1, found.range.len()),
+            What::Commit { .. } => (0, 0),
+        };
+        let is = found.into_iter().rev().max_by_key(rank)?;
         let line = |i: usize| view.layout.get_row(view.layout.seg_row(i)).map(|r| r.src);
         let written = Written::of(doc, line(first)?.union(line(last)?))?;
-        let (span, _) = written.find(&text[what.range().clone()], 0)?;
-        let mut target = Target::new(doc, span, what);
+        let (span, _) = written.find(&text[is.what.range().clone()], 0)?;
+        let mut target = Target::new(doc, span, is);
         for rows in self.drawn_rows() {
             target.cells.extend(view.cells(&picked, rows));
         }
@@ -542,7 +763,7 @@ impl State {
     /// Open the menu of `targets` at the screen's cell `at`.
     fn pick_menu(&mut self, targets: Vec<Target>, at: (u16, u16)) {
         let choices = (targets.iter().enumerate())
-            .flat_map(|(target, t)| t.acts().iter().map(move |&act| Choice { target, act }))
+            .flat_map(|(target, t)| t.acts().map(move |act| Choice { target, act }))
             .collect();
         self.picker = Some(Picker {
             targets,
@@ -561,7 +782,7 @@ impl State {
         if targets.is_empty() {
             let what = self.pickable();
             self.status = Some(match skipped {
-                true => format!("over {} on screen to look for a {what} in", size(MAX_READ)),
+                true => format!("over {} on screen to look for {what} in", size(MAX_READ)),
                 false => format!("no {what} on screen"),
             });
             return;
@@ -708,8 +929,8 @@ impl State {
         else {
             return Vec::new();
         };
-        if matches!(act, Act::View | Act::Show) {
-            let source = Source::Derived(Arc::new(target.made.clone()));
+        if let Some(action) = act.action() {
+            let source = Source::Derived(Arc::new(target.made(action)));
             self.picker = None;
             // the document is being read again: what it says there may be gone
             if self.nav.is_some() {
@@ -719,12 +940,20 @@ impl State {
             self.status = None;
             return self.view_derived(source);
         }
-        let copied = (target.made.span_text(&doc.text)).and_then(|span| {
+        let name = target.is.what.name();
+        let made = target.made(target.is.what.action());
+        let copied = made.span_text(&doc.text).and_then(|span| {
+            let decoded = || {
+                let decoded = encoded::decode(&span).ok_or(json::Error::NotJson)?;
+                decoded.text()
+            };
             let (text, what) = match act {
-                Act::CopyPretty => (json::pretty(&span), "the JSON pretty-printed"),
-                Act::CopyMinified => (json::minified(&span), "the JSON minified"),
-                Act::CopyHash => (Ok(span.into_owned()), "the hash"),
-                Act::Copy | Act::View | Act::Show => (Ok(span.into_owned()), "the JSON as written"),
+                Act::CopyPretty => (json::pretty(&span), "the JSON pretty-printed".to_owned()),
+                Act::CopyMinified => (json::minified(&span), "the JSON minified".to_owned()),
+                Act::CopyText => (decoded(), format!("the {name} decoded")),
+                Act::CopyToken => (decoded(), "the JWT's header and payload".to_owned()),
+                // the views' are above
+                _ => (Ok(span.into_owned()), format!("the {name} as written")),
             };
             text.map(|text| (text, what))
                 .map_err(|_| "too long to write out".to_owned())
@@ -764,6 +993,7 @@ mod tests {
 
     use super::*;
     use crate::app::{Computed, Config, Effects, Msg, ScrollBy, Size, loader_answer, update};
+    use crate::encoded::tests::{DER, JWT};
     use crate::filetype::FileType;
     use crate::geom::Rect;
     use crate::grid::Grid;
@@ -795,7 +1025,7 @@ mod tests {
         update(state, Msg::PickOpen);
         let text = state.doc.as_ref().unwrap().text.clone();
         let targets = state.picker.iter().flat_map(|p| &p.targets);
-        (targets.map(|t| t.made.span.read(&text).unwrap().to_owned())).collect()
+        (targets.map(|t| t.span.read(&text).unwrap().to_owned())).collect()
     }
 
     fn typed(state: &mut State, letters: &str) -> Vec<Cmd> {
@@ -1047,7 +1277,10 @@ mod tests {
         update(&mut state, Msg::PickClose);
         update(&mut state, Msg::ScrollCodeX { by: 16 });
         assert_eq!(labeled(&mut state), Vec::<String>::new());
-        assert_eq!(state.status.as_deref(), Some("no JSON on screen"));
+        assert_eq!(
+            state.status.as_deref(),
+            Some("no JSON or encoded data on screen")
+        );
     }
 
     /// A long line of many values, its first bracket never closed, costs what shows of it: 8 MB took
@@ -1104,7 +1337,7 @@ mod tests {
         let keys: Vec<&str> = found.iter().map(|f| &f[2..3]).collect();
         assert_eq!(keys, ["h", "p", "c", "b", "q", "t"]);
         let picker = state.picker.as_ref().unwrap();
-        let lines: Vec<u32> = picker.targets.iter().map(|t| t.made.span.line()).collect();
+        let lines: Vec<u32> = picker.targets.iter().map(|t| t.span.line()).collect();
         assert_eq!(lines, [1, 3, 3, 8, 12, 17]);
         typed(&mut state, "d");
         let cmds = act(&mut state, "view");
@@ -1116,12 +1349,6 @@ mod tests {
     fn a_right_click_opens_the_menu_there() {
         let line = "got {\"n\":1,\"body\":\"{\\\"a\\\":1}\"} ok\n";
         let mut state = loaded("a.log", line, 60, 20);
-        let titles = |state: &State| {
-            let picker = state.picker.as_ref();
-            (picker.into_iter().flat_map(|p| &p.targets))
-                .map(Target::title)
-                .collect::<Vec<_>>()
-        };
         let at = |state: &mut State, needle: &str| {
             let (col, row) = cell(state, needle);
             update(state, Msg::PickAt { col, row });
@@ -1136,7 +1363,10 @@ mod tests {
             ["JSON in a string · 11 B", "JSON · 26 B"]
         );
         assert_eq!(at(&mut state, "got"), Vec::<String>::new());
-        assert_eq!(state.status.as_deref(), Some("no JSON here"));
+        assert_eq!(
+            state.status.as_deref(),
+            Some("no JSON or encoded data here")
+        );
         // under the document, and on the status bar
         for row in [5, 19, 40] {
             update(&mut state, Msg::PickAt { col: 6, row });
@@ -1197,7 +1427,10 @@ mod tests {
             let at = cell(&state, "next");
             select(&mut state, at, (at.0 + 2, at.1));
             update(&mut state, Msg::PickOpen);
-            assert_eq!(state.status.as_deref(), Some("no JSON in the selection"));
+            assert_eq!(
+                state.status.as_deref(),
+                Some("no JSON or encoded data in the selection")
+            );
         }
     }
 
@@ -1398,12 +1631,6 @@ mod tests {
         let mut state = loaded("app.log", text, 80, 12);
         let doc_gen = state.doc.as_ref().unwrap().generation;
         update(&mut state, Msg::InRepo { doc_gen });
-        let titles = |state: &State| {
-            let picker = state.picker.as_ref();
-            (picker.into_iter().flat_map(|p| &p.targets))
-                .map(Target::title)
-                .collect::<Vec<_>>()
-        };
         for (needle, found) in [
             ("6bf8f4f\"", vec!["commit 6bf8f4f", "JSON · 24 B"]),
             ("id", vec!["JSON · 24 B"]),
@@ -1415,7 +1642,10 @@ mod tests {
             assert_eq!(titles(&state), found, "{needle}");
             update(&mut state, Msg::PickClose);
         }
-        assert_eq!(state.status.as_deref(), Some("no JSON or commit here"));
+        assert_eq!(
+            state.status.as_deref(),
+            Some("no JSON, commit or encoded data here")
+        );
         let (col, row) = cell(&state, "at 28a");
         update(&mut state, Msg::Press { col, row, count: 1 });
         update(&mut state, Msg::Drag { col: col + 12, row });
@@ -1429,6 +1659,233 @@ mod tests {
         let doc_gen = state.doc.as_ref().unwrap().generation;
         update(&mut state, Msg::InRepo { doc_gen });
         assert_eq!(labeled(&mut state), ["9d552f3"]);
+    }
+
+    /// The titles of the picker's targets.
+    fn titles(state: &State) -> Vec<String> {
+        let picker = state.picker.as_ref();
+        (picker.into_iter().flat_map(|p| &p.targets))
+            .map(Target::title)
+            .collect()
+    }
+
+    /// ACT-007: encoded data is labeled beside the JSON, and what it holds shown as a document.
+    #[test]
+    fn encoded_data_is_viewed_and_copied() {
+        let xml = "PHNhbWw+PGlkPjc8L2lkPjwvc2FtbD4=";
+        let json = "eyJhIjoxLCJiIjpbMSwyXX0=";
+        let text = format!("got {xml} and {{\"b\":\"{json}\"}}\ntoken {JWT}\nid {json} {DER}\n");
+        let mut state = loaded("app.log", &text, 160, 24);
+        let nested = format!("{{\"b\":\"{json}\"}}");
+        assert_eq!(labeled(&mut state), [xml, &nested, JWT, json, DER]);
+        assert_eq!(
+            titles(&state),
+            [
+                "base64 · text, 23 B",
+                "JSON · 32 B",
+                "JWT · 61 B",
+                "base64 · JSON, 17 B",
+                "base64 · ASN.1, 19 B"
+            ]
+        );
+        update(&mut state, Msg::PickClose);
+
+        let mut shows = |label: &str| {
+            view(&mut state, label);
+            let doc = state.doc.as_ref().unwrap();
+            let (made, name) = shown(&state);
+            let out = (made.to_owned(), name, doc.filetype);
+            update(&mut state, Msg::Back);
+            update(&mut state, doc_loaded("app.log", &text));
+            out
+        };
+        let json_type = FileType::Text { lang: Some("JSON") };
+        let (decoded, name, filetype) = shows("a");
+        assert_eq!(decoded, "<saml><id>7</id></saml>");
+        assert_eq!(name, "text · app.log:1");
+        // not what its origin's name says
+        assert_ne!(filetype, FileType::Markdown);
+        let (decoded, name, filetype) = shows("d");
+        assert!(decoded.starts_with("{\n  \"alg\": \"HS256\""), "{decoded}");
+        assert_eq!((&*name, filetype), ("JWT · app.log:2", json_type));
+        let (decoded, _, filetype) = shows("f");
+        assert_eq!(
+            decoded,
+            "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ]\n}\n"
+        );
+        assert_eq!(filetype, json_type);
+
+        let mut copies = |label: &str, what: &str| {
+            update(&mut state, Msg::PickOpen);
+            typed(&mut state, label);
+            let cmds = act(&mut state, what);
+            (
+                copied(&cmds).unwrap().to_owned(),
+                state.status.take().unwrap(),
+            )
+        };
+        let (text, status) = copies("a", "copy decoded");
+        assert_eq!(text, "<saml><id>7</id></saml>");
+        assert_eq!(status, "copied the base64 decoded, 23 B");
+        let (text, status) = copies("d", "copy its");
+        assert!(text.contains("\"name\": \"Ada\""), "{text}");
+        assert_eq!(
+            status,
+            format!("copied the JWT's header and payload, {} B", text.len())
+        );
+        let (text, status) = copies("g", "copy as");
+        assert_eq!(
+            (&*text, &*status),
+            (DER, "copied the base64 as written, 28 B")
+        );
+
+        // inside JSON, where it's pointed at
+        let (col, row) = cell(&state, json);
+        update(&mut state, Msg::PickAt { col, row });
+        assert_eq!(titles(&state), ["base64 · JSON, 17 B", "JSON · 32 B"]);
+    }
+
+    /// ACT-007: bytes are `ada-hex`'s to show, whose view is a document as a file's is, but that `e`
+    /// edits the file it is from.
+    #[test]
+    fn encoded_bytes_are_a_view() {
+        let mut state = loaded("app.log", &format!("one\ncert {DER}\n"), 100, 24);
+        update(&mut state, Msg::PickOpen);
+        typed(&mut state, "a");
+        let cmds = act(&mut state, "view as ASN.1");
+        let bytes = encoded::decode(DER).unwrap().bytes;
+        let text = crate::hexview::tests::view_of("bytes · app.log:2", &bytes);
+        let made = loader_answer(&cmds, &text);
+        update(&mut state, made);
+        let doc = state.doc.as_ref().unwrap();
+        assert!(doc.is_view() && doc.filetype == FileType::VIEW);
+        assert_eq!(doc.source.name(), "bytes · app.log:2");
+        let screen = frame(&state);
+        assert!(
+            screen[0].contains("bytes · app.log:2  ASN.1  19 bytes"),
+            "{screen:#?}"
+        );
+        // its rows of hex are no targets
+        assert_eq!(labeled(&mut state), Vec::<String>::new());
+        let cmds = update(&mut state, Msg::Edit);
+        let edit = Cmd::SpawnEditor {
+            file: "app.log".into(),
+            line: 2,
+        };
+        assert_eq!(cmds, [edit]);
+    }
+
+    /// ACT-007: a whole hash is a commit's in a repository, and twenty bytes anywhere.
+    #[test]
+    fn a_whole_hash_is_bytes_too() {
+        let hash = "9d552f3f8e790123456789abcdef0123456789ab";
+        // SEQUENCE { OCTET STRING of 16 bytes }
+        let der = format!("30120410{}", "ab".repeat(16));
+        let text = format!("commit {hash}\nid {der}\nat 9d552f3\n");
+        let mut state = loaded("app.log", &text, 80, 12);
+        assert_eq!(labeled(&mut state), [hash, &der]);
+        assert_eq!(titles(&state), ["hex · 20 B", "hex · ASN.1, 20 B"]);
+        update(&mut state, Msg::PickClose);
+        let doc_gen = state.doc.as_ref().unwrap().generation;
+        update(&mut state, Msg::InRepo { doc_gen });
+        assert_eq!(labeled(&mut state), [hash, &der, "9d552f3"]);
+        assert_eq!(
+            titles(&state)[..2],
+            [
+                "commit 9d552f3 · hex · 20 B",
+                "hex · ASN.1, 20 B · commit 3012041"
+            ]
+        );
+        let mut choices = |label: &str| {
+            update(&mut state, Msg::PickOpen);
+            typed(&mut state, label);
+            let menu = state.picker.as_ref().unwrap().menu.as_ref().unwrap();
+            menu.choices.iter().map(|c| c.label()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            choices("a"),
+            ["show the commit", "copy the hash", "view the bytes"]
+        );
+        assert_eq!(
+            choices("s"),
+            ["view as ASN.1", "copy as written", "show the commit"]
+        );
+    }
+
+    /// ACT-007: a block of PEM is one target over its lines, those off the screen too.
+    #[test]
+    fn a_block_of_pem_is_one_target() {
+        let pem = |end: &str| {
+            let (a, b) = DER.split_at(12);
+            ["-----BEGIN X-----", a, b, "-----END X-----"].join(end)
+        };
+        for end in ["\n", "\r\n"] {
+            let block = pem(end);
+            let text = ["one", &block, "two", &block, "three"].join(end) + end;
+            let mut state = loaded("a.log", &text, 60, 5);
+            // the second is under the screen
+            assert_eq!(labeled(&mut state), [&*block]);
+            let target = &state.picker.as_ref().unwrap().targets[0];
+            assert_eq!(
+                (target.span.line(), target.title()),
+                (2, "PEM · ASN.1, 19 B".into())
+            );
+            let rows: Vec<u32> = target.cells.iter().map(|(row, _)| *row).collect();
+            assert_eq!(rows, [1, 2, 3]);
+            update(&mut state, Msg::PickClose);
+            // the first's last line, and the second whole or not
+            let by = ScrollBy::Rows(4);
+            update(&mut state, Msg::Scroll { by });
+            assert_eq!(labeled(&mut state), [&*block, &*block]);
+            let targets = &state.picker.as_ref().unwrap().targets;
+            let lines: Vec<u32> = targets.iter().map(|t| t.span.line()).collect();
+            assert_eq!(lines, [2, 7]);
+            update(&mut state, Msg::PickClose);
+            // a right click on any of its lines
+            let (col, row) = cell(&state, &DER[..12]);
+            update(&mut state, Msg::PickAt { col, row });
+            assert_eq!(titles(&state), ["PEM · ASN.1, 19 B"]);
+            let cmds = act(&mut state, "copy as");
+            assert_eq!(copied(&cmds), Some(&*block));
+        }
+        // in a note's code, but not where its lines are written with a quote's marks
+        let block = pem("\n");
+        let note = format!(
+            "text\n\n```\n{block}\n```\n\n> ```\n> {}\n> ```\n",
+            block.replace('\n', "\n> ")
+        );
+        let mut state = loaded("n.md", &note, 60, 40);
+        assert_eq!(labeled(&mut state), [&*block]);
+        assert_eq!(state.picker.as_ref().unwrap().targets[0].span.line(), 4);
+        // and in one line of JSON
+        let line = format!("{{\"cert\":\"{}\"}}\n", pem("\\n"));
+        let mut state = loaded("a.log", &line, 160, 10);
+        let (col, row) = cell(&state, "BEGIN");
+        update(&mut state, Msg::PickAt { col, row });
+        assert_eq!(titles(&state)[0], "PEM · ASN.1, 19 B");
+    }
+
+    /// ACT-007: base64 or hex over several lines is told only by a selection of it all.
+    #[test]
+    fn a_selection_of_encoded_lines() {
+        let (a, b) = DER.split_at(12);
+        for text in [
+            format!("cert:\n{a}\n{b}\nnext\n"),
+            "cert:\n30 11 02 01 05 04 0c ff\nff ff ff ff ff ff ff ff ff ff ff\nnext\n".into(),
+        ] {
+            let mut state = loaded("a.log", &text, 60, 12);
+            let last = text.lines().nth(2).unwrap();
+            let (col, row) = cell(&state, text.lines().nth(1).unwrap());
+            update(&mut state, Msg::Press { col, row, count: 1 });
+            let col = col + last.len() as u16 - 1;
+            update(&mut state, Msg::Drag { col, row: row + 1 });
+            update(&mut state, Msg::Release);
+            update(&mut state, Msg::PickOpen);
+            let title = titles(&state).concat();
+            assert!(title.ends_with(" · ASN.1, 19 B"), "{title:?} of {text}");
+            let target = &state.picker.as_ref().unwrap().targets[0];
+            assert_eq!(target.span.read(&text), Some(&text[6..text.len() - 6]));
+        }
     }
 
     /// `S-Backspace` counts a view as another file, and one the cache has let go of is made again

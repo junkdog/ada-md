@@ -18,6 +18,7 @@ every file's bytes as hex, colored by what they are. Reads stdin when FILE is `-
 
 options:
   -f, --format NAME  read FILE as asn1, cbor or hex (hex alone), not as what it looks like
+      --name NAME    what the view's title calls stdin
       --color WHEN   auto (a terminal), always or never
       --view         write the view as ada reads it
   -h, --help         show this help
@@ -27,6 +28,8 @@ options:
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
     file: Option<PathBuf>,
+    /// Stdin's name.
+    name: Option<String>,
     format: Option<As>,
     /// `None` for auto.
     color: Option<bool>,
@@ -66,6 +69,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 let format = As::named(&name);
                 out.format = Some(format.ok_or(format!("no format `{name}`: asn1, cbor or hex"))?);
             }
+            "--name" => out.name = Some(value()?),
             "--color" => {
                 out.color = match &*value()? {
                     "auto" => None,
@@ -96,7 +100,10 @@ fn run(args: &Args) -> io::Result<()> {
                 Box::new(BufReader::new(File::open(path)?)),
             )
         }
-        None => ("stdin".into(), Box::new(io::stdin().lock())),
+        None => {
+            let name = args.name.as_deref().unwrap_or("stdin");
+            (name.into(), Box::new(io::stdin().lock()))
+        }
     };
     let stdout = io::stdout().lock();
     let color = args.color.unwrap_or_else(|| {
@@ -154,6 +161,8 @@ mod tests {
             (true, cbor, Some("-x".into()))
         );
         assert_eq!(args(&["-"]).unwrap(), Args::default());
+        let got = args(&["--name", "-x", "-"]).unwrap();
+        assert_eq!((got.name.as_deref(), got.file), (Some("-x"), None));
         assert_eq!(args(&["--color=always", "a"]).unwrap().color, Some(true));
         for bad in [
             &["a", "b"][..],

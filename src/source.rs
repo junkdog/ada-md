@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::filetype::FileType;
-use crate::{git, json, stdin};
+use crate::{encoded, git, hexview, json, stdin};
 
 /// Stdin's name where a path stands for it: on the command line, in a recording, and for the
 /// code that takes a path.
@@ -57,21 +57,36 @@ pub enum Action {
     Json,
     /// The commit a hash names, as `git show` writes it (ACT-005).
     Show,
+    /// The bytes that base64, hex or PEM writes, as `ada-hex` shows them (ACT-007).
+    Bytes,
+    /// The text that base64 or hex writes, JSON pretty-printed (ACT-007).
+    Text,
+    /// A JSON web token's header and payload, pretty-printed (ACT-007).
+    Token,
 }
 
 impl Action {
+    const ALL: [Action; 5] = [
+        Action::Json,
+        Action::Show,
+        Action::Bytes,
+        Action::Text,
+        Action::Token,
+    ];
+
     /// Its name in a recording.
     pub fn name(self) -> &'static str {
         match self {
             Action::Json => "json",
             Action::Show => "show",
+            Action::Bytes => "bytes",
+            Action::Text => "text",
+            Action::Token => "token",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Action> {
-        [Action::Json, Action::Show]
-            .into_iter()
-            .find(|action| action.name() == name)
+        (Action::ALL.into_iter()).find(|action| action.name() == name)
     }
 
     /// What it reads and makes, in the status line.
@@ -79,30 +94,41 @@ impl Action {
         match self {
             Action::Json => "JSON",
             Action::Show => "commit",
+            Action::Bytes => "bytes",
+            Action::Text => "text",
+            Action::Token => "JWT",
         }
     }
 
-    /// The type of the documents it makes.
-    pub fn filetype(self) -> FileType {
+    /// The type of the documents it makes; none for text that may be of any
+    /// ([`FileType::of_decoded`]).
+    pub fn filetype(self) -> Option<FileType> {
         match self {
-            Action::Json => FileType::Text {
+            Action::Json | Action::Token => Some(FileType::Text {
                 lang: Some(ada_parse::Lang::Json.label()),
-            },
-            Action::Show => FileType::DIFF,
+            }),
+            Action::Show => Some(FileType::DIFF),
+            Action::Bytes => Some(FileType::VIEW),
+            Action::Text => None,
         }
     }
 
-    /// The document it makes of `span`, whose escapes are gone, from `file` or, without one, from
-    /// stdin. Showing a commit runs git.
-    fn run(self, span: &str, file: Option<&Path>) -> Result<String, String> {
+    /// The document `name` it makes of `span`, whose escapes are gone, from `file` or, without one,
+    /// from stdin. Showing a commit runs git, and showing bytes `ada-hex`.
+    fn run(self, name: &str, span: &str, file: Option<&Path>) -> Result<String, String> {
+        let unwritten = |e| match e {
+            json::Error::NotJson => format!("not {}", self.label()),
+            json::Error::TooLong => format!("over {} MB written out", json::MAX_PRETTY >> 20),
+        };
+        let decoded = || encoded::decode(span).ok_or_else(|| "not encoded".to_owned());
         match self {
-            Action::Json => json::pretty(span).map_err(|e| match e {
-                json::Error::NotJson => "not JSON".to_owned(),
-                json::Error::TooLong => {
-                    format!("over {} MB written out", json::MAX_PRETTY >> 20)
-                }
-            }),
+            Action::Json => json::pretty(span).map_err(unwritten),
             Action::Show => git::show(file, span),
+            Action::Bytes => {
+                let decoded = decoded()?;
+                hexview::show_bytes(name, &decoded.bytes, decoded.holds.format())
+            }
+            Action::Text | Action::Token => decoded()?.text().map_err(unwritten),
         }
     }
 }
@@ -153,10 +179,10 @@ impl Derived {
 
     /// The document's text, made from `text`, the origin's; or why it can't be.
     pub fn derive(&self, text: &str) -> Result<String, String> {
-        let span = self.span_text(text)?;
+        let (span, name) = (self.span_text(text)?, self.name());
         self.action
-            .run(&span, self.from.origin().0.file())
-            .map_err(|why| format!("{}: {why}", self.name()))
+            .run(&name, &span, self.from.origin().0.file())
+            .map_err(|why| format!("{name}: {why}"))
     }
 
     /// `JSON · app.log:1203`: what it is, and where it's from.

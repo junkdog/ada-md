@@ -309,6 +309,12 @@ pub fn inside(text: &str, outer: &Found, at: usize) -> Option<Found> {
     escaped(text, from).0
 }
 
+/// Whether `text`, all of it but the blanks around it, is one object or array.
+pub fn is_value(text: &str) -> bool {
+    let text = text.trim();
+    walk(text, 0, |_| true).is_ok_and(|end| end == text.len())
+}
+
 /// The JSON that `span`, a value [found](find) in a text, holds: itself, or what it says when it is
 /// escaped.
 fn held(span: &str) -> Result<Cow<'_, str>, Error> {
@@ -516,6 +522,8 @@ mod tests {
             (find(&short)[0].compact, find(text)[0].compact),
             (true, false)
         );
+        assert!(is_value(text) && is_value(&pretty) && is_value(" [] "));
+        assert!(!is_value("{} x") && !is_value("1") && !is_value(""));
         assert_eq!(super::pretty("{} x"), Err(Error::NotJson));
         assert_eq!(super::pretty("x"), Err(Error::NotJson));
     }
