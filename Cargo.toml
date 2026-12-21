@@ -62,10 +62,10 @@ unicode-segmentation = "1.13"
 unicode-width = "0.2"
 
 # Live reload by inotify (ADR-26), the image probe's wait for the terminal's replies (CS-2), the
-# TUI's kitty images in shared memory (IMG-002), and `C-z`'s stop of the process group; already in
-# the tree through crossterm.
+# TUI's kitty images in shared memory (IMG-002), `C-z`'s stop of the process group, and the
+# terminal's size and the frames written to it (TRM-011); already in the tree through crossterm.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event", "shm", "process"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event", "shm", "process", "termios"] }
 
 # One glibc malloc arena for the TUI (`mallopt`, ADR-27); already in the tree through crossterm.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]

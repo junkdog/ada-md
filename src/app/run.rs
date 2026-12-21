@@ -3,7 +3,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Stdout, Write};
+use std::io::{self, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,7 +34,45 @@ use crate::theme::StyleKey;
 use crate::ui;
 
 /// The terminal: each frame diffed against the last and written to stdout in one write.
-type Term = Screen<Stdout>;
+type Term = Screen<Frames>;
+
+/// Stdout for whole frames, past std's line buffer, which writes up to a frame's last newline and
+/// the rest at the flush: two writes, and the terminal woken for each (TRM-011). What else goes
+/// through `io::stdout()` is flushed there before the next frame, so the two stay in order.
+pub(crate) struct Frames;
+
+impl Write for Frames {
+    #[cfg(unix)]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(rustix::io::write(io::stdout(), buf)?)
+    }
+
+    /// Windows' console takes UTF-16, which std's handle writes.
+    #[cfg(not(unix))]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        io::stdout().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        io::stdout().flush()
+    }
+}
+
+/// The terminal's size in cells, asked of stdout, which is the terminal while ada has the screen:
+/// crossterm's `size` opens and closes `/dev/tty` at every call, three syscalls a frame where
+/// this is one (TRM-011).
+#[cfg(unix)]
+fn screen_size() -> io::Result<(u16, u16)> {
+    match rustix::termios::tcgetwinsize(io::stdout()) {
+        Ok(size) => Ok((size.ws_col, size.ws_row)),
+        Err(_) => terminal::size(),
+    }
+}
+
+#[cfg(not(unix))]
+fn screen_size() -> io::Result<(u16, u16)> {
+    terminal::size()
+}
 
 /// Take the terminal: a panic hook that gives it back, raw mode and the alternate screen, as
 /// ratatui's `try_init` took it.
@@ -112,19 +150,21 @@ fn capture_mouse(on: bool) -> io::Result<()> {
 
 /// A screen over the alternate screen just entered, which is blank.
 fn new_screen() -> io::Result<Term> {
-    let (w, h) = terminal::size()?;
-    Ok(Screen::new(io::stdout(), Cells::new(w, h)))
+    let (w, h) = screen_size()?;
+    Ok(Screen::new(Frames, Cells::new(w, h)))
 }
 
 fn terminal_size() -> Result<Size, String> {
-    let (w, h) = terminal::size().map_err(|e| e.to_string())?;
+    let (w, h) = screen_size().map_err(|e| e.to_string())?;
     Ok(Size { w, h })
 }
 
 /// Draw a frame at the terminal's size, clearing it first if that changed, as ratatui's
-/// `Terminal::draw` did.
+/// `Terminal::draw` did. The size is asked at every frame, not taken from the last `Msg::Resize`:
+/// one may be waiting still (for the rest of a large document, say), and a frame at the old size
+/// would wrap or scroll in a smaller terminal.
 pub(crate) fn draw_frame(terminal: &mut Term, state: &State) -> io::Result<()> {
-    let (w, h) = terminal::size()?;
+    let (w, h) = screen_size()?;
     if Cells::new(w, h) != terminal.size() {
         terminal.resize(Cells::new(w, h));
     }
@@ -167,7 +207,7 @@ pub fn run_tui(
 /// the main screen's image store first: the alternate screen's held them.
 fn keep_screen(terminal: &mut Term, state: &State) {
     let size = terminal.size();
-    if terminal::size().ok() != Some((size.width, size.height)) {
+    if screen_size().ok() != Some((size.width, size.height)) {
         return;
     }
     let mut blank = Grid::empty(Rect::new(0, 0, 1, 1));
@@ -190,7 +230,8 @@ fn keep_screen(terminal: &mut Term, state: &State) {
             }
         }
     }
-    let mut out = io::stdout();
+    // through the handle the kept frame goes through, so they reach the terminal before it
+    let mut out = Frames;
     for t in state
         .images
         .transmits()
@@ -682,7 +723,7 @@ fn ask_terminal(
     resume: &Receiver<bool>,
     keymap: &mut Keymap,
 ) -> bool {
-    let before = terminal::size().ok();
+    let before = screen_size().ok();
     let mut gone = false;
     let found = if plan.ask {
         let found = probe::read(deadline, |key| {
@@ -699,7 +740,7 @@ fn ask_terminal(
     if gone {
         return false;
     }
-    let now = terminal::size().unwrap_or((0, 0));
+    let now = screen_size().unwrap_or((0, 0));
     let cells = Cells::new(now.0, now.1);
     let env = |name: &str| env::var(name).ok();
     let graphics = images::decide(plan, &found, env, cells, images::winsize_cell());
