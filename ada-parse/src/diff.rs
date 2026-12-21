@@ -331,7 +331,7 @@ pub fn context_section(line: &str) -> Option<(bool, u32)> {
             .flatten()
     };
     let lines = match range.split_once(',') {
-        Some((a, b)) => (number(b)? + 1).saturating_sub(number(a)?).max(1),
+        Some((a, b)) => number(b)?.saturating_sub(number(a)?).saturating_add(1),
         None => u32::from(number(range)? > 0),
     };
     Some((new, lines))
@@ -546,6 +546,16 @@ mod tests {
         assert_eq!(context_range("--- 12,13 ----"), Some((true, 2)));
         assert_eq!(context_range("--- 7 ----"), Some((true, 1)));
         assert_eq!(context_range("*** 0 ****"), Some((false, 0)));
+        // the largest number a range reads, and an end before its start
+        assert_eq!(
+            context_range("*** 4294967295,4294967295 ****"),
+            Some((false, 1))
+        );
+        assert_eq!(
+            context_range("--- 0,4294967295 ----"),
+            Some((true, u32::MAX))
+        );
+        assert_eq!(context_range("--- 5,1 ----"), Some((true, 1)));
         assert_eq!(context_range("*** a.c ****"), None);
         assert_eq!(context_range("--- 1,5"), None);
         assert_eq!(context_range("*** 1,5 ----"), None);

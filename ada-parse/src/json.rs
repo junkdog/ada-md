@@ -252,7 +252,7 @@ fn string(b: &[u8], i: usize, push: &mut impl FnMut(usize, usize, Kind)) -> usiz
     let key = close
         && b[after..]
             .iter()
-            .find(|&&c| c != b' ')
+            .find(|&&c| c != b' ' && c != b'\t')
             .is_some_and(|&c| c == b':');
     let (begin, text, escape, bad, end_kind) = match key {
         true => (
@@ -426,6 +426,19 @@ mod tests {
                 (",", Comma),
             ]
         );
+    }
+
+    /// Blanks between a key and its `:` are spaces or tabs.
+    #[test]
+    fn a_tab_after_a_key() {
+        for line in ["\"k\"\t: 1", "\"k\" \t : 1"] {
+            assert_eq!(
+                marked(&[line])[..3],
+                [("\"", KeyBegin), ("k", Key), ("\"", KeyEnd)],
+                "{line:?}"
+            );
+        }
+        assert_eq!(marked(&["\"k\"\t, 1"])[0], ("\"", StrBegin));
     }
 
     #[test]

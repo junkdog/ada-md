@@ -1987,7 +1987,7 @@ fn is_bash_line(line: &str) -> bool {
         text.match_indices("mode:").any(|(i, m)| {
             text[i + m.len()..]
                 .trim_start_matches(is_space)
-                .contains("shell-script")
+                .starts_with("shell-script")
         })
     })
 }
@@ -2384,6 +2384,7 @@ mod tests {
             "<?xml",
             "# -*- mode: shell-script",
             "# -*- mode: shell-* -*-",
+            "# -*- mode: foo shell-script -*-",
             "#!/bin/sh é",
             "echo hi",
             "",
