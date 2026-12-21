@@ -34,6 +34,10 @@ anpa = "0.13"
 # ada's own lexers and the language table that names their languages (ADR-40, ADR-43). Released in
 # lockstep (REL-025): the pin is `[workspace.package]`'s version, both set in the release commit.
 ada-parse = { version = "=1.4.0", path = "ada-parse" }
+# The views of files that aren't text (ACT-006, ADR-54): the format `ada-hex`, a binary of its own, writes one
+# in, and what tells such a file. The rest of either crate isn't linked.
+ada-hex = { version = "=1.4.0", path = "ada-hex" }
+ada-tlv = { version = "=1.4.0", path = "ada-tlv" }
 # `events` for keys and resizes (ratatui turned it on until CS-4); `windows` is the default's, only for
 # Windows targets. `use-dev-tty`: its event source waits with level-triggered poll(2). The default mio one is
 # edge-triggered and returns before draining the tty, so input over 1 KB in one burst stalls until the next
@@ -109,10 +113,11 @@ libc = "0.2.190"
 # xtask: `cargo ordered`, the release build (.cargo/config.toml). bench/ and fuzz/ hold crates of their
 # own, and B2's checkouts of ada (bench/b2/root/build)
 [workspace]
-members = ["ada-parse", "xtask"]
+members = ["ada-hex", "ada-parse", "ada-tlv", "xtask"]
 exclude = ["bench", "fuzz"]
 
-# ada-md and ada-parse share these, the version in lockstep (REL-025); ada-md pins ada-parse to it, above.
+# ada-md, ada-parse, ada-hex and ada-tlv share these, the version in lockstep (REL-025); ada-md pins the others to
+# it, above, and ada-hex pins ada-tlv.
 # CI reads `version` (release.yml, the tag check) and `rust-version` (ci.yml, the MSRV job) from here.
 [workspace.package]
 version = "1.4.0"

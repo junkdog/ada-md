@@ -26,6 +26,8 @@ pub enum Target {
         target: LocalTarget,
         frag: Option<String>,
     },
+    /// A place in the view it's in ([`LinkKind::View`], ACT-006).
+    View,
     Empty,
 }
 
@@ -56,6 +58,7 @@ impl Target {
         match link.kind {
             LinkKind::Footnote(id) => return Target::Footnote(id),
             LinkKind::Email => return Target::External(format!("mailto:{dest}")),
+            LinkKind::View => return Target::View,
             _ if dest.trim().is_empty() => return Target::Empty,
             LinkKind::Path => {
                 let (path, frag) = split_frag(dest);

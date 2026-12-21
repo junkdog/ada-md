@@ -1,0 +1,38 @@
+[package]
+name = "ada-hex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shows binary files as a tree and hex: ASN.1 (DER, PEM), CBOR and COSE. ada's hex view, and a hex dumper alone"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["hex", "asn1", "cbor", "cose", "viewer"]
+categories = ["command-line-utilities"]
+
+[lib]
+name = "ada_hex"
+
+[[bin]]
+name = "ada-hex"
+path = "src/main.rs"
+
+[dependencies]
+# in lockstep, as ada-md pins ada-parse (REL-025)
+ada-tlv = { version = "=1.4.0", path = "../ada-tlv" }
+
+[lints.rust]
+unused_variables = "deny"
+unused_imports = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+cloned_instead_of_copied = "warn"
+implicit_clone = "warn"
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+trivially_copy_pass_by_ref = "warn"
+uninlined_format_args = "warn"

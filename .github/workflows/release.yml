@@ -131,6 +131,9 @@ jobs:
           echo "$report"
           echo "**Symbol order:** ${report#symbol order: }" >> "$GITHUB_STEP_SUMMARY"
           exit $rc
+      # the views of files that aren't text (ACT-006): ada runs the ada-hex beside it
+      - name: 🔨 Build ada-hex
+        run: cargo build --release --locked -p ada-hex $TARGET_ARGS
       # --version names the tag's commit, not dirty, and the hot code first wherever lld or ld64 linked (FEAT-013)
       - name: 🧪 Smoke test
         run: |
@@ -142,6 +145,8 @@ jobs:
             *) echo "::error::--version says '$out', not ada $VERSION ($commit … UTC$layout)"; exit 1 ;;
           esac
           "$BIN" --print --width 80 README.md > /dev/null
+          # its own binary through the ada-hex beside it
+          "$BIN" --print --height 20 "$BIN" | grep -q 00000010 || { echo "::error::no hex view"; exit 1; }
       # the versions ld.so insists on: weak ones (flags 0x02, as std's pidfd_spawnp) may be missing,
       # and GLIBC_ABI_DT_RELR (RELR, 2.36+) counts as 2.36
       - name: 📏 glibc floor
@@ -171,7 +176,8 @@ jobs:
         run: |
           name=ada-$VERSION-${{ matrix.target }}
           mkdir -p "dist/$name"
-          cp "$BIN" README.md LICENSE KNOWN_ISSUES.md "dist/$name/"
+          cp "$BIN" "$(dirname "$BIN")/ada-hex${{ matrix.windows && '.exe' || '' }}" README.md LICENSE KNOWN_ISSUES.md "dist/$name/"
+          cp ada-hex/NOTICE "dist/$name/NOTICE-ada-hex"
           if [ "${{ matrix.windows }}" = true ]; then
             (cd dist && 7z a -tzip "$name.zip" "$name")
           else

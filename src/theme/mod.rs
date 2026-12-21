@@ -1034,6 +1034,11 @@ mod tests {
                 on_code >= 1.15,
                 "{name}: on code the tint barely shows, {on_code:.2}"
             );
+            // an item's bytes in a view: its content in the tint, its header as selected (ACT-006)
+            let header = theme.style(StyleKey::Selection).bg.unwrap();
+            let apart = contrast(header, tint);
+            assert!(apart >= 1.1, "{name}: header and content alike, {apart:.2}");
+            assert!(contrast(header, block) >= 1.15, "{name}: the header's");
             for (key, min) in [
                 (StyleKey::Text, 4.5),
                 (StyleKey::H2, 3.0),

@@ -20,8 +20,9 @@ use crate::app::{Document, ImageView, Input, Picking, Row, State};
 use crate::git::{self, LineMarks};
 use crate::images::{self, Entry};
 use crate::layout::wrap::cut;
-use crate::layout::{Layout, RowKind};
+use crate::layout::{Hit, Layout, RowKind};
 use crate::theme::{StyleKey, Theme};
+use ada_hex::view::Bytes;
 
 pub use help::max_scroll as help_max_scroll;
 pub use paint::{Cut, Emit, Painter, span_style};
@@ -227,6 +228,65 @@ fn gutter(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[(u
     }
 }
 
+/// The bytes of the item a view's link led to (ACT-006), among its digits and its characters: the
+/// content tinted as a line a jump lands on is, and what is around it, its tag, its length and its
+/// end mark, as selected text.
+fn landed_bytes(
+    buf: &mut Grid,
+    area: Rect,
+    state: &State,
+    doc: &Document,
+    lines: &[(u16, u32)],
+    bytes: &Bytes,
+) {
+    let (theme, layout) = (&state.theme, &doc.layout);
+    let Some(shown) = doc.doc.view.as_ref().and_then(|v| v.bytes) else {
+        return;
+    };
+    let content = theme.style(StyleKey::Landed).bg;
+    let around = theme.style(StyleKey::Selection).bg.or(content);
+    let (from, [to, end]) = (bytes.content_start(), bytes.ends());
+    let parts = [
+        (bytes.start..from, around),
+        (from..to, content),
+        (to..end, around),
+    ];
+    let mut reader = layout.reader();
+    for &(y, r) in lines {
+        if r >= layout.row_count() {
+            continue;
+        }
+        let read = reader.read(r);
+        let (RowKind::Code { line, .. }, Some(seg)) = (read.row.kind, read.seg()) else {
+            continue;
+        };
+        for (part, tint) in &parts {
+            let columns = shown.columns(line, part.clone());
+            for (start, end) in columns.into_iter().flatten() {
+                // on this row of the line, whose text is a column a byte
+                let (start, end) = (start.max(seg.start), end.min(seg.end));
+                let Some(tint) = tint.filter(|_| start < end) else {
+                    continue;
+                };
+                let col = |at: u32| seg.col.saturating_add((at - seg.start) as u16);
+                let hit = Hit {
+                    row: r,
+                    cols: col(start)..col(end),
+                    link: 0,
+                    joined: false,
+                    window: (!layout.params.code_wrap).then_some(seg.col),
+                };
+                let cols = layout.hit_cols(&hit, state.code_x);
+                let x = area.x.saturating_add(cols.start);
+                let right = area.x.saturating_add(cols.end).min(area.right());
+                if x < right {
+                    buf.set_style(Rect::new(x, y, right - x, 1), Style::new().bg(tint));
+                }
+            }
+        }
+    }
+}
+
 /// Where a jump landed, search matches, the focused link, the borders and header of the table the
 /// column list is for, and the selection, patched over the painted rows (ADR-03).
 fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[(u16, u32)]) {
@@ -256,9 +316,13 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
             }
         }
     }
+    if let Some(bytes) = &state.landed_bytes {
+        landed_bytes(buf, area, state, doc, lines, bytes);
+    }
     // a link in code's lines, a diff's path or hunk (FEAT-029, FEAT-030), takes the link's look
-    // once it leads to a file, over git's colors too (FEAT-032), and is no link until then
-    if !doc.doc.code_links.is_empty() {
+    // once it leads to a file, over git's colors too (FEAT-032), and is no link until then; a
+    // view's, on nearly all of its text, keep the colors of what they're on (ACT-006)
+    if !doc.doc.code_links.is_empty() && !doc.is_view() {
         for &(y, r) in lines {
             let first = layout.hits.partition_point(|h| h.row < r);
             let mut hits = layout.hits[first..]

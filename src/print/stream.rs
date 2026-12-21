@@ -117,7 +117,9 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
     };
     // a piped image is shown whole, as an image
     let image = stdin && forced.is_none() && filetype::image_ext(&first).is_some();
-    if !full || image || filetype::is_binary(&first) || !first.contains(&b'\n') {
+    // and what isn't text, or is asked for so, as a view (ACT-006)
+    let view = crate::hexview::takes(path, &first, forced) || crate::hexview::is_view_of(&first);
+    if !full || image || view || !first.contains(&b'\n') {
         return whole(first);
     }
     // the whole print's type: sniffing looks only at the first few KB and the first line

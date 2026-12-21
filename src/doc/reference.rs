@@ -4418,6 +4418,7 @@ impl<'s> Builder<'s> {
             code_count: self.code_blocks,
             unit_count: self.units,
             code_links: Vec::new(),
+            view: None,
         }
     }
 }

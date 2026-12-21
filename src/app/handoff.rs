@@ -73,7 +73,11 @@ impl State {
             self.status = Some("an image can't be edited".into());
             return Vec::new();
         }
-        let on_screen = || ScrollAnchor::capture(&doc.layout, self.scroll).map_or(1, |a| a.line);
+        let on_screen = || match doc.is_view() {
+            // its lines aren't its file's
+            true => 1,
+            false => ScrollAnchor::capture(&doc.layout, self.scroll).map_or(1, |a| a.line),
+        };
         let line = made_from.unwrap_or_else(on_screen);
         vec![Cmd::SpawnEditor {
             file: file.to_path_buf(),
@@ -111,6 +115,10 @@ impl State {
             };
             if matches!(link_ref.kind, LinkKind::Footnote(_)) {
                 self.status = Some("a footnote reference has no target to copy".into());
+                return Vec::new();
+            }
+            if link_ref.kind == LinkKind::View {
+                self.status = Some("nothing to copy: select the text with the mouse".into());
                 return Vec::new();
             }
             let text = match doc.links.get(link as usize) {

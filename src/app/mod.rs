@@ -787,10 +787,11 @@ impl Document {
     ) -> Self {
         let path = source.as_path();
         // stdin typed by its text, typed again as it grows (PGR-013)
-        let typing = (forced.is_none() && source.is_stdin()).then(|| Typing::of(path, &text));
+        let sniffed = forced.is_none() && source.is_stdin() && !crate::hexview::is_view(&text);
+        let typing = sniffed.then(|| Typing::of(path, &text));
         let filetype = match &typing {
             Some(typing) => typing.filetype(),
-            None => forced.unwrap_or_else(|| FileType::of(path, &text)),
+            None => FileType::read_as(forced, path, &text),
         };
         let doc = match head {
             Some(rows) => {
@@ -1018,6 +1019,11 @@ impl Document {
                 .get_or_init(|| diffs::files(&crate::stdin::strip(&self.text))),
             _ => &[],
         }
+    }
+
+    /// Whether it is a view of a file that isn't text, whose items `o` lists (ACT-006).
+    pub fn is_view(&self) -> bool {
+        self.doc.view.is_some()
     }
 
     /// Whether it is a man page, whose sections `o` lists (X-188).
@@ -1360,6 +1366,8 @@ pub struct State {
     /// The source lines of the heading, footnote or line a jump landed on, marked until the next
     /// key, click or scroll. Lines, not rows, so a relayout can't move the mark.
     pub landed: Option<LineRange>,
+    /// The bytes of the item a link of a view led to (ACT-006), marked as long.
+    pub landed_bytes: Option<ada_hex::view::Bytes>,
     /// The line a commit's diff led to, as the commit left the file, until git says where it is now
     /// (ACT-004), or the user moves on.
     landing: Option<u32>,
@@ -1453,6 +1461,7 @@ impl State {
             generation: 0,
             focus: None,
             landed: None,
+            landed_bytes: None,
             landing: None,
             picked: None,
             following,
@@ -1634,7 +1643,7 @@ impl State {
                 && d.embeds.is_empty()
                 && embeds.is_empty()
         })?;
-        if forced.unwrap_or_else(|| FileType::of(path, text)) != FileType::Markdown {
+        if FileType::read_as(forced, path, text) != FileType::Markdown {
             return None;
         }
         // stdin with escapes, whose IR is of the text without them
@@ -1822,7 +1831,9 @@ impl State {
     /// Ask whether a hash in the current document may name a commit, unless that's known: an image
     /// has none.
     fn repo_cmd(&self) -> Option<Cmd> {
-        let doc = (self.doc.as_ref()).filter(|d| !d.in_repo && d.filetype != FileType::Image)?;
+        // and a view's hex digits are bytes
+        let none = |d: &Document| d.filetype == FileType::Image || d.is_view();
+        let doc = (self.doc.as_ref()).filter(|d| !d.in_repo && !none(d))?;
         Some(Cmd::FindRepo {
             doc_gen: doc.generation,
             file: doc.source.origin().0.file().map(PathBuf::from),
@@ -2355,6 +2366,7 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
     // a jump's mark lasts until the next thing the user does, so no timer wakes an idle ada
     if !msg.keeps_view() {
         state.landed = None;
+        state.landed_bytes = None;
         state.landing = None;
     }
     // The image view takes the keys that close it, and `Enter`; any other intent closes it and
@@ -7184,17 +7196,165 @@ mod tests {
         assert_eq!(state.status.as_deref(), Some("an image can't be edited"));
     }
 
+    /// `ada-hex`'s view, or what says that it isn't installed: the file's either way.
     #[test]
-    fn binary_files_aren_t_loaded() {
+    fn a_binary_file_loads_as_a_view() {
         let dir = std::env::temp_dir().join(format!("ada-binary-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("blob.dat");
+        let path = dir.join("blob.rs");
         std::fs::write(&path, b"ELF\0\0\x01").unwrap();
-        let msg = load_doc(path.clone().into(), None, &crate::links::BuiltinResolver);
-        assert!(
-            matches!(&msg, Msg::DocFailed { error, .. } if error == "binary file"),
-            "{msg:?}"
-        );
+        let load = |forced| {
+            let resolver = &crate::links::BuiltinResolver;
+            match load_doc(path.clone().into(), None, resolver, forced) {
+                Msg::DocLoaded { text, .. } => text,
+                other => panic!("{other:?}"),
+            }
+        };
+        let text = load(None);
+        assert!(text.contains("blob.rs"), "{text:?}");
+        assert_eq!(FileType::read_as(None, &path, &text), FileType::VIEW);
+        // unless `-l` names its type
+        let forced = FileType::named("txt");
+        assert_eq!(*load(forced), *"ELF\0\0\x01");
+        assert_eq!(FileType::read_as(forced, &path, &text), forced.unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A state showing the view of the file `cert.der`, `len` bytes after its first item.
+    fn viewing(len: usize, size: Size) -> State {
+        // SEQUENCE { INTEGER 5, OCTET STRING of `len` bytes }
+        let mut der = vec![0x30, 0x82, 0, 0, 2, 1, 5, 4, 0x82, 0, 0];
+        der.resize(11 + len, 0xff);
+        der[2..4].copy_from_slice(&(7 + len as u16).to_be_bytes());
+        der[9..11].copy_from_slice(&(len as u16).to_be_bytes());
+        let mut state = State::new(Theme::builtin(), Config::default());
+        update(&mut state, Msg::Init { size });
+        update(
+            &mut state,
+            Msg::DocLoaded {
+                path: "cert.der".into(),
+                mtime: Some(1),
+                text: crate::hexview::tests::view_of("cert.der", &der).into(),
+                vault: crate::doc::Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            },
+        );
+        state
+    }
+
+    #[test]
+    fn a_views_links_mark_an_items_bytes() {
+        use crate::theme::StyleKey;
+        let mut state = viewing(20, Size { w: 100, h: 30 });
+        let doc = state.doc.as_ref().unwrap();
+        assert!(doc.is_view() && !doc.is_source() && doc.git_cmd().is_none());
+        // the INTEGER's line, whose bytes are on screen: marked where they are
+        for _ in 0..2 {
+            update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        }
+        assert_eq!(state.focus_text().as_deref(), Some("bytes 4–6"));
+        assert!(update(&mut state, Msg::Follow).is_empty());
+        assert_eq!((state.scroll, state.focus.is_some()), (0, true));
+        let mut grid = crate::grid::Grid::empty(crate::geom::Rect::new(0, 0, 100, 30));
+        crate::ui::view(&state, &mut grid);
+        // the bytes' first line is the view's ninth
+        let layout = &state.doc.as_ref().unwrap().layout;
+        let row = layout.row_for_line(9).unwrap();
+        let (y, x) = (row as u16, layout.reader().read(row).seg().unwrap().col);
+        let bg = |key| state.theme.style(key).bg.unwrap();
+        let (around, content) = (bg(StyleKey::Selection), bg(StyleKey::Landed));
+        // byte 4 is the fifth of the digits, from column 10 on, and of the characters, from 60 on
+        let at = |col: u16| grid[(x + col, y)].bg();
+        assert_eq!(
+            [22, 25, 26, 28, 29].map(at),
+            [around, around, around, content, content]
+        );
+        assert_eq!([64, 65, 66].map(at), [around, around, content]);
+        assert!(
+            ![21, 31, 63, 67]
+                .map(at)
+                .iter()
+                .any(|&c| c == around || c == content)
+        );
+        // until the next key
+        let by = ScrollBy::Rows(1);
+        update(&mut state, Msg::Scroll { by });
+        assert_eq!(state.landed_bytes, None);
+    }
+
+    #[test]
+    fn a_view_far_from_its_bytes_jumps_there_and_back() {
+        // seven rows, all above the bytes
+        let mut state = viewing(4000, Size { w: 100, h: 8 });
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        update(&mut state, Msg::Follow);
+        assert_eq!(
+            state.landed_bytes.map(|b| (b.start, b.header)),
+            Some((0, 4))
+        );
+        assert!(state.scroll > 0 && state.visible(8));
+        update(&mut state, Msg::Back);
+        assert_eq!((state.scroll, state.landed_bytes), (0, None));
+        // from the last item that starts, back to its line in the tree
+        let by = ScrollBy::Bottom;
+        update(&mut state, Msg::Scroll { by });
+        update(&mut state, Msg::FocusLink { dir: Dir::Prev });
+        assert_eq!(state.focus_text().as_deref(), Some("its item"));
+        let from = state.scroll;
+        update(&mut state, Msg::Follow);
+        let line = state.landed.unwrap().start as usize;
+        let doc = state.doc.as_ref().unwrap();
+        let shown = doc.doc.code_blocks()[0].lines().nth(line - 1).unwrap();
+        assert!(shown.contains("OCTET STRING"), "{shown}");
+        update(&mut state, Msg::Back);
+        assert_eq!(state.scroll, from);
+    }
+
+    #[test]
+    fn a_views_outline_is_its_tree() {
+        let mut state = viewing(20, Size { w: 100, h: 30 });
+        update(&mut state, Msg::OpenOutline);
+        let entries = state.outline_entries();
+        let entries: Vec<_> = entries.iter().map(|e| (e.level, &*e.text)).collect();
+        assert_eq!(entries[0], (1, "SEQUENCE  2 items"));
+        assert_eq!(entries[1], (2, "INTEGER  5"));
+        assert_eq!((entries.len(), entries[3]), (4, (1, "Bytes")));
+        update(&mut state, Msg::OutlineClose);
+        // `l`: the tree's links, each with the bytes it leads to, not the bytes' own
+        update(&mut state, Msg::OpenLinks);
+        let entries = state.outline_entries();
+        let entries: Vec<_> = (entries.iter())
+            .map(|e| (&*e.text, e.dest.as_deref().unwrap()))
+            .collect();
+        assert_eq!(entries[1], ("INTEGER  5", "bytes 4–6"));
+        assert_eq!(entries.len(), 3);
+    }
+
+    /// Sixteen bytes a line fit in 80 columns, with the line numbers on too.
+    #[test]
+    fn a_views_lines_have_no_numbers_and_fit() {
+        let mut state = viewing(4000, Size { w: 80, h: 30 });
+        update(&mut state, Msg::ToggleLineNumbers);
+        assert_ne!(state.line_numbers, LineNumbers::Off);
+        let layout = &state.doc.as_ref().unwrap().layout;
+        assert_eq!(layout.numbers, 0);
+        // the bytes' lines, the first the view's ninth, take a row each
+        let lines = state.doc.as_ref().unwrap().doc.line_count();
+        let first = layout.row_for_line(9).unwrap();
+        assert_eq!(layout.row_count() - first, lines - 8);
+    }
+
+    #[test]
+    fn a_view_is_read_again_whole_and_edited_at_its_top() {
+        let mut state = viewing(4000, Size { w: 100, h: 12 });
+        assert!(!state.doc.as_ref().unwrap().grows(None));
+        let by = ScrollBy::Bottom;
+        update(&mut state, Msg::Scroll { by });
+        let cmds = update(&mut state, Msg::Edit);
+        assert!(
+            matches!(&cmds[..], [Cmd::SpawnEditor { line: 1, .. }]),
+            "{cmds:?}"
+        );
     }
 }

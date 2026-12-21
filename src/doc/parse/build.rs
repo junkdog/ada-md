@@ -1186,6 +1186,7 @@ impl<'a> Build<'a> {
             runs,
             embedded: self.embedded,
             code_links: Vec::new(),
+            view: None,
         };
         let kept = Kept {
             rec: self.rec,

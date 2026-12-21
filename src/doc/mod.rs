@@ -117,6 +117,8 @@ pub struct Doc {
     pub embedded: Vec<Embedded>,
     /// The links in a whole file's lines, by line: a diff's paths and hunks (FEAT-029, FEAT-030).
     pub code_links: Vec<CodeLink>,
+    /// Where a view's links lead and where it shows bytes, when it is one (ACT-006).
+    pub view: Option<Box<crate::hexview::View>>,
 }
 
 impl Doc {
@@ -759,6 +761,9 @@ pub enum LinkKind {
     /// as [`file::dest`] writes a name, with a `#L<n>` after it for the line its hunk starts on
     /// (a path's, its file's first hunk).
     Path,
+    /// In a view ([`Doc::view`], ACT-006): to an item's bytes, or from an item's first byte to its
+    /// line. It has no destination written.
+    View,
 }
 
 /// A link in a whole file's lines rather than in runs (FEAT-029): [`Doc::code_links`].

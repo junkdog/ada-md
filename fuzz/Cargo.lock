@@ -3,10 +3,19 @@
 version = 4
 
 [[package]]
+name = "ada-hex"
+version = "1.4.0"
+dependencies = [
+ "ada-tlv",
+]
+
+[[package]]
 name = "ada-md"
 version = "1.4.0"
 dependencies = [
+ "ada-hex",
  "ada-parse",
+ "ada-tlv",
  "anpa",
  "crossterm",
  "foldhash",
@@ -30,8 +39,10 @@ dependencies = [
 name = "ada-md-fuzz"
 version = "0.0.0"
 dependencies = [
+ "ada-hex",
  "ada-md",
  "ada-parse",
+ "ada-tlv",
  "crossterm",
  "gif",
  "image",
@@ -43,6 +54,10 @@ dependencies = [
 
 [[package]]
 name = "ada-parse"
+version = "1.4.0"
+
+[[package]]
+name = "ada-tlv"
 version = "1.4.0"
 
 [[package]]

@@ -34,6 +34,8 @@ impl Document {
         };
         typed
             && block
+            // what its file grows by isn't what the view does
+            && !self.is_view()
             && self.doc.blocks.len() == 1
             && matches!(self.filetype, FileType::Text { .. })
             && self.text.ends_with('\n')

@@ -14,8 +14,9 @@ use super::load;
 use super::{Cmd, Computed, Msg};
 use crate::config;
 use crate::doc::{Vault, embed};
-use crate::filetype::{self, FileType};
+use crate::filetype::FileType;
 use crate::git;
+use crate::hexview;
 use crate::highlight::{self, Request};
 use crate::images::{self, mtime_of};
 use crate::links::{BuiltinResolver, LocalTarget, Resolver};
@@ -610,7 +611,7 @@ pub(crate) fn load_with(
 ) -> Msg {
     let Some(derived) = source.derived() else {
         let text = stdin_for(stdin, &source);
-        return load_doc(source, text.as_ref(), resolver);
+        return load_doc(source, text.as_ref(), resolver, how.forced);
     };
     match derive(derived, how.origin.as_ref(), stdin) {
         Ok(text) => Msg::DocLoaded {
@@ -651,11 +652,16 @@ fn derive(
     derived.derive(&origin)
 }
 
-/// Read a document: `DocLoaded` with its text, or `DocFailed`. An image has no text, and a
-/// binary file fails. A note comes with the notes its embeds name, found by `resolver`, to be
-/// transcluded (OBS-007).
-pub fn load_doc(source: Source, stdin: Option<&Text>, resolver: &dyn Resolver) -> Msg {
-    match load_doc_head(source, stdin, None) {
+/// Read a document: `DocLoaded` with its text, or `DocFailed`. An image has no text, and that of a
+/// file that isn't text, or that `-l`'s type, `forced`, asks a view of, is its view (ACT-006). A
+/// note comes with the notes its embeds name, found by `resolver`, to be transcluded (OBS-007).
+pub fn load_doc(
+    source: Source,
+    stdin: Option<&Text>,
+    resolver: &dyn Resolver,
+    forced: Option<FileType>,
+) -> Msg {
+    match load_doc_head(source, stdin, None, forced) {
         Msg::DocLoaded {
             path,
             mtime,
@@ -692,7 +698,12 @@ pub struct Head {
 /// [`load_doc`], reading only the `head` of a file that isn't markdown. A note is read whole: a
 /// link's reference definition or a footnote can come after everything that uses it. A file
 /// that is or may be markdown comes with the Obsidian vault it's in (ADR-45).
-pub fn load_doc_head(source: Source, stdin: Option<&Text>, head: Option<Head>) -> Msg {
+pub fn load_doc_head(
+    source: Source,
+    stdin: Option<&Text>,
+    head: Option<Head>,
+    forced: Option<FileType>,
+) -> Msg {
     let path = match source {
         Source::File(path) => path,
         Source::Stdin => {
@@ -715,7 +726,27 @@ pub fn load_doc_head(source: Source, stdin: Option<&Text>, head: Option<Head>) -
     };
     // The time first: a write landing while we read leaves a newer time for the watcher.
     let mtime = mtime_of(&path);
-    let filetype = FileType::by_path(&path);
+    // a view asked for by `-l` is one of the file's bytes, an image's and a note's too
+    let as_view = forced.is_some_and(|t| t.view_format().is_some());
+    let filetype = FileType::by_path(&path).filter(|_| !as_view);
+    let of_text = !matches!(filetype, Some(FileType::Image | FileType::Markdown));
+    let view = |path: PathBuf| match hexview::show(&path, forced, head.map(|h| h.lines)) {
+        Ok(text) => Msg::DocLoaded {
+            path: Source::File(path),
+            mtime,
+            text: text.into(),
+            vault: Vault::None,
+            embeds: Default::default(),
+            doc: Computed(None),
+        },
+        Err(error) => Msg::DocFailed {
+            path: Source::File(path),
+            error,
+        },
+    };
+    if of_text && hexview::takes_large(&path, forced) {
+        return view(path);
+    }
     // An image is read by the image worker; its document is only its name.
     let read = match (&filetype, head) {
         (Some(FileType::Image), _) => fs::metadata(&path).map(|_| Vec::new()),
@@ -723,12 +754,7 @@ pub fn load_doc_head(source: Source, stdin: Option<&Text>, head: Option<Head>) -
         (_, Some(head)) => read_head(&path, head),
     };
     match read {
-        Ok(bytes) if filetype != Some(FileType::Markdown) && filetype::is_binary(&bytes) => {
-            Msg::DocFailed {
-                path: Source::File(path),
-                error: "binary file".into(),
-            }
-        }
+        Ok(bytes) if of_text && hexview::takes(&path, &bytes, forced) => view(path),
         Ok(bytes) => {
             // only its name or only its text says it's markdown
             let vault = match filetype {
@@ -1067,7 +1093,8 @@ mod tests {
         // sparse: nothing is written, and the size alone refuses it, nothing read
         let dir = std::env::temp_dir().join(format!("ada-huge-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let error = |path: &Path, head| match load_doc_head(path.to_owned().into(), None, head) {
+        let load = |path: &Path, head| load_doc_head(path.to_owned().into(), None, head, None);
+        let error = |path: &Path, head| match load(path, head) {
             Msg::DocFailed { error, .. } => error,
             other => panic!("{other:?}"),
         };
@@ -1105,8 +1132,8 @@ mod tests {
     fn a_preview_reads_the_head_of_a_text_file() {
         let dir = std::env::temp_dir().join(format!("ada-head-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let text = |path: &Path, head| match load_doc_head(path.to_owned().into(), None, Some(head))
-        {
+        let load = |path: &Path, head| load_doc_head(path.to_owned().into(), None, head, None);
+        let text = |path: &Path, head| match load(path, Some(head)) {
             Msg::DocLoaded { text, .. } => text.to_string(),
             other => panic!("{other:?}"),
         };

@@ -1,0 +1,343 @@
+//! CBOR (RFC 8949): its items' heads, and byte strings that hold CBOR or a certificate.
+
+use crate::{Error, Item, Reader, Tree, What, Why, check_depth};
+
+/// What an item's head says it is. A length or a count is `None` when it is indefinite.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Head {
+    Uint(u64),
+    /// The number `-1 - n`.
+    Nint(u64),
+    Bytes(Option<u64>),
+    Text(Option<u64>),
+    Array(Option<u64>),
+    /// Of this many keys, each with a value.
+    Map(Option<u64>),
+    Tag(u64),
+    /// `false`, `true`, `null` and `undefined` are 20 to 23.
+    Simple(u8),
+    Float(f64),
+}
+
+/// The tag of a byte string that holds CBOR.
+pub const ENCODED: u64 = 24;
+
+/// The items of `input`, one after another to its end (a CBOR sequence, RFC 8742).
+pub fn read(input: &[u8]) -> Tree {
+    Reader::new(input, false).all(Reader::cbor)
+}
+
+/// Whether `input` is one item, its text UTF-8.
+pub fn is_one(input: &[u8]) -> bool {
+    Reader::new(input, true).reads_one(Reader::cbor)
+}
+
+/// The byte that ends an item of an indefinite length.
+const BREAK: u8 = 0xff;
+
+/// The head at `at` of `input`, and its bytes.
+fn head(input: &[u8], at: usize) -> Result<(Head, u8), Error> {
+    let error = |why| Error { at, why };
+    let first = *input.get(at).ok_or(error(Why::Cut))?;
+    let (major, info) = (first >> 5, first & 0x1f);
+    let more = match info {
+        0..=23 | 31 => 0,
+        24..=27 => 1 << (info - 24),
+        _ => return Err(error(Why::Invalid)),
+    };
+    let bytes = input.get(at + 1..at + 1 + more).ok_or(error(Why::Cut))?;
+    let n = match more {
+        0 => u64::from(info),
+        _ => bytes.iter().fold(0, |n, &b| n << 8 | u64::from(b)),
+    };
+    let sized = (info != 31).then_some(n);
+    let head = match (major, info) {
+        (7, 31) => return Err(error(Why::Stray)),
+        (0 | 1 | 6, 31) => return Err(error(Why::Invalid)),
+        (0, _) => Head::Uint(n),
+        (1, _) => Head::Nint(n),
+        (2, _) => Head::Bytes(sized),
+        (3, _) => Head::Text(sized),
+        (4, _) => Head::Array(sized),
+        (5, _) => Head::Map(sized),
+        (6, _) => Head::Tag(n),
+        (_, 25) => Head::Float(half(n as u16)),
+        (_, 26) => Head::Float(f32::from_bits(n as u32).into()),
+        (_, 27) => Head::Float(f64::from_bits(n)),
+        // a value one byte could hold isn't written in two
+        (_, 24) if n < 32 => return Err(error(Why::Invalid)),
+        _ => Head::Simple(n as u8),
+    };
+    Ok((head, 1 + more as u8))
+}
+
+/// A half-precision float's value.
+fn half(bits: u16) -> f64 {
+    let (exponent, fraction) = (i32::from(bits >> 10 & 0x1f), f64::from(bits & 0x3ff));
+    let size = match exponent {
+        0 => fraction * 2_f64.powi(-24),
+        31 if fraction == 0.0 => f64::INFINITY,
+        31 => f64::NAN,
+        _ => (fraction + 1024.0) * 2_f64.powi(exponent - 25),
+    };
+    if bits & 0x8000 != 0 { -size } else { size }
+}
+
+impl Reader<'_> {
+    pub(crate) fn cbor(&mut self, at: usize, end: usize, depth: u16) -> Result<usize, Error> {
+        check_depth(at, depth)?;
+        let (head, header) = head(&self.input[..end], at)?;
+        let content = at + usize::from(header);
+        let i = self.items.len();
+        self.push(at, (1, header), 0, depth, What::Cbor(head));
+        let read = match head {
+            Head::Uint(_) | Head::Nint(_) | Head::Simple(_) | Head::Float(_) => return Ok(content),
+            Head::Bytes(Some(n)) | Head::Text(Some(n)) => return self.cbor_string(i, n, end),
+            Head::Bytes(None) | Head::Text(None) => self.cbor_chunks(i, end),
+            Head::Array(Some(n)) => self.cbor_children(i, Some(n), end),
+            // twice a count past what the input could hold is still past it
+            Head::Map(Some(n)) => self.cbor_children(i, Some(n.saturating_mul(2)), end),
+            Head::Array(None) | Head::Map(None) => self.cbor_children(i, None, end),
+            Head::Tag(_) => self.cbor_children(i, Some(1), end),
+        };
+        match read {
+            Ok(to) => {
+                let item = &mut self.items[i];
+                item.len = to - content - usize::from(item.trailer);
+            }
+            Err(_) => self.stopped(i),
+        }
+        read
+    }
+
+    /// The string at item `i`, `n` bytes long.
+    fn cbor_string(&mut self, i: usize, n: u64, end: usize) -> Result<usize, Error> {
+        let Item { start, what, .. } = self.items[i];
+        let content = self.items[i].content().start;
+        let left = end - content;
+        let len = usize::try_from(n).map_or(left, |n| n.min(left));
+        self.items[i].len = len;
+        if n > left as u64 {
+            let why = Why::Past(n - left as u64);
+            return Err(Error { at: start, why });
+        }
+        let end = content + len;
+        let bytes = &self.input[content..end];
+        match what {
+            What::Cbor(Head::Text(_)) if self.strict && std::str::from_utf8(bytes).is_err() => {
+                return Err(Error {
+                    at: start,
+                    why: Why::Invalid,
+                });
+            }
+            What::Cbor(Head::Bytes(_)) => {
+                let encoded = i > 0
+                    && self.items[i - 1].what == What::Cbor(Head::Tag(ENCODED))
+                    && self.items[i - 1].depth < self.items[i].depth;
+                match *bytes {
+                    // {1: -7}, COSE's protected header, is as short as a container worth showing is
+                    [0x81..=0xdb, _, _, ..] => {
+                        self.embedded(i, content..end, Reader::cbor);
+                    }
+                    [_, ..] if encoded => {
+                        self.embedded(i, content..end, Reader::cbor);
+                    }
+                    // a certificate (COSE's x5chain)
+                    [0x30, 0x81..=0x84, ..] => {
+                        self.embedded(i, content..end, Reader::asn1);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(end)
+    }
+
+    /// The parts of a string of an indefinite length, each a string of its kind and a definite one.
+    fn cbor_chunks(&mut self, of: usize, end: usize) -> Result<usize, Error> {
+        let mut at = self.items[of].content().start;
+        loop {
+            if self.at_break(of, at, end)? {
+                return Ok(at + 1);
+            }
+            let (part, _) = head(&self.input[..end], at)?;
+            match (&self.items[of].what, part) {
+                (What::Cbor(Head::Bytes(_)), Head::Bytes(Some(_)))
+                | (What::Cbor(Head::Text(_)), Head::Text(Some(_))) => {}
+                _ => {
+                    return Err(Error {
+                        at,
+                        why: Why::Invalid,
+                    });
+                }
+            }
+            at = self.cbor_child(of, at, end)?;
+        }
+    }
+
+    /// The `n` items of the container at `of`, or those up to its end mark.
+    fn cbor_children(&mut self, of: usize, n: Option<u64>, end: usize) -> Result<usize, Error> {
+        let mut at = self.items[of].content().start;
+        let mut read = 0;
+        while n.is_none_or(|n| read < n) {
+            if n.is_none() && self.at_break(of, at, end)? {
+                // a key without its value
+                if matches!(self.items[of].what, What::Cbor(Head::Map(_))) && read % 2 == 1 {
+                    return Err(Error {
+                        at,
+                        why: Why::Stray,
+                    });
+                }
+                return Ok(at + 1);
+            }
+            at = self.cbor_child(of, at, end)?;
+            read += 1;
+        }
+        Ok(at)
+    }
+
+    fn cbor_child(&mut self, of: usize, at: usize, end: usize) -> Result<usize, Error> {
+        let Item { start, depth, .. } = self.items[of];
+        if at == end {
+            return Err(Error {
+                at: start,
+                why: Why::Cut,
+            });
+        }
+        self.items[of].children = self.items[of].children.saturating_add(1);
+        self.cbor(at, end, depth + 1)
+    }
+
+    /// Whether the mark that ends the item at `of` is at `at`.
+    fn at_break(&mut self, of: usize, at: usize, end: usize) -> Result<bool, Error> {
+        match self.input[..end].get(at) {
+            Some(&BREAK) => {
+                self.items[of].trailer = 1;
+                Ok(true)
+            }
+            Some(_) => Ok(false),
+            None => Err(Error {
+                at: self.items[of].start,
+                why: Why::Cut,
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heads(input: &[u8]) -> Vec<(u16, Head)> {
+        let tree = read(input);
+        assert_eq!(tree.error, None, "{input:02x?}");
+        tree.items
+            .iter()
+            .map(|i| match i.what {
+                What::Cbor(head) => (i.depth, head),
+                What::Asn1(_) => panic!("{i:?}"),
+            })
+            .collect()
+    }
+
+    /// RFC 8949, appendix A.
+    #[test]
+    fn the_rfcs_examples() {
+        use Head::*;
+        let one = |input: &[u8]| match heads(input)[..] {
+            [(0, head)] => head,
+            ref more => panic!("{more:?}"),
+        };
+        assert_eq!(one(&[0x17]), Uint(23));
+        assert_eq!(one(&[0x19, 0x03, 0xe8]), Uint(1000));
+        assert_eq!(
+            one(&[0x1b, 255, 255, 255, 255, 255, 255, 255, 255]),
+            Uint(u64::MAX)
+        );
+        assert_eq!(one(&[0x38, 0x63]), Nint(99));
+        assert_eq!(one(&[0xf4]), Simple(20));
+        assert_eq!(one(&[0xf8, 0xff]), Simple(255));
+        assert_eq!(one(&[0x60]), Text(Some(0)));
+        let floats: [(&[u8], f64); 9] = [
+            (&[0xf9, 0x80, 0x00], -0.0),
+            (&[0xf9, 0x3c, 0x00], 1.0),
+            (&[0xf9, 0x3e, 0x00], 1.5),
+            (&[0xf9, 0x7b, 0xff], 65504.0),
+            (&[0xf9, 0x00, 0x01], 5.960464477539063e-8),
+            (&[0xf9, 0x04, 0x00], 0.00006103515625),
+            (&[0xf9, 0xfc, 0x00], f64::NEG_INFINITY),
+            (&[0xfa, 0x47, 0xc3, 0x50, 0x00], 100000.0),
+            (&[0xfb, 0x3f, 0xf1, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a], 1.1),
+        ];
+        for (bytes, value) in floats {
+            assert_eq!(one(bytes), Float(value));
+        }
+        assert!(matches!(one(&[0xf9, 0x7e, 0x00]), Float(f) if f.is_nan()));
+        // {"a": 1, "b": [2, 3]}
+        assert_eq!(
+            heads(&[0xa2, 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03]),
+            [
+                (0, Map(Some(2))),
+                (1, Text(Some(1))),
+                (1, Uint(1)),
+                (1, Text(Some(1))),
+                (1, Array(Some(2))),
+                (2, Uint(2)),
+                (2, Uint(3))
+            ]
+        );
+        // (_ h'0102', h'030405'), [_ 1, [2, 3]]
+        assert_eq!(
+            heads(&[0x5f, 0x42, 1, 2, 0x43, 3, 4, 5, 0xff]),
+            [(0, Bytes(None)), (1, Bytes(Some(2))), (1, Bytes(Some(3)))]
+        );
+        let tree = read(&[0x9f, 1, 0x82, 2, 3, 0xff]);
+        assert_eq!((tree.items[0].len, tree.items[0].trailer), (4, 1));
+        assert_eq!((tree.items[0].end(), tree.items[0].children), (6, 2));
+    }
+
+    #[test]
+    fn byte_strings_that_hold_items() {
+        use Head::*;
+        // 24(h'01'), h'a10126', and h'0102' as it is
+        assert_eq!(
+            heads(&[0xd8, 0x18, 0x41, 0x01]),
+            [(0, Tag(24)), (1, Bytes(Some(1))), (2, Uint(1))]
+        );
+        assert_eq!(
+            heads(&[0x43, 0xa1, 0x01, 0x26]),
+            [
+                (0, Bytes(Some(3))),
+                (1, Map(Some(1))),
+                (2, Uint(1)),
+                (2, Nint(6))
+            ]
+        );
+        assert_eq!(heads(&[0x42, 1, 2]), [(0, Bytes(Some(2)))]);
+        // a certificate's shape, a DER SEQUENCE of a string
+        let mut der = vec![0x58, 0x83, 0x30, 0x81, 0x80, 0x04, 0x7e];
+        der.resize(2 + 0x83, 0xff);
+        let tree = read(&der);
+        assert_eq!(tree.error, None);
+        assert_eq!(tree.items.len(), 3);
+        assert!(matches!(tree.items[1].what, What::Asn1(tag) if tag.constructed));
+    }
+
+    #[test]
+    fn what_is_no_item() {
+        let why = |input: &[u8]| read(input).error.map(|e| (e.at, e.why));
+        assert_eq!(why(&[0x1c]), Some((0, Why::Invalid)));
+        assert_eq!(why(&[0xf8, 0x18]), Some((0, Why::Invalid)));
+        assert_eq!(why(&[0xff]), Some((0, Why::Stray)));
+        assert_eq!(why(&[0x82, 1]), Some((0, Why::Cut)));
+        assert_eq!(why(&[0x44, 1]), Some((0, Why::Past(3))));
+        assert_eq!(why(&[0xbf, 1, 0xff]), Some((2, Why::Stray)));
+        // a string's part of another kind
+        assert_eq!(why(&[0x5f, 0x61, 0x61, 0xff]), Some((1, Why::Invalid)));
+        // as many items as 64 bits count
+        let many = [0x9b, 255, 255, 255, 255, 255, 255, 255, 255, 1];
+        assert_eq!(why(&many), Some((0, Why::Cut)));
+        assert!(!is_one(&[0x61, 0xff]) && is_one(&[0x61, 0x61]));
+    }
+}

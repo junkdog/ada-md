@@ -53,6 +53,16 @@ const PLAIN: &[&str] = &["txt", "text", "log", "out", "conf", "cfg", "env", "lis
 /// Mermaid files, by extension or as `-l` names them: drawn like a mermaid block (ADR-35).
 const MERMAID: &[&str] = &["mmd", "mermaid"];
 
+/// The views `-l` names (ACT-006).
+const VIEWS: &[(&str, FileType)] = &[
+    ("asn1", FileType::ASN1),
+    ("der", FileType::ASN1),
+    ("pem", FileType::ASN1),
+    ("cbor", FileType::CBOR),
+    ("cose", FileType::CBOR),
+    ("hex", FileType::HEX),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileType {
     Markdown,
@@ -83,6 +93,42 @@ impl FileType {
     pub const ANSI: FileType = FileType::Text {
         lang: Some(highlight::ANSI),
     };
+
+    /// A file that isn't text, as `ada-hex` shows it ([`crate::hexview`], ACT-006).
+    pub const VIEW: FileType = FileType::Text {
+        lang: Some(crate::hexview::LANG),
+    };
+
+    /// What `-l asn1`, `-l cbor` and `-l hex` ask for: the file as a [`FileType::VIEW`] of that
+    /// format, or of its bytes alone.
+    const ASN1: FileType = FileType::Text {
+        lang: Some("ASN.1"),
+    };
+    const CBOR: FileType = FileType::Text { lang: Some("CBOR") };
+    const HEX: FileType = FileType::Text { lang: Some("Hex") };
+
+    /// The format of the view `-l` asks for with this type, by `ada-hex`'s name of it; none for a
+    /// type ada shows itself.
+    pub fn view_format(self) -> Option<&'static str> {
+        match self {
+            FileType::ASN1 => Some("asn1"),
+            FileType::CBOR => Some("cbor"),
+            FileType::HEX => Some("hex"),
+            _ => None,
+        }
+    }
+
+    /// The type of the document `path`, holding `text`: a view, whatever the file's name says,
+    /// unless `-l` names a type that isn't one; else the type `forced` by `-l`, or what the file
+    /// holds.
+    pub fn read_as(forced: Option<FileType>, path: &Path, text: &str) -> FileType {
+        let as_view = forced.is_none_or(|t| t.view_format().is_some());
+        match forced {
+            _ if as_view && crate::hexview::is_view(text) => FileType::VIEW,
+            Some(forced) => forced,
+            None => FileType::of(path, text),
+        }
+    }
 
     /// What the path alone says, or `None` when only the contents can tell, as for stdin (`-`).
     pub fn by_path(path: &Path) -> Option<FileType> {
@@ -185,6 +231,9 @@ impl FileType {
         if name.eq_ignore_ascii_case("ansi") {
             return Some(FileType::ANSI);
         }
+        if let Some((_, view)) = (VIEWS.iter()).find(|(n, _)| name.eq_ignore_ascii_case(n)) {
+            return Some(*view);
+        }
         if ["txt", "text", "plain"]
             .iter()
             .any(|p| name.eq_ignore_ascii_case(p))
@@ -227,6 +276,9 @@ impl FileType {
     pub fn parse_shared(&self, path: &Path, text: &Text, dialect: Dialect, embeds: &Embeds) -> Doc {
         if *self == FileType::ANSI {
             return doc::file::colored_of(text);
+        }
+        if *self == FileType::VIEW {
+            return crate::hexview::doc(text);
         }
         let shown = match self.shown_text(path, text) {
             Cow::Borrowed(_) => text.clone(),
@@ -297,6 +349,11 @@ impl FileType {
                 // the viewer takes no columns of its own either, or every full line wraps (X-188)
                 if *self == FileType::MANPAGE {
                     params.bare = true;
+                }
+                // a view's lines have no numbers in its file, and sixteen bytes of it fit in 80
+                // columns without them (ACT-006)
+                if *self == FileType::VIEW {
+                    (params.bare, *numbers) = (true, LineNumbers::Off);
                 }
             }
             FileType::Image => {
@@ -436,6 +493,10 @@ pub fn language_names() -> Vec<(String, &'static str)> {
         // text in the colors its escapes give it (FEAT-022)
         ("ansi".to_owned(), "ANSI"),
     ];
+    names.extend(VIEWS.iter().filter_map(|&(name, view)| match view {
+        FileType::Text { lang } => Some((name.to_owned(), lang?)),
+        _ => None,
+    }));
     names.extend(MERMAID.iter().map(|&m| (m.to_owned(), "Mermaid")));
     // bat's syntaxes, a line each: the name, then its extensions (ADR-43)
     for line in highlight::names::LIST.lines() {
@@ -470,9 +531,12 @@ fn is_mermaid(name: &str) -> bool {
     MERMAID.iter().any(|m| name.eq_ignore_ascii_case(m))
 }
 
+/// How many bytes [`is_binary`] looks at.
+pub const BINARY_SAMPLE: usize = 8192;
+
 /// Whether `bytes` look like a binary file: a NUL among the first 8 KiB, as git and grep judge.
 pub fn is_binary(bytes: &[u8]) -> bool {
-    bytes.iter().take(8192).any(|&b| b == 0)
+    bytes.iter().take(BINARY_SAMPLE).any(|&b| b == 0)
 }
 
 /// How many bytes [`image_ext`] looks at.

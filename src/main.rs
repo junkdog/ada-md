@@ -10,6 +10,7 @@ use ada::config::LiveReload;
 use ada::doc::Vault;
 use ada::filetype::{self, FileType};
 use ada::git::{self, LineMarks};
+use ada::hexview;
 use ada::images::{self, ImageMode};
 use ada::layout::{ImageFit, LayoutParams, LineNumbers};
 use ada::links::{Resolver, RootedResolver};
@@ -81,7 +82,7 @@ fn run() -> Result<(), String> {
 
     let forced = match &args.language {
         Some(name) => Some(FileType::named(name).ok_or_else(|| {
-            format!("--language: `{name}` is no syntax ada knows (md, txt, rs, yaml, …)")
+            format!("--language: `{name}` is no syntax ada knows (md, txt, rs, yaml, hex, …)")
         })?),
         None => None,
     };
@@ -183,23 +184,27 @@ fn run() -> Result<(), String> {
         }
         false => (None, None),
     };
-    // a piped image is shown from a file of its own, which goes when ada quits
-    let (stdin, image) = match piped {
+    // a piped image, or other bytes that aren't text, is shown from a file of its own, which goes
+    // when ada quits
+    let (stdin, own) = match piped {
         Some(Piped::Text(text)) => (Some(text), None),
-        Some(Piped::Image(image)) => (None, Some(image)),
+        Some(Piped::File(file)) => (None, Some(file)),
         None => (None, None),
     };
-    let path = image.as_ref().map_or(path, |image| image.path.clone());
+    let path = own.as_ref().map_or(path, |file| file.path.clone());
+    if own.is_some() {
+        config.language = forced.map(|t| (path.clone(), t));
+    }
     // `-F`: printed, as `less -F` does, when it fits on the screen; stdin past `FIT_BYTES`, as a
     // file, goes to the viewer unprinted (a `git log -p` laid out twice, the first in memory)
     if args.quit_if_one_screen
-        && image.is_none()
+        && own.as_ref().is_none_or(|file| !file.image)
         && rest.is_none()
         && let Ok((_, height)) = crossterm::terminal::size()
         && let Some(text) = stdin
             .clone()
             .filter(|t| t.len() as u64 <= FIT_BYTES)
-            .or_else(|| small_file(&path))
+            .or_else(|| small_file(&path, forced))
     {
         let theme = printed(&theme);
         let fit = Some((&text, height));
@@ -260,23 +265,30 @@ const PREVIEW_ROWS: usize = 2000;
 /// What stdin holds.
 enum Piped {
     Text(Text),
-    /// A PNG, JPEG or GIF, written to a file: ada's images are read from files.
-    Image(PipedImage),
+    /// A PNG, JPEG or GIF, or what isn't text, written to a file: ada's images are read from
+    /// files, and `ada-hex` reads one (ACT-006).
+    File(PipedFile),
 }
 
-/// A piped image's file, alone in a directory only its owner reads, both removed on drop.
-struct PipedImage {
+/// A file of what was piped, alone in a directory only its owner reads, both removed on drop.
+struct PipedFile {
     dir: PathBuf,
     path: PathBuf,
+    image: bool,
 }
 
-impl PipedImage {
+impl PipedFile {
     /// Write `bytes`, an image of extension `ext` by its magic bytes, once its header shows it
-    /// is one: what isn't is an error, and nothing is written. The directory is under
-    /// `$XDG_RUNTIME_DIR`, a tmpfs cleared at logout, else the temporary directory.
-    fn write(bytes: &[u8], ext: &str) -> Result<PipedImage, String> {
+    /// is one: what isn't is an error, and nothing is written.
+    fn image(bytes: &[u8], ext: &str) -> Result<PipedFile, String> {
         images::header_of(bytes)
             .map_err(|e| format!("stdin: starts as a {ext} but its header fails: {e}"))?;
+        PipedFile::write(bytes, &format!("stdin.{ext}"), true)
+    }
+
+    /// Write `bytes` as the file `name`. The directory is under `$XDG_RUNTIME_DIR`, a tmpfs
+    /// cleared at logout, else the temporary directory.
+    fn write(bytes: &[u8], name: &str, image: bool) -> Result<PipedFile, String> {
         let base = env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute() && dir.is_dir())
@@ -295,17 +307,17 @@ impl PipedImage {
             })
             .unwrap_or_else(|| Err(io::ErrorKind::AlreadyExists.into()))
             .map_err(|e| format!("stdin: {}: {e}", base.display()))?;
-        let image = PipedImage {
-            path: dir.join(format!("stdin.{ext}")),
+        let file = PipedFile {
+            path: dir.join(name),
             dir,
+            image,
         };
-        fs::write(&image.path, bytes)
-            .map_err(|e| format!("stdin: {}: {e}", image.path.display()))?;
-        Ok(image)
+        fs::write(&file.path, bytes).map_err(|e| format!("stdin: {}: {e}", file.path.display()))?;
+        Ok(file)
     }
 }
 
-impl Drop for PipedImage {
+impl Drop for PipedFile {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
@@ -313,8 +325,8 @@ impl Drop for PipedImage {
 
 /// Read stdin, after the bytes `read` of it already, as [`app::load_doc_head`] reads a file:
 /// whole, or with a `head` only the head of what isn't markdown, which the first bytes tell.
-/// An image is told by its first bytes and read whole. Other input with a NUL in it isn't shown,
-/// unless `-l` names its type. Input over [`app::MAX_DOC_BYTES`] fails.
+/// An image is told by its first bytes and read whole, and so is what shows as a view
+/// ([`hexview::takes`]). Input over [`app::MAX_DOC_BYTES`] fails.
 fn read_stdin(
     read: Vec<u8>,
     head: Option<Head>,
@@ -340,10 +352,11 @@ fn read_stdin_from(
             .map_err(err)?;
         if let Some(ext) = filetype::image_ext(&bytes) {
             app::read_capped(&mut stdin, &mut bytes).map_err(err)?;
-            return PipedImage::write(&bytes, ext).map(Piped::Image);
+            return PipedFile::image(&bytes, ext).map(Piped::File);
         }
     }
-    if let Some(head) = head {
+    let as_view = forced.is_some_and(|t| t.view_format().is_some());
+    if let Some(head) = head.filter(|_| !as_view) {
         (&mut stdin)
             .take(
                 (head.bytes as u64)
@@ -353,13 +366,18 @@ fn read_stdin_from(
             .read_to_end(&mut bytes)
             .map_err(err)?;
         let sniffed = || FileType::of(Path::new("-"), &String::from_utf8_lossy(&bytes));
-        if forced.unwrap_or_else(sniffed) != FileType::Markdown {
+        if !hexview::takes(Path::new("-"), &bytes, forced)
+            && forced.unwrap_or_else(sniffed) != FileType::Markdown
+        {
             app::cut_to_head(&mut bytes, head);
-            return text_of(bytes, forced).map(Piped::Text);
+            return Ok(Piped::Text(utf8(bytes)));
         }
     }
     app::read_capped(&mut stdin, &mut bytes).map_err(err)?;
-    text_of(bytes, forced).map(Piped::Text)
+    match hexview::takes(Path::new("-"), &bytes, forced) {
+        true => PipedFile::write(&bytes, "stdin", false).map(Piped::File),
+        false => Ok(Piped::Text(utf8(bytes))),
+    }
 }
 
 /// How much of stdin the viewer reads before its first frame (PGR-008): as much as is read to
@@ -399,22 +417,15 @@ fn read_stdin_start(
             }
         }
     }
-    if ended || (forced.is_none() && filetype::image_ext(&bytes).is_some()) {
+    if ended
+        || (forced.is_none() && filetype::image_ext(&bytes).is_some())
+        || hexview::takes(Path::new("-"), &bytes, forced)
+    {
         return read_stdin_from(Box::new(stdin), bytes, None, forced).map(|p| (p, None));
-    }
-    if forced.is_none() && filetype::is_binary(&bytes) {
-        return Err("stdin: binary input (-l names a type to show it anyway)".into());
     }
     let lines = memchr::memrchr(b'\n', &bytes).map_or(0, |nl| nl + 1);
     let rest = bytes.split_off(lines);
     Ok((Piped::Text(utf8(bytes)), Some((stdin, rest))))
-}
-
-fn text_of(bytes: Vec<u8>, forced: Option<FileType>) -> Result<Text, String> {
-    if forced.is_none() && filetype::is_binary(&bytes) {
-        return Err("stdin: binary input (-l names a type to show it anyway)".into());
-    }
-    Ok(utf8(bytes))
 }
 
 /// `bytes` as text, what isn't UTF-8 in them replaced, but a C1 ST ending a control string
@@ -539,18 +550,25 @@ fn print_doc(
             Start::Whole(bytes) => read = bytes,
         }
     }
-    // a piped image prints from a file of its own, removed once it's printed
-    let mut image = None;
+    // a piped image, or what isn't text, prints from a file of its own, removed once it's printed
+    let mut own = None;
     let piped = path == Path::new("-");
     let (path, text, vault) = if let Some((text, _)) = fit {
         (path, text.clone(), Vault::of(path))
     } else if piped {
         match read_stdin(read, head, forced)? {
             Piped::Text(text) => (path, text, Vault::None),
-            Piped::Image(piped) => (&*image.insert(piped).path, Text::default(), Vault::None),
+            Piped::File(piped) => {
+                let piped = own.insert(piped);
+                let text = match piped.image {
+                    true => Text::default(),
+                    false => hexview::show(&piped.path, forced, head.map(|h| h.lines))?.into(),
+                };
+                (&*piped.path, text, Vault::None)
+            }
         }
     } else {
-        match app::load_doc_head(Source::File(path.to_owned()), None, head) {
+        match app::load_doc_head(Source::File(path.to_owned()), None, head, forced) {
             Msg::DocLoaded { text, vault, .. } => (path, text, vault),
             Msg::DocFailed { path, error } => {
                 return Err(format!("{}: {error}", path.as_path().display()));
@@ -558,7 +576,7 @@ fn print_doc(
             other => return Err(format!("unexpected {other:?}")),
         }
     };
-    let filetype = forced.unwrap_or_else(|| FileType::of(path, &text));
+    let filetype = FileType::read_as(forced, path, &text);
     // a file of code prints on the terminal's background, as a note's text does
     let code_theme = matches!(filetype, FileType::Text { .. }).then(|| theme.without_code_bg());
     let theme = code_theme.as_ref().unwrap_or(theme);
@@ -567,9 +585,10 @@ fn print_doc(
     if fit.is_none() {
         print::start();
     }
-    // git runs while the document is parsed and laid out; never for stdin or an image
+    // git runs while the document is parsed and laid out; never for stdin, an image or a view
     // (architecture §8)
-    let diffs = (args.gutter && !piped && filetype != FileType::Image).then(|| {
+    let lines = !matches!(filetype, FileType::Image | FileType::VIEW);
+    let diffs = (args.gutter && !piped && lines).then(|| {
         thread::spawn({
             let path = path.to_owned();
             move || git::run(&path)
@@ -629,13 +648,20 @@ fn print_doc(
 /// shows it, as no screen holds it.
 const FIT_BYTES: u64 = 256 * 1024;
 
-/// A file's text when it's small enough that it might fit on a screen ([`FIT_BYTES`]).
-fn small_file(path: &Path) -> Option<Text> {
+/// A file's text, or its view's, when it's small enough that it might fit on a screen
+/// ([`FIT_BYTES`]).
+fn small_file(path: &Path, forced: Option<FileType>) -> Option<Text> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > FIT_BYTES {
         return None;
     }
-    text_of(fs::read(path).ok()?, None).ok()
+    let bytes = fs::read(path).ok()?;
+    let image = FileType::by_path(path) == Some(FileType::Image);
+    match !image && hexview::takes(path, &bytes, forced) {
+        true => hexview::show(path, forced, None).ok().map(Text::from),
+        // as before there were views: an image's bytes go to the viewer
+        false => (!filetype::is_binary(&bytes)).then(|| utf8(bytes)),
+    }
 }
 
 /// `--color-only`, as git's `interactive.diffFilter` runs it: the input's lines in their colors,

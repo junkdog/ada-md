@@ -11,6 +11,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ada_hex::view::To;
+
 use super::load::Discard;
 use super::{Cmd, Dir, Discarded, Document, Loaded, Prepared, ScrollAnchor, State, diffs};
 use crate::doc::{AnchorId, AnchorKind, BlockKind, Doc, LineRange, LinkId, LinkKind};
@@ -62,6 +64,8 @@ pub enum LinkState {
     /// Any other local file: handed to the system.
     File(PathBuf),
     External(String),
+    /// An item's bytes, or its line, in the same view (ACT-006).
+    View(To),
     /// Why it can't be followed.
     Broken(String),
 }
@@ -174,6 +178,10 @@ pub(super) fn initial_links(doc: &Doc, whole: bool) -> Vec<LinkState> {
             },
             Target::External(url) => LinkState::External(url),
             Target::Local { .. } => LinkState::Pending,
+            Target::View => match doc.view.as_ref().and_then(|v| v.to(id as LinkId)) {
+                Some(to) => LinkState::View(to),
+                None => LinkState::Broken("no such place".into()),
+            },
             Target::Empty => LinkState::Broken("empty link".into()),
         })
         .collect()
@@ -198,7 +206,9 @@ fn answer(state: &LinkState) -> Option<Resolved> {
     match state {
         LinkState::Doc { path, .. } | LinkState::File(path) => Some(Resolved::Found(path.clone())),
         LinkState::Broken(why) => Some(Resolved::Broken(why.clone())),
-        LinkState::Pending | LinkState::Anchor(_) | LinkState::External(_) => None,
+        LinkState::Pending | LinkState::Anchor(_) | LinkState::External(_) | LinkState::View(_) => {
+            None
+        }
     }
 }
 
@@ -301,9 +311,10 @@ impl Document {
         true
     }
 
-    /// Ask git for the gutter. Stdin has no file to diff, and an image no lines.
+    /// Ask git for the gutter. Stdin has no file to diff, an image no lines, and a view's lines
+    /// aren't its file's.
     pub(super) fn git_cmd(&self) -> Option<Cmd> {
-        if self.filetype == FileType::Image {
+        if self.filetype == FileType::Image || self.is_view() {
             return None;
         }
         let (doc_gen, path) = (self.generation, self.source.file()?.to_path_buf());
@@ -498,11 +509,11 @@ impl State {
         row.saturating_sub(row.saturating_sub(above).max(CONTEXT).min(most))
     }
 
-    /// The row at the top after a link's jump to `row`: `row`, or in a source file the context
-    /// above it. Its comment isn't sought, which would lex the whole file.
+    /// The row at the top after a link's jump to `row`: `row`, or in a source file or a view the
+    /// context above it. Its comment isn't sought, which would lex the whole file.
     fn link_top(&self, row: u32) -> u32 {
         match &self.doc {
-            Some(doc) if doc.is_source() => self.context_top(row, row),
+            Some(doc) if doc.is_source() || doc.is_view() => self.context_top(row, row),
             _ => row,
         }
     }
@@ -614,6 +625,10 @@ impl State {
                 }
                 Vec::new()
             }
+            Some(LinkState::View(to)) => {
+                self.go_in_view(to);
+                Vec::new()
+            }
             Some(LinkState::Doc { path, frag }) if same_doc(&path) => {
                 match frag {
                     None => self.jump_local(0),
@@ -662,6 +677,31 @@ impl State {
                 self.status = Some(format!("broken link: {why}"));
                 Vec::new()
             }
+        }
+    }
+
+    /// Follow a link of a view (ACT-006): mark the item's bytes, or its line, and jump there
+    /// unless it's on screen already, where the link keeps its focus, for `Tab` to go on from.
+    fn go_in_view(&mut self, to: To) {
+        let line_of = |doc: &Document| match to {
+            To::Line(line) => Some(line),
+            To::Bytes(bytes) => Some(doc.doc.view.as_ref()?.bytes?.line_of(bytes.start)),
+        };
+        // the view's lines are counted from 0
+        let row = self.doc.as_ref().and_then(|doc| {
+            let line = line_of(doc)?.checked_add(1)?;
+            doc.layout.row_for_line(line)
+        });
+        let Some(row) = row else {
+            self.status = Some("not shown".into());
+            return;
+        };
+        if !self.visible(row) {
+            self.jump_local(self.link_top(row));
+        }
+        match to {
+            To::Line(_) => self.land(row),
+            To::Bytes(bytes) => self.landed_bytes = Some(bytes),
         }
     }
 
@@ -1030,6 +1070,18 @@ pub(super) fn written_dest(doc: &Doc, link: LinkId) -> String {
             format!("footnote [{n}]")
         }
         LinkKind::Wiki { .. } => format!("[[{}]]", link_ref.dest),
+        // an item's bytes, as offsets, the last one's among them
+        LinkKind::View => match doc.view.as_ref().and_then(|v| v.to(link)) {
+            Some(To::Bytes(bytes)) => {
+                let (start, last) = (bytes.start, bytes.ends()[1].saturating_sub(1));
+                match last > start {
+                    true => format!("bytes {start}–{last}"),
+                    false => format!("byte {start}"),
+                }
+            }
+            Some(To::Line(_)) => "its item".to_owned(),
+            None => String::new(),
+        },
         _ => link_ref.dest.to_string(),
     }
 }

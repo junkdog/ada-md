@@ -99,7 +99,7 @@ pub const FLAGS: &[Flag] = &[
         Some('l'),
         "language",
         ("NAME", Value::Language),
-        "show the file as language NAME instead of what ada detects\n(a syntax name or extension: md for markdown, txt for plain text,\nansi for text in its own colors)",
+        "show the file as language NAME instead of what ada detects\n(a syntax name or extension: md for markdown, txt for plain text,\nansi for text in its own colors; hex, asn1 or cbor for a view of\nits bytes by ada-hex, as files that aren't text get)",
     ),
     flag(
         None,

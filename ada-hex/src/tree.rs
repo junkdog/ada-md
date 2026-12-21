@@ -1,0 +1,686 @@
+//! A view of items: the tree of them, a line each, then the bytes, both leading to the other. Its model is Lapo
+//! Luchini's ASN.1 JavaScript decoder, the two under each other in place of side by side.
+
+use std::fmt::Write;
+use std::io;
+
+use ada_tlv::asn1::{self, Class, Tag, universal};
+use ada_tlv::cbor::Head;
+use ada_tlv::{Error, Format, Item, What};
+
+use crate::Part;
+use crate::cose::{self, In, Kind};
+use crate::view::{self, Bytes, Line, Sink, Style, To};
+use crate::{hex, names};
+
+/// How much of a value a line shows: the bytes of one shown as hex, and the characters of a text.
+const VALUE_BYTES: usize = 32;
+const VALUE_CHARS: usize = 160;
+
+/// `n` of something, by its name in the singular: `1 byte`, `1,234 bytes`.
+fn count(n: u64, one: &str) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{out} {one}{plural}")
+}
+
+pub fn bytes(n: u64) -> String {
+    count(n, "byte")
+}
+
+/// A line of the tree.
+enum Row {
+    /// A PEM block's label.
+    Label(String),
+    Item(Node),
+    Error(Error),
+}
+
+/// An item's line.
+struct Node {
+    item: usize,
+    /// A map's key, on the line of its value.
+    key: Option<usize>,
+    /// Its level on the page.
+    level: u16,
+    /// What the map or the message it is in is, and its name there.
+    of: In,
+    name: Option<&'static str>,
+}
+
+/// The rows of a tree, and each item's.
+#[derive(Default)]
+struct Tree {
+    items: Vec<Item>,
+    rows: Vec<Row>,
+    row_of: Vec<u32>,
+}
+
+/// The lines above the tree: the title, a blank one, and the columns' names.
+const ABOVE: u32 = 3;
+/// Those between it and the bytes: a blank one and a heading.
+const BETWEEN: u32 = 2;
+
+/// Write the view of `bytes`, whose `parts` are items of `format`, under `title`.
+pub fn show(
+    title: &Line,
+    bytes: &[u8],
+    parts: &[Part],
+    format: Format,
+    out: &mut impl Sink,
+) -> io::Result<()> {
+    let mut tree = Tree::default();
+    for part in parts {
+        let read = format.read(&bytes[part.start..part.end]);
+        let level = u16::from(part.label.is_some());
+        if let Some(label) = &part.label {
+            tree.rows.push(Row::Label(view::shown(label)));
+        }
+        let from = tree.items.len();
+        tree.items.extend(read.items.into_iter().map(|mut item| {
+            item.start += part.start;
+            item
+        }));
+        tree.row_of.resize(tree.items.len(), 0);
+        let mut next = from;
+        while next < tree.items.len() {
+            next = tree.walk(next, level, In::Nothing, None, false);
+        }
+        if let Some(Error { at, why }) = read.error {
+            let at = at + part.start;
+            tree.rows.push(Row::Error(Error { at, why }));
+        }
+    }
+    let first = ABOVE + tree.rows.len() as u32 + BETWEEN;
+    out.begin((!bytes.is_empty()).then(|| hex::geometry(first)))?;
+    out.line(title)?;
+    let mut line = Line::default();
+    out.line(&line)?;
+    tree.lines(bytes, out)?;
+    line.clear();
+    out.line(&line)?;
+    line.add(Style::Heading, "Bytes");
+    line.level = Some(0);
+    out.line(&line)?;
+    let starts: Vec<(usize, u32)> = (tree.items.iter().zip(&tree.row_of))
+        .map(|(item, row)| (item.start, ABOVE + row))
+        .collect();
+    hex::styled(bytes, &tree.styles(bytes), &starts, out)
+}
+
+/// The value of an integer label or value.
+fn integer(item: &Item) -> Option<i64> {
+    match item.what {
+        What::Cbor(Head::Uint(n)) => i64::try_from(n).ok(),
+        What::Cbor(Head::Nint(n)) => i64::try_from(n).ok().map(|n| -1 - n),
+        _ => None,
+    }
+}
+
+impl Tree {
+    /// Whether item `i` is there, one level under `parent`: reading may have stopped before it.
+    fn is_child(&self, i: usize, parent: usize) -> bool {
+        (self.items.get(i)).is_some_and(|item| item.depth == self.items[parent].depth + 1)
+    }
+
+    /// Add the rows of item `i` and what it holds, on level `level`: the item after them. `token` says
+    /// that a message's payload is claims.
+    fn walk(
+        &mut self,
+        i: usize,
+        level: u16,
+        of: In,
+        name: Option<&'static str>,
+        token: bool,
+    ) -> usize {
+        self.row(i, None, level, of, name);
+        self.inside(i, level, of, token)
+    }
+
+    fn row(
+        &mut self,
+        item: usize,
+        key: Option<usize>,
+        level: u16,
+        of: In,
+        name: Option<&'static str>,
+    ) {
+        for i in [Some(item), key].into_iter().flatten() {
+            self.row_of[i] = self.rows.len() as u32;
+        }
+        self.rows.push(Row::Item(Node {
+            item,
+            key,
+            level,
+            of,
+            name,
+        }));
+    }
+
+    /// Add the rows of what item `i` holds: the item after them.
+    fn inside(&mut self, i: usize, level: u16, of: In, token: bool) -> usize {
+        let (item, next, level) = (&self.items[i], i + 1, level + 1);
+        let of = match (item.what, of) {
+            (What::Asn1(_), _) => In::Nothing,
+            (What::Cbor(Head::Array(_)), In::Nothing) => match self.untagged(i) {
+                Some(kind) => In::Message(kind),
+                None => In::Nothing,
+            },
+            (What::Cbor(Head::Map(_)), In::Nothing) => self.key(i),
+            (What::Cbor(Head::Map(_)), In::Token) => In::Claims,
+            (What::Cbor(Head::Tag(61)), _) => {
+                return self.children(i, next, level, |_| (None, In::Token), true);
+            }
+            (What::Cbor(Head::Tag(tag)), _) if cose::message(tag).is_some() => {
+                let kind = cose::message(tag).map_or(In::Nothing, In::Message);
+                return self.children(i, next, level, |_| (None, kind), token);
+            }
+            (_, of) => of,
+        };
+        match (item.what, of) {
+            (What::Cbor(Head::Map(_)), _) => self.pairs(i, next, level, of, token),
+            (What::Cbor(Head::Array(_)), In::Message(kind)) => {
+                let part = |n| match cose::part(kind, n, token) {
+                    Some((name, of)) => (Some(name), of),
+                    None => (None, In::Nothing),
+                };
+                self.children(i, next, level, part, token)
+            }
+            (What::Cbor(Head::Array(_)), In::Several(kind)) => {
+                self.children(i, next, level, |_| (None, In::Message(kind)), token)
+            }
+            (What::Cbor(Head::Array(_)), _) => {
+                self.children(i, next, level, |_| (None, In::Nothing), token)
+            }
+            // a tag's, and what a string holds
+            _ => self.children(i, next, level, |_| (None, of), token),
+        }
+    }
+
+    fn children(
+        &mut self,
+        i: usize,
+        mut next: usize,
+        level: u16,
+        part: impl Fn(u32) -> (Option<&'static str>, In),
+        token: bool,
+    ) -> usize {
+        for n in 0..self.items[i].children {
+            if !self.is_child(next, i) {
+                break;
+            }
+            let (name, of) = part(n);
+            next = self.walk(next, level, of, name, token);
+        }
+        next
+    }
+
+    /// A map's keys and values: a value on its key's line, unless the key holds items of its own.
+    fn pairs(&mut self, i: usize, mut next: usize, level: u16, of: In, token: bool) -> usize {
+        while self.is_child(next, i) {
+            let (key, value) = (next, next + 1);
+            if self.items[key].children > 0 || !self.is_child(value, i) {
+                next = self.walk(key, level, In::Nothing, None, token);
+                if self.is_child(next, i) {
+                    next = self.walk(next, level, In::Nothing, None, token);
+                }
+                continue;
+            }
+            let label = integer(&self.items[key]);
+            let name = label.and_then(|l| cose::label(of, l));
+            self.row(value, Some(key), level, of, name);
+            let inside = label.map_or(In::Nothing, |l| cose::value(of, l));
+            next = self.inside(value, level, inside, token);
+        }
+        next
+    }
+
+    /// The kind of COSE message an array without a tag is: one whose first items are a protected header and an
+    /// unprotected one.
+    fn untagged(&self, i: usize) -> Option<Kind> {
+        let array = &self.items[i];
+        let kind = match array.children {
+            3 => Kind::Encrypt0,
+            4 => Kind::Untagged,
+            _ => return None,
+        };
+        let map = |item: &Item| matches!(item.what, What::Cbor(Head::Map(_)));
+        let mut inside = self.items[i + 1..].iter();
+        let protected = inside.next()?;
+        let bytes = matches!(protected.what, What::Cbor(Head::Bytes(Some(_))));
+        let empty = protected.len == 0;
+        if !bytes || !(empty || protected.children == 1 && inside.next().is_some_and(map)) {
+            return None;
+        }
+        let unprotected = inside.find(|item| item.depth <= protected.depth)?;
+        (unprotected.depth == protected.depth && map(unprotected)).then_some(kind)
+    }
+
+    /// What a map is that nothing says it of: a COSE key has a type, and a parameter of that type.
+    fn key(&self, i: usize) -> In {
+        let depth = self.items[i].depth;
+        // enough for any key of a few parameters, and no more, as maps nest
+        let inside = self.items[i + 1..].iter().take(64);
+        let direct: Vec<&Item> = inside
+            .take_while(|item| item.depth > depth)
+            .filter(|item| item.depth == depth + 1)
+            .collect();
+        let (pairs, _) = direct.as_chunks::<2>();
+        let of = |label| {
+            let mut pairs = pairs.iter();
+            pairs.find(|[key, _]| integer(key) == Some(label))
+        };
+        match (of(1).and_then(|[_, kty]| integer(kty)), of(-1)) {
+            (Some(kty @ 1..=7), Some(_)) => In::Key(kty as u64),
+            _ => In::Nothing,
+        }
+    }
+
+    /// Write the tree's lines, under the names of their columns.
+    fn lines(&self, bytes: &[u8], out: &mut impl Sink) -> io::Result<()> {
+        let length = |item: &Item| match item.trailer {
+            0 => format!("{}+{}", item.header, item.len),
+            n => format!("{}+{}+{n}", item.header, item.len),
+        };
+        let wide = |s: &str, most: usize| s.len().max(most);
+        let mut widths = (wide("offset", 0), wide("length", 0));
+        for item in &self.items {
+            widths.0 = wide(&item.start.to_string(), widths.0);
+            widths.1 = wide(&length(item), widths.1);
+        }
+        let mut line = Line::default();
+        let start = |line: &mut Line, at: &str, len: &str| {
+            line.clear();
+            let _ = write!(line.text, "{at:>0$}  {len:<1$}  ", widths.0, widths.1);
+            line.styled(Style::Dim);
+        };
+        start(&mut line, "offset", "length");
+        line.add(Style::Dim, "item");
+        out.line(&line)?;
+        for row in &self.rows {
+            match row {
+                Row::Label(label) => {
+                    start(&mut line, "", "");
+                    line.add(Style::Heading, label);
+                    line.level = Some(0);
+                }
+                Row::Error(error) => {
+                    start(&mut line, "", "");
+                    let from = line.len();
+                    line.add(Style::Error, &format!("✗ {error}"));
+                    if error.at < bytes.len() {
+                        let at = Bytes {
+                            start: error.at as u64,
+                            header: 0,
+                            content: 1,
+                            trailer: 0,
+                        };
+                        line.link(from, To::Bytes(at));
+                    }
+                }
+                Row::Item(node) => {
+                    let item = &self.items[node.item];
+                    start(&mut line, &item.start.to_string(), &length(item));
+                    for _ in 0..node.level {
+                        line.text.push_str("  ");
+                    }
+                    line.styled(Style::Dim);
+                    self.item(&mut line, node, bytes);
+                    line.level = Some(node.level);
+                }
+            }
+            out.line(&line)?;
+        }
+        Ok(())
+    }
+
+    /// Add an item to its line: its name or key, its type and its value.
+    fn item(&self, line: &mut Line, node: &Node, bytes: &[u8]) {
+        let item = &self.items[node.item];
+        let mut from = line.len();
+        let mut label = None;
+        if let Some(key) = node.key {
+            let key = &self.items[key];
+            label = integer(key);
+            match node.name {
+                Some(name) => {
+                    line.add(Style::Name, name);
+                    line.add(Style::Dim, &format!(" ({})", label.unwrap_or_default()));
+                }
+                None => cbor(line, key, bytes),
+            }
+            line.link(from, to(key));
+            line.add(Style::Plain, ": ");
+            from = line.len();
+        } else if let Some(name) = node.name {
+            line.add(Style::Name, name);
+            line.add(Style::Plain, ": ");
+        }
+        match item.what {
+            What::Asn1(tag) => asn1(line, tag, item, &bytes[item.content()]),
+            What::Cbor(_) => cbor(line, item, bytes),
+        }
+        let value = label.zip(integer(item));
+        let said = value.and_then(|(label, value)| {
+            let name = cose::value_name(node.of, label, value).map(str::to_owned);
+            name.or_else(|| cose::is_date(node.of, label).then(|| date(value))?)
+        });
+        // the value of tag 1
+        let parent = node.item.checked_sub(1).map(|i| &self.items[i]);
+        let epoch =
+            parent.is_some_and(|p| p.what == What::Cbor(Head::Tag(1)) && p.depth < item.depth);
+        let said = said.or_else(|| match item.what {
+            _ if !epoch => None,
+            What::Cbor(Head::Float(f)) if f.abs() < 1e15 => date(f.floor() as i64),
+            _ => date(integer(item)?),
+        });
+        if let Some(said) = said {
+            line.add(Style::Name, &format!("  {said}"));
+        }
+        line.link(from, to(item));
+    }
+
+    /// Each byte's style: what it is of its item.
+    fn styles(&self, bytes: &[u8]) -> Vec<Style> {
+        let mut styles = vec![Style::Plain; bytes.len()];
+        for item in &self.items {
+            let content = item.content();
+            let tag = item.start + usize::from(item.tag);
+            styles[item.start..tag].fill(Style::Tag);
+            // a CBOR number's bytes after its first are its value
+            let more = match item.what {
+                What::Cbor(Head::Uint(_) | Head::Nint(_) | Head::Float(_) | Head::Tag(_)) => {
+                    Style::Number
+                }
+                _ => Style::Length,
+            };
+            styles[tag..content.start].fill(more);
+            if item.children == 0 {
+                styles[content.clone()].fill(value_style(item.what));
+            }
+            styles[content.end..item.end()].fill(Style::Length);
+        }
+        styles
+    }
+}
+
+/// An item's bytes, for a link.
+fn to(item: &Item) -> To {
+    To::Bytes(Bytes {
+        start: item.start as u64,
+        header: item.header.into(),
+        content: item.len as u64,
+        trailer: item.trailer.into(),
+    })
+}
+
+/// How the bytes of an item's value are styled.
+fn value_style(what: What) -> Style {
+    use universal::*;
+    match what {
+        What::Asn1(tag) => match tag.universal() {
+            Some(INTEGER | ENUMERATED) => Style::Number,
+            Some(BOOLEAN) => Style::Constant,
+            Some(OBJECT_IDENTIFIER | RELATIVE_OID) => Style::Name,
+            Some(UTF8_STRING | NUMERIC_STRING..=T61_STRING | IA5_STRING..=BMP_STRING) => {
+                Style::Text
+            }
+            _ => Style::Plain,
+        },
+        What::Cbor(Head::Text(_)) => Style::Text,
+        What::Cbor(_) => Style::Plain,
+    }
+}
+
+/// Add the first of `bytes` as hex.
+fn add_bytes(line: &mut Line, bytes: &[u8]) {
+    for b in bytes.iter().take(VALUE_BYTES) {
+        let _ = write!(line.text, "{b:02x}");
+    }
+    line.styled(Style::Plain);
+    if bytes.len() > VALUE_BYTES {
+        line.add(Style::Dim, "…");
+    }
+}
+
+/// Add `text` in quotes, cut when it's long.
+fn add_text(line: &mut Line, text: &str) {
+    let end = text.char_indices().nth(VALUE_CHARS).map(|(i, _)| i);
+    let shown = view::shown(&text[..end.unwrap_or(text.len())]);
+    line.add(Style::Text, &format!("\"{shown}"));
+    match end {
+        Some(_) => line.add(Style::Dim, "…"),
+        None => line.add(Style::Text, "\""),
+    }
+}
+
+/// Add an ASN.1 item's type and its value.
+fn asn1(line: &mut Line, tag: Tag, item: &Item, value: &[u8]) {
+    use universal::*;
+    let name = match (tag.name(), tag.class) {
+        (Some(name), _) => name.to_owned(),
+        (None, Class::Universal) => format!("[UNIVERSAL {}]", tag.number),
+        (None, Class::Application) => format!("[APPLICATION {}]", tag.number),
+        (None, Class::Context) => format!("[{}]", tag.number),
+        (None, Class::Private) => format!("[PRIVATE {}]", tag.number),
+    };
+    line.add(Style::Tag, &name);
+    if tag.constructed {
+        line.add(
+            Style::Dim,
+            &format!("  {}", count(item.children.into(), "item")),
+        );
+        return;
+    }
+    line.add(Style::Plain, "  ");
+    let text = |line: &mut Line, text: Option<String>| match text {
+        Some(text) => add_text(line, &text),
+        None => add_bytes(line, value),
+    };
+    let utf8 = || std::str::from_utf8(value).ok().map(str::to_owned);
+    match tag.universal() {
+        Some(BOOLEAN) if value.len() == 1 => {
+            let value = if value[0] == 0 { "false" } else { "true" };
+            line.add(Style::Constant, value);
+        }
+        Some(INTEGER | ENUMERATED) => match asn1::integer(value) {
+            Some(n) => line.add(Style::Number, &n.to_string()),
+            None if value.is_empty() => {}
+            None => {
+                // a positive number's leading zero isn't of its size
+                let size = value.strip_prefix(&[0]).unwrap_or(value);
+                let unused = match value[0] & 0x80 {
+                    0 => size[0].leading_zeros(),
+                    _ => 0,
+                };
+                let bits = 8 * size.len() as u64 - u64::from(unused);
+                line.add(Style::Dim, &format!("{}  ", count(bits, "bit")));
+                add_bytes(line, size);
+            }
+        },
+        Some(BIT_STRING) if !value.is_empty() => {
+            let (unused, bits) = (value[0], &value[1..]);
+            let n = (8 * bits.len() as u64).saturating_sub(unused.into());
+            line.add(Style::Dim, &format!("{}  ", count(n, "bit")));
+            if item.children == 0 {
+                add_bytes(line, bits);
+            }
+        }
+        Some(OBJECT_IDENTIFIER) => match asn1::oid(value) {
+            Some(oid) => {
+                line.add(Style::Number, &oid);
+                if let Some(name) = names::oid(value) {
+                    line.add(Style::Name, &format!("  {name}"));
+                }
+            }
+            None => add_bytes(line, value),
+        },
+        Some(RELATIVE_OID) => match asn1::relative_oid(value) {
+            Some(oid) => line.add(Style::Number, &oid),
+            None => add_bytes(line, value),
+        },
+        Some(UTF8_STRING | NUMERIC_STRING | PRINTABLE_STRING | IA5_STRING | VISIBLE_STRING) => {
+            text(line, utf8());
+        }
+        // read as Latin-1, as most that is written in it is
+        Some(T61_STRING) => text(line, Some(value.iter().copied().map(char::from).collect())),
+        Some(BMP_STRING) if value.len().is_multiple_of(2) => {
+            let units = value.chunks(2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+            text(
+                line,
+                char::decode_utf16(units).collect::<Result<_, _>>().ok(),
+            );
+        }
+        Some(UNIVERSAL_STRING) if value.len().is_multiple_of(4) => {
+            let chars = value
+                .chunks(4)
+                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+            text(line, chars.map(char::from_u32).collect());
+        }
+        Some(kind @ (UTC_TIME | GENERALIZED_TIME)) => {
+            match asn1::time(value, kind == GENERALIZED_TIME) {
+                Some(time) => line.add(Style::Text, &time),
+                None => text(line, utf8()),
+            }
+        }
+        Some(NULL) if value.is_empty() => {}
+        _ => {
+            line.add(Style::Dim, &format!("{}  ", bytes(value.len() as u64)));
+            // a name or an address (a certificate's subjectAltName) has only its tag
+            let words = value.len() > 1 && value.iter().all(|b| matches!(b, b' '..=b'~'));
+            match (item.children, words && tag.class == Class::Context) {
+                (1.., _) => {}
+                (_, true) => text(line, utf8()),
+                (_, false) => add_bytes(line, value),
+            }
+        }
+    }
+}
+
+/// Add a CBOR item in diagnostic notation (RFC 8949 §8), or a container's type and how much it holds.
+fn cbor(line: &mut Line, item: &Item, bytes: &[u8]) {
+    let What::Cbor(head) = item.what else {
+        return;
+    };
+    let value = &bytes[item.content()];
+    let holds = |line: &mut Line, name: &str, known: Option<u64>, n: u64, one: &str| {
+        line.add(Style::Tag, name);
+        line.add(Style::Dim, &format!("  {}", count(known.unwrap_or(n), one)));
+        if known.is_none() {
+            line.add(Style::Dim, ", indefinite length");
+        }
+    };
+    let children = u64::from(item.children);
+    match head {
+        Head::Uint(n) => line.add(Style::Number, &n.to_string()),
+        Head::Nint(n) => line.add(Style::Number, &(-1 - i128::from(n)).to_string()),
+        Head::Float(f) => line.add(Style::Number, &float(f)),
+        Head::Simple(n) => match n {
+            20 => line.add(Style::Constant, "false"),
+            21 => line.add(Style::Constant, "true"),
+            22 => line.add(Style::Constant, "null"),
+            23 => line.add(Style::Constant, "undefined"),
+            n => line.add(Style::Constant, &format!("simple({n})")),
+        },
+        Head::Text(Some(_)) => match std::str::from_utf8(value) {
+            Ok(text) => add_text(line, text),
+            Err(_) => {
+                line.add(Style::Error, "text, not UTF-8  ");
+                add_bytes(line, value);
+            }
+        },
+        Head::Bytes(Some(n)) if item.children > 0 => {
+            line.add(Style::Tag, "bytes");
+            line.add(Style::Dim, &format!("  {}", self::bytes(n)));
+        }
+        Head::Bytes(Some(n)) => {
+            line.add(Style::Dim, "h'");
+            add_bytes(line, value);
+            line.add(Style::Dim, "'");
+            if n > VALUE_BYTES as u64 {
+                line.add(Style::Dim, &format!("  {}", self::bytes(n)));
+            }
+        }
+        Head::Text(None) => holds(line, "text", None, children, "part"),
+        Head::Bytes(None) => holds(line, "bytes", None, children, "part"),
+        Head::Array(n) => holds(line, "array", n, children, "item"),
+        Head::Map(n) => holds(line, "map", n, children / 2, "pair"),
+        Head::Tag(n) => {
+            line.add(Style::Tag, &format!("tag {n}"));
+            if let Some(name) = names::tag(n) {
+                line.add(Style::Name, &format!("  {name}"));
+            }
+        }
+    }
+}
+
+/// A float as diagnostic notation writes it.
+fn float(f: f64) -> String {
+    match f {
+        f if f.is_nan() => "NaN".to_owned(),
+        f64::INFINITY => "Infinity".to_owned(),
+        f64::NEG_INFINITY => "-Infinity".to_owned(),
+        // with a point or an exponent, so that it's told from an integer
+        f => format!("{f:?}"),
+    }
+}
+
+/// The date and time `seconds` after 1970, in the years 0 to 9999.
+fn date(seconds: i64) -> Option<String> {
+    if !(-62_167_219_200..=253_402_300_799).contains(&seconds) {
+        return None;
+    }
+    let (days, second) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days: years from March, in eras of 400
+    let days = days + 719_468;
+    let (era, day) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let day = day - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 {
+        (month + 3, 0)
+    } else {
+        (month - 9, 1)
+    };
+    let year = year + era * 400 + next;
+    let (hour, minute, second) = (second / 3600, second / 60 % 60, second % 60);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_and_floats() {
+        assert_eq!(date(0).unwrap(), "1970-01-01T00:00:00Z");
+        assert_eq!(date(1_363_896_240).unwrap(), "2013-03-21T20:04:00Z");
+        assert_eq!(date(951_782_400).unwrap(), "2000-02-29T00:00:00Z");
+        assert_eq!(date(-1).unwrap(), "1969-12-31T23:59:59Z");
+        assert_eq!(date(253_402_300_799).unwrap(), "9999-12-31T23:59:59Z");
+        assert_eq!((date(253_402_300_800), date(i64::MIN)), (None, None));
+        let floats = [
+            (1.0, "1.0"),
+            (1.1, "1.1"),
+            (1e300, "1e300"),
+            (f64::NAN, "NaN"),
+        ];
+        for (f, text) in floats {
+            assert_eq!(float(f), text);
+        }
+        assert_eq!(
+            (bytes(1), bytes(1_234_567)),
+            ("1 byte".into(), "1,234,567 bytes".into())
+        );
+    }
+}

@@ -19,6 +19,7 @@ pub mod geom;
 pub mod git;
 pub mod grid;
 pub mod guard;
+pub mod hexview;
 pub mod highlight;
 pub mod images;
 pub mod iterm;

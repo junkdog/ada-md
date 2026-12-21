@@ -1,0 +1,244 @@
+//! Whole views, as a terminal without colors shows them, and what holds of any input's.
+
+use crate::ansi::Ansi;
+use crate::view::{self, To, Writer};
+use crate::{As, show};
+
+fn plain(name: &str, input: &[u8], wanted: Option<As>) -> String {
+    let mut out = Vec::new();
+    show(name, input, wanted, &mut Ansi::new(&mut out, false)).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+/// A name, as a certificate has them: SEQUENCE { SET { SEQUENCE { commonName, UTF8String "ada" } } }.
+const NAME: &[u8] = &[
+    0x30, 0x0e, 0x31, 0x0c, 0x30, 0x0a, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x03, b'a', b'd', b'a',
+];
+
+/// RFC 9052's appendix C.2.1: a COSE_Sign1 with one ECDSA signature.
+const SIGN1: &str = "\
+d28443a10126a10442313154546869732069732074686520636f6e74656e742e58408eb33e4ca31d1c465ab05aac34cc\
+6b23d58fef5c083106c4d25a91aef0b0117e2af9a291aa32e14ab834dc56ed2a223444547e01f11d3b0916e5a4c345ca\
+cb36";
+
+#[test]
+fn a_der_name() {
+    assert_eq!(
+        plain("name.der", NAME, None),
+        "\
+name.der  ASN.1  16 bytes
+
+offset  length  item
+     0  2+14    SEQUENCE  1 item
+     2  2+12      SET  1 item
+     4  2+10        SEQUENCE  2 items
+     6  2+3           OBJECT IDENTIFIER  2.5.4.3  commonName
+    11  2+3           UTF8String  \"ada\"
+
+Bytes
+00000000  30 0e 31 0c 30 0a 06 03  55 04 03 0c 03 61 64 61  0.1.0...U....ada
+"
+    );
+}
+
+#[test]
+fn a_cose_message_in_hex_text() {
+    assert_eq!(
+        plain("sign1.txt", SIGN1.as_bytes(), None),
+        "\
+sign1.txt  CBOR  98 bytes
+
+offset  length  item
+     0  1+97    tag 18  COSE_Sign1
+     1  1+96      array  4 items
+     2  1+3         protected: bytes  3 bytes
+     3  1+2           map  1 pair
+     5  1+0             alg (1): -7  ES256
+     6  1+4         unprotected: map  1 pair
+     8  1+2           kid (4): h'3131'
+    11  1+20        payload: h'546869732069732074686520636f6e74656e742e'
+    32  2+64        signature: h'8eb33e4ca31d1c465ab05aac34cc6b23d58fef5c083106c4d25a91aef0b0117e…'  64 bytes
+
+Bytes
+00000000  d2 84 43 a1 01 26 a1 04  42 31 31 54 54 68 69 73  ..C..&..B11TThis
+00000010  20 69 73 20 74 68 65 20  63 6f 6e 74 65 6e 74 2e   is the content.
+00000020  58 40 8e b3 3e 4c a3 1d  1c 46 5a b0 5a ac 34 cc  X@..>L...FZ.Z.4.
+00000030  6b 23 d5 8f ef 5c 08 31  06 c4 d2 5a 91 ae f0 b0  k#...\\.1...Z....
+00000040  11 7e 2a f9 a2 91 aa 32  e1 4a b8 34 dc 56 ed 2a  .~*....2.J.4.V.*
+00000050  22 34 44 54 7e 01 f1 1d  3b 09 16 e5 a4 c3 45 ca  \"4DT~...;.....E.
+00000060  cb 36                                             .6
+"
+    );
+}
+
+#[test]
+fn an_untagged_message_a_key_and_claims() {
+    let tree = |hex: &str| {
+        let text = plain("a.cbor", hex.as_bytes(), None);
+        let rows = text
+            .split_once("length  item\n")
+            .unwrap()
+            .1
+            .split("\n\n")
+            .next()
+            .unwrap();
+        let rows = rows.lines().map(|l| l[16..].to_owned());
+        rows.collect::<Vec<_>>()
+    };
+    // without the tag, and its unprotected header empty
+    let untagged = tree("8443a10126a0f640");
+    assert_eq!(untagged[1], "  protected: bytes  3 bytes");
+    assert_eq!(
+        untagged[4..],
+        [
+            "  unprotected: map  0 pairs",
+            "  payload: null",
+            "  signature or tag: h''"
+        ]
+    );
+    // {1: 2, 3: -7, -1: 1, -2: h'0102'}
+    let key = tree("a401020326200121420102");
+    let shown = [
+        "  kty (1): 2  EC2",
+        "  alg (3): -7  ES256",
+        "  crv (-1): 1  P-256",
+        "  x (-2): h'0102'",
+    ];
+    assert_eq!(key[1..], shown);
+    // a map of numbers alone is no key
+    assert_eq!(tree("a10102")[1..], ["  1: 2"]);
+    // 61(18([h'', {}, h'{1: "a", 4: 1363896240}', h'']))
+    let token = tree("d83dd28440a04aa2016161041a514b67b040");
+    assert!(
+        token.contains(&"          iss (1): \"a\"".to_owned()),
+        "{token:#?}"
+    );
+    let expires = "          exp (4): 1363896240  2013-03-21T20:04:00Z";
+    assert!(token.contains(&expires.to_owned()), "{token:#?}");
+    // {[1]: 2, 1(0): 3}: keys that hold items have lines of their own
+    let keys = tree("a2810102c10003");
+    assert_eq!(keys[1..4], ["  array  1 item", "    1", "  2"]);
+    assert_eq!(
+        keys[4..],
+        [
+            "  tag 1  seconds since 1970",
+            "    0  1970-01-01T00:00:00Z",
+            "  3"
+        ]
+    );
+}
+
+#[test]
+fn pem_blocks_are_parts_of_the_bytes() {
+    let block = "-----BEGIN CERTIFICATE-----\nMAMCAQU=\n-----END CERTIFICATE-----\n";
+    let text = plain("two.pem", block.repeat(2).as_bytes(), None);
+    assert_eq!(
+        text,
+        "\
+two.pem  ASN.1 in PEM  10 bytes
+
+offset  length  item
+                CERTIFICATE
+     0  2+3       SEQUENCE  1 item
+     2  2+1         INTEGER  5
+                CERTIFICATE
+     5  2+3       SEQUENCE  1 item
+     7  2+1         INTEGER  5
+
+Bytes
+00000000  30 03 02 01 05 30 03 02  01 05                    0....0....
+"
+    );
+    // asked for as it is
+    let text = plain("two.pem", block.as_bytes(), As::named("hex"));
+    assert!(text.contains("00000000  2d 2d 2d 2d 2d 42"), "{text}");
+}
+
+#[test]
+fn a_cut_file_says_where() {
+    let text = plain("cut.der", &NAME[..13], None);
+    let error = "✗ the item at offset 0 is 3 bytes longer than there is\n";
+    assert!(text.contains(error), "{text}");
+    assert!(text.contains("commonName"), "{text}");
+    // nothing known, and nothing at all
+    let text = plain("x.bin", b"\x7fELF\0\0 \xff", None);
+    assert_eq!(
+        text,
+        "x.bin  8 bytes\n\n00000000  7f 45 4c 46 00 00 20 ff                           .ELF.. .\n"
+    );
+    assert_eq!(plain("x.der", b"", None), "x.der  0 bytes\n\n");
+}
+
+#[test]
+fn a_long_file_is_hex_alone() {
+    let mut long = vec![0x30, 0x84, 0, 0x50, 0, 0];
+    long.resize(6 + 0x50_0000, 7);
+    let text = plain("long.der", &long, None);
+    assert!(text.starts_with("long.der  hex alone, over 1 MB\n\n00000000  30 84 00 50"));
+    assert_eq!(text.lines().count(), 2 + long.len().div_ceil(16));
+}
+
+/// The view of `input` reads back: its links lead to lines and bytes that are there, and back.
+fn check(name: &str, input: &[u8], wanted: Option<As>) {
+    let mut out = Vec::new();
+    show(name, input, wanted, &mut Writer::new(&mut out)).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let header = view::header(&text).unwrap();
+    let lines: Vec<&str> = text[header.len..].split_terminator('\n').collect();
+    for (i, line) in lines.iter().enumerate() {
+        let fields = view::fields(line);
+        assert!(!fields.text.contains(char::is_control), "{line:?}");
+        for link in fields.links() {
+            match link.to {
+                To::Line(to) => {
+                    // a byte's, to the line of its item, which leads back
+                    let g = header.bytes.unwrap();
+                    let at = u64::from(i as u32 - g.line) * 16;
+                    let back = view::fields(lines[to as usize])
+                        .links()
+                        .any(|l| match l.to {
+                            To::Bytes(b) => (at..at + 16).contains(&b.start),
+                            To::Line(_) => false,
+                        });
+                    assert!(back, "{line:?} to {:?}", lines[to as usize]);
+                }
+                To::Bytes(bytes) => {
+                    let g = header.bytes.unwrap();
+                    let line = g.line_of(bytes.start) as usize;
+                    assert!(line < lines.len(), "{bytes:?} of {input:02x?}");
+                    let last = g.line_of(bytes.ends()[1].saturating_sub(1).max(bytes.start));
+                    assert!((last as usize) < lines.len(), "{bytes:?} of {input:02x?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn any_input_has_a_view_whose_links_lead_somewhere() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let hex = ada_tlv::hex::decode(SIGN1.as_bytes()).unwrap();
+    for (name, whole) in [("a.der", NAME), ("a.cbor", &hex[..])] {
+        for wanted in ["asn1", "cbor", "hex", ""].map(As::named) {
+            check(name, whole, wanted);
+            for _ in 0..3000 {
+                let mut input = whole.to_vec();
+                for _ in 0..1 + next() % 4 {
+                    let at = next() as usize % input.len();
+                    match next() % 3 {
+                        0 => input[at] = next() as u8,
+                        1 => input.truncate(at.max(1)),
+                        _ => input.insert(at, (next() % 256) as u8),
+                    }
+                }
+                check(name, &input, wanted);
+            }
+        }
+    }
+}

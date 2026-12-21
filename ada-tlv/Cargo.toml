@@ -1,0 +1,30 @@
+[package]
+name = "ada-tlv"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Reads ASN.1 (DER, BER) and CBOR as a flat tree of items with their places in the bytes, for viewers"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["asn1", "der", "cbor", "tlv", "viewer"]
+categories = ["parser-implementations", "encoding"]
+
+# none, by decision (ACT-006)
+[dependencies]
+
+[lints.rust]
+unused_variables = "deny"
+unused_imports = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+cloned_instead_of_copied = "warn"
+implicit_clone = "warn"
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+trivially_copy_pass_by_ref = "warn"
+uninlined_format_args = "warn"

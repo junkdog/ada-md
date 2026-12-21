@@ -238,7 +238,7 @@ flags() {
     diagram) args=(-dict=diagram.dict) ;;
     stream|tokens) args=(-dict=tokens.dict -max_len=65536) ;;
     images) args=(-dict=images.dict -max_len=65536) ;;
-    probe) args=(-max_len=4096) ;;
+    probe|view) args=(-max_len=4096) ;;
     sixel) args=(-max_len=8192) ;;
     roots) args=(-max_len=1024) ;;
     # a target added since, until it has a row: its own dictionary if it has one

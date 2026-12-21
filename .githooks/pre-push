@@ -68,7 +68,7 @@ for commit in $commits; do
   failed=()
   run fmt cargo fmt --all -- --check
   run fuzz-fmt cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
-  run clippy cargo clippy --all-targets --locked -- -D warnings
+  run clippy cargo clippy -p ada-md -p ada-hex -p ada-tlv --all-targets --locked -- -D warnings
   run fuzz-clippy cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
   run doc env RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked
   msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' $base/tree/Cargo.toml)
@@ -77,7 +77,7 @@ for commit in $commits; do
   else
     print -u2 "  ${(r:12:)${:-msrv}}  skipped: no $msrv toolchain (rustup toolchain install $msrv)"
   fi
-  run test cargo test --locked
+  run test cargo test -p ada-md -p ada-hex -p ada-tlv --locked
   if (( ${#failed} )); then
     result=1
     for name in $failed; do

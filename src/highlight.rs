@@ -34,6 +34,7 @@ use selector::Selectors;
 
 use crate::app::{Computed, Msg};
 use crate::doc::{CodeBlock, CodeId};
+use crate::hexview;
 use crate::layout::{block_needs_expanding, expand_block, expand_tabs, expand_tabs_in};
 use crate::text::Text;
 use crate::theme::Str;
@@ -1470,6 +1471,8 @@ enum Engine {
     Blame(Box<blame::Blame>, bool),
     /// Text in its own colors, read from its SGR sequences (FEAT-022).
     Ansi(Box<ansi::Ansi>),
+    /// A view's lines, which say what styles them (ACT-006).
+    View(hexview::Styles),
     /// A lexer stuck on a line, for the stall watch's tests (F-06).
     #[cfg(test)]
     Stuck,
@@ -1538,10 +1541,17 @@ impl<'a> Highlighter<'a> {
         let own = own_of(lang, text);
         // `git blame`'s lines (FEAT-026), and the language of their text
         let blamed = blame::of_name(lang);
+        let mut view_lines = None;
         let state = match own {
             #[cfg(test)]
             _ if lang == tests::STUCK => Some(Engine::Stuck),
             _ if lang == ANSI => Some(Engine::Ansi(Box::default())),
+            // a fence may name the language too, of text that is no view and shows plain
+            _ if lang == hexview::LANG && hexview::is_view(text) => {
+                let (styles, lines) = hexview::Styles::new(text, theme);
+                view_lines = Some(lines);
+                Some(Engine::View(styles))
+            }
             _ if blamed.is_some() => Some(Engine::Blame(
                 Box::new(blame::Blame::new(blamed.flatten(), theme, spans)),
                 block_needs_expanding(text),
@@ -1564,10 +1574,10 @@ impl<'a> Highlighter<'a> {
             state,
             theme,
             // text in its own colors: a last line of escapes alone shows as none (PGR-008)
-            rest: Lines::new(if lang == ANSI {
-                ansi::lines_of(text)
-            } else {
-                text
+            rest: Lines::new(match view_lines {
+                Some(lines) => lines,
+                None if lang == ANSI => ansi::lines_of(text),
+                None => text,
             }),
             lines,
             buf,
@@ -1638,6 +1648,17 @@ impl<'a> Highlighter<'a> {
                 let done = out.len();
                 for line in self.rest.by_ref().take(n) {
                     ansi.line(line, out.open_line());
+                }
+                LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
+            }
+            Engine::View(styles) => {
+                let done = out.len();
+                for line in self.rest.by_ref().take(n) {
+                    let mut open = out.open_line();
+                    for (end, rule) in styles.runs(line) {
+                        open.push(end, rule);
+                    }
+                    open.end();
                 }
                 LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
             }
@@ -1743,6 +1764,8 @@ impl<'a> Highlighter<'a> {
                 false
             }
             Engine::Ansi(_) => true,
+            // never grown: read again whole
+            Engine::View(_) => false,
             #[cfg(test)]
             Engine::Stuck => false,
         };

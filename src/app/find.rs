@@ -4,8 +4,10 @@
 
 use std::borrow::Cow;
 
+use ada_hex::view::To;
+
 use super::{Cmd, Dir, Document, Growth, Input, State};
-use crate::doc::{LinkId, LinkKind, TableId, UnitId};
+use crate::doc::{BlockKind, LinkId, LinkKind, TableId, UnitId};
 use crate::layout::{Cut, Layout, RowKind};
 use crate::search::{self, Around, Kept, Match, NewUnits, Projection, Regex, SearchMap, UnitKind};
 
@@ -191,9 +193,63 @@ fn matches_filter(text: &str, filter: &str) -> bool {
         .all(|w| text.contains(&w.to_lowercase()))
 }
 
+/// The lines a view lists (ACT-006): its tree's, by depth, and its parts' headings.
+fn view_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
+    let listed = doc.doc.view.iter().flat_map(|v| &v.outline);
+    (listed.enumerate())
+        .filter_map(|(i, listed)| {
+            let (row, text) = view_line(doc, listed.line)?;
+            Some(OutlineEntry {
+                id: i as u32,
+                level: u8::try_from(listed.level.saturating_add(1)).unwrap_or(u8::MAX),
+                row,
+                text: Cow::Borrowed(text.get(listed.start as usize..)?),
+                dest: None,
+                broken: false,
+            })
+        })
+        .collect()
+}
+
+/// The row and the text of a view's line `line`, from 0.
+fn view_line(doc: &Document, line: u32) -> Option<(u32, &str)> {
+    let BlockKind::Code(code) = &doc.doc.blocks.first()?.kind else {
+        return None;
+    };
+    let start = *doc.doc.line_starts.get(line as usize)?;
+    let text = code.text.get(start as usize..)?.split('\n').next()?;
+    Some((doc.layout.row_for_line(line.checked_add(1)?)?, text))
+}
+
+/// A view's links from its tree, with the text of each and the bytes it leads to (ACT-006): not
+/// those of the bytes, two digits each, which lead back.
+fn view_links(doc: &Document) -> Vec<OutlineEntry<'_>> {
+    let to_bytes = |link| {
+        let to = doc.doc.view.as_ref().and_then(|v| v.to(link));
+        matches!(to, Some(To::Bytes(_)))
+    };
+    let links = doc.doc.code_links.iter().filter(|l| to_bytes(l.link));
+    links
+        .filter_map(|l| {
+            let (row, text) = view_line(doc, l.line)?;
+            Some(OutlineEntry {
+                id: l.link,
+                level: 0,
+                row,
+                text: Cow::Borrowed(text.get(l.start as usize..l.end as usize)?),
+                dest: Some(super::nav::written_dest(&doc.doc, l.link)),
+                broken: false,
+            })
+        })
+        .collect()
+}
+
 /// Each link once, in row order, with the text it renders as: the text of its spans on every
 /// row it spans, whitespace collapsed.
 pub(super) fn link_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
+    if doc.is_view() {
+        return view_links(doc);
+    }
     let layout = &doc.layout;
     let mut entries: Vec<OutlineEntry<'_>> = Vec::new();
     // per link: its entry, and the last row its text was taken from
@@ -789,6 +845,7 @@ impl State {
                     })
                     .collect()
             }
+            (Listing::Headings, Some(doc)) if doc.is_view() => view_entries(doc),
             (Listing::Headings, Some(doc)) if doc.is_man_page() => {
                 let chapters = doc.chapters();
                 let rows = super::diffs::rows_of(&doc.layout, chapters.iter().map(|c| c.line));

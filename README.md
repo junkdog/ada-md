@@ -108,6 +108,7 @@ ada -n all notes/today.md            # line numbers: off, code or all
 ```zsh
 ada src/main.rs                      # code and config files, highlighted, with the git gutter
 ada plot.png                         # images too
+ada cert.pem                         # certificates, keys, CBOR and other binary files, with ada-hex
 ada -p Cargo.toml                    # print to the terminal instead of paging
 
 # from a pipe: markdown, code, JSON, YAML, diffs and logs are told apart by content
@@ -356,8 +357,14 @@ Code and config files (`main.rs`, `Cargo.lock`, `Makefile`, `.zshrc`, or a `#!` 
 highlighted, with the git gutter, search, `e` and `--line` working on their lines, and `o` lists a
 source file's types, functions and fields: `Enter` lands on one with its doc comment above. ada's
 own lexers cover 80 languages, and lex SQL and regexes inside other languages' strings too; the
-other languages bat knows open plain, as does other text. Binary files aren't shown. The lexers are a library on
+other languages bat knows open plain, as does other text. The lexers are a library on
 crates.io, [ada-parse](https://crates.io/crates/ada-parse), versioned with ada.
+
+Binary files show as hex, with a second binary, `ada-hex`, installed (`cargo install --locked ada-hex`).
+Certificates, requests, CRLs, keys, PKCS#7 and PKCS#12 (ASN.1, as DER or PEM) and CBOR with COSE show as a
+tree of their items first: `Enter` on an item marks its bytes, a byte that starts an item leads back to it,
+and `o` lists the tree. `-l hex`, `-l asn1` and `-l cbor` ask for a view of any file, `-l txt` for a PEM
+file's text. `ada-hex cert.pem` prints the same alone.
 
 Stdin and files with no extension are judged by their first 8 KB: a diff, `git blame`, a mermaid
 diagram, JSON, YAML, TOML, HTML, a log, a config file, code, or markdown. Other piped text is shown
