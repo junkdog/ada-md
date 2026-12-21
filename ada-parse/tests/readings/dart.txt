@@ -59,18 +59,18 @@
   16 | sealed class Shape { const Shape(); double get area; }
        "sealed" keyword.declaration.dart
        "class" keyword.declaration.dart
-       "Shape" support.class.dart
+       "Shape" entity.type.class.dart support.class.dart
        "const" storage.modifier.dart
-       "Shape" support.class.dart
+       "Shape" entity.type.function.dart support.class.dart
        ";" punctuation.terminator.dart
        "double" support.class.dart
        "get" keyword.declaration.dart
-       "area" entity.name.function.dart
+       "area" entity.type.function.dart entity.name.function.dart
        ";" punctuation.terminator.dart
   17 | final class Square extends Shape with Named implements Comparable<Square> {
        "final" storage.modifier.dart
        "class" keyword.declaration.dart
-       "Square" support.class.dart
+       "Square" entity.type.class.dart support.class.dart
        "extends" keyword.declaration.dart
        "Shape" support.class.dart
        "with" keyword.declaration.dart
@@ -81,7 +81,7 @@
        "Square" support.class.dart
        ">" keyword.operator.comparison.dart
   18 |   Square(this.side, {required this.name, super.key});
-       "Square" support.class.dart
+       "Square" entity.type.function.dart support.class.dart
        "this" variable.language.dart
        "." punctuation.dot.dart
        "," punctuation.comma.dart
@@ -96,13 +96,14 @@
        "late" storage.modifier.dart
        "final" storage.modifier.dart
        "double" support.class.dart
+       "side" variable.other.member.declaration.dart
        ";" punctuation.terminator.dart
   20 |   static (int, int) pair() => (1, 2);
        "static" storage.modifier.dart
        "int" support.class.dart
        "," punctuation.comma.dart
        "int" support.class.dart
-       "pair" entity.name.function.dart
+       "pair" entity.type.function.dart entity.name.function.dart
        "=>" keyword.operator.closure.dart
        "1" constant.numeric.dart
        "," punctuation.comma.dart
@@ -112,13 +113,13 @@
        "@override" storage.type.annotation.dart
        "double" support.class.dart
        "get" keyword.declaration.dart
-       "area" entity.name.function.dart
+       "area" entity.type.function.dart entity.name.function.dart
        "=>" keyword.operator.closure.dart
        "*" keyword.operator.arithmetic.dart
        ";" punctuation.terminator.dart
   22 |   set scale(double f) { side *= f; }
        "set" keyword.declaration.dart
-       "scale" entity.name.function.dart
+       "scale" entity.type.function.dart entity.name.function.dart
        "double" support.class.dart
        "*=" keyword.operator.assignment.arithmetic.dart
        ";" punctuation.terminator.dart
@@ -136,9 +137,9 @@
        ";" punctuation.terminator.dart
   24 |   factory Square.unit() => Square(1);
        "factory" keyword.declaration.dart
-       "Square" support.class.dart
+       "Square" entity.type.function.dart support.class.dart
        "." punctuation.dot.dart
-       "unit" entity.name.function.dart
+       "unit" entity.type.function.dart entity.name.function.dart
        "=>" keyword.operator.closure.dart
        "Square" support.class.dart
        "1" constant.numeric.dart
@@ -147,23 +148,23 @@
   26 | extension type Id(int v) {}
        "extension" keyword.declaration.dart
        "type" keyword.declaration.dart
-       "Id" support.class.dart
+       "Id" entity.type.class.dart support.class.dart
        "int" support.class.dart
   27 | mixin Named on Object { String get name; }
        "mixin" keyword.declaration.dart
-       "Named" support.class.dart
+       "Named" entity.type.mixin.dart support.class.dart
        "on" keyword.control.catch-exception.dart
        "Object" support.class.dart
        "String" support.class.dart
        "get" keyword.declaration.dart
-       "name" entity.name.function.dart
+       "name" entity.type.function.dart entity.name.function.dart
        ";" punctuation.terminator.dart
   28 | Stream<int> count(int n) async* { for (var i = 0; i < n; i++) yield i; }
        "Stream" support.class.dart
        "<" keyword.operator.comparison.dart
        "int" support.class.dart
        ">" keyword.operator.comparison.dart
-       "count" entity.name.function.dart
+       "count" entity.type.function.dart entity.name.function.dart
        "int" support.class.dart
        "async" keyword.control.dart
        "*" keyword.operator.arithmetic.dart
@@ -182,7 +183,7 @@
        "<" keyword.operator.comparison.dart
        "void" storage.type.primitive.dart
        ">" keyword.operator.comparison.dart
-       "main" entity.name.function.dart
+       "main" entity.type.function.dart entity.name.function.dart
        "async" keyword.control.dart
   30 |   final xs = <int>[1_000, 0xFF, .5e-3]..add(1)..sort();
        "final" storage.modifier.dart

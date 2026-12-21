@@ -27,23 +27,28 @@
        "public" keyword.other.access-level-modifier.swift
        "final" keyword.other.declaration-modifier.swift
        "class" storage.type.swift
+       "Foo" entity.type.class.swift
    8 |     private(set) var x: Int = 5
        "private(set)" keyword.other.access-level-modifier.swift
        "var" storage.type.swift
+       "x" variable.other.member.declaration.swift
        "Int" support.type.swift
        "=" keyword.operator.assignment.swift
        "5" constant.numeric.integer.decimal.swift
    9 |     weak var delegate: Delegate?
        "weak" keyword.other.declaration-modifier.swift
        "var" storage.type.swift
+       "delegate" variable.other.member.declaration.swift
   10 |     lazy var names: [String: Any] = [:]
        "lazy" keyword.other.declaration-modifier.swift
        "var" storage.type.swift
+       "names" variable.other.member.declaration.swift
        "String" support.type.swift
        "=" keyword.operator.assignment.swift
        ":" keyword.operator.ternary.swift
   11 |     let s = "a\(b.c + 1)d\n\t\""
        "let" storage.type.swift
+       "s" variable.other.member.declaration.swift
        "=" keyword.operator.assignment.swift
        "\"a" string.quoted.double.swift
        "\\(" support.punctuation.expression.begin.swift
@@ -109,6 +114,7 @@
   17 | }
   18 | let y = x-1 + -2 * 0x1F + 0b101 + 0o17 + 1e5 + 1_000 % 3
        "let" storage.type.swift
+       "y" variable.other.member.declaration.swift
        "=" keyword.operator.assignment.swift
        "-" keyword.operator.arithmetic.swift
        "1" constant.numeric.integer.decimal.swift
@@ -152,6 +158,7 @@
        "default" keyword.control.switch.swift
   23 | let t = x ? 1 : 2
        "let" storage.type.swift
+       "t" variable.other.member.declaration.swift
        "=" keyword.operator.assignment.swift
        "?" keyword.operator.ternary.swift
        "1" constant.numeric.integer.decimal.swift
@@ -189,6 +196,7 @@
        "defer" keyword.statement.swift
   28 | let n: Int8 = nil, u: UInt64 = 0, c: Character = "c"
        "let" storage.type.swift
+       "n" variable.other.member.declaration.swift
        "Int8" support.type.swift
        "=" keyword.operator.assignment.swift
        "nil" constant.nil.swift
@@ -218,27 +226,32 @@
        "5" constant.numeric.integer.decimal.swift
   30 | let r = a ... b, h = a..<b
        "let" storage.type.swift
+       "r" variable.other.member.declaration.swift
        "=" keyword.operator.assignment.swift
        "..." keyword.operator.range.swift
        "=" keyword.operator.assignment.swift
        "..<" keyword.operator.custom.postfix.unary.swift
   31 | var v: Int { get { 1 } set { } }
        "var" storage.type.swift
+       "v" variable.other.member.declaration.swift
        "Int" support.type.swift
        "get" keyword.other.swift
        "1" constant.numeric.integer.decimal.swift
        "set" keyword.other.swift
   32 | extension Foo: P where T: Q { }
        "extension" storage.type.swift
+       "Foo" entity.type.extension.swift
        "where" keyword.control.switch.swift
   33 | enum E: String { case a = "x", b }
        "enum" storage.type.swift
+       "E" entity.type.enum.swift
        "String" support.type.swift
        "case" keyword.control.switch.swift
        "=" keyword.operator.assignment.swift
        "\"x\"" string.quoted.double.swift
   34 | typealias F = (Int) -> Void
        "typealias" storage.type.swift
+       "F" entity.type.alias.swift
        "=" keyword.operator.assignment.swift
        "Int" support.type.swift
        "->" keyword.operator.custom.binary.swift
@@ -261,6 +274,7 @@
        "if" keyword.control.if.swift
   38 | let d = __FILE__ + __LINE__
        "let" storage.type.swift
+       "d" variable.other.member.declaration.swift
        "=" keyword.operator.assignment.swift
        "__FILE__" keyword.other.literal.swift
        "+" keyword.operator.arithmetic.swift
@@ -271,6 +285,7 @@
        " block " comment.block.swift
        "*/" comment.block.swift punctuation.definition.comment.block.end.swift
        "let" storage.type.swift
+       "w" variable.other.member.declaration.swift
        "=" keyword.operator.assignment.swift
        "2" constant.numeric.integer.decimal.swift
        "//" comment.line.double-slash.swift punctuation.definition.comment.line.double-slash.swift

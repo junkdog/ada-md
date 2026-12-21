@@ -6,6 +6,10 @@
 //! block comment continued past a line's end are a mode ([`Scan::mode`]). Kinds are bat's leaves.
 //! A regex literal's body is on [`crate::regex`] (Swift's dialect), a multi-line one's in its
 //! extended syntax, where `#` starts a comment.
+//!
+//! What a file declares, for ada's `o` (X-215), carries a scope of ada's own around bat's: a type's
+//! name, an `init`'s, and a `var`'s or `let`'s in a type's body or at the top level
+//! ([`Scan::fields`]); a type's body is a frame of its own ([`F_TYPE`]).
 
 use crate::emit::{Rules, Run, Runs, Sink, Spans};
 use crate::prim::{WORD, char_len, is_word, is_word_starting, wide_space, wide_word_end, word_end};
@@ -14,7 +18,7 @@ use crate::words::{Words, text_len};
 use crate::{Out, State};
 
 /// The leaves: a token's scopes.
-const LEAF_LIST: [&str; 77] = [
+const LEAF_LIST: [&str; 107] = [
     "",
     // comments: a line's text and its mark; a block's text, begin, end; a documentation
     // block's; a shebang's text and its mark
@@ -102,6 +106,41 @@ const LEAF_LIST: [&str; 77] = [
     "string.regexp.swift punctuation.definition.string.end.swift",
     // a multi-line regex literal's comment (its extended syntax)
     "string.regexp.swift comment.line.number-sign.regexp",
+    // a name where it's declared (X-215): ada's scope, which colors as plain text in every theme,
+    // around bat's, so its color is as it was. A `var`'s or `let`'s, plain and named as a keyword
+    // elsewhere (`left`, `prefix`, `required`, `open`)
+    "variable.other.member.declaration.swift",
+    "variable.other.member.declaration.swift keyword.other.swift",
+    "variable.other.member.declaration.swift keyword.other.operator.swift",
+    "variable.other.member.declaration.swift keyword.other.declaration-modifier.swift",
+    "variable.other.member.declaration.swift keyword.other.access-level-modifier.swift",
+    // `init`, `deinit`, `subscript`
+    "entity.type.function.swift keyword.declaration.swift",
+    // a type's, one named as the standard library's (`extension String`), one named `Type`
+    "entity.type.class.swift",
+    "entity.type.class.swift support.type.swift",
+    "entity.type.class.swift keyword.other.statement.swift",
+    "entity.type.struct.swift",
+    "entity.type.struct.swift support.type.swift",
+    "entity.type.struct.swift keyword.other.statement.swift",
+    "entity.type.enum.swift",
+    "entity.type.enum.swift support.type.swift",
+    "entity.type.enum.swift keyword.other.statement.swift",
+    "entity.type.protocol.swift",
+    "entity.type.protocol.swift support.type.swift",
+    "entity.type.protocol.swift keyword.other.statement.swift",
+    "entity.type.extension.swift",
+    "entity.type.extension.swift support.type.swift",
+    "entity.type.extension.swift keyword.other.statement.swift",
+    "entity.type.actor.swift",
+    "entity.type.actor.swift support.type.swift",
+    "entity.type.actor.swift keyword.other.statement.swift",
+    "entity.type.alias.swift",
+    "entity.type.alias.swift support.type.swift",
+    "entity.type.alias.swift keyword.other.statement.swift",
+    "entity.type.associatedtype.swift",
+    "entity.type.associatedtype.swift support.type.swift",
+    "entity.type.associatedtype.swift keyword.other.statement.swift",
 ];
 
 const LINE_COMMENT: u16 = 1;
@@ -180,6 +219,15 @@ const REGEX: u16 = 73;
 const RE_BEGIN: u16 = 74;
 const RE_END: u16 = 75;
 const RE_COMMENT: u16 = 76;
+/// A `var`'s or `let`'s name where it's a member; the ones past it named as a keyword.
+const FIELD: u16 = 77;
+const FIELD_OTHER: u16 = 78;
+const FIELD_OPERATOR: u16 = 79;
+const FIELD_MODIFIER: u16 = 80;
+const FIELD_ACCESS: u16 = 81;
+const INIT: u16 = 82;
+/// A type's name: three a keyword, in [`type_kind`]'s order: plain, the standard library's, `Type`.
+const TYPE_NAME: u16 = 83;
 
 /// The kinds of a regex literal's tokens, from here: [`regex::KINDS`] of them.
 const RE_KINDS: u16 = 128;
@@ -324,6 +372,10 @@ const W_ARRAY: u16 = 5 << 8;
 const W_DICTIONARY: u16 = 6 << 8;
 /// `Optional`: `Optional<` is plain, its `<` no operator.
 const W_OPTIONAL: u16 = 7 << 8;
+/// `class`, `struct`, …: a type's name follows.
+const W_TYPE: u16 = 8 << 8;
+/// `init`, `deinit`, `subscript`: a declaration's in a type's body.
+const W_INIT: u16 = 9 << 8;
 
 /// The words bat's grammar names, each with what its first pattern in `main`'s order makes
 /// of it.
@@ -340,15 +392,18 @@ const WORD_LIST: &[(&[u8], u16)] = &[
     // declaration
     (b"import", W_IMPORT | K_DECLARATION),
     (b"func", W_FUNC | STORAGE),
-    // storage-type
+    // storage-type: `var` and `let` alone are it with no action ([`Scan::name`])
     (b"var", STORAGE),
     (b"let", STORAGE),
-    (b"class", STORAGE),
-    (b"enum", STORAGE),
-    (b"struct", STORAGE),
-    (b"protocol", STORAGE),
-    (b"extension", STORAGE),
-    (b"typealias", STORAGE),
+    (b"class", W_TYPE | STORAGE),
+    (b"enum", W_TYPE | STORAGE),
+    (b"struct", W_TYPE | STORAGE),
+    (b"protocol", W_TYPE | STORAGE),
+    (b"extension", W_TYPE | STORAGE),
+    (b"typealias", W_TYPE | STORAGE),
+    // plain in bat's grammar, which has neither
+    (b"actor", W_TYPE),
+    (b"associatedtype", W_TYPE),
     // keyword: branch-statement-keyword
     (b"if", K_IF),
     (b"else", K_IF),
@@ -396,9 +451,9 @@ const WORD_LIST: &[(&[u8], u16)] = &[
     (b"fileprivate", W_ACCESS | K_ACCESS),
     (b"private", W_ACCESS | K_ACCESS),
     // keyword.declaration
-    (b"deinit", K_DECLARATION),
-    (b"init", K_DECLARATION),
-    (b"subscript", K_DECLARATION),
+    (b"deinit", W_INIT | K_DECLARATION),
+    (b"init", W_INIT | K_DECLARATION),
+    (b"subscript", W_INIT | K_DECLARATION),
     (b"throws", K_DECLARATION),
     (b"rethrows", K_DECLARATION),
     // keyword.statement
@@ -477,14 +532,13 @@ static INFO: [u16; N + 1] = {
 const F_PAREN: u8 = 1;
 /// `{` … `}`.
 const F_BRACE: u8 = 2;
-/// A string's `\(` … `)`: the string a `"` one.
+/// A string's `\(` … `)`, a raw one's `\#(` … `)`: the string a `"` one, its `#`s in
+/// [`Scan::raws`].
 const F_INTERP: u8 = 3;
-/// A multi-line string's `\(` … `)`.
+/// A multi-line string's.
 const F_INTERP_MULTI: u8 = 4;
-/// A raw string's `\#(` … `)`, its `#`s in [`Scan::raws`].
-const F_INTERP_RAW: u8 = 5;
-/// A raw multi-line string's.
-const F_INTERP_RAW_MULTI: u8 = 6;
+/// A type's body, `{` … `}`: a `var` or `let` right in it is a member.
+const F_TYPE: u8 = 5;
 /// An attribute's arguments, `@name(` … `)`.
 const F_ATTR: u8 = 7;
 /// A function's parameters, `func name(` … `)`.
@@ -605,9 +659,11 @@ struct Scan<'b, 'c, K: Sink> {
     frames: u128,
     /// How many frames are open, up to 255.
     depth: u8,
-    /// The `#`s of the raw strings whose interpolations are open, a byte each, the innermost
-    /// lowest.
+    /// The `#`s of the strings whose interpolations are open, a byte each (0 for one that isn't
+    /// raw), the innermost lowest.
     raws: u32,
+    /// A type's head is open, from its name to its body's `{`.
+    typed: bool,
     /// What the line starts in ([`M_CODE`]…).
     mode: u8,
     /// An open block comment's depth.
@@ -632,6 +688,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             frames: 0,
             depth: 0,
             raws: 0,
+            typed: false,
             mode: M_CODE,
             nest: 0,
             hashes: 0,
@@ -643,8 +700,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// The scan's fields from `state`: the frames in its levels and the first two withs, the
-    /// raw strings' `#`s in the next four, the comment's depth and the string's `#`s in the next
-    /// two, the mode in [`State::arg`]'s low three bits and a multi-line regex's state above.
+    /// interpolated strings' `#`s in the next four, the comment's depth and the string's `#`s in
+    /// the next two, a type's open head in the eleventh, the mode in [`State::arg`]'s low three bits
+    /// and a multi-line regex's state above.
     #[inline(always)]
     fn load(&mut self, state: &State) {
         let mut w = [0u8; 16];
@@ -660,6 +718,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.hashes = state.withs[7];
         self.mode = (state.arg & 7) as u8;
         self.re = (state.arg >> 3) as u8 & regex::STATE;
+        self.typed = state.withs[10] != 0;
     }
 
     /// The state the scan's last line left: every field as it is, so a block lexes as its
@@ -675,6 +734,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         s.withs[6] = self.nest;
         s.withs[7] = self.hashes;
         s.depth = self.depth;
+        // past markdown's own bytes (its `B1`, `B2`)
+        s.withs[10] = u8::from(self.typed);
         s.arg = u16::from(self.mode) | u16::from(self.re) << 3;
         s
     }
@@ -788,12 +849,15 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 A_RPAREN => self.rparen(p),
                 A_LBRACE => {
-                    self.push(F_BRACE);
+                    self.push(if self.typed { F_TYPE } else { F_BRACE });
+                    self.typed = false;
                     p + 1
                 }
                 A_RBRACE => {
                     match self.top() {
-                        F_BRACE => self.pop(),
+                        // 0, a level lost past 32: closed all the same, so that what follows a
+                        // deep one stands at its own depth again
+                        F_BRACE | F_TYPE | 0 => self.pop(),
                         F_BODY => {
                             self.pop();
                             self.put(p, p + 1, BODY_END);
@@ -828,7 +892,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     #[inline(always)]
     fn rparen(&mut self, p: usize) -> usize {
         match self.top() {
-            F_PAREN => {
+            // 0, a level lost past 32
+            F_PAREN | 0 => {
                 self.pop();
                 p + 1
             }
@@ -846,18 +911,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     p + 1
                 }
             }
-            F_INTERP | F_INTERP_MULTI | F_INTERP_RAW | F_INTERP_RAW_MULTI => {
-                let f = self.top();
+            f @ (F_INTERP | F_INTERP_MULTI) => {
                 self.pop();
                 self.put(p, p + 1, INTERP_END);
-                let raw = if f >= F_INTERP_RAW {
-                    let h = self.raws as u8;
-                    self.raws >>= 8;
-                    h
-                } else {
-                    0
-                };
-                self.string(p + 1, raw, f == F_INTERP_MULTI || f == F_INTERP_RAW_MULTI)
+                let raw = self.raws as u8;
+                self.raws >>= 8;
+                self.string(p + 1, raw, f == F_INTERP_MULTI)
             }
             _ => p + 1,
         }
@@ -880,12 +939,91 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
         if w != 0 {
             self.put_hot(p, e, w);
+            // `var`, `let`
+            if w == STORAGE && (self.depth == 0 || self.top() == F_TYPE) {
+                return self.fields(p, e);
+            }
         }
         e
     }
 
+    /// `var` or `let` at `p..e` right in a type's body or at the top level: the names it declares
+    /// up to the first with a type or a value (`let x, y: Int`). Not a condition's at the top
+    /// level (`if let x`), nor a tuple's.
+    #[inline(never)]
+    fn fields(&mut self, p: usize, e: usize) -> usize {
+        let b = self.b;
+        if self.depth == 0 && in_condition(b, p) {
+            return e;
+        }
+        let mut at = e;
+        let mut s = skip_spaces(b, e);
+        while let Some(ne) = declared_name(b, s) {
+            let w = WORDS.value(&b[s..ne], &INFO);
+            let kind = match w & 0xff {
+                0 if w != W_OPTIONAL && &b[s..ne] != b"_" => FIELD,
+                K_OTHER => FIELD_OTHER,
+                K_OPERATOR => FIELD_OPERATOR,
+                K_MODIFIER => FIELD_MODIFIER,
+                K_ACCESS => FIELD_ACCESS,
+                _ => break,
+            };
+            self.put(s, ne, kind);
+            at = ne;
+            let q = skip_spaces(b, ne);
+            if b.get(q) != Some(&b',') {
+                break;
+            }
+            s = skip_spaces(b, q + 1);
+        }
+        at
+    }
+
+    /// The name after a type's keyword at `p..e` (`struct P`, `extension A.B`), and its head open
+    /// up to its body's `{`, for a type that has one.
+    #[inline(never)]
+    fn type_name(&mut self, p: usize, e: usize) -> usize {
+        let b = self.b;
+        let mut s = skip_spaces(b, e);
+        // `.class` a member's name
+        if s == e || p > 0 && b[p - 1] == b'.' {
+            return e;
+        }
+        let (kind, holds) = type_kind(&b[p..e]);
+        // `extension [Key: Value] {`: a body, and no name
+        if b.get(s) == Some(&b'[') && &b[p..e] == b"extension" {
+            self.typed = true;
+        }
+        let mut at = e;
+        while let Some(ne) = declared_name(b, s) {
+            let w = WORDS.value(&b[s..ne], &INFO);
+            let own = match w & 0xff {
+                0 => 0,
+                SUPPORT_TYPE => 1,
+                K_OTHER_STATEMENT if &b[s..ne] == b"Type" => 2,
+                // `class func`, `class var`
+                _ => break,
+            };
+            self.typed = holds;
+            // `extension Array<Int>`: the scan's, its `<` too
+            if w != 0 && b.get(ne) == Some(&b'<') {
+                break;
+            }
+            self.put(s, ne, kind + own);
+            at = ne;
+            if b.get(ne) != Some(&b'.') || declared_name(b, ne + 1).is_none() {
+                break;
+            }
+            self.put(ne, ne + 1, POSTFIX);
+            at = ne + 1;
+            s = at;
+        }
+        at
+    }
+
     /// A word `b[p..e]` whose pattern reads past it (`w`'s action): `func`'s declaration,
-    /// `import`'s path, `private(set)`, `as?`, `Array<`, `Dictionary<`, `Optional<`.
+    /// `import`'s path, `private(set)`, `as?`, `Array<`, `Dictionary<`, `Optional<`, a type's
+    /// keyword; or one that a type's body declares (`init`).
     #[inline(never)]
     fn word_action(&mut self, p: usize, e: usize, w: u16) -> usize {
         let b = self.b;
@@ -902,6 +1040,18 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.head(ne, false)
             }
             W_IMPORT => self.import(p, e),
+            W_TYPE => {
+                if kind != 0 {
+                    self.put(p, e, kind);
+                }
+                self.type_name(p, e)
+            }
+            W_INIT => {
+                // not `= .init(`, `Foo.init(`
+                let own = self.top() == F_TYPE && !(p > 0 && b[p - 1] == b'.');
+                self.put(p, e, if own { INIT } else { kind });
+                e
+            }
             W_ACCESS => {
                 let e = if b[e..].starts_with(b"(set)") {
                     e + 5
@@ -1358,11 +1508,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.k.reopen(self.out, 16);
     }
 
-    /// A string's opening quote at `q`, its `#`s from `s`: `"""` a multi-line one.
+    /// A string's opening quote at `q`, its `#`s from `s`: `"""` a multi-line one, but a raw one's
+    /// where the line closes it, as Swift's lexer has it (`#"""#`, a `"`).
     #[inline(always)]
     fn quote(&mut self, s: usize, q: usize, raw: u8) -> usize {
         let b = self.b;
-        if b.get(q + 1..q + 3) == Some(b"\"\"") {
+        if b.get(q + 1..q + 3) == Some(b"\"\"") && !(raw > 0 && raw_closes(b, q + 2, raw)) {
             self.put(s, q + 3, STRING);
             self.string(q + 3, raw, true)
         } else {
@@ -1408,15 +1559,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     match b.get(q) {
                         Some(b'(') => {
                             self.put(p, q + 1, INTERP_BEGIN);
-                            self.push(match (raw > 0, multi) {
-                                (false, false) => F_INTERP,
-                                (false, true) => F_INTERP_MULTI,
-                                (true, false) => F_INTERP_RAW,
-                                (true, true) => F_INTERP_RAW_MULTI,
-                            });
-                            if raw > 0 {
-                                self.raws = self.raws << 8 | u32::from(raw);
-                            }
+                            self.push(if multi { F_INTERP_MULTI } else { F_INTERP });
+                            self.raws = self.raws << 8 | u32::from(raw);
                             self.mode = M_CODE;
                             return q + 1;
                         }
@@ -1605,6 +1749,49 @@ fn func_name(b: &[u8], e: usize) -> Option<(usize, usize)> {
 fn quoted_end(b: &[u8], p: usize) -> Option<usize> {
     let e = p + 2 + b.get(p + 2..)?.iter().position(|&c| c == b'`')?;
     (b[p + 1] != b'`').then_some(e + 1)
+}
+
+/// Whether a raw string's closing `"` and `raw` `#`s are at `p` or after it on the line.
+#[cold]
+fn raw_closes(b: &[u8], p: usize, raw: u8) -> bool {
+    (p..b.len()).any(|i| b[i] == b'"' && hashes_at(b, i + 1, raw))
+}
+
+/// Where the name a declaration gives at `s` ends: a word, or a quoted one.
+#[inline(always)]
+fn declared_name(b: &[u8], s: usize) -> Option<usize> {
+    if b.get(s) == Some(&b'`') {
+        quoted_end(b, s)
+    } else {
+        is_word_starting(b, s).then(|| word_end(b, s))
+    }
+}
+
+/// The kind of the name after a type's keyword `w`, and whether a body follows its head.
+fn type_kind(w: &[u8]) -> (u16, bool) {
+    let (i, holds) = match w {
+        b"class" => (0, true),
+        b"struct" => (1, true),
+        b"enum" => (2, true),
+        b"protocol" => (3, true),
+        b"extension" => (4, true),
+        b"actor" => (5, true),
+        b"typealias" => (6, false),
+        // `associatedtype`
+        _ => (7, false),
+    };
+    (TYPE_NAME + 3 * i, holds)
+}
+
+/// Whether the `let` or `var` at `p` binds in a condition or a pattern: after `if`, `guard`,
+/// `while`, `case` or `for`, or the condition's `,`.
+fn in_condition(b: &[u8], p: usize) -> bool {
+    let t = b[..p].trim_ascii_end();
+    let s = t
+        .iter()
+        .rposition(|&c| !WORD[usize::from(c)])
+        .map_or(0, |i| i + 1);
+    t.last() == Some(&b',') || matches!(&t[s..], b"if" | b"guard" | b"while" | b"case" | b"for")
 }
 
 /// A piece of an import's path at `p`: a word, or an operator's characters; where it ends.
@@ -1954,6 +2141,27 @@ mod tests {
         );
     }
 
+    /// A raw string of quotes the line closes isn't a multi-line one, whose text would run on.
+    #[test]
+    fn raw_strings_of_quotes() {
+        let l = [
+            r###"f(#"""#, with: #"\""#); g(##""" "# a"##)"###,
+            "let after = 1",
+        ];
+        const S: &str = "string.quoted.double.swift";
+        for s in [r##"#"""#"##, r##"#"\""#"##, r###"##""" "# a"##"###] {
+            has(&l, s, S);
+        }
+        has(&l, "let", "storage.type.swift");
+        let l = [
+            "let m = #\"\"\"",
+            "  let inside = \"#",
+            "  \"\"\"#; let n = 1",
+        ];
+        has(&l, "  let inside = \"#", S);
+        has(&l, "1", "constant.numeric.integer.decimal.swift");
+    }
+
     #[test]
     fn operators_numbers_and_regexes() {
         let l = [
@@ -2109,6 +2317,125 @@ mod tests {
         );
     }
 
+    /// What a file declares, each name in ada's scope around bat's (X-215); a local, a name bound
+    /// by a condition, a parent, a call, a member's `.init` in bat's alone.
+    #[test]
+    fn declared_names() {
+        const F: &str = "variable.other.member.declaration.swift";
+        let l = [
+            "let top = 1, unlisted = 2",
+            "if let bound = top { }",
+            "@MainActor public final class Foo<T: Q>: Base,",
+            "    Other where T: Third {",
+            "    @Published private(set) var count = 0",
+            "    let a, left: CGFloat",
+            "    var prefix: Int, optional: Int?, open = true",
+            "    static let shared = Foo.init(x)",
+            "    let dotted: Foo = .init(x)",
+            "    var `default`: Int { let inGetter = 1; return inGetter }",
+            "    let made: Foo = { let inClosure = \"\\(1)\"; return inClosure }()",
+            "    required convenience init?(coder: C) { let inInit = 1; self.init() }",
+            "    subscript(i: Int) -> Int { let inSub = 1 }",
+            "    deinit { }",
+            "    func go(b: Int) -> Int { var inFunc = b; struct InFunc { var deep = 1 } }",
+            "    class func make() { }",
+            "    enum Nested { case one, two }",
+            "    let afterNested = 1",
+            "}",
+            "extension Foo.Nested: Sendable { var inExt: Int { 1 } }",
+            "extension String { }",
+            "extension Array<Int> { var inArray: Int { 1 } }",
+            "extension [Int: Q] { var inSugar: Int { 1 } }",
+            "enum Type { case t; static let inType = 1 }",
+            "protocol P: class { associatedtype Item; var req: Int { get } }",
+            "actor Store { var inActor = 1 }",
+            "typealias Alias<T> = [T]",
+            "case .class: actor.run(); x.protocol = 1",
+        ];
+        for n in [
+            "top",
+            "count",
+            "a",
+            "shared",
+            "dotted",
+            "`default`",
+            "made",
+            "deep",
+            "afterNested",
+            "inExt",
+            "inArray",
+            "inSugar",
+            "inType",
+            "req",
+            "inActor",
+        ] {
+            has(&l, n, F);
+        }
+        has(&l, "left", &format!("{F} keyword.other.swift"));
+        has(&l, "prefix", &format!("{F} keyword.other.operator.swift"));
+        for (n, kind) in [
+            ("Foo", "class"),
+            ("InFunc", "struct"),
+            ("Nested", "enum"),
+            ("Foo", "extension"),
+            ("Nested", "extension"),
+            ("P", "protocol"),
+            ("Item", "associatedtype"),
+            ("Store", "actor"),
+            ("Alias", "alias"),
+        ] {
+            has(&l, n, &format!("entity.type.{kind}.swift"));
+        }
+        has(
+            &l,
+            "String",
+            "entity.type.extension.swift support.type.swift",
+        );
+        let got = of(&l);
+        let inits = got
+            .iter()
+            .filter(|(_, s)| s == "entity.type.function.swift keyword.declaration.swift")
+            .map(|(t, _)| t.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(inits, ["init", "subscript", "deinit"]);
+        for n in [
+            "unlisted",
+            "bound",
+            "Base",
+            "Other",
+            "Third",
+            "inGetter",
+            "inClosure",
+            "inInit",
+            "inSub",
+            "inFunc",
+            "one",
+            "actor",
+        ] {
+            lacks(&l, n);
+        }
+    }
+
+    /// Levels past the frames' close as the others do, so the top level after them is one again;
+    /// the body they were in, its frame lost, lists no more.
+    #[test]
+    fn declared_names_after_a_deep_tree() {
+        let deep = format!("  let w = {}{}", "f({".repeat(20), "})".repeat(20));
+        let l = [
+            "class A {",
+            &deep,
+            "  var field = 1",
+            "  func f() { var local = 1 }",
+            "}",
+            "let top = 1",
+        ];
+        for n in ["w", "top"] {
+            has(&l, n, "variable.other.member.declaration.swift");
+        }
+        lacks(&l, "field");
+        lacks(&l, "local");
+    }
+
     /// `text` a line at a time on the line API: each line's spans and the state after it.
     fn lines(text: &str) -> Vec<(Vec<crate::Span>, State)> {
         let mut state = State::default();
@@ -2132,7 +2459,7 @@ mod tests {
             "let a = {deep}\n))\nlet r = {raws}\n) \"# ) \"# ) \"# ) \"# ) \"# ) \"#\n\
              /* a /* b /* c\n*/ */ d */ x\n##\"\"\"\n  \"\"\" \\##(f(\n  1)) \n\"\"\"## y\n\
              let e = ##/\n  (a /# b\n  [x\n ]) /## z\nfunc f<T>(\n  a: T\n) -> Int\n  where T: P\n{{\n}}\n\
-             func g()\nlet h = 1\n"
+             func g()\nlet h = 1\nclass A:\n  B\n{{\n  var x\n  struct\n  C {{\n  }}\n}}\n"
         );
         let one = lines(&text);
         let mut state = State::default();
@@ -2170,6 +2497,11 @@ mod tests {
             "Array<",
             "a.b ?? ",
             "import a.",
+            "let a, ",
+            "let `",
+            "class A.",
+            "struct A { ",
+            "if let ",
         ] {
             let l = unit.repeat(20_000);
             let t = std::time::Instant::now();

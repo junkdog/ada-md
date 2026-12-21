@@ -9,6 +9,12 @@
 //! a line's end are a mode ([`Scan::mode`]). Kinds are bat's leaves, and a few of ada's own where
 //! bat has none (`late`, `required`, Dart 3's class modifiers, a symbol).
 //!
+//! What a file declares, for ada's `o` (X-214), carries a scope of ada's own around the name's: a
+//! type's, a function's or constructor's (a call's name has bat's alone) and a field's or a
+//! top-level variable's. Dart's types don't nest, so they all stand at one level, the file's or
+//! a type's body's ([`Scan::level`]); what the declaration there has reached is a byte
+//! ([`Scan::decl`]).
+//!
 //! Dart's reading where bat's grammar has none or derails: a `'…'` or `"…"` string ends with its
 //! line (bat runs it on to the file's end); a `${…}` is code to its own `}`, past braces and
 //! strings inside it (bat's `\$\{[^{}]+\}` reads none with a brace in it, and its quotes then end
@@ -37,7 +43,7 @@ use crate::{Out, State};
 const SOL: bool = option_env!("ADA_PARSE_X169_SOL").is_some();
 
 /// The leaves: a token's scopes.
-const LEAF_LIST: [&str; 61] = [
+const LEAF_LIST: [&str; 76] = [
     "",
     // comments
     "comment.line.double-slash.dart",
@@ -104,6 +110,24 @@ const LEAF_LIST: [&str; 61] = [
     "punctuation.comma.dart",
     "punctuation.terminator.dart",
     "punctuation.dot.dart",
+    // a name where it's declared (X-214): ada's scope, which colors as plain text in every theme,
+    // around bat's, so its color is as it was
+    "variable.other.member.declaration.dart",
+    "variable.other.member.declaration.dart support.class.dart",
+    "entity.type.function.dart",
+    "entity.type.function.dart support.class.dart",
+    "entity.type.function.dart entity.name.function.dart",
+    // a type's, by [`D_CLASS`] and on: not capitalized, capitalized
+    "entity.type.class.dart",
+    "entity.type.class.dart support.class.dart",
+    "entity.type.enum.dart",
+    "entity.type.enum.dart support.class.dart",
+    "entity.type.mixin.dart",
+    "entity.type.mixin.dart support.class.dart",
+    "entity.type.extension.dart",
+    "entity.type.extension.dart support.class.dart",
+    "entity.type.alias.dart",
+    "entity.type.alias.dart support.class.dart",
 ];
 
 crate::strs!(static LEAVES = LEAF_LIST);
@@ -149,6 +173,13 @@ const LOGICAL: u16 = 57;
 const COMMA: u16 = 58;
 const TERMINATOR: u16 = 59;
 const DOT: u16 = 60;
+/// A field's name or a top-level variable's; one past it capitalized.
+const FIELD: u16 = 61;
+/// A declared function's name of `_`s alone; one past it capitalized (a constructor's).
+const DECLARED: u16 = 63;
+const DECLARED_FUNCTION: u16 = 65;
+/// A type's name: two a [`Scan::decl`] from [`D_CLASS`], one past each capitalized.
+const TYPE_NAME: u16 = 66;
 
 /// The text leaf of a string of kind `sk` (quote, raw; its embed's bits ignored).
 #[inline(always)]
@@ -157,7 +188,7 @@ const fn str_leaf(sk: u8) -> u16 {
 }
 
 /// A regex's kinds in a string of each kind (`sk & 7`), then SQL's.
-const RE_BASE: u16 = 64;
+const RE_BASE: u16 = 80;
 const _: () = assert!(LEAVES.len() <= RE_BASE as usize);
 const SQL_BASE: u16 = RE_BASE + 8 * regex::KINDS as u16;
 
@@ -268,6 +299,8 @@ const W_REGEXP: u16 = 12 << 8;
 const W_SQL_DOT: u16 = 13 << 8;
 /// A SQL method with a receiver or without (drift's `customSelect(` in a database's class).
 const W_SQL: u16 = 14 << 8;
+/// `class`, `enum`: reserved, a type's name after it.
+const W_TYPE_DECL: u16 = 15 << 8;
 
 /// The words, each with what it is.
 const WORD_LIST: &[(&[u8], u16)] = &[
@@ -291,8 +324,8 @@ const WORD_LIST: &[(&[u8], u16)] = &[
     (b"throw", W_RESERVED | CATCH),
     (b"rethrow", W_RESERVED | CATCH),
     (b"new", W_RESERVED | NEW),
-    (b"class", W_RESERVED | DECLARATION),
-    (b"enum", W_RESERVED | DECLARATION),
+    (b"class", W_TYPE_DECL | DECLARATION),
+    (b"enum", W_TYPE_DECL | DECLARATION),
     (b"extends", W_RESERVED | DECLARATION),
     (b"with", W_RESERVED | DECLARATION),
     (b"is", W_RESERVED | IS),
@@ -436,9 +469,33 @@ const M_COMMENT: u8 = 1;
 const M_DOC: u8 = 2;
 /// A triple-quoted string ([`Scan::aux`] its kind).
 const M_STR: u8 = 3;
-/// [`State::arg`]'s bits beside the mode: in a dartdoc's fenced code; in a directive.
+/// [`State::arg`]'s bit beside the mode: in a dartdoc's fenced code. Its high byte is
+/// [`Scan::decl`].
 const FENCE: u16 = 4;
-const DIRECTIVE: u16 = 8;
+
+// What the declaration at the member level has reached ([`Scan::decl`]).
+/// Its modifiers and type: a name before `;`, `=` or `,` is a field's, before `(` a function's.
+const D_OPEN: u8 = 0;
+/// A variable's value, past its `=`: after a `,` the next one's name may follow.
+const D_VALUE: u8 = 1;
+/// What declares nothing up to its `;`: a function's `=> …`, a constructor's initializers, an
+/// enum's constants.
+const D_REST: u8 = 2;
+/// A directive (`import … ;`): `as`, `show`, `hide`, `deferred`, `of` its keywords.
+const D_DIRECTIVE: u8 = 3;
+/// A type's head past its name, up to its body's `{`.
+const D_HEAD: u8 = 4;
+/// An enum's: its body starts with its constants.
+const D_ENUM_HEAD: u8 = 5;
+/// `extension<T>`: what it's `on` names it.
+const D_UNNAMED: u8 = 6;
+/// `class` or `extension type`, `enum`, `mixin`, `extension`, `typedef`: the name follows.
+const D_CLASS: u8 = 7;
+const D_ENUM: u8 = 8;
+const D_MIXIN: u8 = 9;
+const D_EXTENSION: u8 = 10;
+const D_ALIAS: u8 = 11;
+const _: () = assert!(TYPE_NAME as usize + 2 * (D_ALIAS - D_CLASS + 1) as usize == LEAVES.len());
 
 /// Lex `b`, a line of Dart without its `\n`, from `state`.
 #[inline(never)]
@@ -539,11 +596,13 @@ struct Scan<'b, 'c, K: Sink> {
     inter: u8,
     /// In a dartdoc's fenced code (```` ``` ````).
     fence: bool,
-    /// In a directive (`import … ;`): `as`, `show`, `hide`, `deferred`, `of` its keywords.
-    dir: bool,
     /// The interpolated name's leaf of the innermost open interpolation's string, 0 for none:
     /// a plain name in `${…}` is its (bat's `variable.parameter`). Found from the frames.
     ipar: u16,
+    /// The depth declarations stand at: 0, the file's, or 1 in a type's body.
+    level: u8,
+    /// What the declaration at [`Scan::level`] has reached ([`D_OPEN`]…).
+    decl: u8,
     // The line's own, reset at its start:
     /// The previous significant token ([`P_START`]…).
     prev: u8,
@@ -688,6 +747,45 @@ fn generic_call(b: &[u8], p: usize) -> bool {
     false
 }
 
+/// The kind of a declared function's name `b[p..e]`: a constructor's capitalized, one of `_`s
+/// and `$`s alone plain, as bat reads them.
+fn function_kind(b: &[u8], p: usize, e: usize) -> u16 {
+    if capitalized(b, p, e) {
+        DECLARED + 1
+    } else if b[p..e].iter().all(|&c| matches!(c, b'_' | b'$')) {
+        DECLARED
+    } else {
+        DECLARED_FUNCTION
+    }
+}
+
+/// Whether `b[p..e]` after `typedef` is the name it gives, no `=` right after it: `F<T> = …`, or
+/// the older `int F(int a)`, `T F<T>(T a)`.
+#[cold]
+fn alias_name(b: &[u8], p: usize, e: usize) -> bool {
+    match b.get(e) {
+        Some(b'(') => &b[p..e] != b"Function",
+        Some(b'<') => {
+            let mut depth = 0u32;
+            // as far as [`generic_call`] looks
+            for (i, &c) in b[e..].iter().take(256).enumerate() {
+                match c {
+                    b'<' => depth += 1,
+                    b'>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return matches!(next_byte(b, e + i + 1), b'=' | b'(');
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     #[inline(always)]
     fn new(b: &'b [u8], out: &'b mut Out<'c>, k: K) -> Self {
@@ -701,8 +799,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             sqls: 0,
             inter: 0,
             fence: false,
-            dir: false,
             ipar: 0,
+            level: 0,
+            decl: D_OPEN,
             prev: P_START,
             call: 0,
             sql: sql::Embedded {
@@ -716,7 +815,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
 
     /// The scan's fields from `state`: the frames in its levels and the first two withs, the
     /// embed's context, the SQL call's argument, the mode's depth or kind and the open
-    /// interpolations in the next four, the mode and its bits in [`State::arg`].
+    /// interpolations in the next four, the members' level in the eighth, the mode, its bit and
+    /// the declaration's byte in [`State::arg`].
     #[inline(always)]
     fn load(&mut self, state: &State) {
         let mut w = [0u8; 16];
@@ -731,7 +831,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.inter = state.withs[5];
         self.mode = (state.arg & 3) as u8;
         self.fence = state.arg & FENCE != 0;
-        self.dir = state.arg & DIRECTIVE != 0;
+        self.decl = (state.arg >> 8) as u8;
+        self.level = state.withs[7];
         self.ipar = if self.inter != 0 { self.find_ipar() } else { 0 };
     }
 
@@ -748,10 +849,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         s.withs[3] = self.sqls;
         s.withs[4] = self.aux;
         s.withs[5] = self.inter;
+        s.withs[7] = self.level;
         s.depth = self.depth;
-        s.arg = u16::from(self.mode)
-            | if self.fence { FENCE } else { 0 }
-            | if self.dir { DIRECTIVE } else { 0 };
+        s.arg =
+            u16::from(self.mode) | if self.fence { FENCE } else { 0 } | u16::from(self.decl) << 8;
         s
     }
 
@@ -894,6 +995,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 A_LPAREN => self.lparen(p),
                 A_RPAREN => self.rparen(p),
                 A_LBRACE => {
+                    if self.decl >= D_HEAD && self.depth == 0 {
+                        self.type_body();
+                    }
                     self.push(F_BRACE);
                     self.prev = P_START;
                     p + 1
@@ -909,7 +1013,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 A_SEMI => {
                     self.put_hot(p, p + 1, TERMINATOR);
                     self.prev = P_START;
-                    self.dir = false;
+                    if self.depth == self.level {
+                        self.decl = D_OPEN;
+                    }
                     p + 1
                 }
                 A_AT => self.annotation(p),
@@ -943,8 +1049,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let (n, kind) = match c {
             b'=' => match c1 {
                 b'=' => (2, COMPARISON),
-                b'>' => (2, CLOSURE),
-                _ => (1, ASSIGN),
+                b'>' => {
+                    self.reach(D_REST);
+                    (2, CLOSURE)
+                }
+                _ => {
+                    self.reach(D_VALUE);
+                    (1, ASSIGN)
+                }
             },
             b'!' => {
                 if c1 == b'=' {
@@ -1004,7 +1116,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     (1, TERNARY)
                 }
             }
-            b':' => (1, TERNARY),
+            b':' => {
+                // at the member level a constructor's initializers
+                self.reach(D_REST);
+                (1, TERNARY)
+            }
             // `*`, `%`
             _ => {
                 if c1 == b'=' {
@@ -1078,6 +1194,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let mut f = self.top();
         if !is_paren_frame(f) {
             if f != F_BRACKET || self.depth == 0 {
+                self.lost(f);
                 return p + 1;
             }
             // what the parenthesis left open
@@ -1103,6 +1220,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let mut f = self.top();
         if f != F_BRACKET {
             if !is_paren_frame(f) || self.depth == 0 {
+                self.lost(f);
                 return p + 1;
             }
             while is_paren_frame(f) && self.depth > 0 {
@@ -1125,15 +1243,156 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let mut f = self.top();
         if f == F_BRACE {
             self.pop();
-            return p + 1;
+        } else {
+            if !is_interp(f) {
+                f = self.unwind_brace();
+            }
+            if is_interp(f) {
+                return self.interp_close(p, f);
+            }
         }
-        if !is_interp(f) {
-            f = self.unwind_brace();
-        }
-        if is_interp(f) {
-            return self.interp_close(p, f);
+        if self.depth <= self.level {
+            self.closed(p);
         }
         p + 1
+    }
+
+    /// A bracket's end where the innermost level is one lost past [`LEVELS`] (`f`, its frame,
+    /// 0): the level is closed all the same, so that what follows a deep widget tree stands at
+    /// its own depth again.
+    #[inline(always)]
+    fn lost(&mut self, f: u8) {
+        if f == 0 {
+            self.pop();
+        }
+    }
+
+    // ---- what a file declares (X-214) ----
+
+    /// The declaration at the member level has reached `d`, if a name could still come.
+    #[inline(always)]
+    fn reach(&mut self, d: u8) {
+        if self.depth == self.level && self.decl == D_OPEN {
+            self.decl = d;
+        }
+    }
+
+    /// The `{` of a type's body, at the file's level.
+    #[cold]
+    fn type_body(&mut self) {
+        self.level = 1;
+        self.decl = if matches!(self.decl, D_ENUM | D_ENUM_HEAD) {
+            D_REST
+        } else {
+            D_OPEN
+        };
+    }
+
+    /// A `}` at `p` closed to the member level, or the type's body itself: a declaration may
+    /// start after it, unless the `}` was a value's (`= {…};`, `= {…}.x`).
+    #[inline(never)]
+    fn closed(&mut self, p: usize) {
+        let c = next_byte(self.b, p + 1);
+        if self.depth < self.level {
+            self.level = 0;
+            self.decl = D_OPEN;
+        } else if is_name_start(c) || matches!(c, b'\n' | b'}' | b'/' | b'@') {
+            self.decl = D_OPEN;
+        }
+    }
+
+    /// The name `b[p..e]` at the member level, no keyword: where it is declared there, written
+    /// as such and where the scan goes on; 0 for one that isn't (a type, a parent, a value's).
+    #[inline(never)]
+    fn declared(&mut self, p: usize, e: usize) -> usize {
+        let b = self.b;
+        if self.prev == P_GETSET {
+            self.prev = P_VALUE;
+            self.put(p, e, function_kind(b, p, e));
+            return e;
+        }
+        if matches!(self.decl, D_REST..=D_UNNAMED) || self.prev == P_DOT {
+            return 0;
+        }
+        let capital = capitalized(b, p, e);
+        let q = skip_blanks(b, e);
+        let c = b.get(q).copied().unwrap_or(b'\n');
+        let assigned = c == b'=' && !matches!(b.get(q + 1), Some(b'=' | b'>'));
+        let kind = match self.decl {
+            d @ D_CLASS..=D_EXTENSION => {
+                self.decl = if d == D_ENUM { D_ENUM_HEAD } else { D_HEAD };
+                TYPE_NAME + 2 * u16::from(d - D_CLASS)
+            }
+            // `typedef F = …`, its `=` on the next line too, `typedef F<T> = …`, `typedef int F(int a)`
+            D_ALIAS if assigned || c == b'\n' || alias_name(b, p, e) => {
+                self.decl = D_REST;
+                if !capital && (b.get(e) == Some(&b'(') || c == b'<' && generic_call(b, e)) {
+                    // `typedef int f(int a)`, a function's color as before
+                    DECLARED_FUNCTION
+                } else {
+                    TYPE_NAME + 2 * u16::from(D_ALIAS - D_CLASS)
+                }
+            }
+            D_OPEN => {
+                let calls = b.get(e) == Some(&b'(') && &b[p..e] != b"Function";
+                // `T first<R>(…)`; a capitalized name before `<` is a type
+                if calls || c == b'<' && !capital && generic_call(b, e) {
+                    self.prev = P_VALUE;
+                    self.put(p, e, function_kind(b, p, e));
+                    return e;
+                }
+                if b.get(e) == Some(&b'.') && self.level == 1 {
+                    return self.named_constructor(p, e);
+                }
+                // `Map<K, V, W> x`: a type's argument
+                let argument =
+                    c == b',' && (p > 0 && b[p - 1] == b'<' || capital && self.prev != P_VALUE);
+                if !(assigned || matches!(c, b';' | b',')) || argument {
+                    return 0;
+                }
+                FIELD
+            }
+            // `int a = 1, b = 2;`
+            D_VALUE if assigned || c == b';' => {
+                let before = b[..p].trim_ascii_end().last();
+                if before != Some(&b',') && !(before.is_none() && assigned) {
+                    return 0;
+                }
+                self.decl = D_OPEN;
+                FIELD
+            }
+            _ => return 0,
+        };
+        self.prev = P_VALUE;
+        self.put(p, e, kind + u16::from(capital));
+        e
+    }
+
+    /// `A.named(` in a type's body, `A` at `p..e`: a constructor's name, both its parts; 0
+    /// for a type's (`ui.Image x`). A part that is a keyword elsewhere (`A.new(`) is left to
+    /// the scan.
+    #[inline(never)]
+    fn named_constructor(&mut self, p: usize, e: usize) -> usize {
+        let b = self.b;
+        let s = e + 1;
+        if !b.get(s).is_some_and(|&c| is_name_start(c)) {
+            return 0;
+        }
+        let ne = name_end(b, s);
+        if b.get(ne) != Some(&b'(') {
+            return 0;
+        }
+        self.put(p, e, DECLARED + u16::from(capitalized(b, p, e)));
+        self.put(e, s, DOT);
+        let w = WORDS.value(&b[s..ne], &INFO);
+        // a built-in identifier is a name after a `.` (`A.of(`)
+        if w != 0 && !(W_SOFT..=W_OPERATOR).contains(&(w & W_ACTION)) {
+            self.prev = P_DOT;
+            return s;
+        }
+        self.put(s, ne, function_kind(b, s, ne));
+        self.prev = P_VALUE;
+        ne
     }
 
     /// A `}` with frames above its brace: they're dropped, if one is open below them; the frame
@@ -1155,6 +1414,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             i += 1;
         }
+        self.lost(self.top());
         0
     }
 
@@ -1258,14 +1518,26 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     #[inline(always)]
     fn plain_name(&mut self, p: usize, e: usize) -> usize {
         let b = self.b;
+        if !SOL && self.depth == self.level {
+            // a type with the name it's given after it declares nothing: the common case, no call
+            let typed = self.decl == D_OPEN
+                && self.prev != P_GETSET
+                && b.get(e) == Some(&b' ')
+                && b.get(e + 1).is_some_and(|&c| is_name_start(c));
+            if !typed {
+                let q = self.declared(p, e);
+                if q != 0 {
+                    return q;
+                }
+            }
+        }
         let c = b.get(e).copied().unwrap_or(b'\n');
-        let getter = self.prev == P_GETSET;
         self.prev = P_VALUE;
         if capitalized(b, p, e) {
             self.put_hot(p, e, CLASS);
             return e;
         }
-        if c == b'(' || getter || (c == b'<' && !SOL && generic_call(b, e)) {
+        if c == b'(' || (c == b'<' && !SOL && generic_call(b, e)) {
             // bat's: a function's name has a small letter first, past `_`s and `$`s
             if !b[p..e].iter().all(|&c| matches!(c, b'_' | b'$')) {
                 self.put_hot(p, e, FUNCTION);
@@ -1303,6 +1575,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         };
         let (keyword, prev) = match action {
             W_SOFT => (!dot && named(), P_OP),
+            W_TYPE_DECL => (true, P_OP),
             W_GETSET => (!dot && named(), P_GETSET),
             W_IMPORT => {
                 // `import 'a.dart'`, `part of x;`, `library;` at the file's level
@@ -1312,12 +1585,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     && self.prev == P_START
                     && (matches!(c, b'\'' | b'"' | b';') || is_name_start(c));
                 if head {
-                    self.dir = true;
+                    self.decl = D_DIRECTIVE;
                 }
                 (head, P_OP)
             }
             W_DIR => {
-                if self.dir && !dot {
+                if self.decl == D_DIRECTIVE && !dot {
                     // `as` too: the import's keyword
                     self.put_hot(p, e, IMPORT);
                     self.prev = P_OP;
@@ -1346,23 +1619,29 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 P_OP,
             ),
             W_TYPE => (self.prev == P_EXT, P_OP),
-            W_EXT => (!dot && named(), P_EXT),
+            // `extension<T> on A<T> {` too, at the file's level
+            W_EXT => (
+                !dot && (named() || self.depth == 0 && b.get(e) == Some(&b'<')),
+                P_EXT,
+            ),
             W_OPERATOR => (
-                !dot && matches!(
-                    next_byte(b, e),
-                    b'=' | b'+'
-                        | b'-'
-                        | b'*'
-                        | b'/'
-                        | b'%'
-                        | b'~'
-                        | b'<'
-                        | b'>'
-                        | b'['
-                        | b'&'
-                        | b'|'
-                        | b'^'
-                ),
+                // `get operator => …`: a getter's name
+                !dot && self.prev != P_GETSET
+                    && matches!(
+                        next_byte(b, e),
+                        b'=' | b'+'
+                            | b'-'
+                            | b'*'
+                            | b'/'
+                            | b'%'
+                            | b'~'
+                            | b'<'
+                            | b'>'
+                            | b'['
+                            | b'&'
+                            | b'|'
+                            | b'^'
+                    ),
                 P_OP,
             ),
             W_REGEXP => {
@@ -1384,6 +1663,21 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if keyword {
             self.put_hot(p, e, leaf);
             self.prev = prev;
+            if self.depth == 0 && leaf == DECLARATION {
+                self.decl = match &b[p..e] {
+                    b"enum" => D_ENUM,
+                    b"mixin" => D_MIXIN,
+                    b"extension" if b.get(e) == Some(&b'<') => D_UNNAMED,
+                    b"extension" => D_EXTENSION,
+                    // `extension type` the second
+                    b"class" | b"type" => D_CLASS,
+                    b"typedef" => D_ALIAS,
+                    _ => self.decl,
+                };
+            } else if self.decl == D_UNNAMED && action == W_SOFT {
+                // its `on`
+                self.decl = D_EXTENSION;
+            }
             return e;
         }
         self.plain_name(p, e)

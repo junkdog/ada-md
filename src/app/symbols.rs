@@ -1,9 +1,9 @@
 //! A source file's definitions (FEAT-034): its types, functions and fields, what `o` lists in
 //! place of headings, as a man page's sections are listed ([`super::manpage`]). They are the
 //! names ada-parse's lexers already mark as a definition's (`entity.name.*`, and the field
-//! declarations a few mark), read by an allowlist of scope families: calls and member accesses
-//! carry none of them. Each has the line the comment above it starts on, for the jump to show
-//! (FEAT-036).
+//! declarations a few mark; Dart's and Swift's in scopes of ada's own), read by an allowlist of
+//! scope families: calls and member accesses carry none of them. Each has the line the comment
+//! above it starts on, for the jump to show (FEAT-036).
 //!
 //! The file is lexed again, on the run API with rules of its own (a rule a definition's kind, one
 //! for comments, none for the rest): [`ada_parse::lex`] would link every scanner's span copy
@@ -136,6 +136,23 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
             | "entity.name.subscription"
             | "entity.name.fragment" => Some(Kind::Function),
             "entity.name.field.definition" => Some(Kind::Field),
+            _ => None,
+        };
+    }
+    if matches!(lang, Lang::Dart | Lang::Swift) {
+        // what they declare has a scope of ada's own beside bat's (X-214, X-215): Dart's
+        // `entity.name.function` is a call's too
+        let (family, _) = scope.rsplit_once('.')?;
+        return match family.strip_prefix("entity.type.") {
+            Some("class" | "actor") => Some(Kind::Class),
+            Some("struct") => Some(Kind::Struct),
+            Some("enum") => Some(Kind::Enum),
+            Some("mixin") => Some(Kind::Trait),
+            Some("protocol") => Some(Kind::Interface),
+            Some("extension") => Some(Kind::Impl),
+            Some("alias" | "associatedtype") => Some(Kind::Type),
+            Some("function") => Some(Kind::Function),
+            _ if family == "variable.other.member.declaration" => Some(Kind::Field),
             _ => None,
         };
     }
@@ -487,7 +504,10 @@ impl Nesting {
     fn new(lang: Lang) -> Self {
         Nesting {
             values: lang == Lang::Scala,
-            continued: matches!(lang, Lang::C | Lang::Cpp | Lang::ObjC | Lang::ObjCpp),
+            continued: matches!(
+                lang,
+                Lang::C | Lang::Cpp | Lang::ObjC | Lang::ObjCpp | Lang::Dart
+            ),
             ..Nesting::default()
         }
     }
@@ -970,6 +990,96 @@ mod tests {
                 (2, "fn", "A"),
                 (2, "fn", "f"),
                 (2, "fn", "A"),
+            ])
+        );
+    }
+
+    /// Dart's types, functions and fields (FEAT-035, X-214): constructors with their names, a
+    /// getter, a file's own variables; not a call, a parent, a local, a constructor's
+    /// initializer, an enum's constants nor what an import shows.
+    #[test]
+    fn dart_definitions() {
+        let text = "import 'a.dart' show Q, r;\ntypedef Cb<T> = void Function(T t);\n\
+                    final provider = Provider<int>((ref) {\n  return make();\n});\n\
+                    class A<T> extends B with C, D implements E<T, int> {\n  A(this.x) : y = 1, super(2);\n  \
+                    const A._();\n  factory A.of(Map m) {\n    final local = m;\n    return build(local);\n  }\n  \
+                    static const int kMax = 3, kMin = 1;\n  final Map<String, List<int>> cache = {\n    'a': [1],\n  };\n  \
+                    late final T x, y;\n  final void Function(int a)? onTap;\n  int get area => x * y;\n  \
+                    @override\n  Widget build(BuildContext context) {\n    return Text('a');\n  }\n}\n\
+                    enum Color { red, green; final int code = 1; }\n\
+                    mixin M on A {}\nextension X on A { void go() => run(); }\nvoid main() => runApp(1);\n";
+        assert_eq!(
+            names("dart", text),
+            own(&[
+                (1, "type", "Cb"),
+                (1, "field", "provider"),
+                (1, "class", "A"),
+                (2, "fn", "A"),
+                (2, "fn", "A._"),
+                (2, "fn", "A.of"),
+                (2, "field", "kMax"),
+                (2, "field", "kMin"),
+                (2, "field", "cache"),
+                (2, "field", "x"),
+                (2, "field", "y"),
+                (2, "field", "onTap"),
+                (2, "fn", "area"),
+                (2, "fn", "build"),
+                (1, "enum", "Color"),
+                (2, "field", "code"),
+                (1, "trait", "M"),
+                (1, "impl", "X"),
+                (2, "fn", "go"),
+                (1, "fn", "main"),
+            ])
+        );
+    }
+
+    /// Swift's types, functions and fields (FEAT-035, X-215), nested ones among them; not a
+    /// local, one a condition binds, a computed property's own, a call nor an enum's cases.
+    #[test]
+    fn swift_definitions() {
+        let text = "import Foundation\nlet top = 1\nif let bound = top as Int? { }\n\
+                    public final class Foo<T>: NSObject,\n    Bar where T: Baz {\n    \
+                    @Published private(set) var count: Int = 0\n    let a, left: CGFloat\n    \
+                    static let shared = Foo.init()\n    var area: Int {\n        let w = 2\n        return w\n    }\n    \
+                    lazy var run: () -> Void = { let inner = 1 }\n    \
+                    init?(raw: String) {\n        let local = raw\n        self.init()\n    }\n    deinit { }\n    \
+                    func go<U>(_ u: U) -> Int {\n        var x = 1\n        return call(x)\n    }\n    \
+                    struct Inner { var deep: Int }\n    class func make() { }\n}\n\
+                    enum E: String { case a, b; var id: Self { self } }\n\
+                    protocol P: AnyObject {\n    associatedtype Item\n    var name: String { get }\n    func f()\n}\n\
+                    extension Foo.Inner: P { }\nextension String { var n: Int { 1 } }\n\
+                    typealias F = (Int) -> Void\nactor Store { var items = [Int]() }\n";
+        assert_eq!(
+            names("swift", text),
+            own(&[
+                (1, "field", "top"),
+                (1, "class", "Foo"),
+                (2, "field", "count"),
+                (2, "field", "a"),
+                (2, "field", "left"),
+                (2, "field", "shared"),
+                (2, "field", "area"),
+                (2, "field", "run"),
+                (2, "fn", "init"),
+                (2, "fn", "deinit"),
+                (2, "fn", "go"),
+                (2, "struct", "Inner"),
+                (3, "field", "deep"),
+                (2, "fn", "make"),
+                (1, "enum", "E"),
+                (2, "field", "id"),
+                (1, "interface", "P"),
+                (2, "type", "Item"),
+                (2, "field", "name"),
+                (2, "fn", "f"),
+                (1, "impl", "Foo.Inner"),
+                (1, "impl", "String"),
+                (2, "field", "n"),
+                (1, "type", "F"),
+                (1, "class", "Store"),
+                (2, "field", "items"),
             ])
         );
     }

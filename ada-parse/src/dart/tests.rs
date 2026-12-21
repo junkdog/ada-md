@@ -61,6 +61,11 @@ fn plain(lines: &[&str], text: &str) {
 
 const SQ: &str = "string.interpolated.single.dart";
 const DQ: &str = "string.interpolated.double.dart";
+/// A name's scope where it's declared (X-214), and bat's inside it.
+const FIELD: &str = "variable.other.member.declaration.dart";
+const DECLARED: &str = "entity.type.function.dart";
+const CLASS_IN: &str = "support.class.dart";
+const FN_IN: &str = "entity.name.function.dart";
 
 #[test]
 fn keywords_and_names() {
@@ -80,7 +85,7 @@ fn keywords_and_names() {
     has(&l, "late", "storage.modifier.dart");
     has(&l, "required", "storage.modifier.dart");
     has(&l, "factory", "keyword.declaration.dart");
-    has(&l, "named", "entity.name.function.dart");
+    has(&l, "named", &format!("{DECLARED} {FN_IN}"));
     has(&l, "async", "keyword.control.dart");
     has(&l, "await", "keyword.control.dart");
     has(&l, "yield", "keyword.control.dart");
@@ -92,7 +97,7 @@ fn keywords_and_names() {
     has(&l, "int", "support.class.dart");
     has(&l, "void", "storage.type.primitive.dart");
     has(&l, "null", "constant.language.dart");
-    has(&l, "f", "entity.name.function.dart");
+    has(&l, "f", &format!("{DECLARED} {FN_IN}"));
 }
 
 /// Built-in identifiers are keywords only where Dart's grammar makes them one (bat's
@@ -125,7 +130,7 @@ fn declarations() {
         "extension E on String {}",
         "static (int, String) pair() => (1, 'a');",
         "switch (x) { case int n when n > 0: break; }",
-        "when(mock.foo()).thenReturn(1);",
+        "void t() { when(mock.foo()).thenReturn(1); }",
         "bool operator ==(Object other) => true;",
         "int get length { return 1; }",
         "set value(int v) {}",
@@ -138,9 +143,10 @@ fn declarations() {
     has(&l, "static", "storage.modifier.dart");
     has(&l, "when", "keyword.control.dart");
     has(&l, "operator", "keyword.declaration.dart");
-    for f in ["length", "value", "name", "pair", "thenReturn"] {
-        has(&l, f, "entity.name.function.dart");
+    for f in ["length", "value", "name", "pair"] {
+        has(&l, f, &format!("{DECLARED} {FN_IN}"));
     }
+    has(&l, "thenReturn", FN_IN);
     // mockito's `when(`: a call
     let m = of(&l[5..6]);
     assert!(
@@ -163,7 +169,7 @@ fn functions() {
     plain(&l, "i");
     plain(&l, "a");
     has(&l, "cast", "entity.name.function.dart");
-    has(&l, "first", "entity.name.function.dart");
+    has(&l, "first", &format!("{DECLARED} {FN_IN}"));
     plain(&l, "n");
 }
 
@@ -357,7 +363,7 @@ fn comments_and_docs() {
         " * fenced ",
         &format!("{DOC} variable.other.source.dart"),
     );
-    plain(&l, "z");
+    has(&l, "z", FIELD);
     has(
         &l,
         "/**/",
@@ -365,7 +371,7 @@ fn comments_and_docs() {
     );
     has(&l, "// line", "comment.line.double-slash.dart");
     has(&l, "  /* b */ still", "comment.block.dart");
-    plain(&l, "w");
+    has(&l, "w", FIELD);
 }
 
 #[test]
@@ -497,7 +503,10 @@ fn a_block_lexes_as_its_lines() {
     assert!(one.iter().any(|(_, s)| s.arg & 3 == u16::from(M_STR)));
     assert!(one.iter().any(|(_, s)| s.arg & 3 == u16::from(M_COMMENT)));
     assert!(one.iter().any(|(_, s)| s.arg & FENCE != 0));
-    assert!(one.iter().any(|(_, s)| s.arg & DIRECTIVE != 0));
+    assert!(
+        one.iter()
+            .any(|(_, s)| s.arg >> 8 == u16::from(D_DIRECTIVE))
+    );
 }
 
 /// Each construct repeated on one long line lexes in linear time (the guide's mistake 17).
@@ -520,10 +529,167 @@ fn long_lines_are_linear() {
         "'${'${",
         "/*",
         "#",
+        "typedef a<",
+        "class A {} ",
+        "int a = 1, b, ",
+        "= 1,    b",
+        "A.b(){} ",
     ] {
         let line = unit.repeat(20_000);
         let t = std::time::Instant::now();
         let _ = of(&[&line]);
         assert!(t.elapsed().as_secs() < 2, "{unit:?}: {:?}", t.elapsed());
+    }
+}
+
+/// What a file declares, each name in ada's scope around bat's (X-214); what only looks like a
+/// declaration (a type's argument, a parent, a call, a local, an initializer) in bat's alone.
+#[test]
+fn declared_names() {
+    let l = [
+        "import 'a.dart' as pre show Shown, other;",
+        "typedef Pred<T> = bool Function(T t);",
+        "typedef int Old(int a);",
+        "typedef Wrapped",
+        "    = void Function(Pred p);",
+        "final topLevel = make(1), second = 2;",
+        "abstract class Shape<T extends Base> extends Base with M1, M2",
+        "    implements I1, I2 {",
+        "  static const int kOne = 1, kTwo = 2;",
+        "  static const MAX = <String, int>{'a': inMap};",
+        "  final Selector<TA, TB, TC> generic;",
+        "  late final pre.Image image;",
+        "  final void Function(int arg, {bool named})? callback;",
+        "  int x, y;",
+        "  final Very<Long, Type>",
+        "      nextLine = value;",
+        "  Shape(this.x, {required this.y}) : init1 = x, init2 = y {",
+        "    final local = x;",
+        "    call(local);",
+        "  }",
+        "  Shape.origin() : this(0, y: 0);",
+        "  const Shape._();",
+        "  @JsonKey(name: 'n') final int annotated;",
+        "  T first<R>(R r) => r as T;",
+        "  double get area { return inner(x); }",
+        "  set scale(double f) => x *= f;",
+        "  String get operator => '>';",
+        "  Future<void> run() async => await go(x);",
+        "}",
+        "class Alias = Base with M3;",
+        "enum Kind { one, two(2); const Kind([this.v]); final int? v; }",
+        "base mixin Mix on Base { int mixed = 0; }",
+        "extension Ext on Shape { void hop() {} }",
+        "extension type Id(int raw) { int get twice => raw * 2; }",
+        "extension<T extends TA> on Unnamed<T> { int get inUnnamed => 1; }",
+        "class lower_case extends Struct { external int a; }",
+        "void main() { run2(); }",
+        "external int after;",
+    ];
+    for n in [
+        "topLevel",
+        "second",
+        "kOne",
+        "kTwo",
+        "generic",
+        "image",
+        "callback",
+        "x",
+        "y",
+        "nextLine",
+        "annotated",
+        "v",
+        "mixed",
+        "a",
+        "after",
+    ] {
+        has(&l, n, FIELD);
+    }
+    has(&l, "MAX", &format!("{FIELD} {CLASS_IN}"));
+    for (n, kind) in [
+        ("Pred", "alias"),
+        ("Old", "alias"),
+        ("Wrapped", "alias"),
+        ("Shape", "class"),
+        ("Alias", "class"),
+        ("Id", "class"),
+        ("Kind", "enum"),
+        ("Mix", "mixin"),
+        ("Ext", "extension"),
+        ("Unnamed", "extension"),
+    ] {
+        has(&l, n, &format!("entity.type.{kind}.dart {CLASS_IN}"));
+    }
+    has(&l, "lower_case", "entity.type.class.dart");
+    for n in [
+        "origin",
+        "first",
+        "area",
+        "scale",
+        "operator",
+        "run",
+        "hop",
+        "twice",
+        "main",
+        "inUnnamed",
+    ] {
+        has(&l, n, &format!("entity.type.function.dart {FN_IN}"));
+    }
+    has(
+        &l,
+        "Shape",
+        &format!("entity.type.function.dart {CLASS_IN}"),
+    );
+    has(&l, "_", "entity.type.function.dart");
+    for n in ["make", "call", "inner", "go", "run2"] {
+        has(&l, n, FN_IN);
+        lacks(&l, n, "entity.type");
+    }
+    for n in [
+        "Shown", "other", "Base", "M1", "M2", "M3", "I1", "I2", "TA", "TB", "TC", "pre",
+        "Function", "inMap", "value", "init1", "init2", "local", "one", "two", "raw", "arg",
+        "named",
+    ] {
+        lacks(&l, n, "declaration");
+        lacks(&l, n, "entity.type");
+    }
+}
+
+/// A type's body ends where its `}` is, past more levels than the frames keep: a field after a
+/// deep widget tree is still one, and a local in it isn't.
+#[test]
+fn declarations_after_a_deep_tree() {
+    let deep = format!("  w() => {}{};", "f([".repeat(20), "])".repeat(20));
+    let l = [
+        "class A {",
+        &deep,
+        "  int field = 1;",
+        "  void f() { int local = 1; }",
+        "}",
+        "int top = 1;",
+    ];
+    has(&l, "field", FIELD);
+    has(&l, "top", FIELD);
+    lacks(&l, "local", "declaration");
+}
+
+/// A declaration left open at any line's end hands the next line the same state from a block as
+/// from the line.
+#[test]
+fn declarations_in_a_block_are_their_lines() {
+    let text = "enum\nE\n{\na,\nb\n;\nint\nx\n=\n1\n,\ny = 2;\n}\ntypedef\nF\n= int;\nclass A\n  extends B {\n\
+                A()\n:\nx = 1,\ny = {\n}\n{\n}\nint z;\n}\nextension\non A {\n}\n}\n}\nint w;\n";
+    for n in 1..=text.lines().count() {
+        let part: Vec<_> = text.lines().take(n).collect();
+        let one = lines(&part.join("\n"));
+        let mut state = State::default();
+        let mut all = Vec::new();
+        let mut v = Vec::new();
+        block(&mut state, &mut v, &mut |c| {
+            all.extend(part.iter().map(|l| c.next(l.as_bytes()).to_vec()));
+            None
+        });
+        assert_eq!(all, one.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>());
+        assert_eq!(state, one.last().unwrap().1, "{part:?}");
     }
 }
