@@ -500,6 +500,59 @@ impl<'a> View<'a> {
         out.into_iter().map(|(row, cols, _)| (row, cols)).collect()
     }
 
+    /// The text that shows on rows `rows`: the search segments there by index, each with the bytes of
+    /// its unit on screen, all of a segment's but for no-wrap code and diagrams, which show only
+    /// what is in their window.
+    pub fn on_screen(&self, rows: Range<u32>) -> Vec<(usize, Range<u32>)> {
+        (self.layout.row_segs(rows))
+            .map(|i| (i, self.in_window(i)))
+            .filter(|(_, bytes)| !bytes.is_empty())
+            .collect()
+    }
+
+    /// The bytes of its unit that segment `i` shows, the code shifted sideways as it is.
+    fn in_window(&self, i: usize) -> Range<u32> {
+        let s = self.seg(i);
+        let Some((start, x)) = self.window(i) else {
+            return s.start..s.end;
+        };
+        let window = match self.layout.row(self.row(i)).kind {
+            RowKind::Code { block, .. } | RowKind::Diagram { block, .. } => {
+                (self.layout.code.get(block as usize)).map_or(0, |info| info.window)
+            }
+            _ => 0,
+        };
+        let from = u32::from(start) + u32::from(x);
+        let to = from + u32::from(window);
+        // read only as far as the window's end, however long the line
+        let mut col = u32::from(s.col);
+        let mut shown = None;
+        for (b, c) in self.seg_text(&s).char_indices() {
+            if col >= to {
+                break;
+            }
+            col += c.width().unwrap_or(0) as u32;
+            if col > from {
+                let (b, end) = (s.start + b as u32, s.start + (b + c.len_utf8()) as u32);
+                shown = Some(shown.map_or(b, |(a, _)| a)).map(|a| (a, end));
+            }
+        }
+        shown.map_or(s.start..s.start, |(a, b)| a..b)
+    }
+
+    /// The row bytes `bytes` of segment `i`'s unit show on, and the columns; none where they don't.
+    pub fn stretch(&self, i: usize, bytes: Range<u32>) -> Option<(u32, Range<u16>)> {
+        if bytes.is_empty() {
+            return None;
+        }
+        let picked = Picked {
+            segs: vec![(i, bytes)],
+            ..Picked::default()
+        };
+        let row = self.row(i);
+        self.cells(&picked, row..row + 1).pop()
+    }
+
     /// What copying `sel` puts on the clipboard, not yet cut to [`MAX_COPY`].
     pub fn copy(&self, sel: &Selection) -> Copied {
         let picked = self.pick(sel);

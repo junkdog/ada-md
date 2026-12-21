@@ -13,6 +13,7 @@ mod keymap;
 mod load;
 mod manpage;
 mod nav;
+mod picker;
 mod run;
 mod save;
 mod selecting;
@@ -56,6 +57,7 @@ pub use keymap::{Action, Bindings, Key, KeySeq, Keymap};
 pub use load::{Discarded, Prepare, Prepared, prepare};
 use nav::{Entry, Nav};
 pub use nav::{LinkState, READING};
+pub use picker::{Choice, Menu, Picker, Picking, Target};
 pub use run::{PAD_BELOW, arenas, one_arena, padded_top, run_tui};
 pub(crate) use run::{draw_frame, init_terminal, restore_terminal};
 pub use save::Saving;
@@ -219,6 +221,34 @@ pub enum Msg {
     /// `y`: copy the selection, or else the focused link's target, or the code block on screen,
     /// through OSC 52.
     Yank,
+    /// `a`: label the JSON on screen to pick from, or with text selected, open the menu of what can
+    /// be done with the JSON in it (ACT-002).
+    PickOpen,
+    /// A right click on the screen's cell `col`, `row`: open the menu for the JSON there.
+    PickAt {
+        col: u16,
+        row: u16,
+    },
+    /// In the labels: a letter of one, which opens its menu once it's whole.
+    PickType {
+        letter: char,
+    },
+    /// In the labels: `Backspace`, taking back a letter typed.
+    PickErase,
+    /// In the picker's menu: select another action.
+    PickMove {
+        by: i32,
+    },
+    /// In the picker, a left click on the screen's cell `col`, `row`: the action or the JSON there,
+    /// and anywhere else, close it.
+    PickClick {
+        col: u16,
+        row: u16,
+    },
+    /// In the picker's menu, `Enter`: do the selected action.
+    PickDo,
+    /// `Esc` in the picker.
+    PickClose,
     /// `S`: offer to save the settings in effect to the config file, listing what changes.
     SaveConfig,
     /// In the save box: write the file.
@@ -412,6 +442,22 @@ impl Msg {
         )
     }
 
+    /// The picker's messages (ACT-002): the input thread waits to hear what each left open, to read
+    /// the next key for it.
+    pub fn picks(&self) -> bool {
+        matches!(
+            self,
+            Msg::PickOpen
+                | Msg::PickAt { .. }
+                | Msg::PickType { .. }
+                | Msg::PickErase
+                | Msg::PickMove { .. }
+                | Msg::PickClick { .. }
+                | Msg::PickDo
+                | Msg::PickClose
+        )
+    }
+
     /// Messages that leave the image view open: results, and the terminal's own.
     fn keeps_view(&self) -> bool {
         self.is_result()
@@ -544,8 +590,12 @@ pub struct Config {
 }
 
 impl Config {
-    /// The type `-l` forces on `source`, if any.
+    /// The type `-l` forces on `source`, if any, or the one of what makes it from another document
+    /// (ADR-53).
     pub fn forced_type(&self, source: &Source) -> Option<FileType> {
+        if let Some(derived) = source.derived() {
+            return Some(derived.action.filetype());
+        }
         self.language
             .as_ref()
             .filter(|(p, _)| p == source.as_path())
@@ -1315,6 +1365,9 @@ pub struct State {
     pub selection: Option<Selection>,
     /// The press a drag selects from, while the button is down.
     drag: Option<selecting::Drag>,
+    /// The JSON on screen labeled to pick from, or the menu for what was picked (ACT-002), while
+    /// it is open.
+    pub picker: Option<Picker>,
     /// Whether a document is laid out head first (LAY-014), and a note parsed so (PAR-027): the rows
     /// its first frame needs, the rest once that frame is drawn; and a search's matches found on
     /// its screen first, the rest after its frame (SRCH-012). The event loop's, which draws it;
@@ -1383,6 +1436,7 @@ impl State {
             next_start,
             selection: None,
             drag: None,
+            picker: None,
             head_first: false,
             redraw: false,
         }
@@ -1510,6 +1564,7 @@ impl State {
         self.scroll = anchor.map_or(0, |a| a.restore(&doc.layout));
         self.scroll = self.scroll.min(self.max_scroll());
         self.reproject();
+        self.pick_again();
     }
 
     /// The markdown note on screen, `source`, made `text`'s by parsing only the blocks around what
@@ -1697,6 +1752,7 @@ impl State {
         self.trim_highlights();
         self.focus = None;
         self.clear_selection();
+        self.picker = None;
         self.scroll = 0;
         match kept {
             (Some(units), rows) => self.rematch_new(&units, rows),
@@ -2268,6 +2324,10 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             _ => state.view = None,
         }
     }
+    // the picker takes its own; whatever else the user does closes it
+    if state.picker.is_some() && !msg.picks() && !msg.keeps_view() {
+        state.picker = None;
+    }
     match msg {
         Msg::Init { size } | Msg::Resize { size } => {
             state.size = size;
@@ -2308,7 +2368,11 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if state.nav.as_ref().is_some_and(|n| n.source == path) {
                 state.nav = None;
             }
-            state.status = Some(format!("{}: {error}", path.as_path().display()));
+            state.status = Some(match path.derived() {
+                // it names what is wrong itself: the span, or the file it's in
+                Some(_) => error,
+                None => format!("{}: {error}", path.as_path().display()),
+            });
             Vec::new()
         }
         Msg::LinksResolved { doc_gen, resolved } => {
@@ -2360,6 +2424,31 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.status = None;
             state.yank()
         }
+        Msg::PickOpen => {
+            state.status = None;
+            state.pick_open();
+            Vec::new()
+        }
+        Msg::PickAt { col, row } => {
+            state.status = None;
+            state.pick_at(col, row);
+            Vec::new()
+        }
+        Msg::PickType { letter } => {
+            state.pick_type(letter);
+            Vec::new()
+        }
+        Msg::PickErase => {
+            state.pick_erase();
+            Vec::new()
+        }
+        Msg::PickMove { by } => {
+            state.pick_move(by);
+            Vec::new()
+        }
+        Msg::PickClick { col, row } => state.pick_click(col, row),
+        Msg::PickDo => state.pick_do(),
+        Msg::PickClose => state.pick_close(),
         Msg::Help => {
             state.status = None;
             let cmds = state.outline_close();

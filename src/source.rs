@@ -1,13 +1,18 @@
-//! What a document is read from (ADR-53): a file or stdin. The viewer names a document by its
-//! source, not by a path: the history, the cache, the loader and the messages that carry a
-//! document take one, and what only a file has (the watch, the git gutter, `e`, a vault, embeds,
-//! following a file) asks [`Source::file`].
+//! What a document is read from (ADR-53): a file, stdin, or a span of another document's text that
+//! an action makes a document of. The viewer names a document by its source, not by a path: the
+//! history, the cache, the loader and the messages that carry a document take one, and what only a
+//! file has (the watch, the git gutter, a vault, embeds, following a file) asks [`Source::file`].
 //!
 //! The code that reads paths (file types, link resolution, embeds, printing) still takes one,
 //! [`Source::as_path`], in which stdin is `-`, as on the command line.
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::filetype::FileType;
+use crate::{json, stdin};
 
 /// Stdin's name where a path stands for it: on the command line, in a recording, and for the
 /// code that takes a path.
@@ -18,6 +23,141 @@ const STDIN: &str = "-";
 pub enum Source {
     File(PathBuf),
     Stdin,
+    /// Made from a span of another document: read only, and made again rather than read.
+    Derived(Arc<Derived>),
+}
+
+/// A document made by `action` from the `span` of `from`'s text. Never a copy of what it was made
+/// from: whoever makes it again takes the origin's text as it is by then ([`Derived::derive`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Derived {
+    pub from: Source,
+    pub span: Span,
+    pub action: Action,
+}
+
+/// A part of a document's text as it is held (`Document::text`), never as it shows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Span {
+    /// All of it.
+    Whole,
+    /// Bytes `range`, the first on line `line`, which hash to `hash`: other bytes there say that the
+    /// document has changed since.
+    Bytes {
+        range: Range<u64>,
+        line: u32,
+        hash: u64,
+    },
+}
+
+/// What makes a document of a span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// JSON written out a key or a value a line, or the JSON a string holds escaped (ACT-003).
+    Json,
+}
+
+impl Action {
+    /// Its name in a recording.
+    pub fn name(self) -> &'static str {
+        match self {
+            Action::Json => "json",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Action> {
+        (name == "json").then_some(Action::Json)
+    }
+
+    /// What it reads and makes, in the status line.
+    fn label(self) -> &'static str {
+        match self {
+            Action::Json => "JSON",
+        }
+    }
+
+    /// The type of the documents it makes.
+    pub fn filetype(self) -> FileType {
+        match self {
+            Action::Json => FileType::Text {
+                lang: Some(ada_parse::Lang::Json.label()),
+            },
+        }
+    }
+
+    /// The document it makes of `span`, whose escapes are gone.
+    fn run(self, span: &str) -> Result<String, String> {
+        match self {
+            Action::Json => json::pretty(span).map_err(|e| match e {
+                json::Error::NotJson => "not JSON".to_owned(),
+                json::Error::TooLong => {
+                    format!("over {} MB written out", json::MAX_PRETTY >> 20)
+                }
+            }),
+        }
+    }
+}
+
+impl Span {
+    /// Bytes `range` of `text`, the first on line `line`.
+    pub fn of(text: &str, range: Range<usize>, line: u32) -> Span {
+        Span::Bytes {
+            range: range.start as u64..range.end as u64,
+            line,
+            hash: crate::doc::content_hash(&text[range]),
+        }
+    }
+
+    /// The line it starts on.
+    pub fn line(&self) -> u32 {
+        match self {
+            Span::Whole => 1,
+            Span::Bytes { line, .. } => *line,
+        }
+    }
+
+    /// The span's text in `text`, its document's, if it is still there.
+    pub fn read<'a>(&self, text: &'a str) -> Option<&'a str> {
+        match self {
+            Span::Whole => Some(text),
+            Span::Bytes { range, hash, .. } => text
+                .get(usize::try_from(range.start).ok()?..usize::try_from(range.end).ok()?)
+                .filter(|span| crate::doc::content_hash(span) == *hash),
+        }
+    }
+}
+
+impl Derived {
+    /// The span as it shows, without a terminal's escapes, of `text`, the origin's; or why it isn't
+    /// there.
+    pub fn span_text<'a>(&self, text: &'a str) -> Result<Cow<'a, str>, String> {
+        let span = self.span.read(text).ok_or_else(|| {
+            format!(
+                "{} changed since: the {} at line {} isn't there",
+                self.from.short_name(),
+                self.action.label(),
+                self.span.line()
+            )
+        })?;
+        Ok(stdin::strip(span))
+    }
+
+    /// The document's text, made from `text`, the origin's; or why it can't be.
+    pub fn derive(&self, text: &str) -> Result<String, String> {
+        let span = self.span_text(text)?;
+        self.action
+            .run(&span)
+            .map_err(|why| format!("{}: {why}", self.name()))
+    }
+
+    /// `JSON · app.log:1203`: what it is, and where it's from.
+    fn name(&self) -> String {
+        let (label, from) = (self.action.label(), self.from.short_name());
+        match self.span {
+            Span::Whole => format!("{label} · {from}"),
+            Span::Bytes { line, .. } => format!("{label} · {from}:{line}"),
+        }
+    }
 }
 
 impl Source {
@@ -30,11 +170,11 @@ impl Source {
         }
     }
 
-    /// The file, unless it's stdin.
+    /// The file, unless it's stdin or made from another document.
     pub fn file(&self) -> Option<&Path> {
         match self {
             Source::File(path) => Some(path),
-            Source::Stdin => None,
+            Source::Stdin | Source::Derived(_) => None,
         }
     }
 
@@ -42,12 +182,32 @@ impl Source {
         *self == Source::Stdin
     }
 
+    /// What it was made from, if it's made from another document.
+    pub fn derived(&self) -> Option<&Derived> {
+        match self {
+            Source::Derived(derived) => Some(derived),
+            Source::File(_) | Source::Stdin => None,
+        }
+    }
+
+    /// The file or stdin that it is, or that it was made from in the end, with the line there that
+    /// what it was made from starts on.
+    pub fn origin(&self) -> (&Source, Option<u32>) {
+        let (mut source, mut line) = (self, None);
+        while let Source::Derived(derived) = source {
+            (source, line) = (&derived.from, Some(derived.span.line()));
+        }
+        (source, line)
+    }
+
     /// The path the code that takes one reads: the file's, or `-` for stdin, whose links resolve
-    /// from the working directory and whose type is sniffed.
+    /// from the working directory and whose type is sniffed. One made from a file has the file's, and
+    /// one made from stdin an empty one: its text isn't a pipe's, with escapes to drop.
     pub fn as_path(&self) -> &Path {
         match self {
             Source::File(path) => path,
             Source::Stdin => Path::new(STDIN),
+            Source::Derived(_) => self.origin().0.file().unwrap_or(Path::new("")),
         }
     }
 
@@ -56,6 +216,15 @@ impl Source {
         match self {
             Source::File(path) => path.to_string_lossy(),
             Source::Stdin => Cow::Borrowed("stdin"),
+            Source::Derived(derived) => Cow::Owned(derived.name()),
+        }
+    }
+
+    /// [`Source::name`] with a file's name alone, where what is made from it goes before it.
+    fn short_name(&self) -> Cow<'_, str> {
+        match self {
+            Source::File(path) => path.file_name().unwrap_or_default().to_string_lossy(),
+            _ => self.name(),
         }
     }
 }
@@ -78,6 +247,9 @@ impl From<PathBuf> for Source {
 mod tests {
     use super::*;
 
+    // no larger for the sources made from others
+    const _: () = assert!(size_of::<Source>() == size_of::<PathBuf>());
+
     #[test]
     fn stdin_is_the_path_dash() {
         assert_eq!(Source::of("-"), Source::Stdin);
@@ -89,5 +261,62 @@ mod tests {
         assert_eq!(note.file(), Some(Path::new("notes/a.md")));
         assert_eq!(note.as_path(), Path::new("notes/a.md"));
         assert_eq!(note.name(), "notes/a.md");
+        assert_eq!(note.origin(), (&note, None));
+    }
+
+    /// The JSON `needle` of `text`, `from`'s, on `line`.
+    fn json(from: Source, text: &str, needle: &str, line: u32) -> Derived {
+        let at = text.find(needle).unwrap();
+        Derived {
+            from,
+            span: Span::of(text, at..at + needle.len(), line),
+            action: Action::Json,
+        }
+    }
+
+    #[test]
+    fn a_derived_source_is_made_from_its_origin_as_it_is() {
+        let log = "one\ntwo {\"a\":\"{\\\"b\\\":[1,2]}\"}\n";
+        let first = json(
+            "logs/app.log".into(),
+            log,
+            "{\"a\":\"{\\\"b\\\":[1,2]}\"}",
+            2,
+        );
+        let pretty = first.derive(log).unwrap();
+        assert_eq!(pretty, "{\n  \"a\": \"{\\\"b\\\":[1,2]}\"\n}\n");
+        // what comes after its span changes nothing
+        assert_eq!(first.derive(&format!("{log}three\n")).unwrap(), pretty);
+        assert_eq!(
+            first.derive(&log.replace("one", "zero")).unwrap_err(),
+            "app.log changed since: the JSON at line 2 isn't there"
+        );
+        assert!(first.derive("").is_err());
+
+        let source = Source::Derived(Arc::new(first));
+        assert_eq!(source.name(), "JSON · app.log:2");
+        assert_eq!((source.file(), source.is_stdin()), (None, false));
+        assert_eq!(source.as_path(), Path::new("logs/app.log"));
+        // one made from it is from the same place in the file
+        let second = json(source, &pretty, "\"{\\\"b\\\":[1,2]}\"", 2);
+        assert_eq!(
+            second.derive(&pretty).unwrap(),
+            "{\n  \"b\": [\n    1,\n    2\n  ]\n}\n"
+        );
+        let second = Source::Derived(Arc::new(second));
+        assert_eq!(second.origin(), (&"logs/app.log".into(), Some(2)));
+        assert_eq!(second.name(), "JSON · JSON · app.log:2:2");
+    }
+
+    #[test]
+    fn a_colored_pipes_escapes_are_dropped() {
+        let text = "x {\"a\":\x1b[32m1\x1b[0m}\n";
+        let made = json(Source::Stdin, text, "{\"a\":\x1b[32m1\x1b[0m}", 1);
+        assert_eq!(made.derive(text).unwrap(), "{\n  \"a\": 1\n}\n");
+        let made = Source::Derived(Arc::new(made));
+        assert_eq!(
+            (made.name().as_ref(), made.as_path()),
+            ("JSON · stdin:1", Path::new(""))
+        );
     }
 }

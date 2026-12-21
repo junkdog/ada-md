@@ -8,7 +8,9 @@
 //! know is the confirm box `S` opens, which opens only when saving would change the file: the
 //! input thread waits for the main loop's answer, and [`Keymap::no_confirm`] takes the box back.
 //! Likewise, a change in the settings popup may open the theme list (its theme row): the input
-//! thread waits to hear, and [`Keymap::theme_list`] hands the keys to the list.
+//! thread waits to hear, and [`Keymap::theme_list`] hands the keys to the list. What the picker
+//! shows (ACT-002) hangs on what is on screen: the input thread waits after each of its messages,
+//! and [`Keymap::picking`] says what the next key is for.
 //!
 //! The mouse maps here too, by the same mode: the wheel scrolls what it shows, and a left click
 //! in normal mode is a [`Msg::Click`] that `update` resolves against the layout.
@@ -25,7 +27,7 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use super::{CODE_X_STEP, Dir, Input, Msg, ScrollBy};
+use super::{CODE_X_STEP, Dir, Input, Msg, Picking, ScrollBy};
 use crate::search;
 
 /// Rows `PgUp` / `PgDn` move the outline selection.
@@ -115,6 +117,7 @@ actions! {
         Reload => "reload", "read the file again", ["r"],
         Edit => "edit", "edit in $VISUAL or $EDITOR", ["e"],
         Yank => "yank", "copy a selection, link or code block", ["y"],
+        Pick => "pick", "pick JSON on screen, to view or copy", ["a"],
         Settings => "settings", "see, change and save the settings", ["f2", ","],
         SaveConfig => "save_config", "save the settings to the config file", ["S"],
         Mouse => "mouse", "the mouse to ada, or to the terminal", ["M"],
@@ -167,6 +170,7 @@ impl Action {
             Action::Reload => Msg::Reload,
             Action::Edit => Msg::Edit,
             Action::Yank => Msg::Yank,
+            Action::Pick => Msg::PickOpen,
             Action::Settings => Msg::OpenSettings,
             Action::SaveConfig => Msg::SaveConfig,
             Action::Mouse => Msg::ToggleMouse,
@@ -490,6 +494,10 @@ enum Mode {
     Confirm,
     /// The settings popup: moving through its rows, changing the focused one, and the ways out.
     Settings,
+    /// The picker's labels, which letters type.
+    Labels,
+    /// The menu for what was picked.
+    Menu,
 }
 
 #[derive(Debug, Default)]
@@ -508,6 +516,9 @@ pub struct Keymap {
     /// The row a right-button drag was last at, until the button is released: the drag pans
     /// the document, its rows following the pointer.
     pan: Option<u16>,
+    /// The cell the right button went down on, until it's released or dragged off: released there,
+    /// it opens the picker's menu.
+    right: Option<(u16, u16)>,
     /// The last press: its cell, when, and its count, which presses on the same cell in quick
     /// succession raise.
     last_press: Option<((u16, u16), Instant, u8)>,
@@ -735,6 +746,41 @@ impl Keymap {
                 Some(msg)
             }
             Mode::Settings => self.settings(&key),
+            Mode::Labels => {
+                let key = Key::of(&key);
+                match key.code {
+                    KeyCode::Esc => Some(Msg::PickClose),
+                    _ if key.is_ctrl_c() => Some(Msg::PickClose),
+                    KeyCode::Backspace => Some(Msg::PickErase),
+                    KeyCode::Char(c) if key.mods.is_empty() && c.is_ascii_alphabetic() => {
+                        let letter = c.to_ascii_lowercase();
+                        Some(Msg::PickType { letter })
+                    }
+                    _ => None,
+                }
+            }
+            Mode::Menu => {
+                let by = |by| Some(Msg::PickMove { by });
+                let key = Key::of(&key);
+                let ctrl = key.mods == KeyModifiers::CONTROL;
+                match key.code {
+                    KeyCode::Char('c') if ctrl => Some(Msg::PickClose),
+                    KeyCode::Char('n' | 'j') if ctrl => by(1),
+                    KeyCode::Char('p' | 'k') if ctrl => by(-1),
+                    KeyCode::Down | KeyCode::Tab => by(1),
+                    KeyCode::Up | KeyCode::BackTab => by(-1),
+                    KeyCode::Enter => Some(Msg::PickDo),
+                    KeyCode::Esc | KeyCode::Backspace => Some(Msg::PickClose),
+                    KeyCode::Char(c) if key.mods.is_empty() => match c {
+                        'j' => by(1),
+                        'k' => by(-1),
+                        ' ' => Some(Msg::PickDo),
+                        'q' => Some(Msg::PickClose),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -794,11 +840,23 @@ impl Keymap {
         }
     }
 
+    /// The main loop's answer to a message of the picker's: what it has open, which takes the keys.
+    pub fn picking(&mut self, open: Picking) {
+        if matches!(self.mode, Mode::Normal | Mode::Labels | Mode::Menu) {
+            self.mode = match open {
+                Picking::Closed => Mode::Normal,
+                Picking::Labels => Mode::Labels,
+                Picking::Menu => Mode::Menu,
+            };
+        }
+    }
+
     /// The wheel scrolls the document (under the search prompt too), moves through a list or the
     /// settings, or scrolls the help; sideways, it scrolls code. A left button released on the
-    /// cell it went down on clicks there in normal mode and in the settings; a drag isn't a click.
-    /// A drag with the right button pans the document (under the search prompt too) or the help,
-    /// its rows following the pointer. The save box takes no mouse.
+    /// cell it went down on clicks there in normal mode, in the settings and in the picker; a drag
+    /// isn't a click. A drag with the right button pans the document (under the search prompt too)
+    /// or the help, its rows following the pointer; let go on the cell it went down on, it opens
+    /// the picker's menu for what is there (ACT-002). The save box takes no mouse.
     ///
     /// In normal mode, the left button selects text too (ADR-38): each press is a
     /// [`Msg::Press`], counted 2 and 3 when it comes within `MULTI_CLICK` of the one before on
@@ -815,7 +873,8 @@ impl Keymap {
                 by: by * WHEEL_ROWS,
             }),
             Mode::Settings => Some(Msg::SettingsMove { by }),
-            Mode::Confirm => None,
+            Mode::Menu => Some(Msg::PickMove { by }),
+            Mode::Confirm | Mode::Labels => None,
         };
         let sideways = |by: i16| {
             matches!(self.mode, Mode::Normal | Mode::Search(_)).then_some(Msg::ScrollCodeX { by })
@@ -856,10 +915,13 @@ impl Keymap {
             }
             MouseEventKind::Down(MouseButton::Right) => {
                 self.pan = Some(at.1);
+                self.right = Some(at);
                 return None;
             }
             // the pointer moved down: so do the rows, bringing what's above into view
             MouseEventKind::Drag(MouseButton::Right) => {
+                // a terminal may report a drag within the cell
+                self.right = self.right.filter(|&down| down == at);
                 let from = self.pan.replace(at.1)?;
                 let by = i32::from(from) - i32::from(at.1);
                 match self.mode {
@@ -873,7 +935,10 @@ impl Keymap {
             }
             MouseEventKind::Up(MouseButton::Right) => {
                 self.pan = None;
-                return None;
+                let clicked = self.right.take() == Some(at);
+                let picks = matches!(self.mode, Mode::Normal | Mode::Labels | Mode::Menu);
+                let (col, row) = at;
+                (clicked && picks).then_some(Msg::PickAt { col, row })
             }
             MouseEventKind::Drag(_) => {
                 self.pressed = None;
@@ -891,6 +956,7 @@ impl Keymap {
                     match (clicked, &self.mode) {
                         (true, Mode::Normal) => Some(Msg::Click { col, row }),
                         (true, Mode::Settings) => Some(Msg::SettingsClick { col, row }),
+                        (true, Mode::Labels | Mode::Menu) => Some(Msg::PickClick { col, row }),
                         _ => None,
                     }
                 }
@@ -1228,6 +1294,47 @@ mod tests {
         assert_eq!(mouse(&mut km, MouseEventKind::Drag(right), 7, 11), None);
     }
 
+    /// The picker's keys, by what the main loop says it has open: `a` labels, a letter types one,
+    /// `j` moves in the menu.
+    #[test]
+    fn the_picker_takes_its_keys() {
+        let mut km = Keymap::default();
+        assert_eq!(press(&mut km, KeyCode::Char('a')), Some(Msg::PickOpen));
+        // nothing to label
+        km.picking(Picking::Closed);
+        assert!(matches!(
+            press(&mut km, KeyCode::Char('j')),
+            Some(Msg::Scroll { .. })
+        ));
+        km.picking(Picking::Labels);
+        let letter = |letter| Some(Msg::PickType { letter });
+        assert_eq!(press(&mut km, KeyCode::Char('j')), letter('j'));
+        assert_eq!(press(&mut km, KeyCode::Char('Q')), letter('q'));
+        assert_eq!(press(&mut km, KeyCode::Char('1')), None);
+        assert_eq!(press(&mut km, KeyCode::Enter), None);
+        assert_eq!(press(&mut km, KeyCode::Backspace), Some(Msg::PickErase));
+        assert_eq!(mouse(&mut km, MouseEventKind::ScrollDown, 1, 1), None);
+        km.picking(Picking::Menu);
+        for key in [KeyCode::Char('j'), KeyCode::Down, KeyCode::Tab] {
+            assert_eq!(press(&mut km, key), Some(Msg::PickMove { by: 1 }));
+        }
+        assert_eq!(
+            ctrl(&mut km, KeyCode::Char('p')),
+            Some(Msg::PickMove { by: -1 })
+        );
+        assert_eq!(press(&mut km, KeyCode::Enter), Some(Msg::PickDo));
+        assert_eq!(press(&mut km, KeyCode::Char('q')), Some(Msg::PickClose));
+        assert_eq!(ctrl(&mut km, KeyCode::Char('c')), Some(Msg::PickClose));
+        let left = MouseButton::Left;
+        assert_eq!(mouse(&mut km, MouseEventKind::Down(left), 3, 4), None);
+        assert_eq!(
+            mouse(&mut km, MouseEventKind::Up(left), 3, 4),
+            Some(Msg::PickClick { col: 3, row: 4 })
+        );
+        km.picking(Picking::Closed);
+        assert_eq!(press(&mut km, KeyCode::Char('q')), Some(Msg::Quit));
+    }
+
     #[test]
     fn a_click_is_a_press_and_a_release_on_one_cell() {
         let mut km = Keymap::default();
@@ -1255,6 +1362,15 @@ mod tests {
         assert_eq!(mouse(&mut km, MouseEventKind::Up(left), 7, 2), None);
         let right = MouseButton::Right;
         assert_eq!(mouse(&mut km, MouseEventKind::Down(right), 7, 2), None);
+        assert_eq!(
+            mouse(&mut km, MouseEventKind::Up(right), 7, 2),
+            Some(Msg::PickAt { col: 7, row: 2 })
+        );
+        // a right drag pans, back where it started too
+        mouse(&mut km, MouseEventKind::Down(right), 7, 2);
+        mouse(&mut km, MouseEventKind::Drag(right), 7, 3);
+        mouse(&mut km, MouseEventKind::Drag(right), 7, 2);
+        assert_eq!(mouse(&mut km, MouseEventKind::Up(right), 7, 2), None);
         assert_eq!(mouse(&mut km, MouseEventKind::Up(right), 7, 2), None);
         // only in normal mode: a popup takes no clicks, and the left button selects nothing
         press(&mut km, KeyCode::Char('o'));

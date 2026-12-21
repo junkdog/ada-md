@@ -10,10 +10,11 @@
 //! name says, and links lead to code files at a `#L42` line. One read from `-` is typed by that
 //! name, as `-l` types a pipe, and grows as stdin would, a few lines at a time when the script
 //! says stdin grew, until it says stdin ended (FEAT-027). `S` and the settings popup (`F2`, `,`)
-//! read a fuzzed config file, answered at once as the interactive loop does, and it is never
-//! written: what `S` would write, and what the popup's `s` writes, must read back with nothing left
-//! to save. Every step is painted, and the rows kept on quit replay to the last frame. Nothing may
-//! panic. A `Graphics` intent sets the image encoder too, as the interactive loop does, so images
+//! read a fuzzed config file, answered at once as the interactive loop does. The picker (`a`, a right
+//! click) hears through the keymap what it has open, and what it views must be made from the text it
+//! was picked in (ACT-002). The config file is never written: what `S` would write, and what the
+//! popup's `s` writes, must read back with nothing left to save. Every step is painted, and the rows
+//! kept on quit replay to the last frame. Nothing may panic. A `Graphics` intent sets the image encoder too, as the interactive loop does, so images
 //! are drawn for kitty, sixel and iTerm2 as well as in half-blocks: a kitty placeholder must show
 //! its image's row and column, by its diacritics or its left neighbor's, in the color of an image
 //! the terminal was sent (CS-6). Drawn for those three, the scratch images nearly always decode, so
@@ -51,6 +52,7 @@ use ada::kitty;
 use ada::layout::{LineNumbers, TableMode};
 use ada::links::{LocalTarget, Resolved};
 use ada::select::CopyOn;
+use ada::source::Source;
 use ada::style::{Color, Kind, Modifier};
 use ada::text::Tail;
 use ada::theme::Theme;
@@ -344,7 +346,8 @@ fn mouse(kind: u8, col: u8, row: u8) -> MouseEvent {
         MouseEventKind::ScrollLeft,
         MouseEventKind::ScrollRight,
         MouseEventKind::Down(MouseButton::Right),
-        MouseEventKind::Moved,
+        // in place of a move, which maps to nothing: with the press before it, the picker's menu
+        MouseEventKind::Up(MouseButton::Right),
     ];
     MouseEvent {
         kind: KINDS[usize::from(kind) % KINDS.len()],
@@ -386,7 +389,7 @@ fn diff(u: &mut Unstructured) -> Result<Arc<str>> {
 }
 
 /// `Msg::Appended` for `path`, read on past `from` bytes: a few whole lines, none now and then.
-fn appended(u: &mut Unstructured, path: PathBuf, from: u64) -> Result<Msg> {
+fn appended(u: &mut Unstructured, path: Source, from: u64) -> Result<Msg> {
     let from = match u.int_in_range(0..=15)? {
         0 => u64::MAX,
         1 => u64::from(u.arbitrary::<u16>()?),
@@ -407,6 +410,11 @@ fn appended(u: &mut Unstructured, path: PathBuf, from: u64) -> Result<Msg> {
     })
 }
 
+/// Whether `cmd` loads a document made from another.
+fn made(cmd: &Cmd) -> bool {
+    matches!(cmd, Cmd::LoadDoc { source, .. } if source.derived().is_some())
+}
+
 /// The stub world's answer to a command, if it has one. `drawn`: the encoder draws images for a
 /// terminal's protocol, kitty, sixel or iTerm2.
 fn answer(
@@ -418,14 +426,31 @@ fn answer(
 ) -> Result<Option<Msg>> {
     let world = world();
     Ok(match cmd {
-        Cmd::LoadDoc { path, prepare, .. } => {
+        // a document made from another (ADR-53) is made as the loader makes it, from the text held or
+        // the scratch file: any other text isn't what its action writes
+        cmd @ Cmd::LoadDoc { .. } if made(&cmd) && !u.ratio(1, 8)? => {
+            let Cmd::LoadDoc { prepare, .. } = &cmd else {
+                unreachable!("matched above");
+            };
+            let how = prepare.clone();
+            let msg = effects.run(cmd);
+            match u.arbitrary()? {
+                true => msg.map(|msg| app::prepare(msg, &how)),
+                false => msg,
+            }
+        }
+        Cmd::LoadDoc {
+            source: path,
+            prepare,
+            ..
+        } => {
             let msg = match u.int_in_range(0..=7)? {
                 0 => Msg::DocFailed {
                     path,
                     error: "fuzz".into(),
                 },
                 1 => {
-                    let text = fs::read_to_string(&path).unwrap_or_default();
+                    let text = fs::read_to_string(path.as_path()).unwrap_or_default();
                     Msg::DocLoaded {
                         path,
                         mtime: u.arbitrary()?,
@@ -622,7 +647,7 @@ fn answer(
         // (a pipe's from the first document's end, which a first batch meets), now and then a
         // file rotated (`u64::MAX`) or read from elsewhere, which read the whole again
         Cmd::TakeStdin => Some(appended(u, "-".into(), doc.len() as u64)?),
-        Cmd::ReadOn { path, from } => Some(appended(u, path, from)?),
+        Cmd::ReadOn { path, from } => Some(appended(u, path.into(), from)?),
         Cmd::Watch { .. }
         | Cmd::Unwatch
         | Cmd::Discard(_)
@@ -1079,9 +1104,22 @@ impl Session<'_> {
         let saving = msg == Msg::SaveConfig;
         let opens = matches!(msg, Msg::ConfigRead { .. });
         let listing = msg.may_list_themes();
+        let (picks, picked) = (msg.picks(), msg == Msg::PickDo);
         let boxed = self.state.save.clone();
         let mut read = Vec::new();
         let cmds = app::update(&mut self.state, msg);
+        // the input thread hears what the picker has open
+        if picks {
+            self.keymap.picking(self.state.picking());
+        }
+        // what the picker offers can be made from the text it was picked in (ACT-002)
+        for cmd in cmds.iter().filter(|cmd| picked && made(cmd)) {
+            let msg = self.effects.run(cmd.clone());
+            assert!(
+                matches!(msg, Some(Msg::DocLoaded { .. })),
+                "picked: {msg:?}"
+            );
+        }
         // the input thread hears whether a change in the settings opened the theme list
         if listing {
             self.keymap.theme_list(self.state.outline.is_some());
@@ -1316,7 +1354,7 @@ impl Session<'_> {
             Op::Key { code, mods } => return self.keymap.map(key(code, mods)),
             Op::FileChanged { other, mtime } => {
                 let path = match (&self.state.doc, other) {
-                    (Some(doc), false) => doc.path.clone(),
+                    (Some(doc), false) => doc.source.as_path().to_path_buf(),
                     _ => world().files[0].clone(),
                 };
                 Msg::FileChanged {
@@ -1454,7 +1492,10 @@ fuzz_target!(|data: &[u8]| {
         s.send(msg);
     }
     s.send(Msg::DocLoaded {
-        path: if stdin { "-".into() } else { doc_path(name) },
+        path: match stdin {
+            true => Source::Stdin,
+            false => doc_path(name).into(),
+        },
         mtime: Some(1),
         text: (&*doc).into(),
         vault: ada::doc::Vault::None,

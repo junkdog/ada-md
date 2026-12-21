@@ -22,7 +22,8 @@ use crossterm::terminal::{
 };
 
 use super::{
-    Bindings, Cmd, Effects, Keymap, Msg, ScrollBy, Size, State, editor_command, osc52, update,
+    Bindings, Cmd, Effects, Keymap, Msg, Picking, ScrollBy, Size, State, editor_command, osc52,
+    update,
 };
 use crate::config;
 use crate::grid::{Grid, Screen};
@@ -364,6 +365,7 @@ fn event_loop(
             }
             let handed = msg.hands_over_terminal();
             let listing = msg.may_list_themes();
+            let picks = msg.picks();
             saving |= msg == Msg::SaveConfig;
             // An effect's results apply before any input queued behind the message, so a quick
             // `Back Back` can't overtake the load the first one started.
@@ -385,11 +387,15 @@ fn event_loop(
                 }
                 // the input thread waits after sending `Edit` or `Suspend`, so it can't steal the
                 // editor's keys, nor read the tty before raw mode is back
-                let _ = resume.send(true);
+                let _ = resume.send(Reply::Back);
             }
             if listing {
                 // and after a change in the settings, to hear whether the theme list opened
-                let _ = resume.send(state.outline.is_some());
+                let _ = resume.send(Reply::Opened(state.outline.is_some()));
+            }
+            if picks {
+                // and after the picker's, to hear what it has open
+                let _ = resume.send(Reply::Picking(state.picking()));
             }
             if !state.loading() {
                 results.extend(held.drain(..));
@@ -400,7 +406,7 @@ fn event_loop(
         }
         // The file was read inline, and its text applied before the queue ran dry.
         if mem::take(&mut saving) {
-            let _ = resume.send(state.save.is_some());
+            let _ = resume.send(Reply::Opened(state.save.is_some()));
         }
         if state.quit {
             return Ok(());
@@ -677,12 +683,23 @@ fn program(name: &OsStr) -> OsString {
     name.to_owned()
 }
 
+/// What the main loop tells the input thread that waits for it ([`send`]).
+#[derive(Clone, Copy, Debug)]
+enum Reply {
+    /// The terminal is ada's again.
+    Back,
+    /// Whether the save box, or the theme list, opened.
+    Opened(bool),
+    /// What the picker has open.
+    Picking(Picking),
+}
+
 /// Read the terminal's events into messages: first, when images are on, its answer to the image
 /// probe, by [`ask_terminal`] and until `deadline`; then crossterm's events.
 fn spawn_input(
     tx: Sender<Msg>,
     keys: Bindings,
-    resume: Receiver<bool>,
+    resume: Receiver<Reply>,
     images: Option<(images::Plan, Instant)>,
 ) {
     thread::spawn(move || {
@@ -720,7 +737,7 @@ fn ask_terminal(
     plan: images::Plan,
     deadline: Instant,
     tx: &Sender<Msg>,
-    resume: &Receiver<bool>,
+    resume: &Receiver<Reply>,
     keymap: &mut Keymap,
 ) -> bool {
     let before = screen_size().ok();
@@ -754,33 +771,28 @@ fn ask_terminal(
     send(Msg::Resize { size }, tx, resume, keymap)
 }
 
-/// Send `msg` to the main loop. After `Edit`, `Suspend`, `SaveConfig` and a change in the settings
-/// it waits on `resume` for the main loop: until the editor quits or ada is back in the
-/// foreground, to hear whether the save box opened, and whether the theme list did. False when the
-/// main loop is gone.
-fn send(msg: Msg, tx: &Sender<Msg>, resume: &Receiver<bool>, keymap: &mut Keymap) -> bool {
-    let (handed, save) = (msg.hands_over_terminal(), msg == Msg::SaveConfig);
-    let listing = msg.may_list_themes();
+/// Send `msg` to the main loop. After `Edit`, `Suspend`, `SaveConfig`, a change in the settings and
+/// the picker's messages it waits on `resume` for the main loop: until the editor quits or ada is
+/// back in the foreground, to hear whether the save box opened, whether the theme list did, and
+/// what the picker has open. False when the main loop is gone.
+fn send(msg: Msg, tx: &Sender<Msg>, resume: &Receiver<Reply>, keymap: &mut Keymap) -> bool {
+    // While the editor runs, the terminal's input is the editor's, and while ada is suspended,
+    // the shell's.
+    let save = msg == Msg::SaveConfig;
+    let waits = save || msg.hands_over_terminal() || msg.may_list_themes() || msg.picks();
     if tx.send(msg).is_err() {
         return false;
     }
-    // While the editor runs, the terminal's input is the editor's, and while ada is suspended,
-    // the shell's.
-    if handed && resume.recv().is_err() {
-        return false;
+    if !waits {
+        return true;
     }
-    if save {
-        match resume.recv() {
-            Ok(true) => {}
-            Ok(false) => keymap.no_confirm(),
-            Err(_) => return false,
-        }
-    }
-    if listing {
-        match resume.recv() {
-            Ok(open) => keymap.theme_list(open),
-            Err(_) => return false,
-        }
+    match resume.recv() {
+        Ok(Reply::Back) => {}
+        Ok(Reply::Opened(true)) if save => {}
+        Ok(Reply::Opened(false)) if save => keymap.no_confirm(),
+        Ok(Reply::Opened(open)) => keymap.theme_list(open),
+        Ok(Reply::Picking(open)) => keymap.picking(open),
+        Err(_) => return false,
     }
     true
 }

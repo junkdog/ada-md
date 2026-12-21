@@ -19,7 +19,7 @@ use crate::git;
 use crate::highlight::{self, Request};
 use crate::images::{self, mtime_of};
 use crate::links::{BuiltinResolver, Resolver};
-use crate::source::Source;
+use crate::source::{Derived, Source};
 use crate::stdin::{Chunk, Chunks};
 use crate::text::{Tail, Text};
 use crate::utf8;
@@ -158,11 +158,10 @@ impl Effects {
                 // with nothing on screen there is nothing to answer meanwhile: read it here
                 let job = load::Job::Load(source, prepare);
                 let job = if wait { Some(job) } else { self.hand_over(job) };
-                let Some(load::Job::Load(source, _)) = job else {
+                let Some(load::Job::Load(source, how)) = job else {
                     return None;
                 };
-                let stdin = stdin_for(&self.stdin, &source);
-                Some(load_doc(source, stdin.as_ref(), &*self.resolver))
+                Some(load_with(source, &how, &self.stdin, &*self.resolver))
             }
             Cmd::Highlight(job) => match &self.highlight {
                 Some(worker) if job.first.is_none() => match worker.send(Request::Job(job)) {
@@ -563,6 +562,57 @@ fn take(feed: &mut Feed, max: usize) -> bool {
     !left.is_empty() && (feed.ended || memchr::memchr(b'\n', left).is_some())
 }
 
+/// Read `source` as `how` says, or make it from the document it's from (ADR-53): `DocLoaded` or
+/// `DocFailed`.
+pub(crate) fn load_with(
+    source: Source,
+    how: &load::Prepare,
+    stdin: &Stdin,
+    resolver: &dyn Resolver,
+) -> Msg {
+    let Some(derived) = source.derived() else {
+        let text = stdin_for(stdin, &source);
+        return load_doc(source, text.as_ref(), resolver);
+    };
+    match derive(derived, how.origin.as_ref(), stdin) {
+        Ok(text) => Msg::DocLoaded {
+            path: source,
+            mtime: None,
+            text: text.into(),
+            vault: Vault::None,
+            embeds: Default::default(),
+            doc: Computed(None),
+        },
+        Err(error) => Msg::DocFailed {
+            path: source,
+            error,
+        },
+    }
+}
+
+/// The text of `derived`, made from its origin's: what the viewer `held` of it, or else what the
+/// file holds now, what is read of stdin so far, or that of the document it is made from in turn.
+fn derive(
+    derived: &Derived,
+    held: Option<&(Source, Text)>,
+    stdin: &Stdin,
+) -> Result<String, String> {
+    let origin = match (held, &derived.from) {
+        (Some((source, text)), from) if source == from => text.clone(),
+        (_, Source::File(path)) => match read_whole(path) {
+            Ok(bytes) => utf8::lossy(bytes).into(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        },
+        // as the documents have it: what came since waits for stdin's own to take it
+        (_, Source::Stdin) => {
+            let feed = stdin.lock().unwrap_or_else(PoisonError::into_inner);
+            feed.text.clone().unwrap_or_default()
+        }
+        (_, Source::Derived(from)) => derive(from, held, stdin)?.into(),
+    };
+    derived.derive(&origin)
+}
+
 /// Read a document: `DocLoaded` with its text, or `DocFailed`. An image has no text, and a
 /// binary file fails. A note comes with the notes its embeds name, found by `resolver`, to be
 /// transcluded (OBS-007).
@@ -615,6 +665,13 @@ pub fn load_doc_head(source: Source, stdin: Option<&Text>, head: Option<Head>) -
                 vault: Vault::None,
                 embeds: Default::default(),
                 doc: Computed(None),
+            };
+        }
+        // made by `load_with`, for the viewer alone
+        Source::Derived(_) => {
+            return Msg::DocFailed {
+                path: source,
+                error: "made from another document, not read".into(),
             };
         }
     };

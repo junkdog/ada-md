@@ -4,6 +4,7 @@
 mod help;
 mod outline;
 mod paint;
+mod picker;
 mod save;
 mod settings;
 
@@ -15,7 +16,7 @@ use crate::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{Document, ImageView, Input, Row, State};
+use crate::app::{Document, ImageView, Input, Picking, Row, State};
 use crate::images::{self, Entry};
 use crate::layout::wrap::cut;
 use crate::layout::{Layout, RowKind};
@@ -23,6 +24,7 @@ use crate::theme::{StyleKey, Theme};
 
 pub use help::max_scroll as help_max_scroll;
 pub use paint::{Cut, Emit, Painter, span_style};
+pub use picker::hit as picker_hit;
 pub use settings::hit as settings_hit;
 
 /// Paint the frame on `buf`, which is blank, as [`Screen::draw`](crate::grid::Screen::draw) hands
@@ -49,7 +51,8 @@ pub fn view(state: &State, buf: &mut Grid) {
     let popup = state.outline.is_some()
         || state.help.is_some()
         || state.save.is_some()
-        || state.settings.is_some();
+        || state.settings.is_some()
+        || state.picker.is_some();
     if let Some(view) = &state.view {
         if !popup {
             image_view(buf, doc_area, state, view);
@@ -88,6 +91,7 @@ pub fn view(state: &State, buf: &mut Grid) {
         }
         overlays(buf, rows_area, state, doc, &lines);
         gutter(buf, rows_area, state, doc, &lines);
+        picker::overlay(buf, rows_area, state, &lines);
         if !popup {
             block_images(buf, rows_area, state, doc);
         }
@@ -97,6 +101,7 @@ pub fn view(state: &State, buf: &mut Grid) {
     if state.outline.is_some() {
         outline::draw(buf, doc_area, state);
     }
+    picker::draw(buf, doc_area, state);
     help::draw(buf, doc_area, state);
     save::draw(buf, doc_area, state);
     status_bar(buf, status_area, state);
@@ -483,6 +488,14 @@ fn status_text(state: &State, room: usize) -> Pieces {
             Row::Width => "type the width in columns; none is the terminal's",
             _ => "↑↓ move · Space or ←→ change",
         };
+        return vec![(elide_end(hint, room), theme.style(StyleKey::StatusHeading))];
+    }
+    let hint = match state.picking() {
+        Picking::Closed => None,
+        Picking::Labels => Some("type a label · Esc closes"),
+        Picking::Menu => Some("↑↓ move · Enter picks · Esc closes"),
+    };
+    if let Some(hint) = hint {
         return vec![(elide_end(hint, room), theme.style(StyleKey::StatusHeading))];
     }
     if state.view.is_some() {

@@ -4,22 +4,22 @@ expression: frames.last().unwrap()
 ---
    Code
            ╭─ keys ─────────────────────────────────────────────────╮
-   rust    │                                                        │
-   fn main(│ View                                                   │
-       prin│   t               tables: auto, grid, records          │
-       let │   s               sort a table on screen by a column   │ has to
-  ↪wrap whe│   w               wrap code, or scroll it sideways     │
-   }       │   p               show or hide a note's properties     │
-           │   ←               scroll code left                     │
+   rust    │ View                                                   │
+   fn main(│   t               tables: auto, grid, records          │
+       prin│   s               sort a table on screen by a column   │
+       let │   w               wrap code, or scroll it sideways     │ has to
+  ↪wrap whe│   p               show or hide a note's properties     │
+   }       │   ←               scroll code left                     │
            │   →               scroll code right                    │
-   kotlin  │   #               show or hide line numbers            │
-   fun gree│   B               theme background, or the terminal's  │
-           │   T               pick a theme, previewing each        │
+           │   #               show or hide line numbers            │
+   kotlin  │   B               theme background, or the terminal's  │
+   fun gree│   T               pick a theme, previewing each        │
            │                                                        │
            │ Other                                                  │
-   untagged│   r               read the file again                  │
-           │   e               edit in $VISUAL or $EDITOR           │
+           │   r               read the file again                  │
+   untagged│   e               edit in $VISUAL or $EDITOR           │
            │   y               copy a selection, link or code block │
+           │   a               pick JSON on screen, to view or copy │
            │   F2 ,            see, change and save the settings    │
    indented│   S               save the settings to the config file │
    block   │   M               the mouse to ada, or to the terminal │

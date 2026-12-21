@@ -29,7 +29,7 @@ impl State {
     /// The layout row and column the screen's cell `col`, `row` shows, as
     /// [`link_at`](Self::link_at) finds them, but kept to the document: the status bar counts as
     /// the last row on screen, and the margin left of the rows as their first column.
-    fn layout_cell(&self, col: u16, row: u16) -> Option<(u32, u16)> {
+    pub(super) fn layout_cell(&self, col: u16, row: u16) -> Option<(u32, u16)> {
         let doc = self.doc.as_ref()?;
         let (layout, height) = (&doc.layout, self.viewport_height());
         let last = layout.row_count().checked_sub(1)?;

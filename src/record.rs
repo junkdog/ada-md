@@ -2,8 +2,9 @@
 //!
 //! A `.rec` file is a `ada-rec 1` header, then one line per message:
 //! `+<ms since start> <kebab-name> <field>*`. A field is `key=value` (an integer, `WxH`, a bare
-//! identifier or a `"quoted string"`) or `key:<len>`, in which case `len` raw bytes follow the
-//! line, in field order, then a newline. File text is stored verbatim, unescaped.
+//! identifier, a `"quoted string"`, or one with the steps that make a document of the one it names
+//! before it) or `key:<len>`, in which case `len` raw bytes follow the line, in field order, then a
+//! newline. File text is stored verbatim, unescaped.
 //!
 //! One macro table generates both the writer and the reader's message mapping, so they can't
 //! drift; the line grammar is an anpa parser.
@@ -33,7 +34,7 @@ use crate::doc::{Embeds, Vault, embed};
 use crate::grid::Grid;
 use crate::images::{self, Probe, Proto, Wire};
 use crate::links::{LocalTarget, Resolved};
-use crate::source::Source;
+use crate::source::{Action, Derived, Source, Span};
 use crate::text::{Tail, Text};
 use crate::ui;
 
@@ -109,6 +110,14 @@ messages! {
     "help-close" => HelpClose {},
     "edit" => Edit {},
     "yank" => Yank {},
+    "pick-open" => PickOpen {},
+    "pick-at" => PickAt { col, row },
+    "pick-type" => PickType { letter },
+    "pick-erase" => PickErase {},
+    "pick-move" => PickMove { by },
+    "pick-click" => PickClick { col, row },
+    "pick-do" => PickDo {},
+    "pick-close" => PickClose {},
     "save-config" => SaveConfig {},
     "save-confirm" => SaveConfirm {},
     "save-cancel" => SaveCancel {},
@@ -149,6 +158,8 @@ enum Value {
     Size(u16, u16),
     Ident(String),
     Str(String),
+    /// A document made from another: the steps that make it, and the path it starts from.
+    Derived(String, String),
     Blob(Vec<u8>),
 }
 
@@ -280,14 +291,66 @@ impl Field for PathBuf {
     }
 }
 
-/// A document's source as the path that names it: stdin's is `-` (ADR-53).
+/// A document's source as the path that names it: stdin's is `-` (ADR-53). One made from another
+/// has what makes it before that path, the last step first, each its action and span:
+/// `json:1203:4096+5024:9f86d081884c7d65:"app.log"`, the span's line, first byte, length and hash,
+/// or `json:whole:"app.log"`.
 impl Field for Source {
-    fn write(&self, key: &str, line: &mut String, blobs: &mut Vec<u8>) {
-        self.as_path().to_path_buf().write(key, line, blobs);
+    fn write(&self, key: &str, line: &mut String, _: &mut Vec<u8>) {
+        let (mut source, mut steps) = (self, String::new());
+        while let Source::Derived(derived) = source {
+            let _ = write!(steps, "{}:", derived.action.name());
+            let _ = match &derived.span {
+                Span::Whole => write!(steps, "whole:"),
+                Span::Bytes { range, line, hash } => {
+                    let len = range.end - range.start;
+                    write!(steps, "{line}:{}+{len}:{hash:016x}:", range.start)
+                }
+            };
+            source = &derived.from;
+        }
+        let path = quote(&source.as_path().to_string_lossy());
+        inline(key, line, format_args!("{steps}{path}"));
     }
 
     fn read(value: Value) -> Option<Self> {
-        PathBuf::read(value).map(Source::of)
+        let (steps, path) = match value {
+            Value::Derived(steps, path) => (steps, path),
+            value => return PathBuf::read(value).map(Source::of),
+        };
+        let mut parts = steps.strip_suffix(':')?.split(':');
+        let mut made = Vec::new();
+        while let Some(action) = parts.next() {
+            let action = Action::from_name(action)?;
+            let span = match parts.next()? {
+                "whole" => Span::Whole,
+                line => {
+                    let (start, len) = parts.next()?.split_once('+')?;
+                    let (start, len): (u64, u64) = (start.parse().ok()?, len.parse().ok()?);
+                    Span::Bytes {
+                        range: start..start.checked_add(len)?,
+                        line: line.parse().ok()?,
+                        hash: u64::from_str_radix(parts.next()?, 16).ok()?,
+                    }
+                }
+            };
+            made.push((action, span));
+        }
+        let origin = Source::of(path);
+        Some(made.into_iter().rev().fold(origin, |from, (action, span)| {
+            Source::Derived(Arc::new(Derived { from, span, action }))
+        }))
+    }
+}
+
+/// A character as a string of it.
+impl Field for char {
+    fn write(&self, key: &str, line: &mut String, blobs: &mut Vec<u8>) {
+        self.to_string().write(key, line, blobs);
+    }
+
+    fn read(value: Value) -> Option<Self> {
+        String::read(value)?.parse().ok()
     }
 }
 
@@ -651,6 +714,7 @@ enum Raw<'a> {
     Size(u16, u16),
     Ident(&'a str),
     Str(String),
+    Derived(&'a str, String),
     Blob(usize),
 }
 
@@ -692,8 +756,13 @@ fn value<'a>() -> impl StrParser<'a, Raw<'a>> {
         end_of_value(),
     ));
     let int = attempt(left(integer(), end_of_value()));
+    let steps = not_empty(item_while(|c: char| {
+        c.is_ascii_alphanumeric() || matches!(c, ':' | '+')
+    }));
+    let derived = attempt(tuplify!(steps, quoted()));
     or!(
         map(quoted(), Raw::Str),
+        map(derived, |(steps, path)| Raw::Derived(steps, path)),
         map(size, |(w, h)| Raw::Size(w, h)),
         map(int, Raw::Int),
         map(ident(), Raw::Ident),
@@ -798,6 +867,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>, String> {
                 Raw::Size(w, h) => Value::Size(w, h),
                 Raw::Ident(s) => Value::Ident(s.to_owned()),
                 Raw::Str(s) => Value::Str(s),
+                Raw::Derived(steps, path) => Value::Derived(steps.to_owned(), path),
             };
             values.push((key.to_owned(), value));
         }
@@ -990,6 +1060,44 @@ mod tests {
     use crate::app::Config;
     use crate::theme::Theme;
 
+    /// A document made from one made from all of `path`.
+    fn derived(path: &str) -> Source {
+        let make = |from, span| {
+            let action = Action::Json;
+            Source::Derived(Arc::new(Derived { from, span, action }))
+        };
+        let bytes = Span::Bytes {
+            range: 4096..9120,
+            line: 1203,
+            hash: u64::MAX - 1,
+        };
+        make(make(path.into(), Span::Whole), bytes)
+    }
+
+    /// A document made from another is written as the steps that make it, then the path they start
+    /// from.
+    #[test]
+    fn a_derived_source_is_written_as_its_steps() {
+        let mut line = String::new();
+        derived("a.log").write("path", &mut line, &mut Vec::new());
+        assert_eq!(
+            line,
+            " path=json:1203:4096+5024:fffffffffffffffe:json:whole:\"a.log\""
+        );
+        for path in [
+            "json:\"a\"",
+            "yaml:whole:\"a\"",
+            "json:1:2+3:\"a\"",
+            "json:1:2:ff:\"a\"",
+            "json:1:9+18446744073709551615:ff:\"a\"",
+            "json:whole\"a\"",
+            "json:whole:",
+        ] {
+            let rec = format!("{HEADER}\n+0 doc-failed path={path} error=\"x\"\n");
+            assert!(parse(rec.as_bytes()).is_err(), "{path}");
+        }
+    }
+
     fn every_message() -> Vec<Msg> {
         vec![
             Msg::Init {
@@ -1080,6 +1188,14 @@ mod tests {
             Msg::HelpClose,
             Msg::Edit,
             Msg::Yank,
+            Msg::PickOpen,
+            Msg::PickAt { col: 7, row: 1 },
+            Msg::PickType { letter: 's' },
+            Msg::PickErase,
+            Msg::PickMove { by: -1 },
+            Msg::PickClick { col: 9, row: 4 },
+            Msg::PickDo,
+            Msg::PickClose,
             Msg::SaveConfig,
             Msg::ConfigRead {
                 path: "/home/u/.config/ada/config.toml".into(),
@@ -1204,6 +1320,18 @@ mod tests {
                     .into(),
                 ),
                 doc: Computed(None),
+            },
+            Msg::DocLoaded {
+                path: derived("logs/a \"b\".log"),
+                mtime: None,
+                text: "{\n  \"a\": 1\n}\n".into(),
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            },
+            Msg::DocFailed {
+                path: derived("-"),
+                error: "stdin changed since".into(),
             },
             Msg::DocFailed {
                 path: "gone.md".into(),

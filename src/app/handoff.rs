@@ -58,12 +58,14 @@ impl State {
         }
     }
 
-    /// `e`: edit the file at the first source line on screen.
+    /// `e`: edit the file at the first source line on screen, or for a document made from another
+    /// (ADR-53), the file it's from in the end, at the line it was made from.
     pub(super) fn edit(&mut self) -> Vec<Cmd> {
         let Some(doc) = &self.doc else {
             return Vec::new();
         };
-        let Some(file) = doc.source.file() else {
+        let (origin, made_from) = doc.source.origin();
+        let Some(file) = origin.file() else {
             self.status = Some("stdin can't be edited".into());
             return Vec::new();
         };
@@ -71,7 +73,8 @@ impl State {
             self.status = Some("an image can't be edited".into());
             return Vec::new();
         }
-        let line = ScrollAnchor::capture(&doc.layout, self.scroll).map_or(1, |a| a.line);
+        let on_screen = || ScrollAnchor::capture(&doc.layout, self.scroll).map_or(1, |a| a.line);
+        let line = made_from.unwrap_or_else(on_screen);
         vec![Cmd::SpawnEditor {
             file: file.to_path_buf(),
             line,

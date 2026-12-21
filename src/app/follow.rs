@@ -60,9 +60,9 @@ impl Msg {
 impl State {
     /// After a message: a view that follows the input stays on its end when the message came
     /// from outside (`comes`), and stops following when the user moved it off. Lines counted
-    /// below go once the end is on screen.
+    /// below go once the end is on screen. The picker's labels hold it still (ACT-002).
     pub(super) fn keep_following(&mut self, comes: bool) {
-        if self.doc.is_none() {
+        if self.doc.is_none() || self.picker.is_some() {
             return;
         }
         let end = self.max_scroll();
@@ -216,6 +216,7 @@ impl State {
         {
             self.scroll = anchor.map_or(0, |a| a.restore(&doc.layout));
         }
+        let moved = grown == Growth::LaidOutAgain;
         let highlights = &mut self.highlights;
         for key in doc.promote(|k| highlights.get(k).is_some_and(|s| !s.partial)) {
             highlights.remove(key);
@@ -226,6 +227,9 @@ impl State {
             .then(|| super::nav::resolve_cmd(doc))
             .flatten();
         self.rematch_grown(lines, grown);
+        if moved {
+            self.pick_again();
+        }
         let mut cmds = self.highlight_grown();
         cmds.extend(resolve);
         cmds

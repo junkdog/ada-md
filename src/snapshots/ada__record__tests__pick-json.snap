@@ -1,0 +1,26 @@
+---
+source: src/record.rs
+expression: frames.last().unwrap()
+---
+   12:00 INFO [main] started
+   12:01 INFO [main] got {"id":7,"user":{"name":"Ada","langs":["fr","en"]},"body":"{\"o
+  ↪k\":true,\"n\":[1,2,3]}","ratio":0.25,"tags":["alpha","beta","gamma","delta","epsilo
+  ↪n"],"path":"/srv/app/data/2026/12/21"} in 3 ms
+   12:02 WARN [w-2] retry body="{\"code\":503}" [1]
+   12:03 INFO [main] done      ╭─────────────────────────╮
+                               │ JSON in a string · 16 B │
+                               │  view pretty-printed    │
+                               │  copy as written        │
+                               │  copy pretty-printed    │
+                               │  copy minified          │
+                               ╰─────────────────────────╯
+
+
+
+
+
+
+
+
+
+ app.log  ↑↓ move · Enter picks · Esc closes                                          All

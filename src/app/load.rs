@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
-use super::effects::{Stdin, stdin_for};
+use super::effects::{Stdin, load_with};
 use super::watch::{Files, Watcher};
-use super::{Cmd, Computed, Document, HEAD_FROM, Msg, State, load_doc};
+use super::{Cmd, Computed, Document, HEAD_FROM, Msg, State};
 use crate::doc::{Embeds, Flavor};
 use crate::filetype::FileType;
 use crate::layout::{LayoutParams, Sort};
@@ -43,7 +43,11 @@ pub struct Prepare {
     /// name. If the file and those still read the same, `update` has its document, and nothing is
     /// parsed.
     pub known: Option<(Text, Embeds)>,
-    /// The type `-l` gives the file.
+    /// For a document made from another (ADR-53): the nearest of those it's made from that ada
+    /// holds, on screen or cached, with its text. None for `r`, which makes it again from what the
+    /// file it's from in the end holds now.
+    pub origin: Option<(Source, Text)>,
+    /// The type `-l` gives the file, or the one of what makes a document from another.
     pub forced: Option<FileType>,
     /// Which markdown a note is read as, with the vault the load finds (ADR-45).
     pub flavor: Flavor,
@@ -197,8 +201,7 @@ pub fn spawn_worker(
         for job in rx {
             match job {
                 Job::Load(source, how) => {
-                    let feed = stdin_for(&stdin, &source);
-                    let loaded = load_doc(source, feed.as_ref(), &*resolver);
+                    let loaded = load_with(source, &how, &stdin, &*resolver);
                     if tx.send(prepare(loaded, &how)).is_err() {
                         return;
                     }
@@ -223,12 +226,21 @@ impl State {
             .find(|d| d.source == source)
             .map(|d| (d.text.clone(), d.embeds.clone()));
         let on_screen = self.doc.as_ref().filter(|d| d.source == source);
+        let mut origin = None;
+        let mut made = source.derived().filter(|_| on_screen.is_none());
+        while let (None, Some(derived)) = (&origin, made) {
+            origin = (self.doc.iter().chain(&self.cache))
+                .find(|d| d.source == derived.from)
+                .map(|d| (d.source.clone(), d.text.clone()));
+            made = derived.from.derived();
+        }
         let sorts = on_screen.map(Document::sorts).unwrap_or_default();
         let prepare = Prepare {
             params: self.params(),
             glyphs: self.theme.glyphs.clone(),
             sorts,
             known,
+            origin,
             forced: self.config.forced_type(&source),
             flavor: self.config.flavor,
             lay_out: on_screen.is_none(),

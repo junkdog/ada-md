@@ -1,0 +1,62 @@
+ada-rec 1
++0 init size=90x22
++0 open path="app.log"
++0 doc-loaded path="app.log" mtime=1797888521990 text:313
+12:00 INFO [main] started
+12:01 INFO [main] got {"id":7,"user":{"name":"Ada","langs":["fr","en"]},"body":"{\"ok\":true,\"n\":[1,2,3]}","ratio":0.25,"tags":["alpha","beta","gamma","delta","epsilon"],"path":"/srv/app/data/2026/12/21"} in 3 ms
+12:02 WARN [w-2] retry body="{\"code\":503}" [1]
+12:03 INFO [main] done
+
++0 graphics proto=halfblocks cell=16x32 wire=stream
++0 highlighted doc_gen=1 block=0
++392 pick-open
++799 pick-type letter="a"
++1206 pick-do
++1206 doc-loaded path=json:2:48+184:e912d69eba1d7a4a:"app.log" mtime=none text:272
+{
+  "id": 7,
+  "user": {
+    "name": "Ada",
+    "langs": [
+      "fr",
+      "en"
+    ]
+  },
+  "body": "{\"ok\":true,\"n\":[1,2,3]}",
+  "ratio": 0.25,
+  "tags": [
+    "alpha",
+    "beta",
+    "gamma",
+    "delta",
+    "epsilon"
+  ],
+  "path": "/srv/app/data/2026/12/21"
+}
+
++1207 highlighted doc_gen=2 block=0
++1614 pick-open
++2021 pick-type letter="a"
++2021 pick-do
++2021 doc-loaded path=json:10:103+29:38ff31c0be11ee20:json:2:48+184:e912d69eba1d7a4a:"app.log" mtime=none text:51
+{
+  "ok": true,
+  "n": [
+    1,
+    2,
+    3
+  ]
+}
+
++2021 highlighted doc_gen=3 block=0
++2428 back
++2428 back
++2428 doc-loaded path="app.log" mtime=1797888521990 text:313
+12:00 INFO [main] started
+12:01 INFO [main] got {"id":7,"user":{"name":"Ada","langs":["fr","en"]},"body":"{\"ok\":true,\"n\":[1,2,3]}","ratio":0.25,"tags":["alpha","beta","gamma","delta","epsilon"],"path":"/srv/app/data/2026/12/21"} in 3 ms
+12:02 WARN [w-2] retry body="{\"code\":503}" [1]
+12:03 INFO [main] done
+
++2900 pick-open
++2950 pick-type letter="s"
++3000 pick-move by=2

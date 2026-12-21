@@ -192,6 +192,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `r` | read the file again |
 | `e` | edit in `$VISUAL` or `$EDITOR` at the current line |
 | `y` | copy the selection, the focused link, or the code block on screen |
+| `a` | label the JSON on screen; a label's letter opens its menu: view it pretty-printed, or copy it |
 | `F2` `,` | the settings, changed in place |
 | `S` | save the settings in effect to the config file |
 | `M` | the mouse, or the terminal's own selection |
@@ -213,6 +214,11 @@ unwrapped, code without line numbers or wrap marks, table cells as tab-separated
 or as a markdown table once whole rows and the header are in. `y` copies over OSC 52, or every
 selection is copied as it's made with `copy_on = "select"`. Most terminals select their own way
 with `Shift` held; `M` hands them the mouse, and `mouse = false` starts that way.
+
+`a` finds JSON anywhere in the text, in a log's line or a note's paragraph, however far it runs off
+the screen, and JSON escaped inside a string too. Its view is a document like any other, to search
+and copy from; `BS` goes back to the line. A right click on the JSON opens the same menu, and with
+text selected, `a` opens it for the JSON in the selection, one written over several lines included.
 
 ## Configuration
 

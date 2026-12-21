@@ -2,7 +2,8 @@
 //! and the back and forward stacks. Documents loaded for a navigation arrive as `DocLoaded`; the
 //! history changes only once they have, so a failed load leaves it alone. Back or forward to a
 //! document the cache holds shows it at once, history and all, and its file is read behind it: the
-//! same text changes nothing, another arrives as a reload's does (RLD-007).
+//! same text changes nothing, another arrives as a reload's does (RLD-007). A document made from
+//! another (ADR-53) goes through the same history, but there is no file to check.
 
 use std::collections::HashMap;
 use std::mem;
@@ -290,7 +291,7 @@ impl State {
     }
 
     /// The header rows of a table pinned over the top of the viewport, as the view draws them.
-    fn pinned(&self) -> Option<Range<u32>> {
+    pub(super) fn pinned(&self) -> Option<Range<u32>> {
         let doc = self.doc.as_ref()?;
         crate::ui::sticky_header(&doc.layout, self.scroll, self.viewport_height())
     }
@@ -609,6 +610,21 @@ impl State {
         }
     }
 
+    /// Show `source`, made from the document on screen (ADR-53), as a followed link's document is:
+    /// `Backspace` comes back to the place it was picked at. Picked before, it's shown as it is.
+    pub(super) fn view_derived(&mut self, source: Source) -> Vec<Cmd> {
+        if let Some(at) = self.cache.iter().position(|d| d.source == source) {
+            self.shift_history(NavOp::Follow);
+            return self.show_cached(at);
+        }
+        self.nav = Some(Nav {
+            source: source.clone(),
+            op: NavOp::Follow,
+            land: Landing::Frag(None),
+        });
+        vec![self.load_cmd(source, true)]
+    }
+
     pub(super) fn go_back(&mut self) -> Vec<Cmd> {
         self.go(NavOp::Back(1))
     }
@@ -659,6 +675,10 @@ impl State {
             self.shift_history(op);
             let mut cmds = self.show_cached(at);
             self.restore(&entry);
+            // one made from another stays as it was made until `r` (ADR-53)
+            if entry.source.derived().is_some() {
+                return cmds;
+            }
             self.nav = Some(Nav {
                 source: entry.source.clone(),
                 op: NavOp::Check,
