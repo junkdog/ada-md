@@ -352,7 +352,7 @@ const RE_HOSTS: [u16; 4] = [RE, STR_S, STR_D, TPL];
 
 /// The scopes under `source.ts` (`source.tsx` for TSX) a kind carries, outermost first.
 pub fn scopes(kind: u16, tsx: bool) -> Vec<&'static str> {
-    if kind & crate::graphql::hosted::HOST_KIND != 0 {
+    if crate::graphql::hosted::is_hosted(kind) {
         // a GraphQL template's (X-209), in a template's `${…}` too
         let mut v = vec!["source.graphql"];
         v.extend(crate::graphql::scopes(
@@ -528,11 +528,15 @@ const T_TPL_GQL: u8 = 76;
 const GQL_RECORD: usize = crate::graphql::hosted::RECORD;
 /// How many stack bytes a CSS template's state takes, under its frame.
 const RECORD: usize = crate::css::own::hosted::RECORD;
-// a CSS template's kinds (X-126) above every other but the substitution's bit
+// a CSS template's kinds (X-126) above every other but the substitution's bit, a GraphQL
+// template's (X-209) above those
 const _: () = assert!(
     RE_KINDS as usize + RE_HOSTS.len() * regex::KINDS
         <= crate::css::own::hosted::HOST_KIND as usize
 );
+/// The first number past TypeScript's kinds without [`WRAP`], its templates' among them: a host
+/// asserts that they fit in the room it leaves them (X-218).
+pub(crate) const KINDS_END: u16 = crate::graphql::hosted::KINDS_END;
 /// A regex in a `RegExp(…)` string or template, its state in the low bits, above the string's
 /// frame.
 const T_RE_STR: u8 = 0x80;

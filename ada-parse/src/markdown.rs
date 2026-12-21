@@ -163,9 +163,9 @@ const ITALIC: u16 = 1 << 10;
 const STRIKE: u16 = 1 << 11;
 /// Italic opened before bold, so outside it (bold's outside otherwise, as `***` opens them).
 const I_FIRST: u16 = 1 << 12;
-/// HTML's kinds ([`crate::html::scopes`], all below `0x3000`) with this bit set, under
-/// `text.html.basic`.
+/// HTML's kinds ([`crate::html::scopes`]) with this bit set, under `text.html.basic`.
 const HTML: u16 = 0x4000;
+const _: () = assert!(crate::html::KINDS_END <= HTML);
 
 crate::strs!(static LEAVES = LEAF_LIST);
 

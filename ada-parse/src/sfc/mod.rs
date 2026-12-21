@@ -1807,4 +1807,10 @@ fn split(b: &[u8], from: usize, open: u8) -> (Option<(usize, usize)>, usize) {
 }
 
 // the kinds stand apart
-const _: () = assert!(LEAVES.len() < 0x1000);
+const _: () = assert!(
+    typescript::KINDS_END <= HOST
+        && LEAVES.len() <= (CSS - HOST) as usize
+        && crate::css::own::KINDS_END <= SCSS - CSS
+        && crate::css::own::SCSS_KINDS_END <= JS - SCSS
+        && crate::javascript::KINDS_END <= 0x1000
+);

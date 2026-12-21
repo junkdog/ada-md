@@ -119,7 +119,13 @@ const GUESTS: [(u16, Lang); 7] = [
     (JSON, Lang::Json),
 ];
 const _: () = assert!(
-    LEAVES.len() <= JSON as usize && GRAPHQL as usize + crate::graphql::KINDS <= TS as usize
+    LEAVES.len() <= JSON as usize
+        && crate::json::KINDS.len() <= (GRAPHQL - JSON) as usize
+        && crate::graphql::KINDS <= (TS - GRAPHQL) as usize
+        && crate::typescript::KINDS_END <= HTML - TS
+        && crate::html::KINDS_END <= CSS - HTML
+        && crate::css::own::KINDS_END <= 0x9000 - CSS
+        && crate::typescript::KINDS_END <= XML - 0x9000
 );
 
 /// The scopes under `text.http-request-response` a kind carries, outermost first.

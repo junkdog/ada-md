@@ -291,7 +291,7 @@ const _: () = assert!(regex::KINDS <= 128 && sql::KINDS <= 128);
 /// HTML's kinds in a `~H` template ([`heex`]): its own kind (its CSS's and JavaScript's flags
 /// kept) with this bit.
 const HTML_KIND: u16 = 0x8000;
-const _: () = assert!(RE_BASE + FL_N * 128 <= 0x1000);
+const _: () = assert!(RE_BASE + FL_N * 128 <= HTML_KIND && crate::html::KINDS_END <= HTML_KIND);
 
 crate::strs!(static LEAVES = LEAF_LIST);
 

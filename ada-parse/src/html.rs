@@ -236,6 +236,14 @@ const E_NAMED_OFF: u16 = 6;
 pub const CSS_KIND: u16 = 0x1000;
 /// An embedded JavaScript token: JavaScript's kind with this bit set.
 pub const JS_KIND: u16 = 0x2000;
+/// The first number past HTML's kinds, its scripts' and styles' among them: a host asserts that
+/// they fit in the room it leaves them.
+pub(crate) const KINDS_END: u16 = JS_KIND + crate::javascript::KINDS_END;
+const _: () = assert!(
+    LEAVES.len() <= CSS_KIND as usize
+        && crate::css::own::KINDS_END <= JS_KIND - CSS_KIND
+        && crate::javascript::KINDS_END <= 0x1000
+);
 
 /// The scopes under `text.html.basic` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {

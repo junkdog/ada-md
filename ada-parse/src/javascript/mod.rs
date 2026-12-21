@@ -211,13 +211,16 @@ leaves! {
 /// literal, a quoted string, a template.
 const RE_KINDS: u16 = 256;
 const _: () = assert!(LEAVES.len() <= RE_KINDS as usize);
-// a CSS template's kinds (X-126) above every other
+// a CSS template's kinds (X-126) above every other, a GraphQL template's (X-209) above those
 const _: () =
     assert!(RE_KINDS as usize + 3 * regex::KINDS <= crate::css::own::hosted::HOST_KIND as usize);
+/// The first number past JavaScript's kinds, its templates' among them: a host asserts that they
+/// fit in the room it leaves them (X-218).
+pub(crate) const KINDS_END: u16 = crate::graphql::hosted::KINDS_END;
 
 /// The scopes under `source.js` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
-    if kind & crate::graphql::hosted::HOST_KIND != 0 {
+    if crate::graphql::hosted::is_hosted(kind) {
         // a GraphQL template's (X-209)
         let mut v = vec!["source.graphql"];
         v.extend(crate::graphql::scopes(

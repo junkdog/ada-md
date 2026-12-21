@@ -213,6 +213,11 @@ const IMPORT_ALL: u16 = SASS_FIRST + 30;
 const FRONT_BEGIN: u16 = SASS_FIRST + 31;
 const FRONT_END: u16 = SASS_FIRST + 32;
 const SASS_AT_FIRST: u16 = SASS_FIRST + SASS_LEAVES.len() as u16;
+
+/// The first number past CSS's kinds, and past SCSS's (without [`YAML_KIND`]): a host leaves a
+/// guest's kinds as much room, or asserts that it does.
+pub(crate) const KINDS_END: u16 = SASS_FIRST;
+pub(crate) const SCSS_KINDS_END: u16 = SASS_AT_FIRST + 2 * SASS_AT_SCOPES.len() as u16;
 /// A token of the front matter's YAML: YAML's kind with this bit set.
 const YAML_KIND: u16 = 0x8000;
 

@@ -1487,6 +1487,82 @@ mod tests {
         out
     }
 
+    /// A GraphQL and a CSS template in a script read in every host of the script's language as in a
+    /// file of its own (X-218): a host's window for a guest's kinds holds its templates' too.
+    #[test]
+    fn a_scripts_templates_in_every_host() {
+        const SCRIPT: [&str; 7] = [
+            "const Q = gql`query A($id: ID!, $s: String = \"x\") {",
+            "  # a comment",
+            "  user(id: $id) @include(if: true) { ...F, n: name, ${more} }",
+            "}`;",
+            "const C = css`",
+            "  color: ${c}; &:hover { margin: 1px }",
+            "`;",
+        ];
+        const HOSTS: [(Lang, &[&str], &[&str]); 14] = [
+            (Lang::TypeScript, &[], &[]),
+            (Lang::TypeScriptReact, &[], &[]),
+            (Lang::Html, &["<script>"], &["</script>"]),
+            (Lang::Php, &["<p>", "<script>"], &["</script>"]),
+            (
+                Lang::Elixir,
+                &["~H\"\"\"", "<script>"],
+                &["</script>", "\"\"\""],
+            ),
+            (Lang::Markdown, &["<script>"], &["</script>"]),
+            (Lang::Vue, &["<script>"], &["</script>"]),
+            (Lang::Vue, &["<script lang=\"ts\">"], &["</script>"]),
+            (Lang::Vue, &["<script lang=\"tsx\">"], &["</script>"]),
+            (Lang::Svelte, &["<script>"], &["</script>"]),
+            (Lang::Svelte, &["<script lang=\"ts\">"], &["</script>"]),
+            (Lang::Http, &["GET /a", "", "> {%"], &["%}"]),
+            (
+                Lang::Http,
+                &["POST /a", "Content-Type: application/javascript", ""],
+                &[],
+            ),
+            (
+                Lang::Http,
+                &["POST /a", "Content-Type: text/html", "", "<script>"],
+                &["</script>"],
+            ),
+        ];
+        // the templates' tokens, each with its scopes from its own language's on
+        let spans = |lang, lines: &[&'static str]| -> Vec<(&str, &str)> {
+            marked(lang, lines)
+                .into_iter()
+                .filter_map(|(t, s)| {
+                    let at = s.find("source.graphql").or_else(|| s.find("source.css"))?;
+                    Some((t, &s[at..]))
+                })
+                .collect()
+        };
+        let runs = |lang, lines: &[&str]| -> Vec<(String, String)> {
+            guest_runs(lang, lines)
+                .into_iter()
+                .filter(|(_, _, s)| s.ends_with(".graphql") || s.ends_with(".css"))
+                .map(|(t, _, s)| (t, s))
+                .collect()
+        };
+        let (own, own_runs) = (
+            spans(Lang::JavaScript, &SCRIPT),
+            runs(Lang::JavaScript, &SCRIPT),
+        );
+        for t in [
+            ("A", "source.graphql entity.name.query.graphql"),
+            ("user", "source.graphql entity.name.field.graphql"),
+            ("color", "source.css support.type.property-name.css"),
+        ] {
+            assert!(own.contains(&t), "{t:?} in {own:#?}");
+        }
+        for (lang, before, after) in HOSTS {
+            let lines = [before, &SCRIPT, after].concat();
+            assert_eq!(spans(lang, &lines), own, "{lang:?} {before:?}");
+            assert_eq!(runs(lang, &lines), own_runs, "{lang:?} {before:?}, runs");
+        }
+    }
+
     /// [`Newlines`] gives each `\n` in turn, then the end: across its 64-byte steps, its
     /// refills (a long line, more than four `\n`s a step, more than [`NL_FULL`] a refill) and the
     /// tail.

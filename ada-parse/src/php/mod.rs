@@ -363,7 +363,7 @@ const REGEX_DOUBLE: u16 = 0x6000;
 
 /// HTML's kinds among PHP's: its own kind (its CSS's and JavaScript's flags kept) with this bit.
 const HTML_KIND: u16 = 0x8000;
-const _: () = assert!(KINDS <= 0x100);
+const _: () = assert!(KINDS <= 0x100 && crate::html::KINDS_END <= HTML_KIND);
 
 /// A kind folded into 12 bits, for a host that keeps PHP's kinds among its own (Nix's writers'
 /// files, X-153): the embed's nibble (SQL, JSON, a regex, HTML) above a kind below 256, PHP's own

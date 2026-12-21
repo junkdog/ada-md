@@ -544,7 +544,8 @@ struct Scan<'b, 'c, K: Sink> {
     head: u8,
     /// What the line starts in ([`M_CODE`]…).
     mode: u8,
-    /// In another language's template ([`hosted`]): [`hosted::HOST_KIND`], set on each kind.
+    /// In another language's template ([`hosted`]): [`hosted::HOST_KIND`], its bits set on each
+    /// kind.
     host: u16,
     /// In a template: the line ends at a stop of the host's, not its end, so a `"…"` string open
     /// there goes on after it.

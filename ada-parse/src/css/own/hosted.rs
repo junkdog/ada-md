@@ -9,9 +9,10 @@
 
 use super::*;
 
-/// An embedded CSS token's kind in its host: CSS's kind with this bit set.
+/// An embedded CSS token's kind in its host: CSS's kind with this bit set. GraphQL's have it too,
+/// and one more ([`crate::graphql::hosted::HOST_KIND`]): a host asks for theirs first.
 pub(crate) const HOST_KIND: u16 = 0x0800;
-const _: () = assert!(KF_VENDOR < HOST_KIND);
+const _: () = assert!(KINDS_END <= HOST_KIND);
 
 /// How many bytes a template's CSS state takes in its host's state.
 pub(crate) const RECORD: usize = 6;

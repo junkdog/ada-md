@@ -4,18 +4,24 @@
 //! finds the template's text and its stops (the closing `` ` ``, a `${`, the line's end) and hands
 //! each stretch between them to [`hosted()`], which lexes it on the host's sink as a line of
 //! GraphQL (a stretch's end a line's end, but that a `"…"` string open at a `${` goes on after
-//! it), each kind with [`HOST_KIND`] set. The template's state rides in the host's as a
+//! it), each kind with [`HOST_KIND`]'s bits set. The template's state rides in the host's as a
 //! [`Record`] of [`RECORD`] bytes beside its frame for the template.
 
 use super::*;
 
-/// An embedded GraphQL token's kind in its host: GraphQL's kind with this bit set, apart from
-/// CSS's ([`crate::css::own::hosted::HOST_KIND`]) and every host kind below it.
-pub(crate) const HOST_KIND: u16 = 0x1000;
-const _: () = assert!(
-    KINDS < crate::css::own::hosted::HOST_KIND as usize
-        && HOST_KIND & crate::css::own::hosted::HOST_KIND == 0
-);
+/// An embedded GraphQL token's kind in its host: GraphQL's kind with these two bits set, CSS's
+/// ([`crate::css::own::hosted::HOST_KIND`]) and one no kind of CSS's has. Under `0x1000`, which is
+/// all that the hosts of JavaScript and TypeScript leave them (X-218).
+pub(crate) const HOST_KIND: u16 = crate::css::own::hosted::HOST_KIND | 0x0400;
+/// The first number past an embedded GraphQL token's kinds.
+pub(crate) const KINDS_END: u16 = HOST_KIND + KINDS as u16;
+const _: () = assert!(KINDS <= 0x0400 && crate::css::own::KINDS_END <= 0x0400);
+
+/// Whether a kind of a host's is an embedded GraphQL token's.
+#[inline(always)]
+pub(crate) fn is_hosted(kind: u16) -> bool {
+    kind & HOST_KIND == HOST_KIND
+}
 
 /// How many bytes a template's GraphQL state takes in its host's state.
 pub(crate) const RECORD: usize = 6;
@@ -141,7 +147,7 @@ mod tests {
                 (t, scopes(s.kind & !HOST_KIND).join(" "))
             })
             .collect();
-        assert!(spans.iter().all(|s| s.kind & HOST_KIND != 0), "{kinds:?}");
+        assert!(spans.iter().all(|s| is_hosted(s.kind)), "{kinds:?}");
         assert!(
             kinds.contains(&("z", "string.quoted.double.graphql".into())),
             "{kinds:?}"
