@@ -58,14 +58,17 @@ const LEAF_LIST: [&str; SUPPORT_FUNCTION as usize] = [
     "string.unquoted.nowdoc.php punctuation.definition.string.php",
     "string.unquoted.nowdoc.php punctuation.definition.string.php keyword.operator.nowdoc.php",
     "punctuation.section.embedded.end.php keyword.operator.heredoc.php",
-    // a string's interpolation: an escape's forms, a variable, an expression's braces
+    // an escape's forms
     "constant.character.escape.octal.php",
     "constant.character.escape.hex.php",
     "constant.character.escape.unicodepoint.php",
-    "variable.other.php punctuation.definition.variable.php",
-    "variable.other.php",
-    "variable.other.member.php",
-    "punctuation.accessor.arrow.php",
+    // what a type's body declares, in a scope of ada's own around bat's: a property, one a
+    // constructor's parameter declares, a constant (a file's too); an enum's keyword
+    "variable.other.member.declaration.php variable.other.php",
+    "variable.other.member.declaration.promoted.php variable.parameter.php",
+    "variable.other.member.declaration.php constant.other.php",
+    "storage.type.enum.php",
+    // a string's interpolation: an expression's braces
     "punctuation.definition.expression.php",
     "punctuation.definition.variable.php",
     // variables
@@ -84,7 +87,7 @@ const LEAF_LIST: [&str; SUPPORT_FUNCTION as usize] = [
     "variable.other.class.php",
     "variable.other.class.php punctuation.definition.variable.php",
     "variable.function.php",
-    "variable.language.php",
+    "entity.name.enum.php",
     // names
     "entity.name.function.php",
     "entity.name.function.php support.function.magic.php",
@@ -156,7 +159,8 @@ const LEAF_LIST: [&str; SUPPORT_FUNCTION as usize] = [
     "punctuation.section.brackets.begin.php",
     "punctuation.section.brackets.end.php",
     "punctuation.section.array.begin.php",
-    "punctuation.section.array.end.php",
+    // `use`'s alias of a class
+    "entity.name.class.alias.php",
     "punctuation.section.block.begin.php",
     "punctuation.section.block.end.php",
     "punctuation.section.block.php",
@@ -185,6 +189,8 @@ const LEAF_LIST: [&str; SUPPORT_FUNCTION as usize] = [
     // phpdoc's `@access` value
     "comment.block.documentation.phpdoc.php storage.modifier.php",
     "comment.block.documentation.phpdoc.php invalid.illegal.wrong-access-type.phpdoc.php",
+    // `use function`'s alias
+    "entity.name.function.alias.php",
 ];
 
 const PLAIN: u16 = 0;
@@ -222,16 +228,17 @@ const HEREDOC_CLOSE: u16 = 36;
 const ESCAPE_OCTAL: u16 = 37;
 const ESCAPE_HEX: u16 = 38;
 const ESCAPE_UNICODE: u16 = 39;
-const IN_SIGIL: u16 = 40;
-const IN_VARIABLE: u16 = 41;
-const IN_MEMBER: u16 = 42;
-const IN_ARROW: u16 = 43;
+const FIELD: u16 = 40;
+const PROMOTED: u16 = 41;
+const CONSTANT_NAME: u16 = 42;
+const ENUM_TYPE: u16 = 43;
 const IN_EXPRESSION: u16 = 44;
 const IN_VAR_BRACE: u16 = 45;
 const SIGIL: u16 = 46;
 const VARIABLE: u16 = 47;
 const THIS_SIGIL: u16 = 48;
-const THIS: u16 = 49;
+/// `$this`'s name, and `self`, `static`, `parent`.
+const LANGUAGE: u16 = 49;
 const PARAM_SIGIL: u16 = 50;
 const PARAM: u16 = 51;
 const GLOBAL_SIGIL: u16 = 52;
@@ -243,7 +250,7 @@ const MEMBER_SIGIL: u16 = 57;
 const CLASS_VAR: u16 = 58;
 const CLASS_VAR_SIGIL: u16 = 59;
 const CALL: u16 = 60;
-const LANGUAGE: u16 = 61;
+const ENUM_NAME: u16 = 61;
 const FUNCTION_NAME: u16 = 62;
 const MAGIC: u16 = 63;
 const CLASS_NAME: u16 = 64;
@@ -311,8 +318,9 @@ const GROUP_END: u16 = 125;
 const BRACKETS_BEGIN: u16 = 126;
 const BRACKETS_END: u16 = 127;
 const ARRAY_BEGIN: u16 = 128;
-// 129: an array's `)` and `]`, which bat scopes apart from a group's and brackets' (the same
-// colors): written as theirs
+// (an array's `)` and `]`, which bat scopes apart from a group's and brackets', the same colors,
+// are written as theirs)
+const CLASS_ALIAS: u16 = 129;
 const BLOCK_OPEN: u16 = 130;
 const BLOCK_CLOSE: u16 = 131;
 const BLOCK_PLAIN: u16 = 132;
@@ -334,8 +342,9 @@ const RE_SINGLE_BEGIN: u16 = 147;
 const RE_DOUBLE_BEGIN: u16 = 149;
 const DOC_MODIFIER: u16 = 151;
 const DOC_INVALID: u16 = 152;
+const FUNCTION_ALIAS: u16 = 153;
 /// The first support function's kind, by group ([`words::FUNC_GROUPS`]).
-const SUPPORT_FUNCTION: u16 = 153;
+const SUPPORT_FUNCTION: u16 = 154;
 /// The first support constant's kind, by group ([`words::CONST_GROUPS`]).
 const SUPPORT_CONSTANT: u16 = SUPPORT_FUNCTION + words::FUNC_GROUPS.len() as u16;
 const KINDS: u16 = SUPPORT_CONSTANT + words::CONST_GROUPS.len() as u16;
@@ -648,8 +657,10 @@ const W_GOTO: u8 = 24;
 const W_INSTEADOF: u8 = 25;
 const W_VAR: u8 = 26;
 const W_CALLABLE: u8 = 27;
+/// `enum` leading its line, a name after it: an enum's head.
+const W_ENUM: u8 = 28;
 
-const KEYWORD_LIST: [&[u8]; 87] = [
+const KEYWORD_LIST: [&[u8]; 89] = [
     // W_CONTROL
     b"break",
     b"case",
@@ -697,6 +708,7 @@ const KEYWORD_LIST: [&[u8]; 87] = [
     b"private",
     b"protected",
     b"public",
+    b"readonly",
     // the rest
     b"function",
     b"class",
@@ -742,6 +754,7 @@ const KEYWORD_LIST: [&[u8]; 87] = [
     b"insteadof",
     b"var",
     b"callable",
+    b"enum",
 ];
 const NK: usize = KEYWORD_LIST.len();
 static KEYWORDS: Words<256, NK, { text_len(&KEYWORD_LIST) }, true> = Words::new(&KEYWORD_LIST);
@@ -755,7 +768,7 @@ static KW_INFO: [u8; NK + 1] = {
             0..23 => W_CONTROL,
             23..26 => W_EXCEPTION,
             26..36 => W_TYPE,
-            36..43 => W_MODIFIER,
+            36..44 => W_MODIFIER,
             _ => match w {
                 b"function" => W_FUNCTION,
                 b"class" => W_CLASS,
@@ -779,6 +792,7 @@ static KW_INFO: [u8; NK + 1] = {
                 b"insteadof" => W_INSTEADOF,
                 b"var" => W_VAR,
                 b"callable" => W_CALLABLE,
+                b"enum" => W_ENUM,
                 b"true" | b"false" | b"null" | b"__CLASS__" | b"__DIR__" | b"__FILE__"
                 | b"__FUNCTION__" | b"__LINE__" | b"__METHOD__" | b"__NAMESPACE__" => W_CONSTANT,
                 _ => W_NONE,
@@ -928,7 +942,7 @@ static TAGS: Words<256, 66, { text_len(&TAG_LIST) }> = Words::new(&TAG_LIST);
 const F_NONE: u8 = 0;
 /// `{ … }`: a block, a function's body.
 const F_BLOCK: u8 = 1;
-/// A class's body.
+/// A type's body, a class's, interface's, trait's or enum's: a `$name` in it is a property.
 const F_CLASS: u8 = 2;
 /// A group's `( … )`, `array( … )`: its `,`s plain.
 const F_GROUP: u8 = 3;
@@ -972,13 +986,14 @@ const P_FNEND: u8 = 5;
 const P_CLASS: u8 = 6;
 /// After `new`, `instanceof`: a class.
 const P_NEW: u8 = 7;
-/// A class's head, after its name or what it extends: `extends`, `implements`, its body.
+/// A class's head, after its name or what it extends: `extends`, `implements`, its body; an
+/// enum's and a trait's, after their names.
 const P_CLASS_HEAD: u8 = 8;
 /// After a class's `extends`: what it extends.
 const P_EXTENDS: u8 = 9;
-/// After `implements` or a `,` in its list.
+/// After `implements` or a `,` in its list, or in an interface's `extends`'.
 const P_IMPLEMENTS: u8 = 10;
-/// After a name in `implements`' list.
+/// After a name in `implements`' list, or an interface's `extends`'.
 const P_IMPL_END: u8 = 11;
 /// After a function's parameters: `use (`, `:` and its return type, its body.
 const P_PARAMS_END: u8 = 12;
@@ -998,9 +1013,9 @@ const P_USE_AS: u8 = 18;
 const P_NS: u8 = 19;
 /// After `interface`: its name.
 const P_IFACE: u8 = 20;
-/// After an interface's name: `extends`.
+/// After an interface's name: `extends`, its body.
 const P_IFACE_HEAD: u8 = 21;
-/// After an interface's `extends`: one name.
+/// After an interface's `extends`: its first name.
 const P_IFACE_EXTENDS: u8 = 22;
 /// After `trait`: its name.
 const P_TRAIT: u8 = 23;
@@ -1018,6 +1033,8 @@ const P_ARRAY: u8 = 28;
 const P_ATTR: u8 = 29;
 /// After `instanceof`: a class (`self` a class's name there, not `new`'s language variable).
 const P_INSTANCEOF: u8 = 30;
+/// After `enum`: its name.
+const P_ENUM: u8 = 31;
 
 // What a `use` statement brings in ([`Scan::using`]).
 const U_CLASS: u8 = 0;
@@ -2060,12 +2077,15 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// A function's parameters from `p` to their `)`, a default value's `=`, a comment, or the
-    /// line's end: types, `$name`s, `,`, `...`, `?`, `&` and comments; bat's list takes nothing
-    /// else, so other bytes are plain (a `(` opens nothing).
+    /// line's end: types, `$name`s, `,`, `...`, `?`, `&`, comments, and the modifiers that make
+    /// a constructor's parameters properties; bat's list takes nothing else, so other bytes are
+    /// plain (a `(` opens nothing).
     #[inline(never)]
     fn params(&mut self, mut p: usize) -> usize {
         let b = self.b;
         let n = b.len();
+        // a modifier before the parameter: a property's declaration too (PHP 8)
+        let mut promoted = false;
         while p < n {
             let c = b[p];
             p = match ACT[usize::from(c)] {
@@ -2075,7 +2095,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     while e < n && NAME[usize::from(b[e])] {
                         e += 1;
                     }
-                    self.param_type(p, e)
+                    if let Some(f) = promotes(b, p, e) {
+                        self.put(p, f, MODIFIER);
+                        promoted = true;
+                        f
+                    } else {
+                        self.param_type(p, e)
+                    }
                 }
                 A_DOLLAR => {
                     let mut s = p + 1;
@@ -2090,11 +2116,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                             e += 1;
                         }
                         self.put(p, s, PARAM_SIGIL);
-                        self.put(s, e, PARAM);
+                        self.put(s, e, if promoted { PROMOTED } else { PARAM });
                         e
                     }
                 }
                 A_COMMA => {
+                    promoted = false;
                     self.put(p, p + 1, SEPARATOR);
                     p + 1
                 }
@@ -2147,7 +2174,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     #[inline(always)]
     fn lbrace(&mut self, p: usize) -> usize {
         let (f, kind) = match self.prev {
-            P_CLASS_HEAD | P_IMPL_END => (F_CLASS, BLOCK_PLAIN),
+            P_CLASS_HEAD | P_IMPL_END | P_IFACE_HEAD => (F_CLASS, BLOCK_PLAIN),
             P_USE | P_USE_END => (F_USE_BLOCK, BLOCK_PLAIN),
             P_TRAIT_USE => (F_TRAIT_BLOCK, BLOCK_PLAIN),
             _ => (F_BLOCK, BLOCK_OPEN),
@@ -2572,7 +2599,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             if e > s && name_start(b[s]) && b.get(e) == Some(&b'}') {
                 self.put(q, s, IN_VAR_BRACE);
-                self.put(s, e, IN_VARIABLE);
+                self.put(s, e, VARIABLE);
                 self.put(e, e + 1, IN_VAR_BRACE);
                 return e + 1;
             }
@@ -2595,11 +2622,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             e += 1;
         }
         let (sigil, kind) = variable_kinds(&b[s..e]);
-        let (sigil, kind) = if sigil == SIGIL {
-            (IN_SIGIL, IN_VARIABLE)
-        } else {
-            (sigil, kind)
-        };
         self.put(q, s, sigil);
         self.put(s, e, kind);
         // `->name`, or `[index]`
@@ -2608,8 +2630,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             while f < n && NAME[usize::from(b[f])] {
                 f += 1;
             }
-            self.put(e, e + 2, IN_ARROW);
-            self.put(e + 2, f, IN_MEMBER);
+            self.put(e, e + 2, ARROW);
+            self.put(e + 2, f, MEMBER);
             return f;
         }
         if b.get(e) == Some(&b'[')
@@ -3134,9 +3156,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
         let (sigil, kind) = match self.top() {
             F_PARAMS | F_USE_VARS => (PARAM_SIGIL, PARAM),
-            _ => match self.prev {
+            f => match self.prev {
                 P_ARROW => (MEMBER_SIGIL, MEMBER),
                 P_DCOLON => (CLASS_VAR_SIGIL, CLASS_VAR),
+                // a type's body holds no code of its own: a property's declaration
+                _ if f == F_CLASS => (SIGIL, FIELD),
                 _ => variable_kinds(&b[s..e]),
             },
         };
@@ -3306,15 +3330,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// else a class's), or a default value's.
     #[inline(always)]
     fn param_type(&mut self, p: usize, e: usize) -> usize {
-        let w = &self.b[p..e];
-        let kind = if matches!(
-            w,
-            b"array" | b"callable" | b"int" | b"string" | b"bool" | b"float" | b"object"
-        ) {
-            STORAGE_TYPE
-        } else {
-            SUPPORT_CLASS
-        };
+        let kind = type_kind(&self.b[p..e]);
         self.put(p, e, kind);
         e
     }
@@ -3337,7 +3353,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             P_CLASS => (CLASS_NAME, P_CLASS_HEAD),
             P_IFACE => (INTERFACE_NAME, P_IFACE_HEAD),
-            P_TRAIT => (TRAIT_NAME, P_BEGIN),
+            P_TRAIT => (TRAIT_NAME, P_CLASS_HEAD),
+            P_ENUM => return Some(self.enum_name(p, e)),
             P_NS => (NS_DECL, P_BEGIN),
             P_NEW => {
                 if w.eq_ignore_ascii_case(b"class") {
@@ -3356,7 +3373,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             P_EXTENDS => (inherited(w), P_CLASS_HEAD),
             P_IMPLEMENTS => (inherited(w), P_IMPL_END),
-            P_IFACE_EXTENDS => (inherited(w), P_BEGIN),
+            P_IFACE_EXTENDS => (inherited(w), P_IMPL_END),
             P_TRAIT_USE => (INHERITED, P_TRAIT_USE),
             P_CLASS_HEAD | P_IMPL_END | P_IFACE_HEAD => {
                 if w.eq_ignore_ascii_case(b"extends") {
@@ -3395,7 +3412,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     self.prev = P_BEGIN;
                     return None;
                 }
-                b"var" | b"public" | b"private" | b"protected" | b"static" => (MODIFIER, P_PROP),
+                b"var" | b"public" | b"private" | b"protected" | b"static" | b"readonly"
+                | b"abstract" | b"final" => (MODIFIER, P_PROP),
                 _ => (SUPPORT_CLASS, P_BEGIN),
             },
             P_USE | P_USE_END => {
@@ -3412,8 +3430,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             P_USE_AS => {
                 let kind = match self.using() {
-                    U_CLASS => CLASS_NAME,
-                    U_FUNCTION => FUNCTION_NAME,
+                    U_CLASS => CLASS_ALIAS,
+                    U_FUNCTION => FUNCTION_ALIAS,
                     _ => CONSTANT,
                 };
                 (kind, P_USE_END)
@@ -3458,9 +3476,17 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             W_TYPE => (STORAGE_TYPE, P_BEGIN),
             W_MODIFIER => {
                 if self.top() == F_CLASS
-                    && matches!(&b[p..e], b"public" | b"private" | b"protected")
+                    && matches!(
+                        &b[p..e],
+                        b"public" | b"private" | b"protected" | b"readonly"
+                    )
                 {
                     (MODIFIER, P_PROP)
+                } else if e - p == 5 && b[p..e].eq_ignore_ascii_case(b"const") {
+                    return Some(self.constant(p, e));
+                } else if e - p == 8 && b.get(e) == Some(&b'(') {
+                    // a function named `readonly`, as PHP allows (WordPress has one)
+                    return None;
                 } else if matches!(&b[p..e], b"abstract" | b"final") && next_word_is(b, e, b"class")
                 {
                     // bat's `(\b(?:abstract|final)\s+)` takes the blanks
@@ -3513,6 +3539,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 if skip_space(b, 0) == p && b.get(skip(b, e)).is_some_and(|&c| name_start(c)) =>
             {
                 (TRAIT_TYPE, P_TRAIT)
+            }
+            W_ENUM
+                if skip_space(b, 0) == p && b.get(skip(b, e)).is_some_and(|&c| name_start(c)) =>
+            {
+                (ENUM_TYPE, P_ENUM)
             }
             W_NAMESPACE if skip_space(b, 0) == p => (NAMESPACE_KEYWORD, P_NS),
             W_USE => match self.top() {
@@ -3579,6 +3610,79 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.put(p, e, kind);
         self.prev = prev;
         Some(e)
+    }
+
+    /// An enum's name `b[p..e]`, and the type its `:` gives its cases (`enum A: string`): where
+    /// its head goes on, as a class's.
+    #[cold]
+    #[inline(never)]
+    fn enum_name(&mut self, p: usize, e: usize) -> usize {
+        let b = self.b;
+        self.put(p, e, ENUM_NAME);
+        self.prev = P_CLASS_HEAD;
+        let q = skip(b, e);
+        if b.get(q) != Some(&b':') {
+            return e;
+        }
+        self.put(q, q + 1, SEPARATOR);
+        let s = skip(b, q + 1);
+        let t = name_end(b, s);
+        if t > s {
+            self.put(s, t, STORAGE_TYPE);
+        }
+        t.max(q + 1)
+    }
+
+    /// `const` at `p..e`: on its line, the type before the name of the constant it declares (PHP
+    /// 8.3) and the name, any word, past them; past `const` where no `=` follows.
+    #[cold]
+    #[inline(never)]
+    fn constant(&mut self, p: usize, e: usize) -> usize {
+        let b = self.b;
+        self.put(p, e, MODIFIER);
+        self.prev = P_BEGIN;
+        // the last name before the `=`; at most 32, so a line of `const`s takes linear time
+        let (mut s, mut t, mut q) = (e, e, e);
+        let mut names = 0;
+        while let Some(&c) = b.get(q) {
+            if name_start(c) && names < 32 {
+                names += 1;
+                s = q;
+                t = name_end(b, q);
+                q = t;
+            } else if matches!(c, b' ' | b'\t' | b'\\' | b'|' | b'&' | b'?' | b'(' | b')') {
+                q += 1;
+            } else {
+                break;
+            }
+        }
+        if t == e || b.get(q) != Some(&b'=') || skip(b, t) != q {
+            return e;
+        }
+        let mut i = e;
+        while i < s {
+            if name_start(b[i]) {
+                let f = name_end(b, i);
+                let kind = if b.get(f) == Some(&b'\\') {
+                    NAMESPACE
+                } else {
+                    type_kind(&b[i..f])
+                };
+                self.put(i, f, kind);
+                i = f;
+            } else {
+                match b[i] {
+                    b'\\' => self.put(i, i + 1, NS_SEP),
+                    b'?' => self.put(i, i + 1, NULLABLE),
+                    b'|' | b'&' => self.put(i, i + 1, BITWISE),
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        self.put(s, t, CONSTANT_NAME);
+        self.prev = P_END;
+        t
     }
 
     /// A number at `p` (a digit, or `.` and one).
@@ -3654,11 +3758,54 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 }
 
+/// Where the name `b[s..]` starts with ends: `s` where none does.
+#[inline(always)]
+fn name_end(b: &[u8], s: usize) -> usize {
+    let mut e = s;
+    while e < b.len() && NAME[usize::from(b[e])] {
+        e += 1;
+    }
+    e
+}
+
+/// A type's name `w`'s kind: a basic one's, or a class's.
+#[inline(always)]
+fn type_kind(w: &[u8]) -> u16 {
+    if matches!(
+        w,
+        b"array" | b"callable" | b"int" | b"string" | b"bool" | b"float" | b"object"
+    ) {
+        STORAGE_TYPE
+    } else {
+        SUPPORT_CLASS
+    }
+}
+
+/// The modifier `b[p..e]` that makes a constructor's parameter a property (PHP 8), its
+/// `(set)` with it (PHP 8.4): where it ends; `None` for another word.
+#[inline(always)]
+fn promotes(b: &[u8], p: usize, e: usize) -> Option<usize> {
+    if e - p < 6 || !matches!(b[p], b'p' | b'r') {
+        return None;
+    }
+    if !matches!(
+        &b[p..e],
+        b"public" | b"private" | b"protected" | b"readonly"
+    ) {
+        return None;
+    }
+    Some(if b[e..].starts_with(b"(set)") {
+        e + 5
+    } else {
+        e
+    })
+}
+
 /// A variable's name `w`'s sigil and kinds: `$this`, a superglobal, or a variable.
 #[inline(always)]
 fn variable_kinds(w: &[u8]) -> (u16, u16) {
     match w {
-        b"this" => (THIS_SIGIL, THIS),
+        b"this" => (THIS_SIGIL, LANGUAGE),
         b"_COOKIE" | b"_FILES" | b"_GET" | b"_POST" | b"_REQUEST" | b"argv" | b"argc" => {
             (GLOBAL_SIGIL, GLOBAL)
         }
@@ -3912,7 +4059,7 @@ mod tests {
             "entity.name.namespace.php support.other.namespace.php",
         );
         has(&l, "Bar", "support.class.php");
-        has(&l, "Baz", "entity.name.class.php");
+        has(&l, "Baz", "entity.name.class.alias.php");
         has(&l, "strlen", "support.function.php");
         has(&l, "abstract ", "storage.modifier.abstract.php");
         has(&l, "A", "entity.name.class.php");
@@ -3930,8 +4077,13 @@ mod tests {
             "__construct",
             "entity.name.function.php support.function.magic.php",
         );
-        has(&l, "private", "support.class.php");
-        has(&l, "f", "variable.parameter.php");
+        has(&l, "private", "storage.modifier.php");
+        has(
+            &l,
+            "f",
+            "variable.other.member.declaration.promoted.php variable.parameter.php",
+        );
+        has(&l, "r", "variable.parameter.php");
         has(&l, "...", "keyword.operator.spread.php");
         has(&l, ":", "punctuation.separator.php");
         has(&l, "static", "support.class.php");
@@ -3944,6 +4096,62 @@ mod tests {
         has(&l, "I", "entity.name.interface.php");
         has(&l, "extends ", "storage.modifier.extends.php");
         has(&l, "label", "entity.name.label.php");
+    }
+
+    /// What a type's body declares, in ada's own scopes; enums, traits and `readonly`, which bat
+    /// reads as plain names and blocks.
+    #[test]
+    fn members() {
+        let field = "variable.other.member.declaration.php variable.other.php";
+        let constant = "variable.other.member.declaration.php constant.other.php";
+        let promoted = "variable.other.member.declaration.promoted.php variable.parameter.php";
+        let l = [
+            "<?php",
+            "const LIMIT = 1;",
+            "final readonly class A {",
+            "    final public const ?Foo\\Bar DEFAULT = null;",
+            "    private readonly Baz $a, $b;",
+            "    public string $c { get => $d; }",
+            "    function f(protected private(set) int $e, $g) { $h = static::$i; $this->j = 1; }",
+            "}",
+            "trait T { use U; var $k; }",
+            "interface I extends V, W { const X = 1; }",
+            "enum Suit: string implements L { case Hearts = 'H'; const Y = 2; }",
+            "readonly($m);",
+            "$n = Enum::from(1);",
+        ];
+        has(&l, "LIMIT", constant);
+        has(&l, "readonly", "storage.modifier.php");
+        has(&l, "DEFAULT", constant);
+        has(&l, "Foo", "support.other.namespace.php");
+        has(&l, "Bar", "support.class.php");
+        has(&l, "Baz", "support.class.php");
+        for name in ["a", "b", "c", "k"] {
+            has(&l, name, field);
+        }
+        has(&l, "d", "variable.other.php");
+        has(&l, "private(set)", "storage.modifier.php");
+        has(&l, "e", promoted);
+        has(&l, "g", "variable.parameter.php");
+        has(&l, "h", "variable.other.php");
+        has(&l, "i", "variable.other.class.php");
+        has(&l, "T", "entity.name.trait.php");
+        for name in ["U", "V", "W", "L"] {
+            has(&l, name, "entity.other.inherited-class.php");
+        }
+        has(&l, "X", constant);
+        has(&l, "enum", "storage.type.enum.php");
+        has(&l, "Suit", "entity.name.enum.php");
+        has(&l, "string", "storage.type.php");
+        has(&l, "Hearts", "constant.other.php");
+        has(&l, "Y", constant);
+        has(&l, "m", "variable.other.php");
+        has(&l, "Enum", "support.class.php");
+        assert!(
+            of(&["<?php", "readonly($m);"])
+                .iter()
+                .any(|(t, s)| t == "readonly" && s.ends_with("variable.function.php"))
+        );
     }
 
     #[test]
@@ -4220,6 +4428,10 @@ mod tests {
             "/** @param x ",
             "function f(int $a = [",
             "\\A\\B::c ",
+            "const a ",
+            "class A { const B = 1; ",
+            "trait A { private $a, ",
+            "function f(private $a, ",
         ] {
             let l = format!("<?php {}", unit.repeat(20_000));
             let t = std::time::Instant::now();

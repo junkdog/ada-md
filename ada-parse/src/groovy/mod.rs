@@ -133,6 +133,9 @@ const LEAF_LIST: [&str; STR_BASE as usize] = [
     "comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.html",
     "comment.block.documentation.javadoc text.html.javadoc string.quoted.double.html",
     "comment.block.documentation.javadoc text.html.javadoc punctuation.separator.key-value.html",
+    // the name a type's body or a script declares, in a scope of ada's own; a constant's
+    "variable.other.member.declaration.groovy",
+    "variable.other.member.declaration.groovy constant.other.groovy",
 ];
 
 const PLAIN: u16 = 0;
@@ -237,8 +240,10 @@ const DOC_ENTITY: u16 = 98;
 const DOC_ATTR: u16 = 99;
 const DOC_ATTR_VALUE: u16 = 100;
 const DOC_ATTR_SEP: u16 = 101;
+const FIELD: u16 = 102;
+const FIELD_CONSTANT: u16 = 103;
 /// The strings' leaves from here: [`SK_N`] flavors of [`STR_LEAVES`] each.
-const STR_BASE: u16 = 102;
+const STR_BASE: u16 = 104;
 
 // A string's kind ([`Scan::skinds`], a nibble): its flavor, and how its text is read.
 /// `"…"`: escapes, `$name`, `${…}`; ends with its line. (0 is no string.)
@@ -537,6 +542,7 @@ const WORD_LIST: &[(&[u8], u16)] = &[
     (b"abstract", W_CALLS | MODIFIER),
     (b"threadsafe", W_CALLS | MODIFIER),
     (b"transient", W_CALLS | MODIFIER),
+    (b"volatile", W_CALLS | MODIFIER),
     (b"this", LANGUAGE_VAR),
     (b"super", LANGUAGE_VAR),
     (b"true", LANGUAGE),
@@ -651,8 +657,10 @@ const F_SQLCALL: u8 = 13;
 const F_TMPL: u8 = 5;
 /// An annotation's arguments, `@A(` … `)`: `name =` a key.
 const F_ANNOT: u8 = 6;
-/// `{` … `}`, a declaration's body (a type's, a method's): plain, as bat's heads take it.
+/// `{` … `}`, a method's body: plain, as bat's heads take it.
 const F_BODY: u8 = 7;
+/// `{` … `}`, a type's body, plain too: its statements declare its members.
+const F_TYPE: u8 = 14;
 /// A method's parameters, `(` … `)`: types and names.
 const F_PARAMS: u8 = 8;
 /// A parameter's default value, after its `=`: code to the next `,` or `)`.
@@ -723,6 +731,8 @@ const H_CLASS_HEAD: u8 = 2;
 const H_FUN: u8 = 3;
 /// After a method's parameters: `throws`; its `{` the body's.
 const H_RET: u8 = 4;
+/// In a field's declaration: its name is at [`Scan::field`].
+const H_FIELD: u8 = 5;
 /// [`State::arg`]'s bits for a head carried to the next line ([`H_CLASS_HEAD`], [`H_RET`]).
 const CARRIED: u16 = 4;
 
@@ -830,6 +840,8 @@ struct Scan<'b, 'c, K: Sink> {
     /// Where the last qualified class name (`a.b.C`) checked and not found on the line ends:
     /// its lowercase names aren't checked again.
     chain_end: usize,
+    /// Where the declared field's name is, in a head of [`H_FIELD`].
+    field: usize,
     /// The last [`W_SQL`] or [`W_RE`] word on the line, `start..end` (`end` `usize::MAX` for
     /// none).
     callw: (usize, usize),
@@ -853,6 +865,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             head: H_NONE,
             carried: H_NONE,
             chain_end: 0,
+            field: 0,
             callw: (0, usize::MAX),
             sql: sql::Embedded {
                 is_end: usize::MAX,
@@ -1137,7 +1150,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.pop();
         match f {
             F_CALL | F_SQLCALL => self.put_hot(p, p + 1, CALL_END),
-            F_ANNOT => self.put(p, p + 1, ANNOT_END),
+            F_ANNOT => {
+                self.put(p, p + 1, ANNOT_END);
+                // what it annotates follows, as after one without arguments
+                self.prev = P_START;
+            }
             F_PARAMS | F_PDEFAULT => {
                 self.put(p, p + 1, PARAMS_END);
                 self.head = H_RET;
@@ -1165,11 +1182,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     #[cold]
     #[inline(never)]
     fn head_brace(&mut self, p: usize) {
-        if matches!(self.head, H_CLASS_HEAD | H_RET) {
-            self.push(F_BODY);
-        } else {
-            self.push(F_BLOCK);
-            self.put(p, p + 1, BLOCK_BEGIN);
+        match self.head {
+            H_CLASS_HEAD => self.push(F_TYPE),
+            H_RET => self.push(F_BODY),
+            _ => {
+                self.push(F_BLOCK);
+                self.put(p, p + 1, BLOCK_BEGIN);
+            }
         }
         self.head = H_NONE;
     }
@@ -1184,7 +1203,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.pop();
                 self.put_hot(p, p + 1, BLOCK_END);
             }
-            F_BODY => {
+            F_BODY | F_TYPE => {
                 self.pop();
                 self.head = H_NONE;
             }
@@ -1207,7 +1226,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         while i < levels {
             let f = ((self.frames >> (FRAME_BITS * u32::from(i))) & 31) as u8;
             match f {
-                F_BLOCK | F_BODY => {
+                F_BLOCK | F_BODY | F_TYPE => {
                     for _ in 0..=i {
                         self.pop();
                     }
@@ -1362,7 +1381,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         {
             return Some(r);
         }
-        if self.prev == P_START && matches!(top, 0 | F_BODY) && is_decl_word(self.b, p, w) {
+        if self.prev == P_START && matches!(top, 0 | F_BODY | F_TYPE) && is_decl_word(self.b, p, w)
+        {
             return self.decl(p, e, w);
         }
         None
@@ -1425,6 +1445,24 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.put(p, e, MOD_THROWS);
                 self.prev = P_NAME;
                 Some(self.type_list(e, THROWABLE, THROWS_SEP))
+            }
+            // its modifiers and type read as anywhere else
+            H_FIELD if p != self.field => None,
+            H_FIELD => {
+                let constant = is_constant(&b[p..e]);
+                self.put(p, e, if constant { FIELD_CONSTANT } else { FIELD });
+                self.prev = P_NAME;
+                // `int a, b`: the next name
+                self.head = H_NONE;
+                let q = skip_spaces(b, e);
+                if b.get(q) == Some(&b',') {
+                    let s = skip_spaces(b, q + 1);
+                    if is_word_starting(b, s) && ends_field(b, word_end(b, s)) {
+                        self.field = s;
+                        self.head = H_FIELD;
+                    }
+                }
+                Some(e)
             }
             _ => {
                 self.head = H_NONE;
@@ -1536,7 +1574,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// at a statement's start in a body: bat's `methods` (modifiers, a result type, the name
     /// before `(`; a constructor's capitalized name before `(`), but anywhere a statement
     /// starts in a type's body or a script, and with `<T>` type parameters, a qualified or
-    /// generic result type; `None` where no head follows.
+    /// generic result type; `None` where no head follows, or where a type's body or a script
+    /// declares a field, its words read as anywhere else but its name ([`H_FIELD`]).
     #[cold]
     #[inline(never)]
     fn decl(&mut self, p: usize, e: usize, w: u16) -> Option<usize> {
@@ -1578,7 +1617,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         // the result type
         let (ty, te) = match (qw & W_LEAF, qw & W_ACTION) {
             (DEF, _) => (RET_DEF, qe),
-            (PRIMITIVE, _) => (RET_PRIMITIVE, qe),
+            (PRIMITIVE, _) => (RET_PRIMITIVE, brackets_end(b, qe)),
             (_, W_VOID) => (RET_VOID, qe),
             (0, 0) => match class_type_end(b, q) {
                 Some(t) => (RET_CLASS, t),
@@ -1590,7 +1629,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             return None;
         }
         let ns = if ty == PLAIN { q } else { skip_spaces(b, te) };
-        if ty == RET_CLASS && b.get(ns) == Some(&b'(') && te == qe && mods <= 1 {
+        if ty == RET_CLASS
+            && b.get(ns) == Some(&b'(')
+            && te == qe
+            && mods <= 1
+            && qe - q >= 2
+            // an enum's constant (`RED(1)`) has no head
+            && (mods > 0 || !is_constant(&b[q..qe]))
+        {
             // a constructor: bat's `([A-Z](?:[a-zA-Z0-9_])+)\s*(?=\()`
             self.write_mods(p, q);
             self.put(q, qe, CONSTRUCTOR);
@@ -1598,12 +1644,22 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.prev = P_NAME;
             return Some(qe);
         }
-        let c = *b.get(ns)?;
+        let is_field = matches!(self.top(), 0 | F_TYPE);
+        let c = b.get(ns).copied().unwrap_or(0);
         if !(c.is_ascii_alphanumeric() || c == b'_') {
+            // `static final MAX = 3`: a capitalized name, no type
+            if is_field && ty == RET_CLASS && mods > 0 && ends_field(b, qe) {
+                self.field = q;
+                self.head = H_FIELD;
+            }
             return None;
         }
         let ne = word_end(b, ns);
         if b.get(skip_spaces(b, ne)) != Some(&b'(') || (ty == PLAIN && ns != q) {
+            if is_field && ty != RET_VOID && ends_field(b, ne) {
+                self.field = ns;
+                self.head = H_FIELD;
+            }
             return None;
         }
         self.write_mods(p, q);
@@ -2017,8 +2073,8 @@ fn angle_end(b: &[u8], q: usize) -> Option<usize> {
     None
 }
 
-/// Where a class type at `q` ends: bat's `(?:\w+\.)*[A-Z]\w+`, then type arguments and `[]`s;
-/// `None` where none starts.
+/// Where a class type at `q` ends: bat's `(?:\w+\.)*[A-Z]\w+` or a type parameter's one letter,
+/// then type arguments and `[]`s; `None` where none starts.
 fn class_type_end(b: &[u8], q: usize) -> Option<usize> {
     let mut s = q;
     let mut e;
@@ -2033,19 +2089,36 @@ fn class_type_end(b: &[u8], q: usize) -> Option<usize> {
             break;
         }
     }
-    if !b[s].is_ascii_uppercase() || e - s < 2 {
+    if !b[s].is_ascii_uppercase() {
         return None;
     }
     if b.get(e) == Some(&b'<') {
         e = angle_end(b, e)?;
     }
+    Some(brackets_end(b, e))
+}
+
+/// Past the `[]`s after a type that ends at `e`.
+fn brackets_end(b: &[u8], mut e: usize) -> usize {
     loop {
         let a = skip_spaces(b, e);
         if b.get(a) == Some(&b'[') && b.get(skip_spaces(b, a + 1)) == Some(&b']') {
             e = skip_spaces(b, a + 1) + 1;
         } else {
-            return Some(e);
+            return e;
         }
+    }
+}
+
+/// Whether a declared name that ends at `e` is a field's by what follows it: its value's `=`,
+/// `;`, `,`, a type's `}`, a comment, or nothing.
+fn ends_field(b: &[u8], e: usize) -> bool {
+    let q = skip_spaces(b, e);
+    match b.get(q) {
+        None | Some(b';' | b',' | b'}' | b'\r') => true,
+        Some(b'=') => !matches!(b.get(q + 1), Some(b'=' | b'~')),
+        Some(b'/') => matches!(b.get(q + 1), Some(b'/' | b'*')),
+        _ => false,
     }
 }
 

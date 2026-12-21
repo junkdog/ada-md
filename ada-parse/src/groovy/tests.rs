@@ -167,6 +167,40 @@ fn method_heads() {
 }
 
 #[test]
+fn fields() {
+    let field = "variable.other.member.declaration.groovy";
+    let t = toks(
+        "class Ab {\n  private static final Map<String, int[]> cache = [:]\n  static final MAX = 3\n  @In(a = 1) String name // c\n  volatile T raw, next\n  static list = {\n    String s = 'a'\n  }\n  int[] all(int n) { int m = 1 }\n  def \"a feature\"() { }\n}\nenum E {\n  RED(1), B\n  E(int a) { }\n}\nfinal top = 1\nString other",
+    );
+    assert_eq!(leaf(&t, 1, "cache"), field);
+    // the type and modifiers read as anywhere else
+    assert_eq!(leaf(&t, 1, "final"), "storage.modifier.final.groovy");
+    assert_eq!(leaf(&t, 1, "Map"), "storage.type.class.groovy");
+    assert_eq!(leaf(&t, 2, "MAX"), "constant.other.groovy");
+    assert_eq!(leaf(&t, 3, "name"), field);
+    assert_eq!(leaf(&t, 4, "volatile"), "storage.modifier.other.groovy");
+    assert_eq!(leaf(&t, 4, "raw"), field);
+    assert_eq!(leaf(&t, 4, "next"), field);
+    assert_eq!(leaf(&t, 5, "list"), field);
+    // a closure's and a method's locals
+    assert_eq!(leaf(&t, 6, "s"), "<none>");
+    assert_eq!(leaf(&t, 8, "all"), "entity.name.function.groovy");
+    assert_eq!(
+        leaf(&t, 8, "int[]"),
+        "storage.type.return-type.primitive.groovy"
+    );
+    assert!(t[8].iter().all(|(_, k)| k != field));
+    // an enum's constant with arguments is no constructor
+    assert_eq!(leaf(&t, 12, "RED"), "constant.other.groovy");
+    assert_eq!(leaf(&t, 15, "top"), field);
+    assert_eq!(leaf(&t, 16, "other"), field);
+    // no declaration
+    for l in ["Foo as Bar", "def (a, b) = c", "x = 1", "final a == b"] {
+        assert!(toks(l)[0].iter().all(|(_, k)| k != field), "{l}");
+    }
+}
+
+#[test]
 fn imports_and_qualified_names() {
     let t = toks(
         "import static org.junit.Assert.assertTrue\nimport a.b.C as D\ndef l = new java.util.ArrayList()\necho env.BUILD_ID",
@@ -324,6 +358,9 @@ fn long_lines_lex_in_linear_time() {
         "env.",
         "/x/ + ",
         "@A(b = ",
+        "@A(b) final ",
+        "@A() List<a,",
+        "int a, b, ",
     ] {
         let line = unit.repeat(20_000);
         let t = std::time::Instant::now();

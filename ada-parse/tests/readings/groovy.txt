@@ -88,11 +88,12 @@
        "static" storage.modifier.static.groovy
        "final" storage.modifier.final.groovy
        "int" storage.type.primitive.groovy
-       "MAX_SIZE" constant.other.groovy
+       "MAX_SIZE" variable.other.member.declaration.groovy constant.other.groovy
        "=" keyword.operator.assignment.groovy
        "1_000" constant.numeric.groovy
   13 |     String name
        "String" storage.type.class.groovy
+       "name" variable.other.member.declaration.groovy
   14 |     Greeter(String name) { this.name = name }
        "Greeter" entity.name.function.constructor.groovy
        "(" punctuation.definition.parameters.begin.groovy
@@ -236,6 +237,7 @@
        ")" punctuation.definition.method-parameters.end.groovy
   33 | def sql = Sql.newInstance(url, user, pass)
        "def" storage.type.def.groovy
+       "sql" variable.other.member.declaration.groovy
        "=" keyword.operator.assignment.groovy
        "Sql" storage.type.class.groovy
        "." punctuation.accessor.dot.groovy
@@ -279,6 +281,7 @@
        "'''" string.quoted.single.block.groovy punctuation.definition.string.end.groovy
   38 | def p = java.util.regex.Pattern.compile("(\\w+)@(\\w+)")
        "def" storage.type.def.groovy
+       "p" variable.other.member.declaration.groovy
        "=" keyword.operator.assignment.groovy
        "java.util.regex.Pattern" storage.type.class.groovy
        "." punctuation.accessor.dot.groovy
@@ -297,6 +300,7 @@
        ")" punctuation.definition.method-parameters.end.groovy
   39 | def s = $/dollar ${p} slashy $$ /$
        "def" storage.type.def.groovy
+       "s" variable.other.member.declaration.groovy
        "=" keyword.operator.assignment.groovy
        "$/" string.quoted.other.dollar-slashy.groovy punctuation.definition.string.begin.groovy
        "dollar " string.quoted.other.dollar-slashy.groovy
@@ -308,6 +312,7 @@
        "/$" string.quoted.other.dollar-slashy.groovy punctuation.definition.string.end.groovy
   40 | def v = 0x1F + 1.5e3 + 10L + 1.0G - 0b101
        "def" storage.type.def.groovy
+       "v" variable.other.member.declaration.groovy
        "=" keyword.operator.assignment.groovy
        "0x1F" constant.numeric.groovy
        "+" keyword.operator.arithmetic.groovy

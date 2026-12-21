@@ -14,7 +14,7 @@
        "\\" text.html.basic source.php punctuation.separator.namespace.php
        "Bar" text.html.basic source.php support.class.php
        "as" text.html.basic source.php keyword.other.use-as.php
-       "Baz" text.html.basic source.php entity.name.class.php
+       "Baz" text.html.basic source.php entity.name.class.alias.php
        "," text.html.basic source.php punctuation.separator.php
        "Qux" text.html.basic source.php support.class.php
        ";" text.html.basic source.php punctuation.terminator.expression.php
@@ -71,7 +71,7 @@
        ";" text.html.basic source.php punctuation.terminator.expression.php
   16 |     const ANSWER = 42;
        "const" text.html.basic source.php storage.modifier.php
-       "ANSWER" text.html.basic source.php constant.other.php
+       "ANSWER" text.html.basic source.php variable.other.member.declaration.php constant.other.php
        "=" text.html.basic source.php keyword.operator.assignment.php
        "42" text.html.basic source.php constant.numeric.integer.decimal.php
        ";" text.html.basic source.php punctuation.terminator.expression.php
@@ -81,7 +81,7 @@
        "?" text.html.basic source.php storage.type.nullable.php
        "int" text.html.basic source.php support.class.php
        "$" text.html.basic source.php variable.other.php punctuation.definition.variable.php
-       "count" text.html.basic source.php variable.other.php
+       "count" text.html.basic source.php variable.other.member.declaration.php variable.other.php
        "=" text.html.basic source.php keyword.operator.assignment.php
        "0" text.html.basic source.php constant.numeric.integer.decimal.php
        ";" text.html.basic source.php punctuation.terminator.expression.php
@@ -89,7 +89,7 @@
        "protected" text.html.basic source.php storage.modifier.php
        "array" text.html.basic source.php support.class.php
        "$" text.html.basic source.php variable.other.php punctuation.definition.variable.php
-       "items" text.html.basic source.php variable.other.php
+       "items" text.html.basic source.php variable.other.member.declaration.php variable.other.php
        "=" text.html.basic source.php keyword.operator.assignment.php
        "[" text.html.basic source.php punctuation.section.array.begin.php
        "]" text.html.basic source.php punctuation.section.brackets.end.php
@@ -100,10 +100,10 @@
        "function" text.html.basic source.php storage.type.function.php
        "__construct" text.html.basic source.php entity.name.function.php support.function.magic.php
        "(" text.html.basic source.php punctuation.section.group.begin.php
-       "private" text.html.basic source.php support.class.php
+       "private" text.html.basic source.php storage.modifier.php
        "Foo" text.html.basic source.php support.class.php
        "$" text.html.basic source.php variable.parameter.php punctuation.definition.variable.php
-       "foo" text.html.basic source.php variable.parameter.php
+       "foo" text.html.basic source.php variable.other.member.declaration.promoted.php variable.parameter.php
        "," text.html.basic source.php punctuation.separator.php
        "int" text.html.basic source.php storage.type.php
        "$" text.html.basic source.php variable.parameter.php punctuation.definition.variable.php
@@ -422,13 +422,11 @@
        "I" text.html.basic source.php entity.name.interface.php
        "extends " text.html.basic source.php storage.modifier.extends.php
        "J" text.html.basic source.php entity.other.inherited-class.php
-       "{" text.html.basic source.php punctuation.section.block.begin.php
-       "}" text.html.basic source.php punctuation.section.block.end.php
+       "{}" text.html.basic source.php punctuation.section.block.php
   49 | trait T {}
        "trait" text.html.basic source.php storage.type.trait.php
        "T" text.html.basic source.php entity.name.trait.php
-       "{" text.html.basic source.php punctuation.section.block.begin.php
-       "}" text.html.basic source.php punctuation.section.block.end.php
+       "{}" text.html.basic source.php punctuation.section.block.php
   50 | label:
        "label" text.html.basic source.php entity.name.label.php
        ":" text.html.basic source.php punctuation.separator.php
@@ -436,9 +434,55 @@
        "goto" text.html.basic source.php keyword.control.goto.php
        "label" text.html.basic source.php support.other.php
        ";" text.html.basic source.php punctuation.terminator.expression.php
-  52 | ?>
+  52 | enum Suit: string implements L {
+       "enum" text.html.basic source.php storage.type.enum.php
+       "Suit" text.html.basic source.php entity.name.enum.php
+       ":" text.html.basic source.php punctuation.separator.php
+       "string" text.html.basic source.php storage.type.php
+       "implements" text.html.basic source.php storage.modifier.implements.php
+       "L" text.html.basic source.php entity.other.inherited-class.php
+       "{" text.html.basic source.php punctuation.section.block.php
+  53 |     final public const ?Suit WILD = self::Spades;
+       "final" text.html.basic source.php storage.modifier.php
+       "public" text.html.basic source.php storage.modifier.php
+       "const" text.html.basic source.php storage.modifier.php
+       "?" text.html.basic source.php storage.type.nullable.php
+       "Suit" text.html.basic source.php support.class.php
+       "WILD" text.html.basic source.php variable.other.member.declaration.php constant.other.php
+       "=" text.html.basic source.php keyword.operator.assignment.php
+       "self" text.html.basic source.php variable.language.php
+       "::" text.html.basic source.php punctuation.accessor.double-colon.php
+       "Spades" text.html.basic source.php constant.other.class.php
+       ";" text.html.basic source.php punctuation.terminator.expression.php
+  54 |     case Spades = 'S';
+       "case" text.html.basic source.php keyword.control.php
+       "Spades" text.html.basic source.php constant.other.php
+       "=" text.html.basic source.php keyword.operator.assignment.php
+       "'" text.html.basic source.php string.quoted.single.php punctuation.definition.string.begin.php
+       "S" text.html.basic source.php string.quoted.single.php
+       "'" text.html.basic source.php string.quoted.single.php punctuation.definition.string.end.php
+       ";" text.html.basic source.php punctuation.terminator.expression.php
+  55 | }
+       "}" text.html.basic source.php punctuation.section.block.php
+  56 | trait U { use T; private readonly Foo $a, $b; }
+       "trait" text.html.basic source.php storage.type.trait.php
+       "U" text.html.basic source.php entity.name.trait.php
+       "{" text.html.basic source.php punctuation.section.block.php
+       "use" text.html.basic source.php keyword.other.use.php
+       "T" text.html.basic source.php entity.other.inherited-class.php
+       ";" text.html.basic source.php punctuation.terminator.expression.php
+       "private" text.html.basic source.php storage.modifier.php
+       "readonly" text.html.basic source.php storage.modifier.php
+       "Foo" text.html.basic source.php support.class.php
+       "$" text.html.basic source.php variable.other.php punctuation.definition.variable.php
+       "a" text.html.basic source.php variable.other.member.declaration.php variable.other.php
+       "$" text.html.basic source.php variable.other.php punctuation.definition.variable.php
+       "b" text.html.basic source.php variable.other.member.declaration.php variable.other.php
+       ";" text.html.basic source.php punctuation.terminator.expression.php
+       "}" text.html.basic source.php punctuation.section.block.php
+  57 | ?>
        "?>" text.html.basic source.php punctuation.section.embedded.end.php
-  53 | <div class="a"><?= $x ?></div>
+  58 | <div class="a"><?= $x ?></div>
        "<" text.html.basic punctuation.definition.tag.begin.html
        "div" text.html.basic entity.name.tag.block.any.html
        " " text.html.basic
@@ -455,7 +499,7 @@
        "</" text.html.basic punctuation.definition.tag.begin.html
        "div" text.html.basic entity.name.tag.block.any.html
        ">" text.html.basic punctuation.definition.tag.end.html
-  54 | <?php if ($y): ?>
+  59 | <?php if ($y): ?>
        "<?php" text.html.basic source.php punctuation.section.embedded.begin.php
        "if" text.html.basic source.php keyword.control.php
        "(" text.html.basic source.php punctuation.section.group.begin.php
@@ -463,7 +507,7 @@
        "y" text.html.basic source.php variable.other.php
        ")" text.html.basic source.php punctuation.section.group.end.php
        "?>" text.html.basic source.php punctuation.section.embedded.end.php
-  55 |   <p>yes</p>
+  60 |   <p>yes</p>
        "  " text.html.basic
        "<" text.html.basic punctuation.definition.tag.begin.html
        "p" text.html.basic entity.name.tag.block.any.html
@@ -472,7 +516,7 @@
        "</" text.html.basic punctuation.definition.tag.begin.html
        "p" text.html.basic entity.name.tag.block.any.html
        ">" text.html.basic punctuation.definition.tag.end.html
-  56 | <?php endif; ?>
+  61 | <?php endif; ?>
        "<?php" text.html.basic source.php punctuation.section.embedded.begin.php
        "endif" text.html.basic source.php keyword.control.php
        ";" text.html.basic source.php punctuation.terminator.expression.php

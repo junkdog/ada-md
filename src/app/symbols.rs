@@ -27,13 +27,16 @@ pub enum Kind {
     Function,
     Macro,
     Field,
+    /// A field that a parameter of the constructor declares (PHP's `private int $x`): listed
+    /// beside the constructor, not a local under it (X-216).
+    Promoted,
     Var,
     /// A request of a `.http` file (X-200).
     Request,
 }
 
 impl Kind {
-    const ALL: [Kind; 14] = [
+    const ALL: [Kind; 15] = [
         Kind::Module,
         Kind::Class,
         Kind::Struct,
@@ -46,6 +49,7 @@ impl Kind {
         Kind::Function,
         Kind::Macro,
         Kind::Field,
+        Kind::Promoted,
         Kind::Var,
         Kind::Request,
     ];
@@ -64,7 +68,7 @@ impl Kind {
             Kind::Type => "type",
             Kind::Function => "fn",
             Kind::Macro => "macro",
-            Kind::Field => "field",
+            Kind::Field | Kind::Promoted => "field",
             Kind::Var => "var",
             Kind::Request => "request",
         }
@@ -74,7 +78,7 @@ impl Kind {
     fn holds(self) -> bool {
         !matches!(
             self,
-            Kind::Function | Kind::Macro | Kind::Field | Kind::Var | Kind::Request
+            Kind::Function | Kind::Macro | Kind::Field | Kind::Promoted | Kind::Var | Kind::Request
         )
     }
 
@@ -107,8 +111,10 @@ pub fn lists(lang: Lang) -> bool {
 /// What a scope (under the language's base) says a name defines, if it is a definition's.
 fn classify(lang: Lang, scope: &str) -> Option<Kind> {
     // not a definition the outline lists: C's `#define f(x)`, a parameter named as a function,
-    // Clojure's `(fn name …)`, a template's tag, Scala's `package`, JSDoc's types
+    // Clojure's `(fn name …)`, a template's tag, Scala's `package`, JSDoc's types, what PHP's
+    // `use function … as` names (its `use … as` names an `entity.name.class.alias`, none below)
     const LEFT_OUT: &[&str] = &[
+        "entity.name.function.alias",
         "entity.name.function.preprocessor",
         "entity.name.function.prepocessor",
         "entity.name.function.name-of-parameter",
@@ -210,9 +216,11 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         // a declaration's only in these; PHP's and C's are accesses (`$this->x`, `n.value`)
         "variable.other.member" if matches!(lang, Lang::Rust | Lang::CSharp) => Some(Kind::Field),
         // the field declarations of Go, Java, Python, Zig, Protocol Buffers, TypeScript,
-        // JavaScript, C, C++ and Scala (a scope of the language's inside some: Java's constants',
-        // Python's builtins', TypeScript's property's, C++'s `m_x`, Scala's `val`'s)
+        // JavaScript, C, C++, Scala, PHP and Groovy (a scope of the language's inside some:
+        // Java's constants', Python's builtins', TypeScript's property's, C++'s `m_x`, Scala's
+        // `val`'s, PHP's variable's)
         "variable.other.member.declaration" => Some(Kind::Field),
+        "variable.other.member.declaration.promoted" => Some(Kind::Promoted),
         _ => None,
     })
 }
@@ -571,8 +579,13 @@ impl Nesting {
                             self.open.pop();
                         }
                     }
-                    let level = u8::try_from(self.open.len() + 1).unwrap_or(u8::MAX);
-                    self.open.push((indent, kind));
+                    // a parameter's line, under its constructor's: beside it
+                    let beside = kind == Kind::Promoted && parent == Some(Kind::Function);
+                    let depth = self.open.len() + usize::from(!beside);
+                    let level = u8::try_from(depth).unwrap_or(u8::MAX);
+                    if !beside {
+                        self.open.push((indent, kind));
+                    }
                     first = Some((level, kind));
                     level
                 }
@@ -1080,6 +1093,102 @@ mod tests {
                 (1, "type", "F"),
                 (1, "class", "Store"),
                 (2, "field", "items"),
+            ])
+        );
+    }
+
+    /// PHP's properties and constants, those a constructor's parameters declare beside it, in
+    /// classes, traits, interfaces and enums, and a file's constants; a local, a static one, an
+    /// anonymous class's property in a method, an enum's case, a parameter and an import's alias
+    /// aren't listed (FEAT-035).
+    #[test]
+    fn php_fields() {
+        let text = "<?php\nnamespace App\\Models;\nuse Foo\\Bar as Baz;\nuse function a\\b as c;\n\
+                    const LIMIT = 3;\n\
+                    final class User extends Model implements A, B\n{\n    use HasName;\n    \
+                    public const string KIND = 'user';\n    \
+                    private static ?int $count = 0, $other;\n    #[Column]\n    \
+                    public readonly array|Foo $items;\n    var $old = ['a' => 1];\n    \
+                    public string $name { get => $this->x; set(string $v) { $this->x = $v; } }\n    \
+                    public function __construct(\n        private readonly Foo $foo,\n        \
+                    protected ?int $bar = null,\n        $plain,\n    ) {\n        \
+                    $local = $this->items;\n    }\n    \
+                    public function go(int $a): static\n    {\n        static $cache = [];\n        \
+                    return new class {\n            private $hidden;\n        };\n    }\n}\n\
+                    class One { public function __construct(public int $x, int $y) {} }\n\
+                    trait T {\n    protected $shared;\n}\n\
+                    interface I extends J, K {\n    const MAX = 1;\n    public int $p { get; }\n}\n\
+                    enum Suit: string implements L {\n    const Wild = self::Spades;\n    \
+                    case Spades = 'S';\n    public function label(): string { return 'x'; }\n}\n\
+                    $global = 1;\n";
+        assert_eq!(
+            names("php", text),
+            own(&[
+                (1, "mod", "App\\Models"),
+                (1, "field", "LIMIT"),
+                (1, "class", "User"),
+                (2, "field", "KIND"),
+                (2, "field", "count"),
+                (2, "field", "other"),
+                (2, "field", "items"),
+                (2, "field", "old"),
+                (2, "field", "name"),
+                (2, "fn", "__construct"),
+                (2, "field", "foo"),
+                (2, "field", "bar"),
+                (2, "fn", "go"),
+                (1, "class", "One"),
+                (2, "fn", "__construct"),
+                (2, "field", "x"),
+                (1, "trait", "T"),
+                (2, "field", "shared"),
+                (1, "interface", "I"),
+                (2, "field", "MAX"),
+                (2, "field", "p"),
+                (1, "enum", "Suit"),
+                (2, "field", "Wild"),
+                (2, "fn", "label"),
+            ])
+        );
+    }
+
+    /// Groovy's fields and properties, and a script's own variables; a method's and a closure's
+    /// locals and an enum's constants aren't listed (FEAT-035).
+    #[test]
+    fn groovy_fields() {
+        let text = "class Foo extends Bar {\n    static final int MAX = 3\n    \
+                    private static final LOG = 1\n    String name, title = 'x'\n    \
+                    @Input(value = 1) final Property<String> flag\n    def count\n    byte[] raw\n    \
+                    static constraints = {\n        def inner = 1\n    }\n    \
+                    Map<String, List<Integer>> cache = [:] // c\n    \
+                    void run(int a) {\n        def local = 1\n        String s = 'y'\n    }\n    \
+                    byte[] bytes() { raw }\n}\n\
+                    enum Color {\n    RED(1), GREEN(2);\n    final int code\n    \
+                    Color(int c) { code = c }\n}\n\
+                    trait T { int depth }\n\
+                    def version = '1.0'\nString other\ntask.run { def x = 1 }\nif (a) {\n    def y = 2\n}\n";
+        assert_eq!(
+            names("groovy", text),
+            own(&[
+                (1, "class", "Foo"),
+                (2, "field", "MAX"),
+                (2, "field", "LOG"),
+                (2, "field", "name"),
+                (2, "field", "title"),
+                (2, "field", "flag"),
+                (2, "field", "count"),
+                (2, "field", "raw"),
+                (2, "field", "constraints"),
+                (2, "field", "cache"),
+                (2, "fn", "run"),
+                (2, "fn", "bytes"),
+                (1, "class", "Color"),
+                (2, "field", "code"),
+                (2, "fn", "Color"),
+                (1, "class", "T"),
+                (2, "field", "depth"),
+                (1, "field", "version"),
+                (1, "field", "other"),
             ])
         );
     }
