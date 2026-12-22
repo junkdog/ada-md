@@ -5,6 +5,9 @@
 //! name, so it's one only when it holds a whole DER or CBOR item, JSON or text. Hex needs no such
 //! proof, being bytes whatever they are (a digest), unless it may be a number.
 //!
+//! In a JSON string or a URL some of it is written with escapes (`escape`): a `\n` where base64's lines end,
+//! `\/` or `%2B` for a letter. Base64 and PEM are read over them, and any other value starts after one.
+//!
 //! [`find`] and [`whole`] find them, and [`decode`] reads a found one again: a document made of one
 //! (`source`) keeps its place alone, not what it was taken for. A file or stdin that is nothing else shows
 //! as what it holds (ACT-010): [`may_be_items`] tells by its start, [`is_items`] by all of it.
@@ -20,6 +23,10 @@ use crate::json;
 /// The fewest letters of base64 that are looked at.
 const MIN_BASE64: usize = 16;
 
+/// The fewest letters in a line of base64 that goes on after a written `\n`: shorter ones are values, a line
+/// each. Encoders write 60, 64 or 76.
+const MIN_LINE: usize = 32;
+
 /// The fewest bytes of hex.
 const MIN_HEX: usize = 8;
 
@@ -30,7 +37,7 @@ pub enum Form {
     Base64,
     /// Digits in one word, or bytes apart: `de ad`, `de:ad`, `0xde, 0xad`.
     Hex,
-    /// A block of DER, its lines' ends as they are or escaped (`\n`), as a JSON string has them.
+    /// A block of DER, as it is or as a JSON string has it, its lines' ends and some letters escaped.
     Pem,
     /// A JSON web token: its header, its payload and its signature, a `.` between them.
     Jwt,
@@ -164,6 +171,8 @@ const DIGESTS: [usize; 6] = [16, 20, 28, 32, 48, 64];
 /// Whether `text`, all of a file, is DER, CBOR or PEM in base64 or hex, and nothing else.
 pub fn is_items(text: &str) -> bool {
     may_be_items(text.as_bytes())
+        // past the start too: `ada-hex` reads no escapes
+        && memchr::memchr2(b'\\', b'%', text.as_bytes()).is_none()
         && whole(text).is_some_and(|found| match found.holds {
             Holds::Asn1 | Holds::Pem => true,
             // one digest in 7,500 reads as CBOR, and a file of one is common
@@ -306,23 +315,110 @@ fn pem_block(text: &str) -> Option<Decoded> {
     let label = text[BEGIN.len()..].find(DASHES)?;
     let (begin, rest) = text.split_at(BEGIN.len() + label + DASHES.len());
     let (body, end) = rest.split_at(rest.rfind("-----END ")?);
-    let body = match body.contains('\\') {
-        true => Cow::Owned(body.replace("\\r", "").replace("\\n", "\n")),
-        false => Cow::Borrowed(body),
-    };
+    let body = unescaped(body);
     let blocks = pem::blocks(format!("{begin}\n{body}\n{end}").as_bytes());
     let [block] = <[pem::Block; 1]>::try_from(blocks).ok()?;
     // not an OpenSSH key, a PGP message or an encrypted one
     Some(Decoded::new(Form::Pem, block.bytes)).filter(|d| d.holds == Holds::Asn1)
 }
 
-/// The runs of `text` whose bytes are all `of`.
+/// What an escape writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Escape {
+    /// A line's end, or half of one.
+    Break,
+    /// `+`, `/` or `=`: what base64 has beside letters and digits.
+    Letter(u8),
+    Other,
+}
+
+/// The most backslashes read as one escape's: `\n` in JSON in a string is `\\n`, in one more `\\\\n`.
+const MAX_BACKSLASHES: usize = 4;
+
+/// The escape that starts at `b[at]`, as JSON's strings and URLs write them, and where it ends: `\n`,
+/// `\/`, `%2B`.
+fn escape(b: &[u8], at: usize) -> Option<(Escape, usize)> {
+    let code = |start: usize, digits: usize| {
+        let mut digits = b.get(start..start + digits)?.iter();
+        let code = digits.try_fold(0, |n, &c| Some(n << 4 | char::from(c).to_digit(16)?))?;
+        Some(match code {
+            0x0a | 0x0d => Escape::Break,
+            0x2b | 0x2f | 0x3d => Escape::Letter(code as u8),
+            _ => Escape::Other,
+        })
+    };
+    if b.get(at) == Some(&b'%') {
+        return Some((code(at + 1, 2)?, at + 3));
+    }
+    let backslashes = b.get(at..)?.iter().take(MAX_BACKSLASHES + 1);
+    let backslashes = backslashes.take_while(|&&c| c == b'\\').count();
+    if !(1..=MAX_BACKSLASHES).contains(&backslashes) {
+        return None;
+    }
+    let at = at + backslashes;
+    match b.get(at)? {
+        b'n' | b'r' => Some((Escape::Break, at + 1)),
+        b't' => Some((Escape::Other, at + 1)),
+        b'/' => Some((Escape::Letter(b'/'), at + 1)),
+        b'u' => Some((code(at + 1, 4)?, at + 5)),
+        _ => None,
+    }
+}
+
+/// `text`, base64, with the line ends and the letters that are written escaped in it.
+fn unescaped(text: &str) -> Cow<'_, str> {
+    let b = text.as_bytes();
+    let next = |from: usize| Some(from + memchr::memchr2(b'\\', b'%', &b[from..])?);
+    let Some(mut at) = next(0) else {
+        return Cow::Borrowed(text);
+    };
+    let (mut out, mut from) = (String::with_capacity(text.len()), 0);
+    loop {
+        let (c, end) = match escape(b, at) {
+            Some((Escape::Break, end)) => (Some('\n'), end),
+            Some((Escape::Letter(c), end)) => (Some(char::from(c)), end),
+            // no base64: left as it is
+            _ => (None, at + 1),
+        };
+        if let Some(c) = c {
+            out.push_str(&text[from..at]);
+            out.push(c);
+            from = end;
+        }
+        match next(end) {
+            Some(i) => at = i,
+            None => break,
+        }
+    }
+    out.push_str(&text[from..]);
+    Cow::Owned(out)
+}
+
+/// The runs of `text` whose bytes are all `of`. An escape before one is no part of it, though its letters
+/// look so: `\n9f86d081`.
 fn runs(text: &str, of: impl Fn(u8) -> bool) -> impl Iterator<Item = Range<usize>> {
     let (b, mut at) = (text.as_bytes(), 0);
     std::iter::from_fn(move || {
-        let start = at + b.get(at..)?.iter().position(|&c| of(c))?;
-        at = start + b[start..].iter().take_while(|&&c| of(c)).count();
-        Some(start..at)
+        loop {
+            let mut start = at + b.get(at..)?.iter().position(|&c| of(c))?;
+            if let Some(before) = start.checked_sub(1)
+                && matches!(b[before], b'\\' | b'%')
+                && let Some((_, end)) = escape(b, before)
+            {
+                start = end;
+            }
+            at = start + b[start..].iter().take_while(|&&c| of(c)).count();
+            if at > start {
+                return Some(start..at);
+            }
+        }
+    })
+}
+
+/// The words of `text`: hex digits beside a letter, a digit or a `_` are a part of one.
+pub(crate) fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
+    runs(text, |c| {
+        c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii()
     })
 }
 
@@ -374,15 +470,10 @@ fn token(text: &str) -> Option<Decoded> {
     })
 }
 
-/// A byte of a word: hex digits beside one are a part of it.
-fn in_word(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii()
-}
-
 /// The hex in `text`: words of digits, and rows of bytes.
 fn hexes(text: &str) -> Vec<Found> {
     let b = text.as_bytes();
-    let mut words = runs(text, in_word).peekable();
+    let mut words = words(text).peekable();
     let mut found = Vec::new();
     while let Some(word) = words.next() {
         let mut range = word.clone();
@@ -440,45 +531,152 @@ fn base64s(text: &str) -> Vec<Found> {
         Some(decoded.found(range))
     };
     let mut found = Vec::new();
-    for run in runs(text, |c| is_url_letter(c) || matches!(c, b'+' | b'/')) {
-        if run.len() < MIN_BASE64 - 2 {
+    let (mut at, mut wrapped) = (0, 0);
+    while let Some(line) = Line::next(b, at) {
+        let Line {
+            start, end, padded, ..
+        } = line;
+        at = padded;
+        if line.letters < MIN_BASE64 - 2 {
             continue;
         }
-        let padding = b[run.end..]
-            .iter()
-            .take(2)
-            .take_while(|&&c| c == b'=')
-            .count();
-        let end = run.end + padding;
+        if start >= wrapped
+            && let Some(last) = line.wrapped(b)
+        {
+            // a list, a line each, may read as one text, but its first line holds an item
+            let item = |one: &Found| one.holds != Holds::Text;
+            let all = read(start..last)
+                .filter(|all| item(all) || !read(start..end).is_some_and(|first| item(&first)));
+            if let Some(all) = all {
+                found.push(all);
+                at = last;
+                continue;
+            }
+            wrapped = last;
+        }
+        // what one line of several says is cut: only an item shows that it's whole
+        let cut = start < wrapped;
+        let mut push = |one: Found| {
+            if !cut || one.holds != Holds::Text {
+                found.push(one);
+            }
+        };
         // a diff's mark, or an option's dashes
-        let signs = b[run.clone()]
+        let signs = b[start..end]
             .iter()
             .take_while(|c| matches!(c, b'+' | b'-'))
             .count();
-        let all = read(run.start..end)
-            .or_else(|| read(run.clone()).filter(|_| padding > 0))
-            .or_else(|| read(run.start + signs..end).filter(|_| signs > 0));
+        let all = read(start..padded)
+            .or_else(|| read(start..end).filter(|_| padded > end))
+            .or_else(|| read(start + signs..padded).filter(|_| signs > 0));
         if let Some(all) = all {
-            found.push(all);
+            push(all);
             continue;
         }
-        // a part of a path: one as long as the run is all of it, read above
-        let mut from = run.start;
-        for part in text[run.clone()]
-            .split('/')
-            .filter(|part| part.len() < run.len())
-        {
-            let to = from + part.len();
-            let last = to == run.end;
-            found.extend(read(from..if last { end } else { to }));
-            from = to + 1;
+        // a part of a path: one as long as the line is all of it, read above
+        let (mut from, mut i) = (start, start);
+        while let Some((c, next)) = letter(b, i).filter(|_| i < end) {
+            if c == b'/' {
+                read(from..i).into_iter().for_each(&mut push);
+                from = next;
+            }
+            i = next;
+        }
+        if from > start {
+            read(from..padded).into_iter().for_each(&mut push);
         }
     }
     found
 }
 
+/// The letter of base64, or its padding, at `b[at]`, as it is or escaped, and where it ends.
+fn letter(b: &[u8], at: usize) -> Option<(u8, usize)> {
+    match *b.get(at)? {
+        c if is_url_letter(c) || matches!(c, b'+' | b'/' | b'=') => Some((c, at + 1)),
+        b'\\' | b'%' => match escape(b, at)? {
+            (Escape::Letter(c), end) => Some((c, end)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Letters of base64 in a row, up to a line's end or whatever else is none.
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    start: usize,
+    end: usize,
+    /// Where the padding after them ends, `end` without any.
+    padded: usize,
+    /// How many: an escaped one is several bytes.
+    letters: usize,
+}
+
+impl Line {
+    /// The one that starts at `b[start]`, of no letters if none is there.
+    fn at(b: &[u8], start: usize) -> Line {
+        let (mut end, mut letters) = (start, 0);
+        while let Some((_, next)) = letter(b, end).filter(|&(c, _)| c != b'=') {
+            (end, letters) = (next, letters + 1);
+        }
+        let mut padded = end;
+        for _ in 0..2 {
+            if let Some((b'=', next)) = letter(b, padded) {
+                padded = next;
+            }
+        }
+        Line {
+            start,
+            end,
+            padded,
+            letters,
+        }
+    }
+
+    /// The first one from `b[at]` on. The letters of an escape start none.
+    fn next(b: &[u8], mut at: usize) -> Option<Line> {
+        loop {
+            match *b.get(at)? {
+                b'\\' | b'%' => match escape(b, at) {
+                    Some((Escape::Letter(b'+' | b'/'), _)) => break,
+                    Some((_, end)) => at = end,
+                    None => at += 1,
+                },
+                c if is_url_letter(c) || matches!(c, b'+' | b'/') => break,
+                _ => at += 1,
+            }
+        }
+        Some(Line::at(b, at))
+    }
+
+    /// Where base64 that has this as its first line ends, when it goes on over escaped line ends: in
+    /// lines as long as this one, but for a shorter last.
+    fn wrapped(self, b: &[u8]) -> Option<usize> {
+        if self.letters < MIN_LINE {
+            return None;
+        }
+        let mut last = self;
+        while last.letters == self.letters && last.padded == last.end {
+            let mut at = last.end;
+            while let Some((Escape::Break, end)) = escape(b, at) {
+                at = end;
+            }
+            let next = Line::at(b, at);
+            if at == last.end || !(1..=self.letters).contains(&next.letters) {
+                break;
+            }
+            last = next;
+        }
+        (last.start > self.start).then_some(last.padded)
+    }
+}
+
 /// What `text`, base64, holds, when that shows that it is any.
 fn base64_text(text: &str) -> Option<Decoded> {
+    if text.len() < MIN_BASE64 {
+        return None;
+    }
+    let text = &*unescaped(text);
     // a number or a name in one case decodes to a tag or to rare characters now and then
     let has = |of: fn(&u8) -> bool| text.as_bytes().iter().any(of);
     if text.len() < MIN_BASE64 || !has(u8::is_ascii_uppercase) || !has(u8::is_ascii_lowercase) {
@@ -563,6 +761,110 @@ pub(crate) mod tests {
         // a name that is base64 of text, and its value
         let line = "c29tZSB3b3JkcyBv=1";
         assert_eq!(found(line), [(Form::Base64, Holds::Text, &line[..16])]);
+    }
+
+    /// Text in base64, `+` and `/` in it, in lines as an encoder writes them.
+    const LINES: [&str; 3] = [
+        "TUlUIExpY2Vuc2U6IHBlcm1pc3Npb24gaXMgaGVyZWJ5IGdyYW50ZWQsIGZy",
+        "ZWUgb2YgY2hhcmdlLCB0byBhbnkgcGVyc29uIH5+fj4+Pj8/PyBvYnRhaW5p",
+        "bmcgYSBjb3B5IG9mIHRoaXMgc29mdHdhcmUgYW5kIGl0cyBmaWxlcy4=",
+    ];
+
+    /// JSON's escape of the character `code`, four digits.
+    fn unicode(code: &str) -> String {
+        format!("\\{}{code}", 'u')
+    }
+
+    /// ACT-012: base64 in a JSON string or a URL is read over its escaped line ends and letters.
+    #[test]
+    fn base64_goes_on_over_escapes() {
+        let decoded = decode(&LINES.concat()).unwrap();
+        assert!(decoded.bytes.starts_with(b"MIT") && decoded.bytes.ends_with(b"files."));
+        let cert = include_str!("../examples/encoded/cert.b64").trim_end();
+        let cert_bytes = decode(cert).unwrap().bytes;
+        for end in ["\\n", "\\r\\n", "\\\\n", "%0A", "%0D%0A"] {
+            let text = LINES.join(end);
+            // GitHub's ends with one too
+            let line = format!("{{\"content\":\"{text}{end}\",\"encoding\":\"base64\"}}");
+            assert_eq!(found(&line), [(Form::Base64, Holds::Text, &*text)]);
+            assert_eq!(decode(&text).unwrap(), decoded, "{text}");
+            let text = cert.replace('\n', end);
+            let line = format!("{{\"cert\":\"{text}{end}\"}}");
+            assert_eq!(found(&line), [(Form::Base64, Holds::Asn1, &*text)]);
+            assert_eq!(decode(&text).unwrap().bytes, cert_bytes, "{text}");
+        }
+        for [plus, slash, equals] in [
+            ["+", "\\/", "="].map(str::to_owned),
+            ["002B", "002f", "003d"].map(unicode),
+            ["%2B", "%2F", "%3D"].map(str::to_owned),
+            ["%2b", "%2f", "="].map(str::to_owned),
+        ] {
+            let text = LINES.concat().replace('=', &equals);
+            let text = text.replace('+', &plus).replace('/', &slash);
+            let line = format!("SAMLResponse={text}&RelayState=\"x\"");
+            assert_eq!(found(&line), [(Form::Base64, Holds::Text, &*text)]);
+            assert_eq!(decode(&text).unwrap(), decoded, "{text}");
+        }
+        // the parts of a path
+        let text = "c29tZSB3b3JkcywgZW5jb2RlZA==";
+        for slash in ["\\/", "%2F"] {
+            let line = format!("\"{}\"", ["https:", "", "x", "items", text].join(slash));
+            assert_eq!(found(&line), [(Form::Base64, Holds::Text, text)], "{line}");
+        }
+    }
+
+    /// ACT-012: a line of base64 that goes on isn't shown as if it were all, and a list isn't one value.
+    #[test]
+    fn base64_cut_or_in_a_list() {
+        let [a, _, c] = LINES;
+        let broken = [a, &"/".repeat(60), c].join("\\n");
+        assert_eq!(found(&broken), [], "{broken}");
+        assert_eq!(found(a), [(Form::Base64, Holds::Text, a)]);
+
+        let json =
+            "eyJ1c2VyIjoiYWRhIiwic2NvcGVzIjpbInJlYWQiLCJ3cml0ZSJdLCJub3RlIjoifn5+Pj4+Pz8/In0";
+        for (value, holds) in [
+            (DER, Holds::Asn1),
+            (json, Holds::Json),
+            ("c29tZSB3b3JkcyBv", Holds::Text),
+        ] {
+            let list = [value; 3].join("\\n");
+            assert_eq!(found(&list), [(Form::Base64, holds, value); 3], "{list}");
+        }
+        // CBOR that says it is, which its first line does too: 55799([1, h'ff…'])
+        let cbor = format!("2dn3ggFYPP//{}\\n{}/w==", "/".repeat(48), "/".repeat(28));
+        assert_eq!(found(&cbor), [(Form::Base64, Holds::Cbor, &*cbor)]);
+        // a word before and after
+        let text = LINES.join("\\n");
+        let line = format!("\"the file\\n{text}\\nends here\"");
+        assert_eq!(found(&line), [(Form::Base64, Holds::Text, &*text)]);
+    }
+
+    /// ACT-012: the letters of an escape are no part of the value after it.
+    #[test]
+    fn a_value_after_an_escape() {
+        let digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        for before in [
+            "\\n",
+            "\\t",
+            "\\r\\n",
+            "\\\\n",
+            &unicode("0022"),
+            "%3D",
+            "%22",
+            "%0A",
+        ] {
+            for (value, form, holds) in [
+                (DER, Form::Base64, Holds::Asn1),
+                (digest, Form::Hex, Holds::Bytes),
+                (DER_HEX, Form::Hex, Holds::Asn1),
+                ("30:82:01:0a:02:82:01:01:00:c2", Form::Hex, Holds::Bytes),
+                (JWT, Form::Jwt, Holds::Json),
+            ] {
+                let line = format!("\"it says{before}{value}{before}and more\"");
+                assert_eq!(found(&line), [(form, holds, value)], "{line}");
+            }
+        }
     }
 
     #[test]
@@ -651,6 +953,17 @@ pub(crate) mod tests {
             let line = format!("cert=\"{text}\" and {text}\n");
             let one = (Form::Pem, Holds::Asn1, &*text);
             assert_eq!(found(&line), [one, one], "{line}");
+            assert_eq!(decode(&text).unwrap().bytes, decode(DER_HEX).unwrap().bytes);
+        }
+        // in JSON in a string, and as PHP and .NET write a `/`
+        let text = block("\\n");
+        for text in [
+            block("\\\\n"),
+            text.replace('/', "\\/"),
+            text.replace('/', &unicode("002F")),
+        ] {
+            let line = format!("{{\"cert\":\"{text}\"}}");
+            assert_eq!(found(&line), [(Form::Pem, Holds::Asn1, &*text)], "{line}");
             assert_eq!(decode(&text).unwrap().bytes, decode(DER_HEX).unwrap().bytes);
         }
         let text = block("\n");
@@ -746,6 +1059,13 @@ pub(crate) mod tests {
         let digest = format!("82{}{}", "01", "51".to_owned() + &"7a".repeat(17));
         assert_eq!(whole(&digest).unwrap().holds, Holds::Cbor, "{digest}");
         assert!(!is_items(&digest));
+        // an escape past the start: found in a line, but `ada-hex` reads none
+        let long = format!("MIIjJASCIyD/{}", "////".repeat(2997));
+        assert!(is_items(&long));
+        let (a, b) = long.split_at(10_000);
+        let escaped = format!("{a}\\n{b}");
+        assert_eq!(whole(&escaped).unwrap().holds, Holds::Asn1);
+        assert!(!is_items(&escaped));
         // most text needn't be read whole to tell
         for text in [
             "fn main() {}\n",
@@ -782,6 +1102,15 @@ pub(crate) mod tests {
             "AAAAAAAAAAAAAAAA/",
             "c29tZSB3b3Jkcywg ",
             "9f86d081884c7d65 ",
+            "\\",
+            "\\n",
+            "\\/",
+            "%",
+            "%2B",
+            "%2F",
+            "A\\n",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\\n",
+            "c29tZSB3b3JkcywgZW5jb2RlZCBpbiBiYXNlNjQg\\n",
         ] {
             let text = part.repeat(size / part.len());
             for found in find(&text) {
@@ -789,7 +1118,16 @@ pub(crate) mod tests {
             }
         }
         // a cost that is one shape's times another's: a long run, then many parts of it
-        for (long, part) in [("A", "/"), ("A", "+/"), ("9f", " 9f"), ("eyJ", ".")] {
+        for (long, part) in [
+            ("A", "/"),
+            ("A", "+/"),
+            ("9f", " 9f"),
+            ("eyJ", "."),
+            ("A", "\\n"),
+            ("A", "\\nA"),
+            ("A", "%2F"),
+            ("%2B", "\\/"),
+        ] {
             let half = |part: &str| part.repeat(size / 2 / part.len());
             for text in [half(long) + &half(part), half(part) + &half(long)] {
                 for found in find(&text) {

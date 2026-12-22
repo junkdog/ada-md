@@ -197,14 +197,7 @@ fn either(hashes: impl Iterator<Item = What>, encoded: Vec<encoded::Found>) -> V
 fn hashes(text: &str) -> impl Iterator<Item = What> + '_ {
     let b = text.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii();
-    let mut at = 0;
-    let words = std::iter::from_fn(move || {
-        let start = at + b.get(at..)?.iter().position(|&c| word(c))?;
-        let len = b[start..].iter().take_while(|&&c| word(c)).count();
-        at = start + len;
-        Some(start..at)
-    });
-    words.filter_map(move |range| {
+    encoded::words(text).filter_map(move |range| {
         let hash = text.get(range.clone()).filter(|w| git::is_hash(w))?;
         let (before, after) = (&b[..range.start], &b[range.end..]);
         let joined = match (before, after) {
@@ -1704,6 +1697,11 @@ mod tests {
                 vec![],
             ),
             ("- 9d552f3 - 6bf8f4f-", vec!["9d552f3", "6bf8f4f"]),
+            // after an escape, whose letter is none of it (ACT-012)
+            (
+                "\"fixes:\\n9d552f3\\t6bf8f4f\\r\\n28a0133\"",
+                vec!["9d552f3", "6bf8f4f", "28a0133"],
+            ),
             ("", vec![]),
         ] {
             let words: Vec<&str> = hashes(text).map(|w| &text[w.range().clone()]).collect();
@@ -1873,6 +1871,29 @@ mod tests {
         let at = cell(&state, json);
         click(&mut state, at);
         assert_eq!(titles(&state), ["base64 · JSON, 17 B", "JSON · 32 B"]);
+    }
+
+    /// ACT-012: a file as GitHub's contents API has it, base64 in lines with a written `\n` between them, is
+    /// one target in the JSON, over the rows it wraps on, and all of it is shown and copied.
+    #[test]
+    fn base64_in_lines_in_a_json_string() {
+        let lines = [
+            "TUlUIExpY2Vuc2U6IHBlcm1pc3Npb24gaXMgaGVyZWJ5IGdyYW50ZWQsIGZy",
+            "ZWUgb2YgY2hhcmdlLCB0byBhbnkgcGVyc29uIH5+fj4+Pj8/PyBvYnRhaW5p",
+            "bmcgYSBjb3B5IG9mIHRoaXMgc29mdHdhcmUgYW5kIGl0cyBmaWxlcy4=",
+        ];
+        let content = lines.join("\\n");
+        let text = format!("{{\"content\":\"{content}\\n\"}}\n");
+        let mut state = loaded("app.log", &text, 80, 12);
+        let at = cell(&state, "bmcgYSBj");
+        click(&mut state, at);
+        assert_eq!(titles(&state), ["base64 · text, 131 B", "JSON · 196 B"]);
+        let cmds = act(&mut state, "copy decoded");
+        let license = copied(&cmds).unwrap();
+        assert!(license.starts_with("MIT License: ") && license.ends_with(" its files."));
+        click(&mut state, at);
+        let cmds = act(&mut state, "copy as");
+        assert_eq!(copied(&cmds), Some(&*content));
     }
 
     /// ACT-007: bytes are `ada-hex`'s to show, whose view is a document as a file's is, but that `e`

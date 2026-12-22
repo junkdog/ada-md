@@ -285,6 +285,19 @@ fn written(bytes: &[u8]) {
             reads(text, Form::Base64);
             is_file(text, form, texts.len());
         }
+        // as a JSON string or a URL has it, its line ends and letters escaped (ACT-012)
+        let lines = in_lines(&text, 64);
+        let escaped = [
+            lines.replace('\n', "\\n"),
+            lines.replace('\n', "\\r\\n").replace('/', "\\/"),
+            (lines.replace('\n', "%0A").replace('+', "%2B"))
+                .replace('/', "%2F")
+                .replace('=', "%3D"),
+        ];
+        for text in &escaped {
+            reads(text, Form::Base64);
+            in_a_line(text, Form::Base64);
+        }
     }
 
     if format == Format::Asn1 {
