@@ -516,11 +516,8 @@ pub struct Keymap {
     /// The row a right-button drag was last at, until the button is released: the drag pans
     /// the document, its rows following the pointer.
     pan: Option<u16>,
-    /// The cell the right button went down on, until it's released or dragged off: released there,
-    /// it opens the picker's menu.
-    right: Option<(u16, u16)>,
-    /// The last press: its cell, when, and its count, which presses on the same cell in quick
-    /// succession raise.
+    /// The last press in normal mode: its cell, when, and its count, which presses on the same cell
+    /// in quick succession raise.
     last_press: Option<((u16, u16), Instant, u8)>,
     /// The searches made, oldest first, each once.
     history: Vec<String>,
@@ -855,13 +852,14 @@ impl Keymap {
     /// settings, or scrolls the help; sideways, it scrolls code. A left button released on the
     /// cell it went down on clicks there in normal mode, in the settings and in the picker; a drag
     /// isn't a click. A drag with the right button pans the document (under the search prompt too)
-    /// or the help, its rows following the pointer; let go on the cell it went down on, it opens
-    /// the picker's menu for what is there (ACT-002). The save box takes no mouse.
+    /// or the help, its rows following the pointer. The save box takes no mouse.
     ///
     /// In normal mode, the left button selects text too (ADR-38): each press is a
     /// [`Msg::Press`], counted 2 and 3 when it comes within `MULTI_CLICK` of the one before on
     /// the same cell; a drag from it is [`Msg::Drag`], and letting go after a drag or a double
-    /// or triple press is [`Msg::Release`] rather than a click. `now` is when the event came.
+    /// or triple press is [`Msg::Release`] rather than a click. The first click of a double one may
+    /// have opened the picker's menu (ACT-002): the second press closes it, and selects.
+    /// `now` is when the event came.
     pub fn mouse(&mut self, event: MouseEvent, now: Instant) -> Option<Msg> {
         let at = (event.column, event.row);
         let wheel = |by: i32| match self.mode {
@@ -883,19 +881,19 @@ impl Keymap {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pressed = Some(at);
                 self.dragged = false;
+                let again = self.last_press.filter(|&(cell, then, _)| {
+                    cell == at && now.saturating_duration_since(then) <= MULTI_CLICK
+                });
+                // `update` closes the menu on the press
+                if self.mode == Mode::Menu && again.is_some() {
+                    self.mode = Mode::Normal;
+                }
                 self.selecting = self.mode == Mode::Normal;
                 if !self.selecting {
                     self.last_press = None;
                     return None;
                 }
-                let count = match self.last_press {
-                    Some((cell, then, n))
-                        if cell == at && now.saturating_duration_since(then) <= MULTI_CLICK =>
-                    {
-                        n % 3 + 1
-                    }
-                    _ => 1,
-                };
+                let count = again.map_or(1, |(_, _, n)| n % 3 + 1);
                 self.last_press = Some((at, now, count));
                 Some(Msg::Press {
                     col: at.0,
@@ -915,13 +913,10 @@ impl Keymap {
             }
             MouseEventKind::Down(MouseButton::Right) => {
                 self.pan = Some(at.1);
-                self.right = Some(at);
                 return None;
             }
             // the pointer moved down: so do the rows, bringing what's above into view
             MouseEventKind::Drag(MouseButton::Right) => {
-                // a terminal may report a drag within the cell
-                self.right = self.right.filter(|&down| down == at);
                 let from = self.pan.replace(at.1)?;
                 let by = i32::from(from) - i32::from(at.1);
                 match self.mode {
@@ -935,10 +930,7 @@ impl Keymap {
             }
             MouseEventKind::Up(MouseButton::Right) => {
                 self.pan = None;
-                let clicked = self.right.take() == Some(at);
-                let picks = matches!(self.mode, Mode::Normal | Mode::Labels | Mode::Menu);
-                let (col, row) = at;
-                (clicked && picks).then_some(Msg::PickAt { col, row })
+                return None;
             }
             MouseEventKind::Drag(_) => {
                 self.pressed = None;
@@ -1362,15 +1354,6 @@ mod tests {
         assert_eq!(mouse(&mut km, MouseEventKind::Up(left), 7, 2), None);
         let right = MouseButton::Right;
         assert_eq!(mouse(&mut km, MouseEventKind::Down(right), 7, 2), None);
-        assert_eq!(
-            mouse(&mut km, MouseEventKind::Up(right), 7, 2),
-            Some(Msg::PickAt { col: 7, row: 2 })
-        );
-        // a right drag pans, back where it started too
-        mouse(&mut km, MouseEventKind::Down(right), 7, 2);
-        mouse(&mut km, MouseEventKind::Drag(right), 7, 3);
-        mouse(&mut km, MouseEventKind::Drag(right), 7, 2);
-        assert_eq!(mouse(&mut km, MouseEventKind::Up(right), 7, 2), None);
         assert_eq!(mouse(&mut km, MouseEventKind::Up(right), 7, 2), None);
         // only in normal mode: a popup takes no clicks, and the left button selects nothing
         press(&mut km, KeyCode::Char('o'));
@@ -1410,6 +1393,41 @@ mod tests {
         mouse_at(&mut km, MouseEventKind::Drag(left), 6, 3, ms(1350));
         up(&mut km, 6, ms(1400));
         assert_eq!(count(down(&mut km, 6, ms(1450))), 1);
+    }
+
+    /// A click may open the picker's menu: the second press of a double click selects all the same,
+    /// and one that comes later, or elsewhere, is the menu's.
+    #[test]
+    fn a_double_click_selects_through_the_menu_it_opened() {
+        let left = MouseButton::Left;
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let opened = || {
+            let mut km = Keymap::default();
+            mouse_at(&mut km, MouseEventKind::Down(left), 4, 3, t0);
+            let click = mouse_at(&mut km, MouseEventKind::Up(left), 4, 3, ms(50));
+            assert!(click.is_some_and(|msg| msg.picks()));
+            km.picking(Picking::Menu);
+            km
+        };
+        let press = |count| {
+            let (col, row) = (4, 3);
+            Some(Msg::Press { col, row, count })
+        };
+        let mut km = opened();
+        for (count, t) in [(2, 200), (3, 400)] {
+            let down = mouse_at(&mut km, MouseEventKind::Down(left), 4, 3, ms(t));
+            assert_eq!(down, press(count));
+            let up = mouse_at(&mut km, MouseEventKind::Up(left), 4, 3, ms(t + 50));
+            assert_eq!(up, Some(Msg::Release));
+        }
+        for (col, t) in [(4, 700), (5, 200)] {
+            let mut km = opened();
+            let down = mouse_at(&mut km, MouseEventKind::Down(left), col, 3, ms(t));
+            assert_eq!(down, None);
+            let up = mouse_at(&mut km, MouseEventKind::Up(left), col, 3, ms(t + 50));
+            assert_eq!(up, Some(Msg::PickClick { col, row: 3 }));
+        }
     }
 
     #[test]

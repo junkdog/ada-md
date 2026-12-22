@@ -416,8 +416,8 @@ pub fn default_text() -> String {
 # theme_bg = true
 
 # Take the mouse (`M` toggles it): the wheel and a right-button drag scroll, a click follows a
-# link, and a drag selects. Most terminals still select their own way with Shift held; false
-# leaves the mouse to the terminal.
+# link or opens a menu for JSON and encoded data, and a drag selects. Most terminals still select
+# their own way with Shift held; false leaves the mouse to the terminal.
 # mouse = true
 
 # With the mouse taken, a drag selects text, a double click a word, and a triple click a

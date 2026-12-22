@@ -563,19 +563,28 @@ impl State {
         self.follow_link(link)
     }
 
-    /// A click: focus the link drawn at the screen's cell `col`, `row`, and follow it. A click
-    /// off a link, over a popup, or while a navigation loads does nothing.
+    /// A click: focus the link drawn at the screen's cell `col`, `row`, and follow it; off a link,
+    /// open the menu for what can be picked there, unless the click cleared a selection. Over a
+    /// popup or while a navigation loads, it does nothing.
     pub(super) fn click(&mut self, col: u16, row: u16) -> Vec<Cmd> {
+        let deselected = std::mem::take(&mut self.deselected);
+        self.picker = None;
         let popup = self.outline.is_some()
             || self.help.is_some()
             || self.save.is_some()
             || self.settings.is_some();
-        if self.nav.is_some() || popup || self.prompt.is_some() {
+        if popup || self.prompt.is_some() {
             return Vec::new();
         }
         let Some(link) = self.link_at(col, row) else {
+            if !deselected {
+                self.pick_at(col, row);
+            }
             return Vec::new();
         };
+        if self.nav.is_some() {
+            return Vec::new();
+        }
         self.status = None;
         self.focus = Some(link);
         self.follow_link(link)

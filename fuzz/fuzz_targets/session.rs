@@ -351,8 +351,8 @@ fn mouse(kind: u8, col: u8, row: u8) -> MouseEvent {
         MouseEventKind::ScrollLeft,
         MouseEventKind::ScrollRight,
         MouseEventKind::Down(MouseButton::Right),
-        // in place of a move, which maps to nothing: with the press before it, the picker's menu
-        MouseEventKind::Up(MouseButton::Right),
+        // in place of a move, which maps to nothing: with the press before it, a pan
+        MouseEventKind::Drag(MouseButton::Right),
     ];
     MouseEvent {
         kind: KINDS[usize::from(kind) % KINDS.len()],

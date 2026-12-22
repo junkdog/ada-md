@@ -78,7 +78,7 @@ The release binaries are linked with the code a typical run needs first, which s
 `cargo install` can't do; to build ada as released from a clone (Linux or macOS):
 
 ```zsh
-cargo ordered --locked   # target/release/ada
+cargo ordered --locked   # target/release/ada, and ada-hex beside it
 ```
 
 Rust 1.95 or newer. ada is pure Rust, except for jemalloc in a static musl build, which needs a C
@@ -220,8 +220,8 @@ with `Shift` held; `M` hands them the mouse, and `mouse = false` starts that way
 
 `a` finds JSON anywhere in the text, in a log's line or a note's paragraph, however far it runs off
 the screen, and JSON escaped inside a string too. Its view is a document like any other, to search
-and copy from; `BS` goes back to the line. A right click on the JSON opens the same menu, and with
-text selected, `a` opens it for the JSON in the selection, one written over several lines included.
+and copy from; `BS` goes back to the line. A click on the JSON opens the same menu, and with text
+selected, `a` opens it for the JSON in the selection, one written over several lines included.
 
 Encoded data goes the same way. Base64 is found when it holds text, JSON, ASN.1 or CBOR, hex from 8
 bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`), and a PEM block over all its lines.

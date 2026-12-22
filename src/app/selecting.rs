@@ -45,6 +45,7 @@ impl State {
     /// A press: clears the selection, and starts a new one from the text under it; the second
     /// and third in quick succession select the word, or the whole unit.
     pub(super) fn press(&mut self, col: u16, row: u16, count: u8) {
+        self.deselected = self.selection.is_some();
         self.clear_selection();
         if !self.may_select() {
             return;

@@ -1,7 +1,7 @@
 //! The picker (ACT-002): `a` labels the JSON and the encoded data (ACT-007) on screen, and in a
 //! repository the commits' hashes (ACT-005); a label opens the menu of what can be done with it, and
-//! a right click opens the menu for what is under it. With text selected, `a` opens the menu for what
-//! is in the selection.
+//! a click off the links opens the menu for what is under it. With text selected, `a` opens the menu
+//! for what is in the selection.
 //!
 //! All are looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
 //! over many of them or runs out of sight sideways is found whole; a block of PEM, a unit a line, in
@@ -818,26 +818,19 @@ impl State {
         }
     }
 
-    /// A right click: the menu for what is there, the innermost first, or for what is in the
-    /// selection when that is what was clicked.
+    /// A click off the links: the menu for what is there, the innermost first. Most clicks are on
+    /// nothing to pick, and say nothing.
     pub(super) fn pick_at(&mut self, col: u16, row: u16) {
-        self.picker = None;
         if !self.may_pick() {
             return;
         }
         let Some(cell) = self.drawn_cell(col, row) else {
             return;
         };
-        let selected = self
-            .target_selected()
-            .filter(|target| target.is_at(cell.0, cell.1));
-        let targets = match selected {
-            Some(target) => vec![target],
-            None => self.targets_on_screen(Some(cell)).0,
-        };
-        match targets.is_empty() {
-            true => self.status = Some(format!("no {} here", self.pickable())),
-            false => self.pick_menu(targets, (col, row)),
+        let targets = self.targets_on_screen(Some(cell)).0;
+        if !targets.is_empty() {
+            self.status = None;
+            self.pick_menu(targets, (col, row));
         }
     }
 
@@ -1051,6 +1044,12 @@ mod tests {
         let at = (rows.iter().enumerate()).find_map(|(y, row)| Some((row.find(needle)?, y)));
         let (x, y) = at.unwrap_or_else(|| panic!("no {needle:?} in {rows:#?}"));
         (rows[y][..x].chars().count() as u16, y as u16)
+    }
+
+    /// A left click, its press included.
+    fn click(state: &mut State, (col, row): (u16, u16)) {
+        update(state, Msg::Press { col, row, count: 1 });
+        update(state, Msg::Click { col, row });
     }
 
     fn copied(cmds: &[Cmd]) -> Option<&str> {
@@ -1354,12 +1353,12 @@ mod tests {
     }
 
     #[test]
-    fn a_right_click_opens_the_menu_there() {
+    fn a_click_opens_the_menu_there() {
         let line = "got {\"n\":1,\"body\":\"{\\\"a\\\":1}\"} ok\n";
         let mut state = loaded("a.log", line, 60, 20);
         let at = |state: &mut State, needle: &str| {
             let (col, row) = cell(state, needle);
-            update(state, Msg::PickAt { col, row });
+            click(state, (col, row));
             let titles = titles(state);
             assert_eq!(state.picking() == Picking::Menu, !titles.is_empty());
             update(state, Msg::PickClose);
@@ -1371,32 +1370,65 @@ mod tests {
             ["JSON in a string · 11 B", "JSON · 26 B"]
         );
         assert_eq!(at(&mut state, "got"), Vec::<String>::new());
-        assert_eq!(
-            state.status.as_deref(),
-            Some("no JSON or encoded data here")
-        );
+        assert_eq!(state.status, None, "a click on nothing says nothing");
         // under the document, and on the status bar
         for row in [5, 19, 40] {
-            update(&mut state, Msg::PickAt { col: 6, row });
+            click(&mut state, (6, row));
             assert_eq!(state.picking(), Picking::Closed);
         }
 
         // a click takes an action, on a title nothing, and off the menu closes it
         let (col, row) = cell(&state, "a\\\"");
-        update(&mut state, Msg::PickAt { col, row });
+        click(&mut state, (col, row));
         let (x, y) = cell(&state, "JSON in a string");
         update(&mut state, Msg::PickClick { col: x, row: y });
         assert_eq!(state.picking(), Picking::Menu);
         let (x, y) = cell(&state, "copy minified");
         let cmds = update(&mut state, Msg::PickClick { col: x, row: y });
         assert_eq!(copied(&cmds), Some("{\"a\":1}"));
-        update(&mut state, Msg::PickAt { col, row });
+        click(&mut state, (col, row));
         update(&mut state, Msg::PickClick { col: 59, row: 18 });
         assert_eq!(state.picking(), Picking::Closed);
         // and on a labeled value opens its menu
         update(&mut state, Msg::PickOpen);
         update(&mut state, Msg::PickClick { col, row });
         assert_eq!(titles(&state), ["JSON · 26 B"]);
+    }
+
+    /// The other things a left click does come first: a double click selects a word, through the
+    /// menu its first click opened; a click with text selected clears that; and one on a link
+    /// follows it.
+    #[test]
+    fn a_click_that_selects_or_follows_leaves_no_menu() {
+        let mut state = loaded("a.log", "got {\"name\":1} ok\n", 60, 20);
+        let (col, row) = cell(&state, "name");
+        click(&mut state, (col, row));
+        assert_eq!(state.picking(), Picking::Menu);
+        update(&mut state, Msg::Press { col, row, count: 2 });
+        update(&mut state, Msg::Release);
+        assert_eq!(state.picking(), Picking::Closed);
+        let cmds = update(&mut state, Msg::Yank);
+        assert_eq!(copied(&cmds), Some("name"));
+        // `y` let go of the selection
+        update(&mut state, Msg::Press { col, row, count: 2 });
+        update(&mut state, Msg::Release);
+        click(&mut state, (col, row));
+        assert_eq!(
+            (state.picking(), state.selection.is_none()),
+            (Picking::Closed, true)
+        );
+        click(&mut state, (col, row));
+        assert_eq!(state.picking(), Picking::Menu);
+
+        let note = "# T\n\n[{\"a\":1}](#t) and {\"b\":1}\n";
+        let mut state = loaded("n.md", note, 60, 20);
+        let at = cell(&state, "{\"a\"");
+        click(&mut state, at);
+        assert_eq!(state.picking(), Picking::Closed);
+        assert_eq!(state.back.len(), 1, "the link is followed");
+        let at = cell(&state, "{\"b\"");
+        click(&mut state, at);
+        assert_eq!(titles(&state), ["JSON · 7 B"]);
     }
 
     /// Selected text covers what no unit holds: a value written over several lines.
@@ -1424,8 +1456,8 @@ mod tests {
             assert_eq!(state.picking(), Picking::Menu);
             let cmds = act(&mut state, "copy minified");
             assert_eq!(copied(&cmds), Some("{\"a\":1}"));
-            // a right click in it is one on its JSON
-            update(&mut state, Msg::PickAt { col: 4, row: 1 });
+            // it is still selected
+            update(&mut state, Msg::PickOpen);
             let cmds = act(&mut state, "view");
             load(&mut state, &cmds);
             assert_eq!(shown(&state).0, "{\n  \"a\": 1\n}\n");
@@ -1631,7 +1663,7 @@ mod tests {
         assert_eq!(shown(&state).0, text);
     }
 
-    /// A right click on a hash inside JSON offers both, the hash first; a selection its first hash
+    /// A click on a hash inside JSON offers both, the hash first; a selection its first hash
     /// when it holds no JSON.
     #[test]
     fn a_hash_clicked_or_selected() {
@@ -1645,15 +1677,11 @@ mod tests {
             ("6bf8f4f ", vec!["commit 6bf8f4f"]),
             ("too", vec![]),
         ] {
-            let (col, row) = cell(&state, needle);
-            update(&mut state, Msg::PickAt { col, row });
+            let at = cell(&state, needle);
+            click(&mut state, at);
             assert_eq!(titles(&state), found, "{needle}");
             update(&mut state, Msg::PickClose);
         }
-        assert_eq!(
-            state.status.as_deref(),
-            Some("no JSON, commit or encoded data here")
-        );
         let (col, row) = cell(&state, "at 28a");
         update(&mut state, Msg::Press { col, row, count: 1 });
         update(&mut state, Msg::Drag { col: col + 12, row });
@@ -1748,8 +1776,8 @@ mod tests {
         );
 
         // inside JSON, where it's pointed at
-        let (col, row) = cell(&state, json);
-        update(&mut state, Msg::PickAt { col, row });
+        let at = cell(&state, json);
+        click(&mut state, at);
         assert_eq!(titles(&state), ["base64 · JSON, 17 B", "JSON · 32 B"]);
     }
 
@@ -1874,9 +1902,9 @@ mod tests {
             let lines: Vec<u32> = targets.iter().map(|t| t.span.line()).collect();
             assert_eq!(lines, [2, 7]);
             update(&mut state, Msg::PickClose);
-            // a right click on any of its lines
-            let (col, row) = cell(&state, &DER[..12]);
-            update(&mut state, Msg::PickAt { col, row });
+            // a click on any of its lines
+            let at = cell(&state, &DER[..12]);
+            click(&mut state, at);
             assert_eq!(titles(&state), ["PEM · ASN.1, 19 B"]);
             let cmds = act(&mut state, "copy as");
             assert_eq!(copied(&cmds), Some(&*block));
@@ -1893,8 +1921,8 @@ mod tests {
         // and in one line of JSON
         let line = format!("{{\"cert\":\"{}\"}}\n", pem("\\n"));
         let mut state = loaded("a.log", &line, 160, 10);
-        let (col, row) = cell(&state, "BEGIN");
-        update(&mut state, Msg::PickAt { col, row });
+        let at = cell(&state, "BEGIN");
+        click(&mut state, at);
         assert_eq!(titles(&state)[0], "PEM · ASN.1, 19 B");
     }
 

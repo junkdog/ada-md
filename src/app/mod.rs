@@ -147,7 +147,8 @@ pub enum Msg {
     /// `F`: the bottom, staying there as the input grows (FEAT-027); again, stop.
     Tail,
     /// A left click on the screen's cell `col`, `row`, released where it was pressed: the link
-    /// drawn there is followed, as `Enter` follows the focused one.
+    /// drawn there is followed, as `Enter` follows the focused one, or else the picker's menu opens
+    /// for the JSON, encoded data or commit there (ACT-002).
     Click {
         col: u16,
         row: u16,
@@ -224,11 +225,6 @@ pub enum Msg {
     /// `a`: label the JSON and the commits' hashes on screen to pick from, or with text selected,
     /// open the menu of what can be done with what is in it (ACT-002, ACT-005).
     PickOpen,
-    /// A right click on the screen's cell `col`, `row`: open the menu for what is there.
-    PickAt {
-        col: u16,
-        row: u16,
-    },
     /// In the labels: a letter of one, which opens its menu once it's whole.
     PickType {
         letter: char,
@@ -457,13 +453,13 @@ impl Msg {
         )
     }
 
-    /// The picker's messages (ACT-002): the input thread waits to hear what each left open, to read
-    /// the next key for it.
+    /// The picker's messages (ACT-002), and a click, which may open its menu: the input thread waits
+    /// to hear what each left open, to read the next key for it.
     pub fn picks(&self) -> bool {
         matches!(
             self,
-            Msg::PickOpen
-                | Msg::PickAt { .. }
+            Msg::Click { .. }
+                | Msg::PickOpen
                 | Msg::PickType { .. }
                 | Msg::PickErase
                 | Msg::PickMove { .. }
@@ -593,7 +589,8 @@ pub struct Config {
     pub keep_screen: bool,
     /// Whether the theme draws its own background, or leaves the terminal's.
     pub theme_bg: bool,
-    /// Capture the mouse to start with: the wheel scrolls, and a click follows a link.
+    /// Capture the mouse to start with: the wheel scrolls, and a click follows a link or opens the
+    /// picker's menu.
     pub mouse: bool,
     /// When a selection is copied: on `y`, or as it's made.
     pub copy_on: CopyOn,
@@ -1414,6 +1411,8 @@ pub struct State {
     pub selection: Option<Selection>,
     /// The press a drag selects from, while the button is down.
     drag: Option<selecting::Drag>,
+    /// The last press cleared a selection: the click it makes opens no menu.
+    deselected: bool,
     /// The targets on screen labeled to pick from, or the menu for what was picked (ACT-002), while
     /// it is open.
     pub picker: Option<Picker>,
@@ -1487,6 +1486,7 @@ impl State {
             next_start,
             selection: None,
             drag: None,
+            deselected: false,
             picker: None,
             head_first: false,
             redraw: false,
@@ -2510,11 +2510,6 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::PickOpen => {
             state.status = None;
             state.pick_open();
-            Vec::new()
-        }
-        Msg::PickAt { col, row } => {
-            state.status = None;
-            state.pick_at(col, row);
             Vec::new()
         }
         Msg::PickType { letter } => {
