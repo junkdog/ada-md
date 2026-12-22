@@ -6,7 +6,7 @@
 //! what styles and links it, which the highlighting reads (as text in its own colors is held, FEAT-022).
 
 use std::ffi::OsStr;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs, thread};
@@ -294,35 +294,64 @@ pub fn show(path: &Path, forced: Option<FileType>, lines: Option<usize>) -> Resu
         }
         None => {
             let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
-            Ok(placeholder(path, size))
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            Ok(placeholder(&name.to_string_lossy(), Some(size)))
+        }
+    }
+}
+
+/// [`show`] of stdin: `start`, what was read of it, and the `rest`, handed on as it comes and read no
+/// further than the view shows (ACT-023).
+pub fn show_stdin(
+    start: Vec<u8>,
+    rest: impl Read + Send + 'static,
+    forced: Option<FileType>,
+    lines: Option<usize>,
+) -> Result<String, String> {
+    let mut from = io::Cursor::new(start).chain(rest);
+    let name = "stdin";
+    match program() {
+        Some(program) => {
+            let format = forced.and_then(FileType::view_format);
+            let from = Box::new(from);
+            run(&program, Input::Piped { name, from }, format, lines)
+        }
+        None => {
+            // a pipe has no size to ask for, and may have no end
+            let size = io::copy(&mut from.by_ref().take(LARGE + 1), &mut io::sink())
+                .map_err(|e| format!("stdin: {e}"))?;
+            Ok(placeholder(name, (size <= LARGE).then_some(size)))
         }
     }
 }
 
 /// The view of `bytes`, named `name`, read as `format`, `ada-hex`'s name of it.
-pub fn show_bytes(name: &str, bytes: &[u8], format: &str) -> Result<String, String> {
+pub fn show_bytes(name: &str, bytes: Vec<u8>, format: &str) -> Result<String, String> {
     let program = program().ok_or("ada-hex shows bytes: cargo install ada-hex")?;
-    run(&program, Input::Bytes { name, bytes }, Some(format), None)
+    let from = Box::new(io::Cursor::new(bytes));
+    run(&program, Input::Piped { name, from }, Some(format), None)
 }
 
 /// What a view is written of.
-#[derive(Clone, Copy)]
 enum Input<'a> {
     File(&'a Path),
-    /// Bytes the program is handed on its stdin.
-    Bytes {
+    /// What the program is handed on its stdin.
+    Piped {
         name: &'a str,
-        bytes: &'a [u8],
+        from: Box<dyn Read + Send>,
     },
 }
 
-/// What shows of the binary file `path`, of `size` bytes, without `ada-hex`.
-fn placeholder(path: &Path, size: u64) -> String {
-    let name = path.file_name().unwrap_or(path.as_os_str());
-    let plural = if size == 1 { "" } else { "s" };
+/// What shows of the binary file `name`, of `size` bytes, or of more than [`LARGE`], without `ada-hex`.
+fn placeholder(name: &str, size: Option<u64>) -> String {
+    let size = match size {
+        Some(1) => "1 byte".to_owned(),
+        Some(size) => format!("{size} bytes"),
+        None => format!("over {} MB", LARGE >> 20),
+    };
     let mut title = Line::default();
-    title.add(Style::Heading, &view::shown(&name.to_string_lossy()));
-    title.add(Style::Dim, &format!("  binary file, {size} byte{plural}"));
+    title.add(Style::Heading, &view::shown(name));
+    title.add(Style::Dim, &format!("  binary file, {size}"));
     let mut hint = Line::default();
     hint.add(Style::Plain, "ada-hex shows what it holds: ");
     hint.add(Style::Text, "cargo install ada-hex");
@@ -349,14 +378,14 @@ fn run(
     if let Some(format) = format {
         command.args(["-f", format]);
     }
-    let (stdin, bytes) = match input {
+    let (stdin, from) = match input {
         Input::File(path) => {
             command.arg("--").arg(path);
             (Stdio::null(), None)
         }
-        Input::Bytes { name, bytes } => {
+        Input::Piped { name, from } => {
             command.args(["--name", name, "-"]);
-            (Stdio::piped(), Some(bytes))
+            (Stdio::piped(), Some(from))
         }
     };
     let mut child = command
@@ -367,36 +396,41 @@ fn run(
         .map_err(failed)?;
     let mut read = Vec::new();
     let (to, out) = (child.stdin.take(), child.stdout.take());
-    let whole = thread::scope(|scope| {
-        // beside the reading, as the program writes before it has read all
-        if let Some((mut to, bytes)) = to.zip(bytes) {
-            // one that stops reading says why itself
-            scope.spawn(move || to.write_all(bytes));
-        }
-        let whole = match out {
-            Some(out) => read_view(out, &mut read, lines),
-            None => Ok(true),
-        };
-        if !matches!(whole, Ok(true)) {
-            let _ = child.kill();
-        }
-        whole
-    });
+    // beside the reading, as the program writes before it has read all. Not waited for when the view is cut:
+    // a pipe may pause, or never end, past what shows
+    let handed = to
+        .zip(from)
+        .map(|(mut to, mut from)| thread::spawn(move || io::copy(&mut from, &mut to)));
+    let whole = match out {
+        Some(out) => read_view(out, &mut read, lines),
+        None => Ok(true),
+    };
+    if !matches!(whole, Ok(true)) {
+        let _ = child.kill();
+    }
     let ended = child.wait_with_output().map_err(failed)?;
-    if whole.map_err(failed)? && !ended.status.success() {
+    let whole = whole.map_err(failed)?;
+    if whole && !ended.status.success() {
         let said = String::from_utf8_lossy(&ended.stderr);
         let said = said.lines().next().unwrap_or("it failed");
         let said = said.trim_start_matches("ada-hex: ");
         return Err(format!("{PROGRAM}: {}", view::shown(said)));
     }
     let text = utf8::lossy(read);
-    match is_view(&text) {
-        true => Ok(text),
-        false => Err(format!(
+    if !is_view(&text) {
+        return Err(format!(
             "{PROGRAM}: {} is of another version than ada",
             program.display()
-        )),
+        ));
     }
+    // a whole view is of all the input, unless reading that failed
+    if whole
+        && let Some(Ok(Err(e))) = handed.map(thread::JoinHandle::join)
+        && e.kind() != io::ErrorKind::BrokenPipe
+    {
+        return Err(format!("stdin: {e}"));
+    }
+    Ok(text)
 }
 
 /// Read a view from `out`: whether to its end, not to its first `lines` lines or [`MAX_VIEW`], where a line
@@ -616,7 +650,8 @@ pub(crate) mod tests {
 
     #[test]
     fn without_the_program_a_view_says_what_shows_it() {
-        let text = placeholder(Path::new("dir/a.bin"), 1);
+        assert!(placeholder("stdin", None).contains("binary file, over 1 MB"));
+        let text = placeholder("a.bin", Some(1));
         assert!(is_view(&text));
         let doc = doc(&text.into());
         assert_eq!(
@@ -654,8 +689,72 @@ pub(crate) mod tests {
         assert!(sh("/bin/echo").unwrap_err().contains("another version"));
         assert!(sh("/nonexistent").is_err());
         // one that reads none of what it is handed
-        let bytes = &[7; 1 << 20][..];
-        let input = Input::Bytes { name: "x", bytes };
+        let from = Box::new(io::Cursor::new(vec![7; 1 << 20]));
+        let input = Input::Piped { name: "x", from };
         assert!(run(Path::new("/bin/false"), input, None, None).is_err());
+    }
+
+    /// ACT-023: a cut view, and one of a program that failed, wait for no more of a pipe that stays open.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_that_stays_open_is_left() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = env::temp_dir().join(format!("ada-open-pipe-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let program = |name: &str, script: &str| {
+            let path = dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        // the writer is kept, so the pipe has no end
+        let (from, _to) = io::pipe().unwrap();
+        let open = || Input::Piped {
+            name: "stdin",
+            from: Box::new(from.try_clone().unwrap()),
+        };
+        let endless = "printf 'ada-view 1\\n\\n\\n'; while :; do echo line; done";
+        let endless = program("endless", endless);
+        assert!(
+            run(&endless, open(), None, Some(5))
+                .unwrap()
+                .contains("line")
+        );
+        assert!(
+            run(&endless, open(), None, None)
+                .unwrap()
+                .contains("isn't shown")
+        );
+        let fails = program("fails", "echo 'ada-hex: no' >&2; exit 1");
+        assert_eq!(run(&fails, open(), None, None).unwrap_err(), "ada-hex: no");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An input that fails before its end is no whole view.
+    #[cfg(unix)]
+    #[test]
+    fn an_input_that_fails_says_so() {
+        struct Fails;
+        impl Read for Fails {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("gone"))
+            }
+        }
+        let dir = env::temp_dir().join(format!("ada-failing-pipe-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("reads");
+        fs::write(
+            &path,
+            "#!/bin/sh\ncat >/dev/null; printf 'ada-view 1\\n\\n\\n'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let from = Box::new(io::Cursor::new(b"start".to_vec()).chain(Fails));
+        let input = Input::Piped {
+            name: "stdin",
+            from,
+        };
+        assert_eq!(run(&path, input, None, None).unwrap_err(), "stdin: gone");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1376,8 +1376,8 @@ pub struct State {
     pub following: bool,
     /// Lines that arrived below since the view left the end, which the status bar counts.
     pub below: u32,
-    /// Stdin has ended: `G` no longer follows it.
-    stdin_ended: bool,
+    /// Stdin has ended, as one read whole before the viewer starts has: `G` no longer follows it.
+    pub stdin_ended: bool,
     /// The file `-f` or `F` follows: what it grows by is read on from its end, not read again.
     follow_file: Option<PathBuf>,
     back: Vec<Entry>,

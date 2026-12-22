@@ -28,6 +28,7 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rustix",
+ "signal-hook",
  "tikv-jemallocator",
  "toml",
  "unicode-segmentation",

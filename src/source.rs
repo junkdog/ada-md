@@ -126,7 +126,8 @@ impl Action {
             Action::Show => git::show(file, span),
             Action::Bytes => {
                 let decoded = decoded()?;
-                hexview::show_bytes(name, &decoded.bytes, decoded.holds.format())
+                let format = decoded.holds.format();
+                hexview::show_bytes(name, decoded.bytes, format)
             }
             Action::Text | Action::Token => decoded()?.text().map_err(unwritten),
         }

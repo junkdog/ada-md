@@ -30,6 +30,7 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rustix",
+ "signal-hook",
  "syntect",
  "tikv-jemallocator",
  "toml",

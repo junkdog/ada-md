@@ -64,10 +64,14 @@ pub enum Chunk {
     Ended,
 }
 
+/// How many reads wait to be taken, 16 MiB at most, before the reading does: a view shows the start of a
+/// pipe that may be far longer, or have no end (ACT-023).
+const WAITING: usize = 256;
+
 impl Chunks {
-    /// Read `input` on a thread, 64 KiB a read at most.
+    /// Read `input` on a thread, 64 KiB a read at most, up to 16 MiB ahead of what is taken.
     pub fn spawn(mut input: Box<dyn Read + Send>) -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(WAITING);
         thread::spawn(move || {
             loop {
                 let mut buf = vec![0; 64 * 1024];

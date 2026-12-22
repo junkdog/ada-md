@@ -76,6 +76,8 @@ unicode-width = "0.2"
 # terminal's size and the frames written to it (TRM-011); already in the tree through crossterm.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "event", "shm", "process", "termios"] }
+# A piped image's file is removed when a signal ends ada (ACT-023); already in the tree through crossterm.
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
 
 # One glibc malloc arena for the TUI (`mallopt`, ADR-27); already in the tree through crossterm.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
