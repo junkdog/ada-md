@@ -62,6 +62,21 @@ struct Is {
     or: Option<What>,
 }
 
+impl Is {
+    /// It in a text that has `by` bytes more before it.
+    fn after(mut self, by: usize) -> Is {
+        for what in std::iter::once(&mut self.what).chain(&mut self.or) {
+            let range = match what {
+                What::Json(found) => &mut found.range,
+                What::Commit { range, .. } => range,
+                What::Encoded(found) => &mut found.range,
+            };
+            *range = range.start + by..range.end + by;
+        }
+        self
+    }
+}
+
 impl From<What> for Is {
     fn from(what: What) -> Is {
         Is { what, or: None }
@@ -375,26 +390,44 @@ fn kept(raw: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
         .filter(move |&(i, c)| strip.byte(c) && !(c == b'\r' && b.get(i + 1) == Some(&b'\n')))
 }
 
-/// The bytes of lines `lines` of `doc`'s text as it is held.
-fn bytes_of(doc: &Document, lines: LineRange) -> Option<Range<usize>> {
-    let text: &str = &doc.text;
-    let shown = match doc.doc.blocks.first().map(|b| &b.kind) {
-        Some(BlockKind::Code(code)) if code.whole_file => &code.text,
-        _ => &doc.doc.text.note,
-    };
-    let first = lines.start.checked_sub(1)? as usize;
-    // the lines are of the text without its escapes, which has as many
-    if shown.as_ptr() == text.as_ptr() {
-        let starts = &doc.doc.line_starts;
-        let start = *starts.get(first)? as usize;
-        return Some(start..(starts.get(lines.end as usize)).map_or(text.len(), |&s| s as usize));
+/// Where lines of a document's text begin in it as it is held.
+struct Starts<'a> {
+    text: &'a str,
+    lines: LineRange,
+    /// Each line's first byte, and that of the line after them if there is one.
+    at: Cow<'a, [u32]>,
+}
+
+impl<'a> Starts<'a> {
+    /// Those of lines `lines` of `doc`. A colored pipe's are counted from its first line, so they are
+    /// found once for all that is on screen.
+    fn of(doc: &'a Document, lines: LineRange) -> Option<Self> {
+        let text: &str = &doc.text;
+        let shown = match doc.doc.blocks.first().map(|b| &b.kind) {
+            Some(BlockKind::Code(code)) if code.whole_file => &code.text,
+            _ => &doc.doc.text.note,
+        };
+        let first = lines.start.checked_sub(1)? as usize;
+        let count = (lines.end - lines.start) as usize + 2;
+        // the lines are of the text without its escapes, which has as many
+        let at = if shown.as_ptr() == text.as_ptr() {
+            let starts = doc.doc.line_starts.get(first..)?;
+            Cow::Borrowed(&starts[..count.min(starts.len())])
+        } else {
+            let ends = memchr::memchr_iter(b'\n', text.as_bytes()).map(|i| i as u32 + 1);
+            let starts = std::iter::once(0).chain(ends);
+            Cow::Owned(starts.skip(first).take(count).collect())
+        };
+        Some(Starts { text, lines, at })
     }
-    let mut ends = memchr::memchr_iter(b'\n', text.as_bytes()).map(|i| i + 1);
-    let start = match first.checked_sub(1) {
-        Some(before) => ends.nth(before)?,
-        None => 0,
-    };
-    Some(start..(ends.nth(lines.end as usize - first - 1)).unwrap_or(text.len()))
+
+    /// The bytes of lines `lines`, some of these.
+    fn bytes(&self, lines: LineRange) -> Option<Range<usize>> {
+        let first = lines.start.checked_sub(self.lines.start)? as usize;
+        let start = *self.at.get(first)? as usize;
+        let after = self.at.get(first + (lines.end - lines.start) as usize + 1);
+        Some(start..after.map_or(self.text.len(), |&s| s as usize))
+    }
 }
 
 /// A block of PEM with some of its lines on screen, which no unit holds whole.
@@ -403,12 +436,12 @@ struct PemBlock {
     target: Target,
 }
 
-/// The blocks of PEM over several of `doc`'s lines that `lines`, those on screen, have some of. As the
-/// text is held: one whose lines are written with something before them, a quote's or a diff's, is
-/// none.
-fn pem_blocks(doc: &Document, lines: LineRange) -> Vec<PemBlock> {
-    let text: &str = &doc.text;
-    let Some(shown) = bytes_of(doc, lines) else {
+/// The blocks of PEM over several of `doc`'s lines that those of `starts`, on screen, have some of.
+/// As the text is held: one whose lines are written with something before them, a quote's or a
+/// diff's, is none.
+fn pem_blocks(doc: &Document, starts: &Starts) -> Vec<PemBlock> {
+    let (text, lines) = (starts.text, starts.lines);
+    let Some(shown) = starts.bytes(lines) else {
         return Vec::new();
     };
     // the one that the first line is in began before it
@@ -438,10 +471,10 @@ fn pem_blocks(doc: &Document, lines: LineRange) -> Vec<PemBlock> {
 }
 
 impl<'a> Written<'a> {
-    /// Lines `lines` of `doc`'s text.
-    fn of(doc: &'a Document, lines: LineRange) -> Option<Self> {
-        let text: &str = &doc.text;
-        let bytes = bytes_of(doc, lines)?;
+    /// Lines `lines` of the text, some of those of `starts`.
+    fn of(starts: &Starts<'a>, lines: LineRange) -> Option<Self> {
+        let text = starts.text;
+        let bytes = starts.bytes(lines)?;
         let raw = text.get(bytes.clone())?;
         let (plain, at) = match memchr::memchr2(0x1b, b'\r', raw.as_bytes()) {
             None => (Cow::Borrowed(raw), Vec::new()),
@@ -504,17 +537,33 @@ fn targets_in(doc: &Document, text: &str, nested: bool) -> Vec<Is> {
     if doc.is_view() || text.starts_with("index ") && doc.filetype == FileType::DIFF {
         return json.map(Is::from).collect();
     }
-    let hashes = doc.in_repo.then(|| hashes(text)).into_iter().flatten();
-    let mut others = either(hashes, encoded::find(text)).into_iter().peekable();
+    // JSON's ends are no part of a word, so what is beside it is found the same without it
+    let others = |range: Range<usize>| {
+        let (part, start) = (&text[range.clone()], range.start);
+        let hashes = doc.in_repo.then(|| hashes(part)).into_iter().flatten();
+        let found = either(hashes, encoded::find(part)).into_iter();
+        found.map(move |is| is.after(start))
+    };
     let mut found = Vec::new();
-    for json in json {
-        let (start, end) = (json.range().start, json.range().end);
-        found.extend(from_fn(|| others.next_if(|o| o.what.range().start < start)));
-        found.push(json.into());
-        let inside = from_fn(|| others.next_if(|o| o.what.range().start < end));
-        found.extend(inside.filter(|_| nested));
+    if nested {
+        let mut others = others(0..text.len()).peekable();
+        for json in json {
+            let start = json.range().start;
+            found.extend(from_fn(|| others.next_if(|o| o.what.range().start < start)));
+            found.push(json.into());
+        }
+        found.extend(others);
+        return found;
     }
-    found.extend(others);
+    // what is in the JSON, often most of a long line, isn't looked in
+    let mut from = 0;
+    for json in json {
+        let Range { start, end } = *json.range();
+        found.extend(others(from..start));
+        found.push(json.into());
+        from = end;
+    }
+    found.extend(others(from..text.len()));
     found
 }
 
@@ -546,9 +595,10 @@ fn seen_in(
     };
     let on_screen =
         (units.iter()).fold(LineRange::NONE, |all, (_, segs)| all.union(lines_of(segs)));
-    let blocks = match doc.is_view() {
-        true => Vec::new(),
-        false => pem_blocks(doc, on_screen),
+    let starts = Starts::of(doc, on_screen);
+    let blocks = match &starts {
+        Some(starts) if !doc.is_view() => pem_blocks(doc, starts),
+        _ => Vec::new(),
     };
     // where each is among the targets, once one of its lines has come
     let mut placed = vec![None; blocks.len()];
@@ -584,7 +634,7 @@ fn seen_in(
         if found.is_empty() {
             continue;
         }
-        let Some(written) = Written::of(doc, lines) else {
+        let Some(written) = starts.as_ref().and_then(|s| Written::of(s, lines)) else {
             continue;
         };
         let cells = |range: &Range<usize>| -> Vec<(u32, Range<u16>)> {
@@ -742,7 +792,8 @@ impl State {
         };
         let is = found.into_iter().rev().max_by_key(rank)?;
         let line = |i: usize| view.layout.get_row(view.layout.seg_row(i)).map(|r| r.src);
-        let written = Written::of(doc, line(first)?.union(line(last)?))?;
+        let lines = line(first)?.union(line(last)?);
+        let written = Written::of(&Starts::of(doc, lines)?, lines)?;
         let (span, _) = written.find(&text[is.what.range().clone()], 0)?;
         let mut target = Target::new(doc, span, is);
         for rows in self.drawn_rows() {
@@ -1310,6 +1361,49 @@ mod tests {
             let start = std::time::Instant::now();
             assert!(labeled(&mut state).len() > 100);
             assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        }
+    }
+
+    /// What is beside JSON is found without looking in it, and is what looking in all of the line
+    /// finds there.
+    #[test]
+    fn what_is_beside_json() {
+        let json = format!("{{\"a\":\"{DER}\",\"b\":\"9d552f3\"}}");
+        let line = format!(
+            "é {DER}{json}9d552f3{json}{JWT} commit {json} 30:11:02:01:05:04:0c:ff {json}-9d552f3 \
+             d75288fde2a0da850cd6834934cd9cba8cefc04d \"{{\\\"a\\\":1}}\"{DER}\n"
+        );
+        let mut state = loaded("a.log", &line, 80, 24);
+        let doc_gen = state.doc.as_ref().unwrap().generation;
+        update(&mut state, Msg::InRepo { doc_gen });
+        let doc = state.doc.as_ref().unwrap();
+        let beside = targets_in(doc, &line, false);
+        let mut all = targets_in(doc, &line, true);
+        assert_eq!(all.len(), beside.len() + 8, "two in each of four values");
+        let values: Vec<_> = json::find(&line).into_iter().map(|f| f.range).collect();
+        all.retain(|is| {
+            let range = is.what.range();
+            let inside = |v: &Range<usize>| v.start < range.start && range.end < v.end;
+            !values.iter().any(inside)
+        });
+        assert_eq!(all, beside);
+    }
+
+    /// A colored pipe's lines are found where they are held, the last without a line's end too.
+    #[test]
+    fn targets_far_down_a_colored_pipe() {
+        let line = |i: usize| format!("\x1b[32m{i}\x1b[0m got {{\"n\":{i},\"m\":[]}}");
+        let text = (1..=200).map(line).collect::<Vec<_>>().join("\n");
+        let mut state = loaded("-", &text, 60, 11);
+        let by = ScrollBy::Bottom;
+        update(&mut state, Msg::Scroll { by });
+        let found = labeled(&mut state);
+        assert_eq!(found.last().unwrap(), "{\"n\":200,\"m\":[]}");
+        let picker = state.picker.as_ref().unwrap();
+        let lines: Vec<u32> = picker.targets.iter().map(|t| t.span.line()).collect();
+        assert!(lines.len() > 5 && lines.is_sorted(), "{lines:?}");
+        for (line, text) in lines.iter().zip(&found) {
+            assert_eq!(*text, format!("{{\"n\":{line},\"m\":[]}}"));
         }
     }
 

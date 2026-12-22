@@ -462,11 +462,11 @@ fn base64s(text: &str) -> Vec<Found> {
             found.push(all);
             continue;
         }
-        // a part of a path
+        // a part of a path: one as long as the run is all of it, read above
         let mut from = run.start;
         for part in text[run.clone()]
             .split('/')
-            .filter(|_| b[run.clone()].contains(&b'/'))
+            .filter(|part| part.len() < run.len())
         {
             let to = from + part.len();
             let last = to == run.end;
@@ -786,6 +786,15 @@ pub(crate) mod tests {
             let text = part.repeat(size / part.len());
             for found in find(&text) {
                 assert!(found.range.end <= text.len());
+            }
+        }
+        // a cost that is one shape's times another's: a long run, then many parts of it
+        for (long, part) in [("A", "/"), ("A", "+/"), ("9f", " 9f"), ("eyJ", ".")] {
+            let half = |part: &str| part.repeat(size / 2 / part.len());
+            for text in [half(long) + &half(part), half(part) + &half(long)] {
+                for found in find(&text) {
+                    assert!(found.range.end <= text.len());
+                }
             }
         }
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
