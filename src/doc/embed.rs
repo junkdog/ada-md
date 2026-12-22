@@ -135,7 +135,7 @@ fn read(path: &Path, left: u64) -> Option<Text> {
         return None;
     }
     let bytes = utf8::from_utf16(bytes);
-    (!hexview::is_no_note(&bytes)).then(|| utf8::lossy(bytes).into())
+    (!hexview::is_no_note(&bytes)).then(|| utf8::lossy(utf8::unmarked(bytes)).into())
 }
 
 /// The notes `text` may embed, found by a scan of its text rather than a parse: every wiki embed

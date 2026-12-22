@@ -122,8 +122,11 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
     };
     // a piped image is shown whole, as an image
     let image = stdin && forced.is_none() && filetype::image_ext(&first).is_some();
+    // the text leaves out a byte order mark (PAR-029), which what is printed whole keeps until it is read
+    let mark = utf8::mark_len(&first);
     // nor does text in UTF-16 stream, which the whole print reads as UTF-8 (ACT-028)
-    let as_is = image || crate::hexview::is_view_of(&first) || Decoder::of(&first).is_some();
+    let as_is =
+        image || crate::hexview::is_view_of(&first[mark..]) || Decoder::of(&first).is_some();
     if !full || as_is || !first.contains(&b'\n') {
         return whole(first);
     }
@@ -133,7 +136,8 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
         _ => return whole(first),
     }
     // the whole print's type: sniffing looks only at the first few KB and the first line
-    let filetype = forced.unwrap_or_else(|| FileType::of(path, &String::from_utf8_lossy(&first)));
+    let sniffed = || FileType::of(path, &String::from_utf8_lossy(&first[mark..]));
+    let filetype = forced.unwrap_or_else(sniffed);
     // text in its own colors prints whole, its pen carried from line to line (FEAT-022)
     let FileType::Text { lang } = filetype else {
         return whole(first);
@@ -142,6 +146,7 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
     if filetype == FileType::ANSI || stdin && filetype == FileType::MANPAGE {
         return whole(first);
     }
+    first.drain(..mark);
     // any other piped text without its escapes, wherever the reads cut them
     if stdin {
         let mut strip = Strip::default();
@@ -631,6 +636,25 @@ mod tests {
             properties: Default::default(),
             images: None,
         }
+    }
+
+    /// PAR-029: a byte order mark isn't in what streams, nor in the way of its type.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_byte_order_mark_doesnt_stream() {
+        let path = std::env::temp_dir().join(format!("ada-stream-bom-{}", std::process::id()));
+        let text = "#!/bin/sh\n".to_owned() + &"echo a\n".repeat(FIRST / 7 + 1);
+        fs::write(&path, format!("\u{feff}{text}")).unwrap();
+        let Start::Stream(mut stream) = start(&path, None, true) else {
+            panic!("printed whole");
+        };
+        fs::remove_file(&path).unwrap();
+        stream.rest.read_to_end(&mut stream.first).unwrap();
+        assert!(stream.first == text.as_bytes());
+        let lang = stream.lang;
+        assert!(lang.is_some());
+        assert_eq!(FileType::of(Path::new("a"), &text), FileType::Text { lang });
+        assert_eq!(stream.lines as usize, text.lines().count());
     }
 
     /// Print `bytes` in `lang` whole and a piece at a time, and check that the two agree.

@@ -668,9 +668,10 @@ fn file_id(path: &Path) -> Option<FileId> {
     }
 }
 
-/// The whole lines a followed file grew by past its first `from` bytes (FEAT-027), [`TAKE`] at
+/// The whole lines a followed file grew by past the first `from` bytes of its text (FEAT-027), [`TAKE`] at
 /// most but for a line longer than that: `Appended`. When more is left, `FileChanged` is posted
-/// to `tx` for it, behind what's queued. A file shorter than `from` was truncated or replaced:
+/// to `tx` for it, behind what's queued. A byte order mark at the file's start isn't in its text, so
+/// `from` is that much further on in the file (PAR-029). A file shorter than that was truncated or replaced:
 /// `Appended` from `u64::MAX`, which no document's text is, reads it again whole, as `tail -F`
 /// reads it; [`Effects::run`] tells a replaced one as long or longer by its inode. So does one in UTF-16,
 /// whose text is as long as none of its bytes.
@@ -690,11 +691,12 @@ pub(crate) fn read_on(path: &Path, from: u64, tx: Option<&Sender<Msg>>) -> Msg {
         (&mut file)
             .take(utf16::SAMPLE as u64)
             .read_to_end(&mut start)?;
-        if len < from || Decoder::of(&start).is_some() {
+        let at = from + utf8::mark_len(&start) as u64;
+        if len < at || Decoder::of(&start).is_some() {
             return Ok(None);
         }
-        io::Seek::seek(&mut file, io::SeekFrom::Start(from))?;
-        let left = (len - from).min(MAX_DOC_BYTES.saturating_sub(from));
+        io::Seek::seek(&mut file, io::SeekFrom::Start(at))?;
+        let left = (len - at).min(MAX_DOC_BYTES.saturating_sub(at));
         let mut bytes = Vec::new();
         (&mut file)
             .take(left.min(TAKE as u64))
@@ -748,6 +750,11 @@ fn take(feed: &mut Feed, max: usize) -> bool {
     // a newline never falls inside a character, nor inside an escape that it would end; in the
     // room past the text, so that a document that shows it takes the longer text uncopied
     let text = feed.text.get_or_insert_default();
+    // the input's start, without its byte order mark (PAR-029)
+    let lines = match text.is_empty() {
+        true => &lines[utf8::mark_len(lines)..],
+        false => lines,
+    };
     match utf8::str(lines) {
         Some(lines) => text.push_str(lines),
         None => text.push_str(&crate::stdin::text(lines.to_vec())),
@@ -799,7 +806,7 @@ fn derive(
     let origin = match (held, &derived.from) {
         (Some((source, text)), from) if source == from => text.clone(),
         (_, Source::File(path)) => match read_whole(path) {
-            Ok(bytes) => utf8::lossy(bytes).into(),
+            Ok(bytes) => utf8::lossy(utf8::unmarked(bytes)).into(),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         },
         // as the documents have it: what came since waits for stdin's own to take it
@@ -963,7 +970,8 @@ pub fn load_doc_head(
         Some(_) => Vault::None,
     };
     // the bytes read, where they were read to (MEM-028)
-    let msg = loaded(path, utf8::lossy(bytes).into(), vault);
+    let text = utf8::lossy(utf8::unmarked(bytes));
+    let msg = loaded(path, text.into(), vault);
     Load { msg, warning }
 }
 
@@ -1181,6 +1189,7 @@ fn base64(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::links::{LocalTarget, Resolved};
+    use crate::source::{Action, Span};
 
     /// The loop doesn't wait for the watch to be set (RLD-008), nor for what a navigation let go
     /// of to be freed (O-034): the loader does both, in the order they came. A write between the
@@ -1499,6 +1508,78 @@ mod tests {
         assert!(!hexview::takes_large(&log, None));
         assert_eq!(load(&log, None, None).len(), words.len() * 400);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// PAR-029: a byte order mark at a file's start isn't in its text, whole, in a preview, as an origin or
+    /// embedded; a followed file is read on past it, and a view shows it.
+    #[test]
+    fn a_byte_order_mark_is_no_text() {
+        let dir = std::env::temp_dir().join(format!("ada-bom-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (note, host) = (dir.join("a.md"), dir.join("host.md"));
+        // one that isn't at the start is text
+        let text = "---\ntitle: a\n---\n# Title \u{feff}\n";
+        fs::write(&note, format!("\u{feff}{text}")).unwrap();
+        fs::write(&host, "\u{feff}![[a]]\n").unwrap();
+        let load = |path: &Path, head, forced| {
+            let load = load_doc_head(path.to_owned().into(), None, head, forced);
+            match load.msg {
+                Msg::DocLoaded { text, .. } => text.to_string(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(load(&note, None, None), text);
+        assert_eq!(load(&host, None, None), "![[a]]\n");
+        let embeds = embed::gather(&host, "![[a]]\n", &BuiltinResolver);
+        assert_eq!(&*embeds.0[0].text, text);
+
+        let log = dir.join("a.log");
+        fs::write(&log, "\u{feff}one\ntwo\nthr").unwrap();
+        let head = |lines, bytes| Some(Head { lines, bytes });
+        assert_eq!(load(&log, head(1, 100), None), "one\n");
+        assert!(hexview::is_view(&load(&log, None, FileType::named("hex"))));
+        let read = |from| match read_on(&log, from, None) {
+            Msg::Appended { from, more, .. } => (from, more.more().to_owned()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(read(4), (4, "two\n".into()));
+        assert_eq!(read(8), (8, String::new()), "a line not ended yet waits");
+        // shorter than the text and its mark, by a byte
+        assert_eq!(read(12), (u64::MAX, String::new()), "truncated");
+
+        let json = dir.join("a.json");
+        fs::write(&json, "\u{feff}{\"a\":1}\n").unwrap();
+        let derived = Derived {
+            from: json.into(),
+            span: Span::of("{\"a\":1}\n", 0..7, 1),
+            action: Action::Json,
+        };
+        let made = derive(&derived, None, &Stdin::default()).unwrap();
+        assert_eq!(made.trim_end(), "{\n  \"a\": 1\n}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// PAR-029: nor is one at stdin's start, whose first line may come after the first frame.
+    #[test]
+    fn a_byte_order_mark_of_stdin_is_no_text() {
+        let text = |feed: &Feed| feed.text.as_deref().unwrap_or_default().to_owned();
+        let mut feed = Feed {
+            pending: "\u{feff}on".into(),
+            ..Feed::default()
+        };
+        take(&mut feed, usize::MAX);
+        assert_eq!(text(&feed), "");
+        feed.pending.extend("e\n\u{feff}two\n".bytes());
+        take(&mut feed, usize::MAX);
+        assert_eq!(text(&feed), "one\n\u{feff}two\n");
+        // an input that is nothing else
+        let mut feed = Feed {
+            pending: "\u{feff}".into(),
+            ended: true,
+            ..Feed::default()
+        };
+        assert!(!take(&mut feed, usize::MAX));
+        assert_eq!(text(&feed), "");
     }
 
     /// ACT-028: a binary file named as a note shows as one, and a note with a NUL in it as a note.

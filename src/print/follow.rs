@@ -25,6 +25,7 @@ use crate::layout::{Layout, LayoutParams, LineNumbers};
 use crate::stdin::{Chunk, Chunks};
 use crate::text::Text;
 use crate::theme::Theme;
+use crate::utf8;
 
 use super::stream::{Paint, Piece};
 use super::{Options, write};
@@ -114,7 +115,15 @@ pub fn run(
             // whole lines, a take at a time; at the end, the last line too
             while let Some(end) = whole(&buf, ended) {
                 let rest = buf.split_off(end);
-                let lines = std::mem::replace(&mut buf, rest);
+                let mut lines = std::mem::replace(&mut buf, rest);
+                // the input's start, without its byte order mark (PAR-029)
+                if out.typed.is_none() {
+                    lines = utf8::unmarked(lines);
+                }
+                // of an input that is nothing else
+                if lines.is_empty() {
+                    continue;
+                }
                 out.batch(&String::from_utf8_lossy(&lines), &mut stdout)?;
                 stdout.flush()?;
             }

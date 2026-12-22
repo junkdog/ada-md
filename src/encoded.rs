@@ -242,7 +242,8 @@ impl Decoded {
         match self.form {
             // which its JSON is, whatever its strings have in them
             Form::Jwt => std::str::from_utf8(&self.bytes).ok().map(Cow::Borrowed),
-            _ => text_of(&self.bytes),
+            // a document's, so without a byte order mark (PAR-029)
+            _ => text_of(ada_tlv::without_bom(&self.bytes)),
         }
     }
 

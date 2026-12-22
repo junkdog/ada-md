@@ -63,6 +63,20 @@ pub fn from_utf16(bytes: Vec<u8>) -> Vec<u8> {
     ada_tlv::utf16::decode(&bytes).map_or(bytes, String::into_bytes)
 }
 
+/// How many bytes the byte order mark takes that an input starting with `start` has, as Windows' editors
+/// write it: 3, or 0 without one. A document's text leaves it out (PAR-029), so what is at `n` in the text is
+/// at `n` and these in the file.
+pub fn mark_len(start: &[u8]) -> usize {
+    start.len() - ada_tlv::without_bom(start).len()
+}
+
+/// `bytes`, an input from its start, without its byte order mark, in the same allocation. For what is shown as
+/// text: a view is one of all the bytes.
+pub fn unmarked(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes.drain(..mark_len(&bytes));
+    bytes
+}
+
 /// What's wrong with a pair of neighboring bytes, a bit for each way. A pair is wrong in a way when
 /// the entries of all three tables, for the first byte's high and low four bits and the second's
 /// high four, have its bit.

@@ -27,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{BuiltinResolver, LocalTarget, Resolved, Resolver, is_markdown};
 use crate::doc::{front, props};
+use crate::utf8;
 
 /// Where links may be looked up by name: `[links]` in the config.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -409,12 +410,15 @@ fn read_aliases(path: &Path) -> Vec<String> {
     let mut limit = 4096;
     loop {
         let want = (limit - head.len()) as u64;
-        if (&mut file).take(want).read_to_end(&mut head).is_err()
-            || !(head.starts_with(b"---") || head.starts_with(b"+++"))
-        {
+        if (&mut file).take(want).read_to_end(&mut head).is_err() {
             return Vec::new();
         }
-        let text = String::from_utf8_lossy(&head);
+        // a byte order mark isn't in the note's text (PAR-029)
+        let note = &head[utf8::mark_len(&head)..];
+        if !(note.starts_with(b"---") || note.starts_with(b"+++")) {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(note);
         if head.len() < limit || limit >= MAX_FRONT || front::find(&text, true).is_some() {
             return crate::guard::catch(|| props::aliases(&text)).unwrap_or_default();
         }
@@ -746,7 +750,11 @@ mod tests {
         note("d/one.md", "---\nalias: Twin\n---\n");
         note("e/two.md", "---\naliases:\n  - twin\n---\n");
         // past the first 4 KiB of front matter too
-        let long = format!("---\nnote: {}\naliases: [Far]\n---\n", "x".repeat(6000));
+        // and after a byte order mark (PAR-029)
+        let long = format!(
+            "\u{feff}---\nnote: {}\naliases: [Far]\n---\n",
+            "x".repeat(6000)
+        );
         note("f/long.md", &long);
         let r = rooted(&[]);
         let source = dir.join("vault/a/src.md");

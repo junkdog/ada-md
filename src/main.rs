@@ -349,7 +349,8 @@ fn read_stdin_from(
         if takes && !hexview::is_written(path, &bytes, forced) {
             return view(bytes, stdin).map(shown);
         }
-        let sniffed = || FileType::of(path, &String::from_utf8_lossy(&bytes));
+        let start = &bytes[ada::utf8::mark_len(&bytes)..];
+        let sniffed = || FileType::of(path, &String::from_utf8_lossy(start));
         if !takes && forced.unwrap_or_else(sniffed) != FileType::Markdown {
             // more may have been read to tell what it is
             bytes.truncate(most as usize);
@@ -485,10 +486,10 @@ fn read_stdin_start(
     Ok((Piped::Text { text, warning }, Some(rest)))
 }
 
-/// `bytes` as text, what isn't UTF-8 in them replaced, but a C1 ST ending a control string
-/// ([`ada::stdin::text`]).
+/// `bytes`, an input from its start, as text: without a byte order mark (PAR-029), and what isn't UTF-8 in
+/// them replaced, but a C1 ST ending a control string ([`ada::stdin::text`]).
 fn utf8(bytes: Vec<u8>) -> Text {
-    ada::stdin::text(bytes).into()
+    ada::stdin::text(ada::utf8::unmarked(bytes)).into()
 }
 
 fn print_doc(
