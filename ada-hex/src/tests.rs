@@ -1,5 +1,7 @@
 //! Whole views, as a terminal without colors shows them, and what holds of any input's.
 
+use ada_tlv::base64;
+
 use crate::ansi::Ansi;
 use crate::view::{self, To, Writer};
 use crate::{As, show};
@@ -282,6 +284,47 @@ fn a_byte_order_mark_hides_nothing() {
         assert_eq!(marked, plain("a", text.as_bytes(), None));
         assert!(marked.contains("INTEGER  5"), "{marked}");
     }
+}
+
+#[test]
+fn a_named_format_reads_what_a_text_writes() {
+    let title = |text: &str| text.lines().next().unwrap().to_owned();
+    let cbor = As::named("cbor");
+    // the digits are CBOR items too, "2844" and -20 the first of them
+    let told = plain("a", SIGN1.as_bytes(), None);
+    assert_eq!(plain("a", SIGN1.as_bytes(), cbor), told);
+    assert_eq!(plain("a", SIGN1.to_uppercase().as_bytes(), cbor), told);
+    // {1: 2, 3: 4} in base64
+    let map = plain("a", b"\xa2\x01\x02\x03\x04", cbor);
+    assert_eq!(plain("a", b"ogECAwQ=\n", cbor), map);
+    // cut, it says so of the bytes, not of their digits
+    let cut = plain("a", &SIGN1.as_bytes()[..60], cbor);
+    assert_eq!(title(&cut), "a  CBOR  30 bytes");
+    assert!(cut.contains("tag 18  COSE_Sign1"), "{cut}");
+    assert!(cut.contains("✗ "), "{cut}");
+    let whole = plain("a", NAME, As::named("asn1"));
+    let digits: String = NAME.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(plain("a", digits.as_bytes(), As::named("asn1")), whole);
+    // between two bytes and inside one, whose digits would do as base64
+    for text in [
+        "300e310c300a0603550403",
+        "300e310c300a06035504030\n",
+        "30-0e-31-0c-30-0a-06-03-55-04-03-0",
+        "MA4xDDAKBgNVBAM=",
+        "MA4xDDAKBgNVBAM",
+    ] {
+        let cut = plain("a", text.as_bytes(), As::named("asn1"));
+        assert_eq!(cut, plain("a", &NAME[..11], As::named("asn1")), "{text}");
+        assert!(cut.contains("commonName"), "{cut}");
+        assert!(cut.contains("✗ "), "{cut}");
+    }
+    // one item whose bytes are all base64's letters is itself: the text string "hello"
+    let text = plain("a", b"ehello", cbor);
+    assert!(text.contains("\"hello\""), "{text}");
+    // so are a block's, with no padding: it's a block still
+    let block = "-----BEGIN X-----\nMAYCAQUCAQYA\n-----END X-----\n";
+    assert!(base64::decode(block.as_bytes()).is_some());
+    assert_eq!(rows(block, As::named("asn1"))[1], "X");
 }
 
 #[test]

@@ -165,7 +165,8 @@ impl<'a> Open<'a> {
         let mut bytes = base64::decode(&self.body).unwrap_or_else(|| {
             broken = broken.or(Some(Broken::Short));
             let letters = self.body.iter().take_while(|&&b| b != b'=').count();
-            self.body.truncate(letters / 4 * 4);
+            // two or three of the last four write a byte or two, one alone none
+            self.body.truncate(letters - usize::from(letters % 4 == 1));
             base64::decode(&self.body).unwrap_or_default()
         });
         if !ended {
@@ -264,7 +265,8 @@ MAMCAQU=
             ("MAMCAQU=MAMC", DER.to_vec(), Broken::Line(5)),
             ("MAMCAQU", DER.to_vec(), Broken::Short),
             ("MAMCA", start.clone(), Broken::Short),
-            ("MAMCAQ=", start.clone(), Broken::Short),
+            ("MAMCAQ=", DER[..4].to_vec(), Broken::Short),
+            ("MAM=====", DER[..2].to_vec(), Broken::Short),
         ] {
             // the padding may be left out
             let why = (body != "MAMCAQU").then_some(why);
@@ -295,6 +297,8 @@ MAMCAQU=
             format!("{cr}{}", "words\r\n\n".repeat(400)),
             format!("-----BEGIN X-----\n{}MAMCAQU=\n", " \n".repeat(1000)),
             pem("MAMC*"),
+            // too much padding
+            pem("MII====="),
             pem(&format!("MAMC{}*", "A".repeat(2000))),
         ] {
             assert!(starts_der(text.as_bytes()), "{text:?}");

@@ -163,6 +163,14 @@ impl Format {
         Format::detect(input).or_else(|| named().filter(|_| !is_text()))
     }
 
+    /// Whether `input` is one whole item, each value in it what its tag says.
+    pub fn is_one(self, input: &[u8]) -> bool {
+        match self {
+            Format::Asn1 => asn1::is_one(input),
+            Format::Cbor => cbor::is_one(input),
+        }
+    }
+
     /// The items of `input`, one after another to its end.
     pub fn read(self, input: &[u8]) -> Tree {
         match self {

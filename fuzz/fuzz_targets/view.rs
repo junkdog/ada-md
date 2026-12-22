@@ -18,6 +18,7 @@
 //!     one's digits link back to the item
 //!   - the input, and a `SEQUENCE` around it, written as hex, base64 and PEM (`written`) are found in a line,
 //!     read back as they were, open as a view when they are all of a file, and show as the bytes themselves do
+//!   - with their format named, bytes written as hex or base64 show as they do themselves, cut ones too
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
 //!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
 //!     and a broken block hides none of those around it
@@ -183,9 +184,43 @@ fn tinted(lines: &[&str], shown: view::Geometry, item: &view::Bytes, from: u32) 
 
 /// `ada-hex`'s view of `input`, told by nothing but its bytes.
 fn view_of(input: &[u8]) -> String {
+    view_as(input, None)
+}
+
+fn view_as(input: &[u8], wanted: Option<As>) -> String {
     let mut out = Vec::new();
-    show("bytes", input, None, &mut Writer::new(&mut out)).unwrap();
+    show("bytes", input, wanted, &mut Writer::new(&mut out)).unwrap();
     String::from_utf8(out).unwrap()
+}
+
+/// `bytes` written as hex and base64 show as they do themselves when their format is named, whole and cut
+/// (ACT-017).
+fn named(bytes: &[u8], format: Format) {
+    for bytes in [bytes, &bytes[..bytes.len() * 2 / 3]] {
+        // these may be hex or base64 themselves
+        if bytes.is_ascii() {
+            continue;
+        }
+        let digits: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let letters = Some(to_base64(bytes)).filter(|t| hex::decode(t.as_bytes()).is_none());
+        let wanted = Some(As::Format(format));
+        let view = view_as(bytes, wanted);
+        for text in [Some(&digits), letters.as_ref()].into_iter().flatten() {
+            // the text itself may be an item, by a rare chance
+            if !format.is_one(text.as_bytes()) {
+                assert!(view_as(text.as_bytes(), wanted) == view, "{text:?}");
+            }
+        }
+        // cut inside its last byte, it shows those before
+        let before = &bytes[..bytes.len() - 1];
+        let half = &digits[..digits.len() - 1];
+        if !before.is_ascii() && !format.is_one(half.as_bytes()) {
+            assert!(
+                view_as(half.as_bytes(), wanted) == view_as(before, wanted),
+                "{half:?}"
+            );
+        }
+    }
 }
 
 /// `text` in lines of `width` bytes.
@@ -220,6 +255,7 @@ fn written(bytes: &[u8]) {
         Some(format) if bytes.len() >= 16 => format,
         _ => return,
     };
+    named(bytes, format);
     let view = view_of(bytes);
     let holds = match format {
         Format::Asn1 => Holds::Asn1,
