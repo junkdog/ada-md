@@ -237,18 +237,17 @@ impl<'a> Reader<'a> {
         one(&mut self, 0, end, 0) == Ok(end)
     }
 
-    /// Read `content`, a string's at item `of`, as the one item it holds, if it does.
-    fn embedded(&mut self, of: usize, content: Range<usize>, one: One<'a>) -> bool {
+    /// Read `content`, a string's at item `of`, as the one item it holds, if it does and that is of `least` items
+    /// or more, itself among them: fewer are as often other bytes, where a format's first bytes say little.
+    fn embedded(&mut self, of: usize, content: Range<usize>, least: usize, one: One<'a>) {
         let (before, strict) = (self.items.len(), self.strict);
         self.strict = true;
         let read = one(self, content.start, content.end, self.items[of].depth + 1);
         self.strict = strict;
-        let whole = read == Ok(content.end);
-        match whole {
+        match read == Ok(content.end) && self.items.len() - before >= least {
             true => self.items[of].children = 1,
             false => self.items.truncate(before),
         }
-        whole
     }
 
     /// Add an item whose content, of `len` bytes, is all that `end` leaves of it.

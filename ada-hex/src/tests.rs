@@ -449,6 +449,42 @@ fn an_ip_address_is_no_text() {
 }
 
 #[test]
+fn a_kerberos_name_opens() {
+    // ACT-019: a PKINIT certificate's subjectAltName, made by openssl
+    let hex = "30330603551d11042c302aa02806062b0601050202a01e301ca0081b0645582e434f4d\
+               a110300ea003020101a10730051b03616461";
+    let shown = values(&ada_tlv::hex::decode(hex.as_bytes()).unwrap());
+    let inside = [
+        "SEQUENCE  1 item",
+        "[0]  2 items",
+        "OBJECT IDENTIFIER  1.3.6.1.5.2.2  under kerberosV5",
+        "[0]  1 item",
+        "SEQUENCE  2 items",
+        "[0]  1 item",
+        "GeneralString  \"EX.COM\"",
+        "[1]  1 item",
+        "SEQUENCE  2 items",
+        "[0]  1 item",
+        "INTEGER  1",
+        "[1]  1 item",
+        "SEQUENCE  1 item",
+        "GeneralString  \"ada\"",
+    ];
+    assert_eq!(shown[3..], inside);
+}
+
+#[test]
+fn a_bignum_and_an_address_are_no_arrays() {
+    // ACT-019: 2(h'820102') and 52(h'83010203')
+    let rows = |hex: &str| rows(hex, As::named("cbor")).split_off(1);
+    assert_eq!(
+        rows("c243820102"),
+        ["tag 2  unsigned bignum", "  h'820102'"]
+    );
+    assert_eq!(rows("d8344483010203"), ["tag 52", "  h'83010203'"]);
+}
+
+#[test]
 fn a_long_file_is_hex_alone() {
     let mut long = vec![0x30, 0x84, 0, 0x50, 0, 0];
     long.resize(6 + 0x50_0000, 7);

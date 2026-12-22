@@ -1,6 +1,6 @@
 //! ASN.1's DER and BER: tags, lengths, and the values of the universal types.
 
-use crate::{Error, Reader, Tree, What, Why, check_depth};
+use crate::{Error, Item, Reader, Tree, What, Why, check_depth};
 
 /// An item's tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,9 +28,13 @@ pub mod universal {
     pub const NULL: u32 = 5;
     pub const OBJECT_IDENTIFIER: u32 = 6;
     pub const OBJECT_DESCRIPTOR: u32 = 7;
+    pub const EXTERNAL: u32 = 8;
+    pub const REAL: u32 = 9;
     pub const ENUMERATED: u32 = 10;
+    pub const EMBEDDED_PDV: u32 = 11;
     pub const UTF8_STRING: u32 = 12;
     pub const RELATIVE_OID: u32 = 13;
+    pub const TIME: u32 = 14;
     pub const SEQUENCE: u32 = 16;
     pub const SET: u32 = 17;
     pub const NUMERIC_STRING: u32 = 18;
@@ -44,6 +48,7 @@ pub mod universal {
     pub const VISIBLE_STRING: u32 = 26;
     pub const GENERAL_STRING: u32 = 27;
     pub const UNIVERSAL_STRING: u32 = 28;
+    pub const CHARACTER_STRING: u32 = 29;
     pub const BMP_STRING: u32 = 30;
 }
 use universal::*;
@@ -232,6 +237,12 @@ impl Reader<'_> {
                 why: Why::Stray,
             });
         }
+        if self.strict && tag.constructed && !holds_items(tag) && !in_parts(tag) {
+            return Err(Error {
+                at,
+                why: Why::Invalid,
+            });
+        }
         let content = at + usize::from(header.len);
         let left = end - content;
         let past = header.content.and_then(|n| n.checked_sub(left as u64));
@@ -269,13 +280,7 @@ impl Reader<'_> {
         let end = content + len;
         if tag.constructed {
             self.asn1_children(i, content, end)?;
-            return match self.strict && !holds_items(tag) {
-                true => Err(Error {
-                    at,
-                    why: Why::Invalid,
-                }),
-                false => Ok(end),
-            };
+            return Ok(end);
         }
         let bytes = &input[content..end];
         if self.strict && !plausible(tag, bytes) {
@@ -284,13 +289,21 @@ impl Reader<'_> {
                 why: Why::Invalid,
             });
         }
-        match tag.universal() {
-            Some(OCTET_STRING) if bytes.len() >= 2 && bytes[0] & 0xc0 == 0 => {
-                self.embedded(i, content..end, Reader::asn1);
+        match (tag.universal(), bytes) {
+            // types that hardly anything has alone in a string, and other bytes read as
+            (Some(OCTET_STRING), [first, _, ..]) if RARE.contains(&(*first).into()) => {}
+            // a universal type's item, whose value must be one of that type
+            (Some(OCTET_STRING), [0..=0x1f | 0x30 | 0x31, _, ..]) => {
+                self.embedded(i, content..end, 1, Reader::asn1);
+            }
+            // `[APPLICATION n]` or `[n]` around others, as Kerberos' and GSS-API's messages are, or a string in
+            // parts: such a tag says little of what it holds, so there must be some of it
+            (Some(OCTET_STRING), [0x20..=0x3f | 0x60..=0x7f | 0xa0..=0xbf, _, ..]) => {
+                self.embedded(i, content..end, 3, Reader::asn1);
             }
             // a key's; an elliptic curve's point, `04` and its coordinates, would read as an item now and then
-            Some(BIT_STRING) if bytes.starts_with(&[0, 0x30]) => {
-                self.embedded(i, content + 1..end, Reader::asn1);
+            (Some(BIT_STRING), [0, 0x30, ..]) => {
+                self.embedded(i, content + 1..end, 1, Reader::asn1);
             }
             _ => {}
         }
@@ -298,18 +311,32 @@ impl Reader<'_> {
     }
 
     fn asn1_children(&mut self, of: usize, mut at: usize, end: usize) -> Result<(), Error> {
-        let depth = self.items[of].depth + 1;
         while at < end {
-            // counted before it's read: a broken one shows too
-            self.items[of].children += 1;
-            at = self.asn1(at, end, depth)?;
+            at = self.asn1_child(of, at, end)?;
         }
         Ok(())
     }
 
+    /// The item at `at` of the container at `of`.
+    fn asn1_child(&mut self, of: usize, at: usize, end: usize) -> Result<usize, Error> {
+        let Item { what, depth, .. } = self.items[of];
+        let child = self.items.len();
+        // counted before it's read: a broken one shows too
+        self.items[of].children += 1;
+        let next = self.asn1(at, end, depth + 1)?;
+        match (what, self.items[child].what) {
+            (What::Asn1(tag), What::Asn1(part)) if self.strict && !may_hold(tag, part) => {
+                Err(Error {
+                    at,
+                    why: Why::Invalid,
+                })
+            }
+            _ => Ok(next),
+        }
+    }
+
     /// The items of the container at `of`, of an indefinite length: past its end mark.
     fn asn1_until_mark(&mut self, of: usize, mut at: usize, end: usize) -> Result<usize, Error> {
-        let depth = self.items[of].depth + 1;
         loop {
             if self.input[at..end].starts_with(&[0, 0]) {
                 let item = &mut self.items[of];
@@ -320,21 +347,50 @@ impl Reader<'_> {
                 let at = self.items[of].start;
                 return Err(Error { at, why: Why::Cut });
             }
-            self.items[of].children += 1;
-            at = self.asn1(at, end, depth)?;
+            at = self.asn1_child(of, at, end)?;
         }
     }
 }
 
-/// Whether a tag may be constructed, but for a string in parts.
+/// The types that are read inside an item in a string, but not as all of it.
+const RARE: [u32; 6] = [
+    OBJECT_DESCRIPTOR,
+    REAL,
+    TIME,
+    VIDEOTEX_STRING,
+    GRAPHIC_STRING,
+    GENERAL_STRING,
+];
+
+/// Whether a constructed `tag` holds items of any type.
 fn holds_items(tag: Tag) -> bool {
-    tag.universal().is_none_or(|n| n == SEQUENCE || n == SET)
+    let types = [SEQUENCE, SET, EXTERNAL, EMBEDDED_PDV, CHARACTER_STRING];
+    tag.universal().is_none_or(|n| types.contains(&n))
+}
+
+/// Whether `tag` is a string's or a time's, which BER may write in parts, constructed (X.690 §8.6, §8.7 and
+/// §8.23).
+fn in_parts(tag: Tag) -> bool {
+    tag.universal().is_some_and(|n| {
+        matches!(
+            n,
+            BIT_STRING | OCTET_STRING | OBJECT_DESCRIPTOR | UTF8_STRING
+        ) || (NUMERIC_STRING..=BMP_STRING).contains(&n) && n != CHARACTER_STRING
+    })
+}
+
+/// Whether a constructed `tag` may hold an item of the tag `part`: a string in parts holds strings of its own
+/// type or, but for a `BIT STRING`, `OCTET STRING`s.
+fn may_hold(tag: Tag, part: Tag) -> bool {
+    let of = part.universal();
+    let octets = of == Some(OCTET_STRING) && tag.universal() != Some(BIT_STRING);
+    !in_parts(tag) || octets || of == tag.universal()
 }
 
 /// Whether `bytes` may be the value of a primitive `tag`.
 fn plausible(tag: Tag, bytes: &[u8]) -> bool {
     let Some(number) = tag.universal() else {
-        return tag.class == Class::Context;
+        return matches!(tag.class, Class::Context | Class::Application);
     };
     let ascii = || {
         bytes
@@ -360,10 +416,42 @@ fn plausible(tag: Tag, bytes: &[u8]) -> bool {
         RELATIVE_OID => relative_oid(bytes).is_some(),
         UTF8_STRING => std::str::from_utf8(bytes).is_ok(),
         NUMERIC_STRING | PRINTABLE_STRING | IA5_STRING | VISIBLE_STRING => ascii(),
+        TIME => !bytes.is_empty() && ascii(),
+        // any alphabet, by escapes and shifts, or UTF-8, as Windows writes Kerberos' names
+        OBJECT_DESCRIPTOR | VIDEOTEX_STRING | GRAPHIC_STRING | GENERAL_STRING => {
+            let control = |b: u8| b.is_ascii_control();
+            let used = |b| matches!(b, b'\t' | b'\r' | b'\n' | 0x0e | 0x0f | 0x1b);
+            bytes.iter().all(|&b| !control(b) || used(b))
+        }
+        REAL => real(bytes),
         UTC_TIME => time(bytes, false).is_some(),
         GENERALIZED_TIME => time(bytes, true).is_some(),
         BMP_STRING => bytes.len().is_multiple_of(2),
         UNIVERSAL_STRING => bytes.len().is_multiple_of(4),
+        _ => false,
+    }
+}
+
+/// Whether `bytes` may be a `REAL`'s value (X.690 §8.5).
+fn real(bytes: &[u8]) -> bool {
+    match *bytes {
+        [] => true,
+        // infinities, not a number and minus zero
+        [0x40..=0x43] => true,
+        // decimal, in one of three forms
+        [1..=3, ref digits @ ..] => {
+            let written = |b: &u8| b.is_ascii_digit() || b" +-.,Ee".contains(b);
+            !digits.is_empty() && digits.iter().all(written)
+        }
+        // binary, in base 2, 8 or 16: an exponent of a length the first byte or the second says, then a number
+        [first @ 0x80..=0xff, ref rest @ ..] if first & 0x30 != 0x30 => {
+            let exponent = match (first & 3, rest) {
+                (3, [0, ..] | []) => return false,
+                (3, &[n, ..]) => 1 + usize::from(n),
+                (n, _) => 1 + usize::from(n),
+            };
+            rest.len() > exponent
+        }
         _ => false,
     }
 }
@@ -553,6 +641,96 @@ mod tests {
                 "2:16+2+1 INTEGER"
             ]
         );
+    }
+
+    /// How many items an `OCTET STRING` of `content` is read as holding.
+    fn held(content: &[u8]) -> usize {
+        let string = [&[4, content.len() as u8][..], content].concat();
+        let tree = read(&string);
+        assert_eq!(tree.error, None, "{content:02x?}");
+        tree.items.len() - 1
+    }
+
+    #[test]
+    fn a_leaf_of_any_type_hides_nothing() {
+        // ACT-019: a SEQUENCE of a leaf of each type
+        let leaves: [(u8, &[u8]); 13] = [
+            (7, b"text"),
+            (9, b""),
+            (9, b"\x40"),
+            (9, b"\x031.5E0"),
+            (9, &[0x80, 0xff, 3]),
+            (9, &[0x83, 1, 0xff, 3]),
+            (14, b"2026-12-22"),
+            (0x15, b"text"),
+            (0x19, b"\x1b(Btext"),
+            (0x1b, b"EXAMPLE.COM"),
+            (0x1b, "Å".as_bytes()),
+            (0x41, &[1, 2]),
+            (0x5f, &[]),
+        ];
+        for (tag, value) in leaves {
+            // tag 31 is written in one byte more
+            let tag: &[u8] = if tag == 0x5f { &[0x5f, 31] } else { &[tag] };
+            let leaf = [tag, &[value.len() as u8], value].concat();
+            let sequence = [&[0x30, leaf.len() as u8][..], &leaf].concat();
+            assert_eq!(held(&sequence), 2, "{sequence:02x?}");
+            // alone, it's as often other bytes
+            assert_eq!(held(&leaf), 0, "{leaf:02x?}");
+        }
+        for (tag, value) in [
+            (9, &[0x40, 1][..]),
+            (9, &[0xb0, 1, 1]),
+            (9, &[0x80, 1]),
+            (9, &[0x83, 0, 1]),
+            (9, &[0x83]),
+            (9, &[1]),
+            (14, b""),
+            (0x1b, &[1, 2]),
+            (8, &[1]),
+            (0xc1, &[1]),
+        ] {
+            let leaf = [&[tag, value.len() as u8][..], value].concat();
+            let sequence = [&[0x30, leaf.len() as u8][..], &leaf].concat();
+            assert_eq!(held(&sequence), 0, "{sequence:02x?}");
+        }
+        // SNMP's version, community and a GetRequest with a TimeTicks
+        let snmp = [
+            0x30, 23, 2, 1, 0, 4, 1, b'p', 0xa0, 15, 2, 1, 1, 0x30, 10, 0x30, 8, 6, 2, 0x2b, 6,
+            0x43, 2, 1, 2,
+        ];
+        assert!(is_one(&snmp));
+    }
+
+    #[test]
+    fn what_may_be_constructed() {
+        // an EXTERNAL, and an INTEGER, of either form of length
+        assert_eq!(held(&[0x30, 5, 0x28, 3, 2, 1, 5]), 3);
+        assert_eq!(held(&[0x30, 5, 0x22, 3, 2, 1, 5]), 0);
+        assert_eq!(held(&[0x30, 7, 0x22, 0x80, 2, 1, 5, 0, 0]), 0);
+        // an OCTET STRING in parts, of either form; its parts are strings, and a BIT STRING's its own
+        assert_eq!(held(&[0x30, 5, 0x24, 3, 4, 1, 5]), 3);
+        assert_eq!(held(&[0x30, 7, 0x24, 0x80, 4, 1, 5, 0, 0]), 3);
+        assert_eq!(held(&[0x30, 5, 0x2c, 3, 0x0c, 1, b'a']), 3);
+        assert_eq!(held(&[0x30, 5, 0x24, 3, 2, 1, 5]), 0);
+        assert_eq!(held(&[0x30, 7, 0x24, 0x80, 2, 1, 5, 0, 0]), 0);
+        assert_eq!(held(&[0x30, 5, 0x23, 3, 3, 1, 0]), 3);
+        assert_eq!(held(&[0x30, 5, 0x23, 3, 4, 1, 0]), 0);
+        // the file's own items show, whatever they are
+        assert_eq!(read(&[0x22, 3, 2, 1, 5]).items.len(), 2);
+    }
+
+    #[test]
+    fn strings_that_start_with_another_class() {
+        // [APPLICATION 0] { OBJECT IDENTIFIER, NULL }, as GSS-API's tokens are, and [1] { SEQUENCE { NULL } }
+        assert_eq!(held(&[0x60, 6, 6, 2, 0x2b, 6, 5, 0]), 3);
+        assert_eq!(held(&[0xa1, 4, 0x30, 2, 5, 0]), 3);
+        // a string in parts, alone in a string
+        assert_eq!(held(&[0x24, 6, 4, 1, 5, 4, 1, 6]), 3);
+        assert_eq!(held(&[0x24, 0]), 0);
+        // too little to say so, and a primitive one
+        assert_eq!(held(&[0xa1, 2, 5, 0]), 0);
+        assert_eq!(held(&[0x81, 2, 5, 0]), 0);
     }
 
     #[test]

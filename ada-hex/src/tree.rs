@@ -499,7 +499,9 @@ fn value_style(what: What) -> Style {
             Some(INTEGER | ENUMERATED) => Style::Number,
             Some(BOOLEAN) => Style::Constant,
             Some(OBJECT_IDENTIFIER | RELATIVE_OID) => Style::Name,
-            Some(OBJECT_DESCRIPTOR | UTF8_STRING | NUMERIC_STRING..=BMP_STRING) => Style::Text,
+            Some(OBJECT_DESCRIPTOR | UTF8_STRING | TIME | NUMERIC_STRING..=BMP_STRING) => {
+                Style::Text
+            }
             _ => Style::Plain,
         },
         What::Cbor(Head::Text(_)) => Style::Text,
@@ -613,7 +615,7 @@ fn asn1(line: &mut Line, tag: Tag, item: &Item, value: &[u8], is_name: bool) {
         },
         // the last four may change their alphabet by escapes, which hardly any does (Kerberos' names are ASCII)
         Some(
-            UTF8_STRING | NUMERIC_STRING | PRINTABLE_STRING | IA5_STRING | VISIBLE_STRING
+            UTF8_STRING | NUMERIC_STRING | PRINTABLE_STRING | IA5_STRING | VISIBLE_STRING | TIME
             | OBJECT_DESCRIPTOR | GRAPHIC_STRING | VIDEOTEX_STRING | GENERAL_STRING,
         ) => text(line, utf8()),
         // read as Latin-1, as most that is written in it is

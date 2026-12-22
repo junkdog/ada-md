@@ -19,7 +19,8 @@ for item in &tree.items {
 - **As far as it goes:** a cut or broken input gives the items before the error, and the error with its
   place.
 - **What strings hold:** DER in an `OCTET STRING` or a `BIT STRING`, and CBOR or a certificate in a byte
-  string, are read as the string's children, when all of the string is one such item.
+  string, are read as the string's children, when all of the string is one such item. Bytes that are a value
+  aren't tried: a bignum's, a UUID's or an address's, by CBOR's tag, and a part of a CBOR string in parts.
 - **Bounded:** 64 levels, time in the input's length, no allocation by a length the input only claims.
 
 `pem`, `base64` and `hex` read the texts such bytes are kept as.

@@ -22,6 +22,12 @@ pub enum Head {
 /// The tag of a byte string that holds CBOR.
 pub const ENCODED: u64 = 24;
 
+/// Whether a byte string under `tag` is a value itself, which holds no item (IANA's CBOR tags): a bignum, a
+/// UUID, a MAC or an IP address, a typed array of numbers (RFC 8746).
+fn is_value(tag: u64) -> bool {
+    matches!(tag, 2 | 3 | 37 | 48 | 52 | 54 | 64..=87 | 260 | 261)
+}
+
 /// The items of `input`, one after another to its end (a CBOR sequence, RFC 8742).
 pub fn read(input: &[u8]) -> Tree {
     Reader::new(input, false).all(Reader::cbor)
@@ -92,7 +98,11 @@ impl Reader<'_> {
         self.push(at, (1, header), 0, depth, What::Cbor(head));
         let read = match head {
             Head::Uint(_) | Head::Nint(_) | Head::Simple(_) | Head::Float(_) => return Ok(content),
-            Head::Bytes(Some(n)) | Head::Text(Some(n)) => return self.cbor_string(i, n, end),
+            Head::Bytes(Some(n)) | Head::Text(Some(n)) => {
+                let end = self.cbor_string(i, n, end)?;
+                self.cbor_embedded(i);
+                return Ok(end);
+            }
             Head::Bytes(None) | Head::Text(None) => self.cbor_chunks(i, end),
             Head::Array(Some(n)) => self.cbor_children(i, Some(n), end),
             // twice a count past what the input could hold is still past it
@@ -122,57 +132,65 @@ impl Reader<'_> {
             return Err(Error { at: start, why });
         }
         let end = content + len;
-        let bytes = &self.input[content..end];
-        match what {
-            What::Cbor(Head::Text(_)) if self.strict && std::str::from_utf8(bytes).is_err() => {
-                return Err(Error {
-                    at: start,
-                    why: Why::Invalid,
-                });
-            }
-            What::Cbor(Head::Bytes(_)) => {
-                let encoded = i > 0
-                    && self.items[i - 1].what == What::Cbor(Head::Tag(ENCODED))
-                    && self.items[i - 1].depth < self.items[i].depth;
-                match *bytes {
-                    // {1: -7}, COSE's protected header, is as short as a container worth showing is
-                    [0x81..=0xdb, _, _, ..] => {
-                        self.embedded(i, content..end, Reader::cbor);
-                    }
-                    [_, ..] if encoded => {
-                        self.embedded(i, content..end, Reader::cbor);
-                    }
-                    // a certificate (COSE's x5chain)
-                    [0x30, 0x81..=0x84, ..] => {
-                        self.embedded(i, content..end, Reader::asn1);
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
+        let text = matches!(what, What::Cbor(Head::Text(_)));
+        if text && self.strict && std::str::from_utf8(&self.input[content..end]).is_err() {
+            return Err(Error {
+                at: start,
+                why: Why::Invalid,
+            });
         }
         Ok(end)
     }
 
-    /// The parts of a string of an indefinite length, each a string of its kind and a definite one.
+    /// What the string at item `i` holds, if it's one of bytes that are an item.
+    fn cbor_embedded(&mut self, i: usize) {
+        let Item { what, depth, .. } = self.items[i];
+        if !matches!(what, What::Cbor(Head::Bytes(_))) {
+            return;
+        }
+        let tag = match i.checked_sub(1).map(|before| &self.items[before]) {
+            Some(of) if of.depth < depth => match of.what {
+                What::Cbor(Head::Tag(tag)) => Some(tag),
+                _ => None,
+            },
+            _ => None,
+        };
+        let content = self.items[i].content();
+        match self.input[content.clone()] {
+            [_, ..] if tag == Some(ENCODED) => self.embedded(i, content, 1, Reader::cbor),
+            _ if tag.is_some_and(is_value) => {}
+            // {1: -7}, COSE's protected header, is as short as a container worth showing is; a tag or an array of
+            // one is as often a digest
+            [0x81..=0xdb, _, _, ..] => self.embedded(i, content, 3, Reader::cbor),
+            // a certificate (COSE's x5chain)
+            [0x30, 0x81..=0x84, ..] => self.embedded(i, content, 1, Reader::asn1),
+            _ => {}
+        }
+    }
+
+    /// The parts of a string of an indefinite length, each a string of its kind and a definite one. A part isn't
+    /// tried as an item: it's a piece of one, if it's of any.
     fn cbor_chunks(&mut self, of: usize, end: usize) -> Result<usize, Error> {
+        let Item { what, depth, .. } = self.items[of];
         let mut at = self.items[of].content().start;
         loop {
             if self.at_break(of, at, end)? {
                 return Ok(at + 1);
             }
-            let (part, _) = head(&self.input[..end], at)?;
-            match (&self.items[of].what, part) {
-                (What::Cbor(Head::Bytes(_)), Head::Bytes(Some(_)))
-                | (What::Cbor(Head::Text(_)), Head::Text(Some(_))) => {}
-                _ => {
-                    return Err(Error {
-                        at,
-                        why: Why::Invalid,
-                    });
-                }
-            }
-            at = self.cbor_child(of, at, end)?;
+            let (part, header) = head(&self.input[..end], at)?;
+            let ((What::Cbor(Head::Bytes(_)), Head::Bytes(Some(n)))
+            | (What::Cbor(Head::Text(_)), Head::Text(Some(n)))) = (what, part)
+            else {
+                return Err(Error {
+                    at,
+                    why: Why::Invalid,
+                });
+            };
+            self.items[of].children = self.items[of].children.saturating_add(1);
+            check_depth(at, depth + 1)?;
+            let i = self.items.len();
+            self.push(at, (1, header), 0, depth + 1, What::Cbor(part));
+            at = self.cbor_string(i, n, end)?;
         }
     }
 
@@ -322,6 +340,31 @@ mod tests {
         assert_eq!(tree.error, None);
         assert_eq!(tree.items.len(), 3);
         assert!(matches!(tree.items[1].what, What::Asn1(tag) if tag.constructed));
+    }
+
+    #[test]
+    fn byte_strings_that_are_values() {
+        // ACT-019: the bignum 8519938, IPv4's 131.1.2.3, a UUID's and an array's start, and a certificate's
+        let items = |input: &[u8]| heads(input).len();
+        for tag in [&[0xc2][..], &[0xc3], &[0xd8, 37], &[0xd8, 52], &[0xd8, 64]] {
+            for bytes in [&[0x43, 0x82, 1, 2][..], &[0x44, 0x83, 1, 2, 3]] {
+                assert_eq!(items(&[tag, bytes].concat()), 2, "{tag:02x?}");
+            }
+        }
+        // any other tag, and none, are of an item
+        assert_eq!(items(&[0xd5, 0x43, 0x82, 1, 2]), 5);
+        assert_eq!(items(&[0x43, 0x82, 1, 2]), 4);
+        // the item after one that is under a tag
+        assert_eq!(items(&[0x82, 0xc2, 0x41, 1, 0x43, 0x82, 1, 2]), 7);
+        // an array or a tag of one item, but for tag 24's
+        assert_eq!(items(&[0x43, 0x81, 0x18, 0x2a]), 1);
+        assert_eq!(items(&[0x43, 0xc1, 0x18, 0x2a]), 1);
+        assert_eq!(items(&[0xd8, 24, 0x43, 0x81, 0x18, 0x2a]), 4);
+        // a part of a string isn't tried
+        assert_eq!(
+            items(&[0x5f, 0x43, 0x82, 1, 2, 0x43, 0xa1, 1, 0x26, 0xff]),
+            3
+        );
     }
 
     #[test]
