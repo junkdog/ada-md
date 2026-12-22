@@ -2053,6 +2053,8 @@ pub(crate) mod tests {
                 }
             }
         }
-        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        // CI's Windows runners take four times a desktop's time, 24 s for all of it
+        let limit = if cfg!(windows) { 60 } else { 20 };
+        assert!(start.elapsed().as_secs() < limit, "{:?}", start.elapsed());
     }
 }
