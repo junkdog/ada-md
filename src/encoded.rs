@@ -30,12 +30,16 @@ const MIN_LINE: usize = 32;
 /// The fewest bytes of hex.
 const MIN_HEX: usize = 8;
 
+/// The fewest in one word that are shown as the text they hold: of random ids, one in 560 of 8 bytes holds
+/// some, one in 13,000 of 12.
+const MIN_HEX_TEXT: usize = 12;
+
 /// How the bytes are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
     /// In either alphabet.
     Base64,
-    /// Digits in one word, or bytes apart: `de ad`, `de:ad`, `0xde, 0xad`.
+    /// Digits in one word, or bytes apart: `de ad`, `dead beef`, `de:ad`, `de-ad`, `0xde, 0xad`, `\xde\xad`.
     Hex,
     /// A block of DER, as it is or as a JSON string has it, its lines' ends and some letters escaped.
     Pem,
@@ -171,7 +175,7 @@ const DIGESTS: [usize; 6] = [16, 20, 28, 32, 48, 64];
 /// Whether `text`, all of a file, is DER, CBOR or PEM in base64 or hex, and nothing else.
 pub fn is_items(text: &str) -> bool {
     may_be_items(text.as_bytes())
-        // past the start too: `ada-hex` reads no escapes
+        // past the start too: `ada-hex` reads no escapes but hex's `\x`
         && memchr::memchr2(b'\\', b'%', text.as_bytes()).is_none()
         && whole(text).is_some_and(|found| match found.holds {
             Holds::Asn1 | Holds::Pem => true,
@@ -472,52 +476,209 @@ fn token(text: &str) -> Option<Decoded> {
 
 /// The hex in `text`: words of digits, and rows of bytes.
 fn hexes(text: &str) -> Vec<Found> {
-    let b = text.as_bytes();
     let mut words = words(text).peekable();
-    let mut found = Vec::new();
-    while let Some(word) = words.next() {
-        let mut range = word.clone();
-        if is_byte(&b[word]) {
-            // the bytes after it, as far apart as the first two are
-            let mut apart = None;
-            while let Some(next) = words.next_if(|next| {
-                let between = &b[range.end..next.start];
-                is_byte(&b[next.clone()])
-                    && is_between(between)
-                    && *apart.get_or_insert(between[0]) == between[0]
-            }) {
-                range.end = next.end;
-            }
+    let (mut found, mut back) = (Vec::new(), None);
+    while let Some(word) = back.take().or_else(|| words.next()) {
+        // most words
+        if word.len() < 2 * MIN_HEX && Unit::of(&text.as_bytes()[word.clone()]) == Unit::Alone {
+            continue;
         }
-        if let Some(bytes) = hex_bytes(&text[range.clone()]) {
-            found.push(bytes.found(range));
+        let mut row = Row::new(text.as_bytes(), word);
+        while words.next_if(|next| row.takes(next)).is_some() {}
+        if let Some(hex) = row.found(text) {
+            found.push(hex);
+        } else if row.count > 1 {
+            // the first of the next row, which its blank joined to this one: `22 1D:5A`
+            back = Some(row.last);
         }
     }
     found
 }
 
-/// Whether `word` is one byte: `de` or `0xde`.
-fn is_byte(word: &[u8]) -> bool {
-    let digits = match word {
-        [b'0', b'x' | b'X', digits @ ..] => digits,
-        digits => digits,
-    };
-    digits.len() == 2 && digits.iter().all(u8::is_ascii_hexdigit)
+/// What a word of a row writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unit {
+    /// `de` or `0xde`.
+    Byte,
+    /// `dead`, as `xxd` and `tcpdump` have them.
+    Two,
+    /// `\xde`.
+    Escaped,
+    /// All there is, or no hex.
+    Alone,
 }
 
-/// Whether `between` is what bytes in a row are kept apart by. Two blanks are a dump's middle.
-fn is_between(between: &[u8]) -> bool {
-    matches!(between, b" " | b"  " | b":" | b"," | b", ")
+impl Unit {
+    fn of(word: &[u8]) -> Unit {
+        let hex = |digits: &[u8]| digits.iter().all(u8::is_ascii_hexdigit);
+        match word {
+            [b'0', b'x' | b'X', digits @ ..] if digits.len() == 2 && hex(digits) => Unit::Byte,
+            [b'x', digits @ ..] if digits.len() == 2 && hex(digits) => Unit::Escaped,
+            digits if digits.len() == 2 && hex(digits) => Unit::Byte,
+            digits if digits.len() == 4 && hex(digits) => Unit::Two,
+            _ => Unit::Alone,
+        }
+    }
+}
+
+/// Words of hex, each as far from the next as the first two are.
+struct Row<'a> {
+    b: &'a [u8],
+    unit: Unit,
+    /// Where it starts: at its first word, or at the backslashes before that.
+    start: usize,
+    first: Range<usize>,
+    last: Range<usize>,
+    count: usize,
+    /// Where the second word starts.
+    second: usize,
+    /// Where the last but one ends.
+    before: usize,
+    /// What the first two words have between them, a comma's blank aside.
+    apart: Option<u8>,
+    /// Whether a dump's middle, wider than the rest, has been.
+    middle: bool,
+    /// Whether nothing goes on after its last word, half as long as the others.
+    ended: bool,
+}
+
+impl<'a> Row<'a> {
+    fn new(b: &'a [u8], word: Range<usize>) -> Row<'a> {
+        let mut start = word.start;
+        if b[start] == b'x' {
+            let before = b[..start].iter().rev().take(MAX_BACKSLASHES + 1);
+            let backslashes = before.take_while(|&&c| c == b'\\').count();
+            if backslashes <= MAX_BACKSLASHES {
+                start -= backslashes;
+            }
+        }
+        Row {
+            b,
+            unit: Unit::of(&b[word.clone()]),
+            start,
+            first: word.clone(),
+            second: word.end,
+            before: word.end,
+            last: word,
+            count: 1,
+            apart: None,
+            middle: false,
+            ended: false,
+        }
+    }
+
+    /// Whether `next`, the word after the last, is of the row, which it then is the last of.
+    fn takes(&mut self, next: &Range<usize>) -> bool {
+        let word = &self.b[next.clone()];
+        let (unit, between) = (Unit::of(word), &self.b[self.last.end..next.start]);
+        let takes = !self.ended
+            && match (self.unit, unit) {
+                (Unit::Byte, Unit::Byte) => self.is_apart(between, next.end),
+                (Unit::Two, Unit::Two) => between == b" ",
+                (Unit::Two, Unit::Byte) => {
+                    self.ended = word.len() == 2 && between == b" ";
+                    self.ended
+                }
+                (Unit::Escaped, Unit::Escaped) => {
+                    between.len() == self.first.start - self.start
+                        && between.iter().all(|&c| c == b'\\')
+                }
+                _ => false,
+            };
+        if takes {
+            self.apart.get_or_insert(between[0]);
+            if self.count == 1 {
+                self.second = next.start;
+            }
+            self.before = self.last.end;
+            self.last = next.clone();
+            self.count += 1;
+        }
+        takes
+    }
+
+    /// Whether `between` keeps a byte that ends at `end` as far from the last as the others are.
+    fn is_apart(&mut self, between: &[u8], end: usize) -> bool {
+        let apart = match between {
+            b" " | b":" | b"," | b"-" => between[0],
+            b", " => b',',
+            b"  " => 0,
+            _ => return false,
+        };
+        if self.apart.is_none_or(|a| a == apart) && apart != 0 {
+            // the first of a closer row, after enough bytes without it: `… 80 90 1D:5A`
+            let closer = matches!(self.b.get(end..end + 3), Some([b':' | b'-' | b',', after @ ..])
+                if after.iter().all(u8::is_ascii_hexdigit));
+            return apart != b' ' || self.count < MIN_HEX || !closer;
+        }
+        // a dump's middle, or the blanks before its text, `ab.c`: OpenSSL's middle is a `-`
+        let middle = match between {
+            b"  " => self.b.get(end).is_none_or(u8::is_ascii_whitespace),
+            b"-" => self.count == 8,
+            _ => false,
+        };
+        let middle = middle && self.apart == Some(b' ') && !self.middle;
+        self.middle |= middle;
+        middle
+    }
+
+    /// The hex it is, without a neighbor where only that leaves an item.
+    fn found(&self, text: &str) -> Option<Found> {
+        // `hexdump` and `od` write numbers of two bytes, most often the second first
+        if self.unit == Unit::Two && is_after_offset(&self.b[..self.start]) {
+            return None;
+        }
+        let read = |range: Range<usize>| Some(hex_bytes(&text[range.clone()])?.found(range));
+        let all = read(self.start..self.last.end);
+        let told = all.as_ref().is_some_and(|f| f.holds != Holds::Bytes);
+        if told || self.count < 3 || self.apart != Some(b' ') {
+            return all;
+        }
+        // a number or a word may be beside it: `rx 19 30 11 …`, `… ff 19 bytes`
+        let is_other = |word: &Range<usize>| {
+            let digits = self.b[word.clone()].iter().filter(|c| c.is_ascii_digit());
+            [0, word.len()].contains(&digits.count())
+        };
+        // but `30 82 02 d8 …` is a certificate cut short, and CBOR by chance without its first byte
+        let from = is_other(&self.first) && !self.b[self.first.start..].starts_with(b"30");
+        let from = from.then_some(self.second);
+        let to = is_other(&self.last).then_some(self.before);
+        let (start, end) = (self.start, self.last.end);
+        let less = [
+            from.map(|from| from..end),
+            to.map(|to| start..to),
+            from.zip(to).map(|(from, to)| from..to),
+        ];
+        let mut items = less.into_iter().flatten().filter_map(|range| {
+            // plain numbers hold one by chance
+            let hex = self.b[range.clone()].iter().any(u8::is_ascii_alphabetic);
+            read(range).filter(|f| hex && matches!(f.holds, Holds::Asn1 | Holds::Cbor))
+        });
+        items.next().or(all)
+    }
+}
+
+/// Whether `before` ends with the offset of a dump by `hexdump` or `od`: seven digits and a blank.
+fn is_after_offset(before: &[u8]) -> bool {
+    let word = before.strip_suffix(b" ").unwrap_or_default();
+    let digits = word.iter().rev().take(8);
+    digits.take_while(|c| c.is_ascii_hexdigit()).count() == 7
 }
 
 /// The bytes of `text`, hex.
 fn hex_bytes(text: &str) -> Option<Decoded> {
     let b = text.as_bytes();
     let bytes = hex::decode(b).filter(|bytes| bytes.len() >= MIN_HEX)?;
-    let hex = Decoded::new(Form::Hex, bytes);
+    let mut hex = Decoded::new(Form::Hex, bytes);
+    let short = hex.bytes.len() < MIN_HEX_TEXT && b.iter().all(u8::is_ascii_alphanumeric);
+    if hex.holds == Holds::Text && short {
+        hex.holds = Holds::Bytes;
+    }
     // digits alone are a number, or a row of them, and one word of letters alone is no digest
     let letters = b.iter().filter(|c| c.is_ascii_alphabetic()).count();
-    let sure = (1..b.len()).contains(&letters);
+    // `0x00007f8b1c2d3e4f`, as a stack trace has them
+    let address = matches!(b, [b'0', b'x' | b'X', digits @ ..] if digits.len() == 16);
+    let sure = (1..b.len()).contains(&letters) && !address;
     (sure || matches!(hex.holds, Holds::Asn1 | Holds::Cbor)).then_some(hex)
 }
 
@@ -917,6 +1078,130 @@ pub(crate) mod tests {
         }
     }
 
+    /// `digits` with `between` after each `n` of them.
+    fn apart(digits: &str, n: usize, between: &str) -> String {
+        let words: Vec<&str> = (0..digits.len())
+            .step_by(n)
+            .map(|i| &digits[i..digits.len().min(i + n)])
+            .collect();
+        words.join(between)
+    }
+
+    /// ACT-013: the forms that tools and languages write bytes in.
+    #[test]
+    fn hex_as_tools_write_it() {
+        use Holds::{Asn1, Bytes};
+        let digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        for (digits, holds) in [(DER_HEX, Asn1), (digest, Bytes)] {
+            for text in [
+                // `xxd` and `tcpdump`, .NET, C and Python, Postgres, and both in a JSON string
+                apart(digits, 4, " "),
+                apart(digits, 2, "-"),
+                apart(digits, 2, "-").to_uppercase(),
+                format!(r"\x{}", apart(digits, 2, r"\x")),
+                format!(r"\\x{}", apart(digits, 2, r"\\x")),
+                format!(r"\x{digits}"),
+                format!(r"\\x{digits}"),
+            ] {
+                let line = format!("it says \"{text}\", ({text})\\n{text}\\n");
+                let one = (Form::Hex, holds, &*text);
+                assert_eq!(found(&line), [one, one, one], "{line}");
+            }
+        }
+        for (line, hex) in [
+            // the text beside a dump's bytes is none of them, though it begins as one
+            (
+                "00000000: ab11 0201 0504 0cff ffff ffff ffff ffff  ab..............",
+                "ab11 0201 0504 0cff ffff ffff ffff ffff",
+            ),
+            (
+                "00000000: ab 11 02 01 05 04 0c ff ff ff ff ff ff ff ff ff  ab..............",
+                "ab 11 02 01 05 04 0c ff ff ff ff ff ff ff ff ff",
+            ),
+            (
+                "00000000  30 82 01 0a 02 82 01 01  00 c2 11 ff 00 00 00 01  |0...............|",
+                "30 82 01 0a 02 82 01 01  00 c2 11 ff 00 00 00 01",
+            ),
+            (
+                "0000 - 16 03 01 02 00 01 00 01-fc 03 03 aa   ............",
+                "16 03 01 02 00 01 00 01-fc 03 03 aa",
+            ),
+            (
+                "\t0x0010:  ac10 0a63 ac10 0a0c 2e",
+                "ac10 0a63 ac10 0a0c 2e",
+            ),
+            (
+                "0010 30 82 01 0a 02 82 01 01 00 c2",
+                "30 82 01 0a 02 82 01 01 00 c2",
+            ),
+        ] {
+            assert_eq!(found(line), [(Form::Hex, Bytes, hex)], "{line}");
+        }
+        for none in [
+            // numbers of two bytes, the second first
+            "0000000 1130 0102 0405 ff0c ffff ffff ffff ffff",
+            // addresses, in one word
+            "#1 0x00007f8b1c2d3e4f in main () from 0x00007F8B1C2D3E4F",
+            "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+            "4111 1111 1111 1111, 2019 2020 2021 2022 2023",
+            r"\x30\x11\x02 \\\\\x30\\\\\x11\\\\\x02\\\\\x01\\\\\x05\\\\\x04\\\\\x0c\\\\\xff",
+        ] {
+            assert_eq!(found(none), [], "{none}");
+        }
+        // a number longer than an address, or an item, is bytes
+        for (hex, holds) in [
+            ("0x00007f8b1c2d3e4f00", Bytes),
+            ("0x3006020105020106", Asn1),
+        ] {
+            assert_eq!(found(hex), [(Form::Hex, holds, hex)]);
+        }
+        // an id is letters by chance, a row of bytes isn't
+        for (hex, holds) in [
+            ("4a6f686e20446f65", Bytes),
+            ("4a 6f 68 6e 20 44 6f 65", Holds::Text),
+            (
+                "0x4a, 0x6f, 0x68, 0x6e, 0x20, 0x44, 0x6f, 0x65",
+                Holds::Text,
+            ),
+        ] {
+            assert_eq!(found(hex), [(Form::Hex, holds, hex)]);
+        }
+    }
+
+    /// ACT-013: a number or a word beside a row of bytes, a blank between them as between the bytes.
+    #[test]
+    fn hex_beside_what_looks_like_it() {
+        use Holds::{Asn1, Bytes};
+        let print = "1D:5A:F6:07:2B:C8:00:11:22:33:44:55:66:77:88:B4";
+        for line in [
+            format!("Dec 22 {print} ok"),
+            format!("Dec 22 {} ok", print.replace(':', "-")),
+            format!("10 20 30 40 50 60 70 80 90 {print} 22 ok"),
+        ] {
+            let hex = &line[line.find("1D").unwrap()..][..print.len()];
+            assert_eq!(found(&line), [(Form::Hex, Bytes, hex)], "{line}");
+        }
+        for item in [apart(DER_HEX, 2, " "), apart(DER_HEX, 4, " ")] {
+            for line in [
+                format!("rx 19 {item}"),
+                format!("{item} 19 bytes"),
+                format!("to be {item} ad"),
+                format!("in 2026 {item}"),
+            ] {
+                assert_eq!(found(&line), [(Form::Hex, Asn1, &*item)], "{line}");
+            }
+        }
+        // no neighbor is told from bytes that hold nothing, nor a byte with a digit and a letter from an item's,
+        // and a certificate's start is none
+        for row in [
+            "19 9f 86 d0 81 88 4c 7d 65",
+            "30 82 02 d8 30 82 01 c0  a0",
+            &format!("1d {}", apart(DER_HEX, 2, " ")),
+        ] {
+            assert_eq!(found(row), [(Form::Hex, Bytes, row)]);
+        }
+    }
+
     #[test]
     fn a_token_is_its_header_and_payload() {
         for line in [
@@ -1095,6 +1380,14 @@ pub(crate) mod tests {
             "eyJhbGciOiJub25lIn0.",
             "de ",
             "de:ad ",
+            "de  ",
+            "dead ",
+            "dead be ",
+            "10 20:",
+            "de-",
+            "\\x",
+            "\\xde",
+            "\\\\xde",
             "0x",
             "/",
             "+",

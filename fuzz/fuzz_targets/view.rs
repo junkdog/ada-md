@@ -258,12 +258,31 @@ fn written(bytes: &[u8]) {
     let digits: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
     in_a_line(&digits.concat(), Form::Hex);
     in_a_line(&digits.join(":"), Form::Hex);
+    // as .NET, `xxd`, C and Postgres write them (ACT-013); the last two in a JSON string too
+    let pairs = |n: usize| {
+        let words: Vec<String> = digits.chunks(n).map(<[String]>::concat).collect();
+        words.join(" ")
+    };
+    in_a_line(&digits.join("-"), Form::Hex);
+    in_a_line(&pairs(1), Form::Hex);
+    in_a_line(&pairs(2), Form::Hex);
+    for escape in ["\\x", "\\\\x"] {
+        for text in [
+            format!("{escape}{}", digits.concat()),
+            format!("{escape}{}", digits.join(escape)),
+        ] {
+            reads(&text, Form::Hex);
+            in_a_line(&text, Form::Hex);
+        }
+    }
     let rows: Vec<String> = digits.chunks(16).map(|row| row.join(" ")).collect();
     let texts = [
         digits.concat(),
         in_lines(&digits.concat(), 64),
         digits.join(" "),
         digits.join(":"),
+        digits.join("-"),
+        pairs(2),
         format!("0x{}", digits.join(", 0x")),
         rows.join("\n"),
     ];

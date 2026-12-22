@@ -224,10 +224,11 @@ and copy from; `BS` goes back to the line. A click on the JSON opens the same me
 selected, `a` opens it for the JSON in the selection, one written over several lines included.
 
 Encoded data goes the same way. Base64 is found when it holds text, JSON, ASN.1 or CBOR, hex from 8
-bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`), and a PEM block over all its lines.
-Base64 and PEM in a JSON string are read over the `\n` written between their lines. Text and JSON
-show decoded, a JWT as its header and payload, and a certificate (in a Kubernetes secret, PEM in
-base64) or other bytes as [`ada-hex`](#other-files) shows them, when it's installed.
+bytes on, in one word or apart (`30 82`, `3082 010a`, `30:82`, `30-82`, `0x30, 0x82`, `\x30\x82`), and
+a PEM block over all its lines. Base64 and PEM in a JSON string are read over the `\n` written between
+their lines. Text and JSON show decoded, a JWT as its header and payload, and a certificate (in a
+Kubernetes secret, PEM in base64) or other bytes as [`ada-hex`](#other-files) shows them, when it's
+installed.
 [`examples/encoded`](examples/encoded) has some of each to try.
 
 ## Configuration
