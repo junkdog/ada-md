@@ -7,7 +7,7 @@
 //! over many of them or runs out of sight sideways is found whole; a block of PEM, a unit a line, in
 //! the document's text. What is picked is a span of that text as it is held ([`Source::Derived`],
 //! ADR-53): one that shows otherwise than it is written there (a table cell's `\|`, a paragraph's
-//! value broken over two lines) isn't offered.
+//! value broken over two lines, unless it's PEM) isn't offered.
 
 use std::borrow::Cow;
 use std::iter::from_fn;
@@ -140,9 +140,14 @@ impl What {
                 (_, Holds::Asn1) => &[Act::ViewAsn1, Act::Copy],
                 (_, Holds::Cbor) => &[Act::ViewCbor, Act::Copy],
                 (_, Holds::Pem) => &[Act::ViewAsn1, Act::ViewText, Act::CopyText, Act::Copy],
-                (_, Holds::Json | Holds::Text) => {
-                    &[Act::ViewText, Act::CopyText, Act::ViewBytes, Act::Copy]
-                }
+                (_, Holds::Json) => &[
+                    Act::ViewText,
+                    Act::CopyText,
+                    Act::CopyPretty,
+                    Act::ViewBytes,
+                    Act::Copy,
+                ],
+                (_, Holds::Text) => &[Act::ViewText, Act::CopyText, Act::ViewBytes, Act::Copy],
                 (_, Holds::Bytes) => &[Act::ViewBytes, Act::Copy],
             },
         }
@@ -382,14 +387,49 @@ struct Written<'a> {
     /// Their bytes of it.
     bytes: Range<usize>,
     lines: LineRange,
-    /// Them without a terminal's escapes and the `\r` of a line's end.
-    plain: Cow<'a, str>,
-    /// Where each byte of `plain` is in the lines, when something was dropped from them.
+    plain: Plain<'a>,
+}
+
+/// A part of a document's text as it shows: without a terminal's escapes and the `\r` of a line's end.
+struct Plain<'a> {
+    text: Cow<'a, str>,
+    /// Where each byte of `text` is in the part, when something was dropped from it.
     at: Vec<u32>,
 }
 
-/// The bytes of `raw` that show, and where they are in it: without a terminal's escapes and the `\r`
-/// before a line's end.
+impl<'a> Plain<'a> {
+    fn of(raw: &'a str) -> Option<Self> {
+        if memchr::memchr2(0x1b, b'\r', raw.as_bytes()).is_none() {
+            return Some(Plain {
+                text: Cow::Borrowed(raw),
+                at: Vec::new(),
+            });
+        }
+        let (at, plain) = kept(raw).map(|(i, c)| (i as u32, c)).unzip();
+        Some(Plain {
+            text: Cow::Owned(String::from_utf8(plain).ok()?),
+            at,
+        })
+    }
+
+    /// Where bytes `range` of it, one or more, are in the part.
+    fn held(&self, range: Range<usize>) -> Range<usize> {
+        match self.text {
+            Cow::Borrowed(_) => range,
+            Cow::Owned(_) => self.at[range.start] as usize..self.at[range.end - 1] as usize + 1,
+        }
+    }
+
+    /// Where it has byte `held` of the part, or the first kept after that.
+    fn shown(&self, held: usize) -> usize {
+        match self.text {
+            Cow::Borrowed(_) => held,
+            Cow::Owned(_) => self.at.partition_point(|&at| (at as usize) < held),
+        }
+    }
+}
+
+/// The bytes of `raw` that show, and where they are in it.
 fn kept(raw: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
     let (b, mut strip) = (raw.as_bytes(), Strip::default());
     (b.iter().copied().enumerate())
@@ -436,44 +476,86 @@ impl<'a> Starts<'a> {
     }
 }
 
-/// A block of PEM with some of its lines on screen, which no unit holds whole.
+/// A block of PEM over several lines, some of them on screen: a unit has one of its lines, or a paragraph
+/// all of them, blanks between.
 struct PemBlock {
     lines: LineRange,
+    /// It as it shows.
+    text: String,
     target: Target,
 }
 
+impl PemBlock {
+    /// Where `text`, a unit's on `lines` of the document, has the block's line there. The first may have a
+    /// name before it, and the last a quote after.
+    fn line_in(&self, text: &str, lines: LineRange) -> Option<Range<usize>> {
+        if lines.start != lines.end || !self.lines.contains(lines.start) {
+            return None;
+        }
+        let line = self
+            .text
+            .lines()
+            .nth((lines.start - self.lines.start) as usize)?;
+        let line = Some(line.trim()).filter(|line| !line.is_empty())?;
+        let start = text.find(line)?;
+        Some(start..start + line.len())
+    }
+
+    /// Whether it is `pem`, whose lines may have other blanks between them.
+    fn is(&self, pem: &str) -> bool {
+        let letters = |text| str::split_ascii_whitespace(text).flat_map(str::bytes);
+        letters(&self.text).eq(letters(pem))
+    }
+}
+
 /// The blocks of PEM over several of `doc`'s lines that those of `starts`, on screen, have some of.
-/// As the text is held: one whose lines are written with something before them, a quote's or a
-/// diff's, is none.
+/// One whose lines are written with something before them, a quote's or a diff's, is none.
 fn pem_blocks(doc: &Document, starts: &Starts) -> Vec<PemBlock> {
     let (text, lines) = (starts.text, starts.lines);
     let Some(shown) = starts.bytes(lines) else {
         return Vec::new();
     };
-    // the one that the first line is in began before it
     let before = text.floor_char_boundary(shown.start.saturating_sub(MAX_PEM));
-    let begin = memchr::memmem::rfind(&text.as_bytes()[before..shown.start], b"-----BEGIN ");
-    let from = begin.map_or(shown.start, |i| before + i);
     let to = text.ceil_char_boundary(shown.end.saturating_add(MAX_PEM).min(text.len()));
+    let part = &text[before..to];
+    // most text has none; a color may be on either side of the word, as `grep` has it
+    let begins = memchr::memmem::find(part.as_bytes(), b"BEGIN");
+    let Some(plain) = begins.and_then(|_| Plain::of(part)) else {
+        return Vec::new();
+    };
+    let [start, end] = [shown.start, shown.end].map(|at| plain.shown(at - before));
+    // the one that the first line is in began before it
+    let begin = memchr::memmem::rfind(&plain.text.as_bytes()[..start], b"-----BEGIN ");
+    let from = begin.unwrap_or(start);
     let newlines =
         |range: Range<usize>| memchr::memchr_iter(b'\n', &text.as_bytes()[range]).count() as u32;
-    (encoded::pem_blocks(&text[from..to]))
+    (encoded::pem_blocks(&plain.text[from..]))
         .map(|found| (from + found.range.start..from + found.range.end, found))
-        .take_while(|(range, _)| range.start < shown.end)
-        .filter(|(range, _)| range.end > shown.start)
+        .take_while(|(range, _)| range.start < end)
+        .filter(|(range, _)| range.end > start)
         .filter_map(|(range, found)| {
-            let first = match range.start < shown.start {
-                true => lines.start - newlines(range.start..shown.start),
-                false => lines.start + newlines(shown.start..range.start),
+            let held = plain.held(range.clone());
+            let held = before + held.start..before + held.end;
+            let first = match held.start < shown.start {
+                true => lines.start - newlines(held.start..shown.start),
+                false => lines.start + newlines(shown.start..held.start),
             };
-            let last = first + newlines(range.clone());
-            let span = Span::of(text, range, first);
+            let last = first + newlines(held.clone());
+            let span = Span::of(text, held, first);
             (last > first).then(|| PemBlock {
                 lines: LineRange::new(first, last),
+                text: plain.text[range].to_owned(),
                 target: Target::new(doc, span, What::Encoded(found).into()),
             })
         })
         .collect()
+}
+
+/// The target of the one of `blocks` that `is`, found as `text`, if it's PEM.
+fn pem_in(blocks: &[PemBlock], is: &Is, text: &str) -> Option<Target> {
+    let is_pem = matches!(&is.what, What::Encoded(found) if found.form == Form::Pem);
+    let block = blocks.iter().find(|b| is_pem && b.is(text))?;
+    Some(block.target.clone())
 }
 
 impl<'a> Written<'a> {
@@ -481,34 +563,23 @@ impl<'a> Written<'a> {
     fn of(starts: &Starts<'a>, lines: LineRange) -> Option<Self> {
         let text = starts.text;
         let bytes = starts.bytes(lines)?;
-        let raw = text.get(bytes.clone())?;
-        let (plain, at) = match memchr::memchr2(0x1b, b'\r', raw.as_bytes()) {
-            None => (Cow::Borrowed(raw), Vec::new()),
-            Some(_) => {
-                let (at, plain) = kept(raw).map(|(i, c)| (i as u32, c)).unzip();
-                (Cow::Owned(String::from_utf8(plain).ok()?), at)
-            }
-        };
+        let plain = Plain::of(text.get(bytes.clone())?)?;
         Some(Written {
             text,
             bytes,
             lines,
             plain,
-            at,
         })
     }
 
     /// Where `json` is in the lines, looked for from byte `from` of them as they show: its span of
     /// the text, and where to look for the next.
     fn find(&self, json: &str, from: usize) -> Option<(Span, usize)> {
-        let rest = self.plain.as_bytes().get(from..)?;
+        let rest = self.plain.text.as_bytes().get(from..)?;
         let start = from + memchr::memmem::find(rest, json.as_bytes())?;
         let end = start + json.len();
-        let (a, b) = match self.plain {
-            Cow::Borrowed(_) => (start, end),
-            Cow::Owned(_) => (self.at[start] as usize, self.at[end - 1] as usize + 1),
-        };
-        let range = self.bytes.start + a..self.bytes.start + b;
+        let held = self.plain.held(start..end);
+        let range = self.bytes.start + held.start..self.bytes.start + held.end;
         // mostly one line, which may be long and hold many values
         let above = match self.lines.start == self.lines.end {
             true => 0,
@@ -611,22 +682,30 @@ fn seen_in(
     for (unit, segs) in units {
         let text = view.map.unit_text(unit);
         let lines = lines_of(&segs);
-        let block = blocks.iter().position(|b| {
-            b.lines.contains(lines.start)
-                && b.lines.contains(lines.end)
-                // a note shown in this one has lines of its own
-                && b.target.span.read(&doc.text).is_some_and(|pem| pem.contains(text.trim()))
-        });
-        if let Some(b) = block {
-            let at = *placed[b].get_or_insert(targets.len());
-            if at == targets.len() {
-                targets.push(blocks[b].target.clone());
+        let cells = |range: &Range<usize>| -> Vec<(u32, Range<u16>)> {
+            (segs.iter())
+                .filter_map(|(i, on)| {
+                    let (a, b) = (range.start as u32, range.end as u32);
+                    view.stretch(*i, on.start.max(a)..on.end.min(b))
+                })
+                .collect()
+        };
+        // a note shown in this one has lines of its own, which say something else
+        let line_of = |(i, b): (usize, &PemBlock)| Some((i, b.line_in(text, lines)?));
+        let of_block = blocks.iter().enumerate().find_map(line_of);
+        if let Some((b, line)) = &of_block {
+            let shows = cells(line);
+            if !shows.is_empty() {
+                let at = *placed[*b].get_or_insert(targets.len());
+                if at == targets.len() {
+                    targets.push(blocks[*b].target.clone());
+                }
+                targets[at].cells.extend(shows);
             }
-            let shows = segs
-                .iter()
-                .filter_map(|(i, on)| view.stretch(*i, on.clone()));
-            targets[at].cells.extend(shows);
-            continue;
+            // most often all there is
+            if line.len() == text.trim().len() {
+                continue;
+            }
         }
         if at.is_some_and(|(r, _)| segs.iter().all(|&(i, _)| row(i) != r)) {
             continue;
@@ -636,20 +715,16 @@ fn seen_in(
             continue;
         };
         left = rest;
-        let found = targets_in(doc, text, at.is_some());
+        let mut found = targets_in(doc, text, at.is_some());
+        if let Some((_, line)) = &of_block {
+            let is_beside = |r: &Range<usize>| r.end <= line.start || line.end <= r.start;
+            found.retain(|is| is_beside(is.what.range()));
+        }
         if found.is_empty() {
             continue;
         }
         let Some(written) = starts.as_ref().and_then(|s| Written::of(s, lines)) else {
             continue;
-        };
-        let cells = |range: &Range<usize>| -> Vec<(u32, Range<u16>)> {
-            (segs.iter())
-                .filter_map(|(i, on)| {
-                    let (a, b) = (range.start as u32, range.end as u32);
-                    view.stretch(*i, on.start.max(a)..on.end.min(b))
-                })
-                .collect()
         };
         // only what shows is looked for in the text: a long line may hold a hundred thousand values. One
         // written there twice may be found where the first is, which says the same
@@ -666,6 +741,13 @@ fn seen_in(
                 continue;
             }
             let Some((span, end)) = written.find(&text[range.clone()], from) else {
+                // a paragraph has a block's lines as one
+                if let Some(target) = pem_in(&blocks, &is, &text[range]) {
+                    targets.push(Target {
+                        cells: cells_of,
+                        ..target
+                    });
+                }
                 continue;
             };
             // what a click is on may hold the next
@@ -772,8 +854,8 @@ impl State {
     }
 
     /// The JSON in the selection, the longest where there is more, or else the longest encoded data,
-    /// or else the first hash, on the cells the selection shows on. All of it may be encoded data over
-    /// several lines, which nothing else tells.
+    /// or else the first hash, on the cells the selection shows on. All of it, or all but a line around it, may
+    /// be encoded data over several lines, which nothing else tells.
     fn target_selected(&self) -> Option<Target> {
         let (doc, sel) = (self.doc.as_ref()?, self.selection.as_ref()?);
         let view = doc.built_select_view(self.code_x)?;
@@ -784,11 +866,11 @@ impl State {
             return None;
         }
         let mut found = targets_in(doc, &text, false);
-        let whole = encoded::whole(&text).filter(|_| !doc.is_view());
-        if let Some(whole) = whole
-            && found.iter().all(|is| *is.what.range() != whole.range)
+        let body = encoded::body(&text).filter(|_| !doc.is_view());
+        if let Some(body) = body
+            && found.iter().all(|is| *is.what.range() != body.range)
         {
-            found.push(What::Encoded(whole).into());
+            found.push(What::Encoded(body).into());
         }
         // a hash's length says nothing: the first of them
         let rank = |is: &Is| match &is.what {
@@ -799,9 +881,12 @@ impl State {
         let is = found.into_iter().rev().max_by_key(rank)?;
         let line = |i: usize| view.layout.get_row(view.layout.seg_row(i)).map(|r| r.src);
         let lines = line(first)?.union(line(last)?);
-        let written = Written::of(&Starts::of(doc, lines)?, lines)?;
-        let (span, _) = written.find(&text[is.what.range().clone()], 0)?;
-        let mut target = Target::new(doc, span, is);
+        let starts = Starts::of(doc, lines)?;
+        let picked_text = &text[is.what.range().clone()];
+        let mut target = match Written::of(&starts, lines)?.find(picked_text, 0) {
+            Some((span, _)) => Target::new(doc, span, is),
+            None => pem_in(&pem_blocks(doc, &starts), &is, picked_text)?,
+        };
         for rows in self.drawn_rows() {
             target.cells.extend(view.cells(&picked, rows));
         }
@@ -995,15 +1080,22 @@ impl State {
         let name = target.is.what.name();
         let made = target.made(target.is.what.action());
         let copied = made.span_text(&doc.text).and_then(|span| {
-            let decoded = || {
-                let decoded = encoded::decode(&span).ok_or(json::Error::NotJson)?;
-                decoded.text()
+            let decoded = || encoded::decode(&span).ok_or(json::Error::NotJson);
+            let pretty = || match target.is.what {
+                What::Encoded(_) => decoded()?.pretty(),
+                _ => json::pretty(&span),
+            };
+            // as it is: its JSON has an action of its own
+            let text = || {
+                let decoded = decoded()?;
+                let text = decoded.text().ok_or(json::Error::NotJson)?;
+                Ok(text.into_owned())
             };
             let (text, what) = match act {
-                Act::CopyPretty => (json::pretty(&span), "the JSON pretty-printed".to_owned()),
+                Act::CopyPretty => (pretty(), "the JSON pretty-printed".to_owned()),
                 Act::CopyMinified => (json::minified(&span), "the JSON minified".to_owned()),
-                Act::CopyText => (decoded(), format!("the {name} decoded")),
-                Act::CopyToken => (decoded(), "the JWT's header and payload".to_owned()),
+                Act::CopyText => (text(), format!("the {name} decoded")),
+                Act::CopyToken => (pretty(), "the JWT's header and payload".to_owned()),
                 // the views' are above
                 _ => (Ok(span.into_owned()), format!("the {name} as written")),
             };
@@ -2067,6 +2159,116 @@ mod tests {
         let at = cell(&state, "BEGIN");
         click(&mut state, at);
         assert_eq!(titles(&state)[0], "PEM · ASN.1, 19 B");
+    }
+
+    /// A drag from the start of `from` to the end of `to`, and `a`.
+    fn select(state: &mut State, from: &str, to: &str) {
+        let (col, row) = cell(state, from);
+        update(state, Msg::Press { col, row, count: 1 });
+        let (col, row) = cell(state, to);
+        let col = col + to.chars().count() as u16 - 1;
+        update(state, Msg::Drag { col, row });
+        update(state, Msg::Release);
+        update(state, Msg::PickOpen);
+    }
+
+    /// ACT-015: a block of PEM is one target in a colored pipe, in a note without a fence, and in a program's
+    /// source, a string a line; labeled, clicked and selected.
+    #[test]
+    fn a_block_of_pem_written_otherwise() {
+        let (a, b) = DER.split_at(12);
+        let lines = ["-----BEGIN X-----", a, b, "-----END X-----"];
+        let colored = lines.map(|l| format!("\x1b[32m{l}\x1b[0m")).join("\n");
+        // as `grep --color` has it
+        let grep = lines
+            .join("\n")
+            .replace("BEGIN", "\x1b[1;31m\x1b[KBEGIN\x1b[m\x1b[K");
+        let source = lines.join("\\n\"\n    \"");
+        let joined = lines.join("\\n' +\n  '");
+        for (path, before, block, after) in [
+            ("-", "one\n\x1b[1mtwo\x1b[0m\n", &colored, "\nthree\n"),
+            ("-", "\x1b[1mone\x1b[0m\ntwo\n", &grep, "\nthree\n"),
+            ("n.md", "# A\n\n", &lines.join("\n"), "\n\nwords\n"),
+            // a paragraph's words around it
+            ("n.md", "# A\n\nit is\n", &lines.join("\n"), "\nthere\n"),
+            ("n.md", "- it is\n\n  ", &lines.join("\n  "), "\n"),
+            ("a.py", "x = 1\ny = (\n    \"", &source, "\\n\"\n)\n"),
+            ("a.js", "let x = 1\nlet y = '", &joined, "'\n"),
+        ] {
+            let text = format!("{before}{block}{after}");
+            // what a color starts or ends is no part of it
+            let start = text.find("-----").unwrap();
+            let held = &text[start..text.rfind("-----").unwrap() + 5];
+            let line = 1 + text[..start].matches('\n').count() as u32;
+            for width in [30, 80] {
+                let mut state = loaded(path, &text, width, 14);
+                assert_eq!(labeled(&mut state), [held], "{text:?}");
+                let target = &state.picker.as_ref().unwrap().targets[0];
+                assert_eq!(target.title(), "PEM · ASN.1, 19 B");
+                assert_eq!(target.span.line(), line, "{text:?}");
+                assert_eq!(target.cells[0].0 as u16, cell(&state, "BEGIN").1);
+                update(&mut state, Msg::PickClose);
+
+                let at = cell(&state, &a[4..]);
+                click(&mut state, at);
+                assert_eq!(titles(&state), ["PEM · ASN.1, 19 B"], "{text:?}");
+                let cmds = act(&mut state, "copy as");
+                let plain = crate::stdin::strip(held);
+                assert_eq!(copied(&cmds), Some(&*plain));
+
+                select(&mut state, "-----BEGIN", "END X-----");
+                assert_eq!(titles(&state), ["PEM · ASN.1, 19 B"], "{text:?}");
+                let target = &state.picker.as_ref().unwrap().targets[0];
+                assert_eq!(target.span.read(&text), Some(held));
+                let made = target.made(Action::Bytes).span_text(&text).unwrap();
+                let bytes = encoded::decode(&made).unwrap().bytes;
+                assert_eq!(bytes, encoded::decode(DER).unwrap().bytes);
+            }
+        }
+        // what is beside a block's first line is there still
+        let text = format!("{{\"a\":1}} {}\n", lines.join("\n"));
+        let mut state = loaded("a.log", &text, 80, 14);
+        assert_eq!(labeled(&mut state).len(), 2);
+    }
+
+    /// ACT-015: a paragraph's block is found whole with some of it off the screen, either way.
+    #[test]
+    fn a_paragraph_of_pem_longer_than_the_screen() {
+        let pem = include_str!("../../examples/encoded/cert.pem").trim_end();
+        let note = format!("# A\n\n{pem}\n\n{}", "words\n\n".repeat(20));
+        let mut state = loaded("n.md", &note, 40, 8);
+        for by in [0, 6, 3] {
+            let by = ScrollBy::Rows(by);
+            update(&mut state, Msg::Scroll { by });
+            assert_eq!(labeled(&mut state), [pem], "at {}", state.scroll);
+            update(&mut state, Msg::PickClose);
+        }
+    }
+
+    /// ACT-015: base64 under its key is selected with it, and its JSON is copied as it is or pretty-printed.
+    #[test]
+    fn a_selection_with_a_values_key() {
+        let json = ["eyJhIjoxLCJi", "IjpbMSwyXX0="];
+        let text = format!("x: 1\nca: |\n  {}\n  {}\nnext: 2\n", json[0], json[1]);
+        let mut state = loaded("a.yaml", &text, 60, 12);
+        let held = json.join("\n  ");
+        for (from, to) in [("ca:", json[1]), (json[0], json[1]), ("ca:", "next: 2")] {
+            select(&mut state, from, to);
+            assert_eq!(titles(&state), ["base64 · JSON, 17 B"], "{from} to {to}");
+            let target = &state.picker.as_ref().unwrap().targets[0];
+            assert_eq!(target.span.read(&text), Some(&*held));
+            update(&mut state, Msg::PickClose);
+        }
+        select(&mut state, "ca:", json[1]);
+        let cmds = act(&mut state, "copy decoded");
+        assert_eq!(copied(&cmds), Some("{\"a\":1,\"b\":[1,2]}"));
+        select(&mut state, "ca:", json[1]);
+        let cmds = act(&mut state, "copy pretty");
+        let pretty = "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ]\n}\n";
+        assert_eq!(copied(&cmds), Some(pretty));
+        assert!(
+            (state.status.take()).is_some_and(|s| s.starts_with("copied the JSON pretty-printed"))
+        );
     }
 
     /// ACT-007: base64 or hex over several lines is told only by a selection of it all.

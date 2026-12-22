@@ -8,7 +8,7 @@
 //! In a JSON string or a URL some of it is written with escapes (`escape`): a `\n` where base64's lines end,
 //! `\/` or `%2B` for a letter. Base64 and PEM are read over them, and any other value starts after one.
 //!
-//! [`find`] and [`whole`] find them, and [`decode`] reads a found one again: a document made of one
+//! [`find`], [`whole`] and [`body`] find them, and [`decode`] reads a found one again: a document made of one
 //! (`source`) keeps its place alone, not what it was taken for. A file or stdin that is nothing else shows
 //! as what it holds (ACT-010): [`may_be_items`] tells by its start, [`is_items`] by all of it.
 
@@ -19,7 +19,7 @@ use ada_tlv::cbor::Head;
 use ada_tlv::{Format, What, base64, cbor, hex, pem, without_bom};
 use memchr::memmem;
 
-use crate::json;
+use crate::{json, stdin};
 
 /// The fewest letters of base64 that are looked at.
 const MIN_BASE64: usize = 16;
@@ -33,6 +33,9 @@ const MAX_JOINS: usize = 8;
 
 /// The fewest bytes of base64 after a name that are text when it isn't all ASCII.
 const MIN_NAMED_TEXT: usize = 16;
+
+/// The fewest bytes that are Latin-1, which any from `A0` on may be: 16 random ones are once in 35,000.
+const MIN_LATIN: usize = 16;
 
 /// The fewest bytes of hex.
 const MIN_HEX: usize = 8;
@@ -86,13 +89,11 @@ impl Holds {
             Some(Format::Cbor) if cbor::read(bytes).items.len() > 2 => return Holds::Cbor,
             _ => {}
         }
-        let control = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
-        match std::str::from_utf8(bytes) {
-            Ok(text) if text.contains(control) || text.trim().is_empty() => Holds::Bytes,
-            Ok(text) if json::is_value(text) => Holds::Json,
-            Ok(_) if is_pem(bytes) => Holds::Pem,
-            Ok(_) => Holds::Text,
-            Err(_) => Holds::Bytes,
+        match text_of(bytes) {
+            Some(text) if json::is_value(&text) => Holds::Json,
+            Some(_) if is_pem(bytes) => Holds::Pem,
+            Some(_) => Holds::Text,
+            None => Holds::Bytes,
         }
     }
 
@@ -105,6 +106,74 @@ impl Holds {
             Holds::Json | Holds::Text | Holds::Bytes => "hex",
         }
     }
+}
+
+/// The text that `bytes` write, in UTF-8, UTF-16 or Latin-1, without a terminal's colors. None of blanks alone, or
+/// with a control character other than those that end a line, or a page after one.
+fn text_of(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    let nul = memchr::memchr(0, bytes).is_some();
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) if !nul => Cow::Borrowed(text),
+        _ => Cow::Owned(utf16(bytes, nul).or_else(|| latin1(bytes))?),
+    };
+    let is_control = |(i, c): (usize, char)| match c {
+        '\n' | '\r' | '\t' => false,
+        // elsewhere it is as often the tag of a string of DER, cut from its item
+        '\x0c' => !text[..i].ends_with('\n'),
+        '\x1b' => !is_color(&text.as_bytes()[i + 1..]),
+        c => c.is_control(),
+    };
+    if text.char_indices().any(is_control) {
+        return None;
+    }
+    let text = match text {
+        Cow::Borrowed(text) => stdin::strip(text),
+        Cow::Owned(text) => Cow::Owned(stdin::strip(&text).into_owned()),
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Whether an escape that goes on with `b` is a color's, or erases the rest of a line, as `grep` does after one.
+fn is_color(b: &[u8]) -> bool {
+    let Some(b) = b.strip_prefix(b"[") else {
+        return false;
+    };
+    let end = b.iter().find(|c| !matches!(c, b'0'..=b';'));
+    matches!(end, Some(b'm' | b'K'))
+}
+
+/// The text of `bytes`, UTF-16: with a byte order mark, or as `powershell -enc` takes it, the lower byte first and
+/// three quarters of it Latin or more, whose upper bytes are each a `nul`: half is what a table of glyphs has.
+fn utf16(bytes: &[u8], nul: bool) -> Option<String> {
+    let (rest, unit): (_, fn([u8; 2]) -> u16) = match bytes {
+        [0xff, 0xfe, rest @ ..] => (rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => (rest, u16::from_be_bytes),
+        _ if nul => (bytes, u16::from_le_bytes),
+        _ => return None,
+    };
+    let (units, []) = rest.as_chunks::<2>() else {
+        return None;
+    };
+    let marked = rest.len() < bytes.len();
+    let latin = units.iter().filter(|b| b[1] == 0);
+    if !marked && latin.count() * 4 < units.len() * 3 {
+        return None;
+    }
+    let units = units.iter().map(|&b| unit(b));
+    let text: String = char::decode_utf16(units).collect::<Result<_, _>>().ok()?;
+    // bytes that count down from `ff`, or are mostly `ff`, start as a mark does
+    let is_none = |c| matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fff0}'..='\u{ffff}');
+    (!text.contains(is_none)).then_some(text)
+}
+
+/// The text of `bytes`, Latin-1: ASCII, but for one in eight at most. One at either end is as often a length, or a
+/// part of a character of UTF-8 that is cut there.
+fn latin1(bytes: &[u8]) -> Option<String> {
+    let others = bytes.iter().filter(|b| !b.is_ascii()).count();
+    let whole = bytes.first()?.is_ascii() && bytes.last()?.is_ascii();
+    let is_text = whole && bytes.len() >= MIN_LATIN && others * 8 <= bytes.len();
+    // those from `80` to `9F` are control characters
+    is_text.then(|| bytes.iter().map(|&b| char::from(b)).collect())
 }
 
 /// Encoded bytes found in a text.
@@ -167,16 +236,25 @@ impl Decoded {
         }
     }
 
-    /// The text it holds, JSON pretty-printed; none of bytes that aren't text.
-    pub fn text(self) -> Result<String, json::Error> {
-        let text = String::from_utf8(self.bytes).map_err(|_| json::Error::NotJson)?;
+    /// The text it holds as it is, but for a terminal's colors; none of bytes that aren't text.
+    pub fn text(&self) -> Option<Cow<'_, str>> {
+        match self.form {
+            // which its JSON is, whatever its strings have in them
+            Form::Jwt => std::str::from_utf8(&self.bytes).ok().map(Cow::Borrowed),
+            _ => text_of(&self.bytes),
+        }
+    }
+
+    /// The text it holds, JSON pretty-printed.
+    pub fn pretty(&self) -> Result<String, json::Error> {
+        let text = self.text().ok_or(json::Error::NotJson)?;
         match (self.form, self.holds) {
             (Form::Jwt, _) => {
                 let (header, payload) = text.split_once('\n').ok_or(json::Error::NotJson)?;
                 Ok(json::pretty(header)? + "\n" + &json::pretty(payload)?)
             }
             (_, Holds::Json) => json::pretty(&text),
-            _ => Ok(text),
+            _ => Ok(text.into_owned()),
         }
     }
 }
@@ -196,6 +274,32 @@ pub fn whole(text: &str) -> Option<Found> {
     let start = text.len() - text.trim_ascii_start().len();
     let decoded = decode(text)?;
     Some(decoded.found(start..start + text.trim_ascii().len()))
+}
+
+/// [`whole`], or all of `text` but its first line, its last or both, where those are no base64: the key of a value
+/// under it, `ca: |`, or the quotes around one.
+pub fn body(text: &str) -> Option<Found> {
+    whole(text).or_else(|| {
+        let (first, last) = (text.find('\n')?, text.trim_ascii_end().rfind('\n')?);
+        let is_other = |line: &str| {
+            let line = line.trim_ascii().as_bytes();
+            // YAML's `---` is all letters
+            let sign = !line.is_empty() && !line.iter().any(u8::is_ascii_alphanumeric);
+            sign || line.iter().any(|&c| letter(&[c], 0).is_none())
+        };
+        let from = is_other(&text[..first]).then_some(first + 1);
+        let to = is_other(&text[last..]).then_some(last);
+        let parts = [
+            from.map(|from| from..text.len()),
+            to.map(|to| 0..to),
+            from.zip(to).map(|(from, to)| from..to),
+        ];
+        parts.into_iter().flatten().find_map(|part| {
+            let mut found = whole(text.get(part.clone())?)?;
+            found.range = part.start + found.range.start..part.start + found.range.end;
+            Some(found)
+        })
+    })
 }
 
 /// The lengths of digests, in bytes: MD5's, SHA-1's and SHA-2's.
@@ -361,11 +465,42 @@ fn pem_block(text: &str) -> Option<Decoded> {
     let label = text[BEGIN.len()..].find(DASHES)?;
     let (begin, rest) = text.split_at(BEGIN.len() + label + DASHES.len());
     let (body, end) = rest.split_at(rest.rfind("-----END ")?);
-    let body = unescaped(body);
+    let body = unquoted(body);
+    let body = unescaped(&body);
     let blocks = pem::blocks(format!("{begin}\n{body}\n{end}").as_bytes());
     let [block] = <[pem::Block; 1]>::try_from(blocks).ok()?;
     // not an OpenSSH key, a PGP message or an encrypted one
     is_whole(&block).then(|| Decoded::new(Form::Pem, block.bytes))
+}
+
+/// `body`, a block's lines, without what a program's source writes around them, a string a line: `"…\n"`,
+/// `'…' +`, or a `\` at a line's end.
+fn unquoted(body: &str) -> Cow<'_, str> {
+    let b = body.as_bytes();
+    if memchr::memchr(b'\n', b).is_none() || memchr::memchr3(b'"', b'\'', b'\\', b).is_none() {
+        return Cow::Borrowed(body);
+    }
+    let quotes = ['"', '\''];
+    let mut out = String::with_capacity(body.len() + 1);
+    let mut lines = body.split('\n').enumerate().peekable();
+    while let Some((i, line)) = lines.next() {
+        let mut line = line.trim_ascii();
+        // what joins two strings goes with a quote alone: a `+` is a letter. The first line has the end of
+        // one, after the label, and the last the start of one
+        if lines.peek().is_some() {
+            line = line.strip_suffix('\\').unwrap_or(line).trim_ascii_end();
+            let end = line.strip_suffix(['+', ',', '.']).unwrap_or(line);
+            line = end.trim_ascii_end().strip_suffix(quotes).unwrap_or(line);
+        }
+        if i > 0 {
+            let start = line.strip_prefix(['+', '.']).unwrap_or(line);
+            let start = start.trim_ascii_start().strip_prefix(quotes);
+            line = start.unwrap_or(line);
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    Cow::Owned(out)
 }
 
 /// What an escape writes.
@@ -1315,7 +1450,7 @@ pub(crate) mod tests {
         ] {
             assert_eq!(found(&line), [(Form::Jwt, Holds::Json, JWT)], "{line}");
         }
-        let pretty = decode(JWT).unwrap().text().unwrap();
+        let pretty = decode(JWT).unwrap().pretty().unwrap();
         assert_eq!(
             pretty,
             "{\n  \"alg\": \"HS256\",\n  \"typ\": \"JWT\"\n}\n\n\
@@ -1458,6 +1593,23 @@ pub(crate) mod tests {
         ] {
             assert!(found(&none).iter().all(|f| f.0 != Form::Pem), "{none}");
         }
+        // a string a line, as programs have it (ACT-015), a `+` at a line's start or end a letter
+        for (before, between, after) in [
+            ("(\n    \"", "\\n\"\n    \"", "\\n\"\n)"),
+            ("'", "\\n' +\n  '", "'"),
+            ("\"", "\\n\"\n  + \"", "\";"),
+            ("['", "',\r\n '", "']"),
+            ("\"", "\\n\\\n", "\\n\";"),
+        ] {
+            let text = block(between);
+            let line = format!("cert = {before}{text}{after}\n");
+            assert_eq!(found(&line), [(Form::Pem, Holds::Asn1, &*text)], "{line}");
+            assert_eq!(decode(&text).unwrap().bytes, decode(DER_HEX).unwrap().bytes);
+        }
+        assert_eq!(
+            unquoted("\" +\n+a+\n\"+b+\"\n'c' +\n+ '"),
+            "\n+a+\n+b+\nc\n\n"
+        );
         // one that doesn't end doesn't hide the next
         let two = format!("-----BEGIN X-----\n{text}");
         assert_eq!(found(&two), [(Form::Pem, Holds::Asn1, &*text)]);
@@ -1478,11 +1630,109 @@ pub(crate) mod tests {
         assert_eq!(whole("some words here, or there"), None);
         assert_eq!(whole(""), None);
         let decoded = decode("eyJhIjoxLCJiIjpbMSwyXX0=").unwrap();
+        assert_eq!(decoded.text().unwrap(), "{\"a\":1,\"b\":[1,2]}");
         assert_eq!(
-            decoded.text().unwrap(),
+            decoded.pretty().unwrap(),
             "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ]\n}\n"
         );
-        assert!(decode(DER).unwrap().text().is_err());
+        assert!(decode(DER).unwrap().text().is_none());
+    }
+
+    /// ACT-015: a selection has the key over its value, or the quotes around it, a line each.
+    #[test]
+    fn a_body_under_its_key() {
+        let (a, b) = DER.split_at(12);
+        let body = format!("{a}\n  {b}");
+        for (before, after) in [
+            ("", ""),
+            ("ca: |\n  ", "\n"),
+            ("ca: >-\n  ", "\n  \n"),
+            ("  \"\"\"\n", "\n\"\"\""),
+            ("", "\n---"),
+        ] {
+            let text = format!("{before}{body}{after}");
+            let found = super::body(&text).unwrap();
+            assert_eq!((found.form, found.holds), (Form::Base64, Holds::Asn1));
+            assert_eq!(&text[found.range], body, "{text:?}");
+        }
+        // a line that may be base64 isn't left out
+        let list = format!("c29tZSB3b3Jk\n{body}");
+        assert_eq!(super::body(&list), None);
+        for none in ["", "\n", "a: b\n", "a: b\n\n", "a: b\nc: d\ne: f"] {
+            assert_eq!(super::body(none), None, "{none:?}");
+        }
+    }
+
+    /// ACT-015: text is in UTF-16 or Latin-1 too, or has a terminal's colors, and shows without them.
+    #[test]
+    fn text_that_is_no_plain_utf8() {
+        let utf16 = |text: &str, bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            text.encode_utf16().flat_map(bytes).collect()
+        };
+        let le = u16::to_le_bytes;
+        let command = "Write-Host 'héllo wörld'";
+        let mark = |text: &str| format!("\u{feff}{text}");
+        for (bytes, holds, text) in [
+            (utf16(command, le), Holds::Text, command),
+            (utf16(&mark(command), le), Holds::Text, command),
+            (
+                utf16(&mark(command), u16::to_be_bytes),
+                Holds::Text,
+                command,
+            ),
+            (utf16(&mark("令牌と値は"), le), Holds::Text, "令牌と値は"),
+            (utf16("{\"a\": 1}", le), Holds::Json, "{\"a\": 1}"),
+            (
+                b"caf\xe9 cr\xe8me, d\xe9j\xe0 vu et tout cela".to_vec(),
+                Holds::Text,
+                "café crème, déjà vu et tout cela",
+            ),
+            (
+                b"\x1b[1;32mok\x1b[0m 12 passed\x1b[K\n".to_vec(),
+                Holds::Text,
+                "ok 12 passed\n",
+            ),
+            (
+                b"one page\n\x0canother".to_vec(),
+                Holds::Text,
+                "one page\n\x0canother",
+            ),
+        ] {
+            assert_eq!(Holds::of(&bytes), holds, "{text}");
+            assert_eq!(text_of(&bytes).unwrap(), text);
+        }
+        for bytes in [
+            &b"\0\0\0\0\0\0\0\0\0\0\0\0"[..],
+            b"\x01\0\x02\0\x03\0\x04\0\x05\0\x06\0",
+            // of an odd length, and one unit of two
+            b"a\0b\0c\0d\0e\0f\0g",
+            b"a\0b\0c\0d\0\x00\xd8",
+            // most of it isn't ASCII
+            b"\xe9\xe8\xe0 caf\xe9 \xe9\xe8\xe0 caf\xe9",
+            // Windows-1252's quotes, a cursor's move and a title
+            b"\x93some words\x94 and more",
+            b"\x1b[2Jsome words",
+            b"\x1b]0;title\x07some words",
+            b"\x1b[0m\x1b[0m\x1b[0m",
+            // bytes that count down, a mask, a table of glyphs, a string of DER with its tag and length, a row that
+            // cuts a character of UTF-8 and one that starts with a length
+            b"\xff\xfe\xfd\xfc\xfb\xfa\xf9\xf8\xf7\xf6\xf5\xf4\xf3\xf2\xf1\xf0",
+            b"\xfe\xff\xff\x07\xff\xff\xff\xff\xff\xff\xff\xff\xff\xc7\xff\x01",
+            b"@AB\0DEF\0HIJ\0LMN\0",
+            b"\x0c.SSL.com EV Root Certification Authority",
+            b"uestapacientest\xc3",
+            b"\xb3npresidentecont",
+        ] {
+            assert_eq!(text_of(bytes), None, "{bytes:x?}");
+        }
+        // `powershell -enc`'s: dir | sort Name
+        let encoded = "ZABpAHIAIAB8ACAAcwBvAHIAdAAgAE4AYQBtAGUA";
+        let line = format!("powershell -NoP -enc {encoded}");
+        assert_eq!(found(&line), [(Form::Base64, Holds::Text, encoded)]);
+        assert_eq!(
+            decode(encoded).unwrap().pretty().unwrap(),
+            "dir | sort Name"
+        );
     }
 
     /// ACT-010: all of a file is a certificate, a key or CBOR, or it isn't.

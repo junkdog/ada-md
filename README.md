@@ -224,12 +224,14 @@ the screen, and JSON escaped inside a string too. Its view is a document like an
 and copy from; `BS` goes back to the line. A click on the JSON opens the same menu, and with text
 selected, `a` opens it for the JSON in the selection, one written over several lines included.
 
-Encoded data goes the same way. Base64 is found when it holds text, JSON, ASN.1 or CBOR, hex from 8
-bytes on, in one word or apart (`30 82`, `3082 010a`, `30:82`, `30-82`, `0x30, 0x82`, `\x30\x82`), and
-a PEM block over all its lines. Base64 and PEM in a JSON string are read over the `\n` written between
-their lines, and base64 and JWTs after a name, `key_…` or `base64-…`. Text and JSON show decoded, a JWT as its header and payload, and a certificate (in a
-Kubernetes secret, PEM in base64) or other bytes as [`ada-hex`](#other-files) shows them, when it's
-installed.
+Encoded data goes the same way. Base64 is found when it holds text (UTF-16 too, as `powershell -enc`
+takes it), JSON, ASN.1 or CBOR, hex from 8 bytes on, in one word or apart (`30 82`, `3082 010a`,
+`30:82`, `30-82`, `0x30, 0x82`, `\x30\x82`), and a PEM block over all its lines, those of a program's
+strings (`"…\n"`) too. Base64 and PEM in a JSON string are read over the `\n` written between
+their lines, and base64 and JWTs after a name, `key_…` or `base64-…`. Base64 over several lines of a
+file is found by selecting it, the key over it (`ca: |`) included or not. Text and JSON show decoded, a
+JWT as its header and payload, and a certificate (in a Kubernetes secret, PEM in base64) or other bytes
+as [`ada-hex`](#other-files) shows them, when it's installed.
 [`examples/encoded`](examples/encoded) has some of each to try.
 
 ## Configuration

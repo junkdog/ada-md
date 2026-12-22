@@ -440,7 +440,15 @@ fn written(bytes: &[u8]) {
             let body = in_lines(&text, 64).replace('\n', end);
             format!("-----BEGIN X Y-----{end}{body}{end}-----END X Y-----")
         };
-        for end in ["\n", "\r\n", "\\n"] {
+        // the last three as programs have it, a string a line (ACT-015)
+        for end in [
+            "\n",
+            "\r\n",
+            "\\n",
+            "\\n\"\n    \"",
+            "\\n' +\n  '",
+            "\\n\\\n",
+        ] {
             reads(&block(end), Form::Pem);
             in_a_line(&block(end), Form::Pem);
         }
@@ -552,6 +560,24 @@ fn printed(text: &str, theme: &Theme) {
     }
 }
 
+/// `text` in base64 of UTF-16 with a byte order mark (ACT-015) reads as the text its UTF-8 does.
+fn in_utf16(text: &str) {
+    // a mark in the text is one of its own; what holds an item, or hex, is no text
+    let marked = format!("\u{feff}{text}");
+    let bytes: Vec<u8> = marked.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let [plain, wide] = [text.as_bytes(), &bytes].map(to_base64);
+    let [plain, wide] = [&plain, &wide].map(|text| encoded::decode(text));
+    let (Some(plain), Some(wide)) = (plain, wide) else {
+        return;
+    };
+    let is_text = |d: &encoded::Decoded| {
+        d.form == Form::Base64 && matches!(d.holds, Holds::Text | Holds::Json | Holds::Pem)
+    };
+    if is_text(&plain) && is_text(&wide) {
+        assert_eq!(plain.text(), wide.text());
+    }
+}
+
 /// What is found encoded in `text`, and in all of it.
 fn encoded_in(text: &str) {
     let again = |found: &Found| {
@@ -564,7 +590,8 @@ fn encoded_in(text: &str) {
         );
         // what is offered as text is
         if matches!(found.holds, Holds::Json | Holds::Text | Holds::Pem) {
-            assert!(decoded.text().is_ok(), "{span:?}");
+            assert!(decoded.text().is_some(), "{span:?}");
+            assert!(decoded.pretty().is_ok(), "{span:?}");
         }
     };
     let mut from = 0;
@@ -573,7 +600,13 @@ fn encoded_in(text: &str) {
         from = found.range.end;
         again(&found);
     }
-    encoded::whole(text).iter().for_each(again);
+    let whole = encoded::whole(text);
+    whole.iter().for_each(again);
+    // all of it, or all but a line around it (ACT-015)
+    let body = encoded::body(text);
+    body.iter().for_each(again);
+    assert!(whole.is_none() || whole == body, "{whole:?}, {body:?}");
+    in_utf16(text);
     // a file that is items may be from its start on, as far as it has come
     let text = text.trim_start();
     if text.len() >= 32 && encoded::is_items(text) {
