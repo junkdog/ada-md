@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage = "https://junkdog.github.io/ada-md/"
 readme = "README.md"
+# `cargo run` runs ada: ada-hex is a default member too, below
+default-run = "ada"
 # the tests read bench/diagrams and tests/; bench/order and .cargo are for `cargo ordered` (xtask/), run from the repo.
 # tests/commonmark is CommonMark's spec, CC BY-SA 4.0: the crate is MIT alone, so the tests that read it run from the repo
 exclude = ["ada.jpg", "demo/", "site/", ".github/", ".githooks/", ".cargo/", "bench/images/", "bench/order/", "cliff.toml", "changelog.zsh", "tests/commonmark/"]
@@ -114,6 +116,8 @@ libc = "0.2.190"
 # own, and B2's checkouts of ada (bench/b2/root/build)
 [workspace]
 members = ["ada-hex", "ada-parse", "ada-tlv", "xtask"]
+# a plain `cargo build` builds ada-hex as well, which ada looks for beside its own binary
+default-members = [".", "ada-hex"]
 exclude = ["bench", "fuzz"]
 
 # ada-md, ada-parse, ada-hex and ada-tlv share these, the version in lockstep (REL-025); ada-md pins the others to
