@@ -155,6 +155,7 @@ impl State {
         }
         self.stdin_ended |= ended;
         if self.nav.is_some() {
+            self.stdin_waits = true;
             return Vec::new();
         }
         let Some(doc) = self.doc.as_ref().filter(|d| d.source.is_stdin()) else {
@@ -166,12 +167,23 @@ impl State {
         self.read_whole()
     }
 
+    /// A load is in, or failed: stdin on screen takes what it grew by meanwhile, which nothing else
+    /// tells of until that is taken.
+    pub(super) fn stdin_waited(&mut self) -> Vec<Cmd> {
+        let shown = self.doc.as_ref().is_some_and(|d| d.source.is_stdin());
+        if self.nav.is_some() || !shown || !std::mem::take(&mut self.stdin_waits) {
+            return Vec::new();
+        }
+        self.stdin_grew(false)
+    }
+
     /// `more`, whole lines of `source` read past the `from` bytes before them: appended to the
     /// document on screen when it is `source`'s and grows, else that document is read again. A
     /// document that isn't on screen reads them when it's next shown.
     pub(super) fn appended(&mut self, source: &Source, from: u64, tail: &Tail) -> Vec<Cmd> {
         let more = tail.more();
         if self.nav.is_some() {
+            self.stdin_waits |= source.is_stdin();
             return Vec::new();
         }
         let glyphs = &self.theme.glyphs;
@@ -584,6 +596,36 @@ mod tests {
             &mut state,
             Msg::StdinGrew { ended: false }
         )));
+    }
+
+    /// ACT-024: what stdin grew by while it was read again whole, or another file was, is asked for
+    /// once that is in, as its reader tells of no more until it is taken.
+    #[test]
+    fn stdin_that_grows_while_a_load_is_under_way_isnt_missed() {
+        let note = "---\ntitle: x\n---\n# Title\n\nsome text\n";
+        let loaded = |text: &str| Msg::DocLoaded {
+            path: "-".into(),
+            mtime: None,
+            text: text.into(),
+            vault: Vault::None,
+            embeds: Default::default(),
+            doc: Computed(None),
+        };
+        let mut state = State::new(Theme::builtin(), Config::default());
+        let size = Size { w: 80, h: 20 };
+        update(&mut state, Msg::Init { size });
+        update(&mut state, loaded(note));
+        let grew = |ended| Msg::StdinGrew { ended };
+        assert!(is_load(&update(&mut state, grew(false))));
+        // read before the last lines came
+        assert!(update(&mut state, grew(true)).is_empty());
+        assert!(is_load(&update(
+            &mut state,
+            loaded(&format!("{note}more\n"))
+        )));
+        // all of it, and nothing came meanwhile
+        let whole = format!("{note}more\nand the last\n");
+        assert!(!is_load(&update(&mut state, loaded(&whole))));
     }
 
     #[test]

@@ -47,8 +47,8 @@ use crate::text::{Tail, Text};
 use crate::theme::{Glyphs, Theme};
 
 pub use effects::{
-    Effects, Head, MAX_DOC_BYTES, cut_to_head, editor_command, load_doc, load_doc_head, osc52,
-    read_capped,
+    Effects, Head, MAX_DOC_BYTES, Shown, StdinRest, cut_to_head, editor_command, load_doc,
+    load_doc_head, osc52, read_capped,
 };
 pub use find::{Listing, Outline, OutlineEntry, Prompt, Search};
 pub use imaging::{ImageFile, ImageView};
@@ -1378,6 +1378,9 @@ pub struct State {
     pub below: u32,
     /// Stdin has ended, as one read whole before the viewer starts has: `G` no longer follows it.
     pub stdin_ended: bool,
+    /// Stdin grew while a load was under way, which may have read it before (ACT-024): asked for
+    /// again once that is in.
+    stdin_waits: bool,
     /// The file `-f` or `F` follows: what it grows by is read on from its end, not read again.
     follow_file: Option<PathBuf>,
     back: Vec<Entry>,
@@ -1468,6 +1471,7 @@ impl State {
             following,
             below: 0,
             stdin_ended: false,
+            stdin_waits: false,
             follow_file: None,
             back: Vec::new(),
             forward: Vec::new(),
@@ -2425,22 +2429,30 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             vault,
             embeds,
             doc,
-        } => match state.nav.take() {
-            Some(nav) if nav.source == path => {
-                state.arrive(nav, (mtime, vault, embeds), text, doc.0)
-            }
-            _ => state.load(path, (mtime, vault, embeds), text, doc.0),
-        },
+        } => {
+            let mut cmds = match state.nav.take() {
+                Some(nav) if nav.source == path => {
+                    state.arrive(nav, (mtime, vault, embeds), text, doc.0)
+                }
+                _ => state.load(path, (mtime, vault, embeds), text, doc.0),
+            };
+            cmds.extend(state.stdin_waited());
+            cmds
+        }
         Msg::DocFailed { path, error } => {
-            if state.nav.as_ref().is_some_and(|n| n.source == path) {
+            // a load of stdin never fails: what does is its reader's view, a load still coming
+            let failed = |n: &Nav| n.source == path && !path.is_stdin();
+            if state.nav.as_ref().is_some_and(failed) {
                 state.nav = None;
             }
             state.status = Some(match path.derived() {
                 // it names what is wrong itself: the span, or the file it's in
                 Some(_) => error,
+                // the pipe, whose errors name what failed
+                None if path.is_stdin() => error,
                 None => format!("{}: {error}", path.as_path().display()),
             });
-            Vec::new()
+            state.stdin_waited()
         }
         Msg::LinksResolved { doc_gen, resolved } => {
             state.links_resolved(doc_gen, &resolved);

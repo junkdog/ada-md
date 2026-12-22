@@ -4,13 +4,13 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use ada::app::{self, Config, Effects, Head, Msg, State};
+use ada::app::{self, Config, Effects, Head, Msg, Shown, State, StdinRest};
 use ada::cli::{self, Args, Input};
 use ada::config::LiveReload;
 use ada::doc::Vault;
 use ada::filetype::{self, FileType};
 use ada::git::{self, LineMarks};
-use ada::hexview;
+use ada::hexview::{self, Told};
 use ada::images::{self, ImageMode};
 use ada::layout::{ImageFit, LayoutParams, LineNumbers};
 use ada::links::{Resolver, RootedResolver};
@@ -245,8 +245,8 @@ fn run() -> Result<(), String> {
         state.status = Some(app::READING.into());
     }
     let mut effects = Effects::new(stdin);
-    if let Some((input, read)) = rest {
-        effects.read_rest(input, read);
+    if let Some(rest) = rest {
+        effects.read_rest(rest);
     }
     effects.set_resolver(resolver);
     // git's pager, run from a folder of the worktree: a diff's paths may be from there (FEAT-031)
@@ -304,7 +304,7 @@ fn read_stdin_from(
     }
     let view = |bytes, rest| {
         let lines = head.map(|h| h.lines);
-        hexview::show_stdin(bytes, rest, forced, lines).map(|view| Piped::Text(view.into()))
+        hexview::show_stdin(bytes, rest, forced, lines).map(|view| Piped::Text(view.text.into()))
     };
     // the bytes that tell a binary file, which more of them don't change
     (&mut stdin)
@@ -350,22 +350,19 @@ const START: usize = 1 << 20;
 /// log | ada` shows the log's last lines, not nothing until the pipe ends.
 const PAUSE: Duration = Duration::from_millis(40);
 
-/// How long the viewer waits for the end of what may be a view, which only all of it tells
-/// (ACT-010): `openssl s_client` keeps its pipe open, and shows as text then.
+/// How long the viewer waits for the end of what is a view, whose tree may be cut until then, or may be
+/// one, which only all of it tells (ACT-010): `openssl s_client` keeps its pipe open, and shows as text then.
 const WHOLE: Duration = Duration::from_secs(1);
 
-/// The rest of stdin to read, and the bytes read of it past what's shown.
-type Rest = (Chunks, Vec<u8>);
-
 /// What the viewer shows of stdin at first: all of it when it ends within [`START`] bytes and
-/// without a pause; else its whole lines read by then, and the rest to read, after the bytes read
-/// of it past them. Its first bytes are waited for, however long they take. With `screen` (`-F`)
-/// it doesn't stop at a pause, but once it has a screen's rows of lines, which can't fit. Either way
-/// it reads on for [`WHOLE`] when what it has may be a view.
+/// without a pause; else its whole lines read by then, and the rest to read. Its first bytes are
+/// waited for, however long they take. With `screen` (`-F`) it doesn't stop at a pause, but once it
+/// has a screen's rows of lines, which can't fit. Either way it reads on for [`WHOLE`] when what it
+/// has is a view, or may be: then the view of what came shows, made again as more does (ACT-024).
 fn read_stdin_start(
     forced: Option<FileType>,
     screen: Option<usize>,
-) -> Result<(Piped, Option<Rest>), String> {
+) -> Result<(Piped, Option<StdinRest>), String> {
     let err = |e: io::Error| format!("stdin: {e}");
     let mut stdin = Chunks::spawn(ada::stdin::input());
     let (mut bytes, mut lines, mut ended) = (Vec::new(), 0, false);
@@ -383,9 +380,16 @@ fn read_stdin_start(
             }
         }
     }
-    if !ended && hexview::may_take_text(Path::new("-"), &bytes, forced) {
+    let image = forced.is_none() && filetype::image_ext(&bytes).is_some();
+    let most = match () {
+        () if ended || image => None,
+        // as much of a view as shows
+        () if hexview::tell(&bytes, false, forced) == Told::View => Some(hexview::ENOUGH),
+        () => hexview::may_take_text(Path::new("-"), &bytes, forced).then_some(START),
+    };
+    if let Some(most) = most {
         let until = Instant::now() + WHOLE;
-        while bytes.len() <= START && !ended {
+        while bytes.len() <= most && !ended {
             let left = until.saturating_duration_since(Instant::now());
             match stdin.next(Some(left)).map_err(err)? {
                 Chunk::Bytes(chunk) => bytes.extend_from_slice(&chunk),
@@ -394,15 +398,26 @@ fn read_stdin_start(
             }
         }
     }
-    if ended
-        || (forced.is_none() && filetype::image_ext(&bytes).is_some())
-        || hexview::takes(Path::new("-"), &bytes, forced)
-    {
+    if ended || image {
         return read_stdin_from(Box::new(stdin), bytes, None, forced).map(|p| (p, None));
     }
+    let rest = |shown| StdinRest {
+        input: stdin,
+        shown,
+        forced,
+    };
+    let told = hexview::tell(&bytes, false, forced);
+    if told == Told::View {
+        let view = hexview::show_read(&bytes, forced)?;
+        // more of the pipe wouldn't show in a view that is cut
+        let rest = view.whole.then(|| rest(Shown::View(bytes)));
+        return Ok((Piped::Text(view.text.into()), rest));
+    }
+    let unsure = (told == Told::Unsure).then(|| bytes.clone());
     let lines = memchr::memrchr(b'\n', &bytes).map_or(0, |nl| nl + 1);
-    let rest = bytes.split_off(lines);
-    Ok((Piped::Text(utf8(bytes)), Some((stdin, rest))))
+    let past = bytes.split_off(lines);
+    let rest = rest(Shown::Text { past, unsure });
+    Ok((Piped::Text(utf8(bytes)), Some(rest)))
 }
 
 /// `bytes` as text, what isn't UTF-8 in them replaced, but a C1 ST ending a control string

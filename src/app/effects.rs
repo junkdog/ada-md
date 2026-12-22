@@ -7,8 +7,9 @@ use std::io::{self, Read};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use super::load;
 use super::{Cmd, Computed, Msg};
@@ -16,7 +17,7 @@ use crate::config;
 use crate::doc::{Vault, embed};
 use crate::filetype::FileType;
 use crate::git;
-use crate::hexview;
+use crate::hexview::{self, Told};
 use crate::highlight::{self, Request};
 use crate::images::{self, mtime_of};
 use crate::links::{BuiltinResolver, LocalTarget, Resolver};
@@ -30,9 +31,8 @@ pub struct Effects {
     /// [`Effects::read_rest`]'s thread reads them and a load or a take takes them (PGR-008,
     /// FEAT-027). The loader shares it.
     stdin: Stdin,
-    /// The rest of stdin, and the bytes read of it past what's shown, read on a thread once the
-    /// workers start.
-    rest: Option<(Chunks, Vec<u8>)>,
+    /// The rest of stdin, read on a thread once the workers start.
+    rest: Option<StdinRest>,
     /// The highlight worker's queue; without a worker, highlighting runs inline.
     highlight: Option<Sender<Request>>,
     /// Shared with the loader, which resolves a note's embeds with it (OBS-007).
@@ -84,12 +84,12 @@ impl Effects {
         }
     }
 
-    /// Read `rest`, the rest of stdin after the bytes `read` of it past what the viewer shows,
-    /// once the workers start: its first frame doesn't wait for a long input (PGR-008), nor for
-    /// one that hasn't ended (FEAT-027). As bytes arrive, `StdinGrew` says so, once until a load
-    /// of `-` takes them (`stdin_for`); and once more when it ends.
-    pub fn read_rest(&mut self, rest: Chunks, read: Vec<u8>) {
-        self.rest = Some((rest, read));
+    /// Read `rest`, the rest of stdin after what the viewer shows, once the workers start: its
+    /// first frame doesn't wait for a long input (PGR-008), nor for one that hasn't ended
+    /// (FEAT-027). As bytes arrive, `StdinGrew` says so, once until a load of `-` takes them
+    /// (`stdin_for`); and once more when it ends.
+    pub fn read_rest(&mut self, rest: StdinRest) {
+        self.rest = Some(rest);
     }
 
     /// Resolve links with `resolver` in place of the built-in rules.
@@ -125,9 +125,9 @@ impl Effects {
             self.set_encoder(encoder);
         }
         self.loads = Some(tx.clone());
-        if let Some((rest, read)) = self.rest.take() {
+        if let Some(rest) = self.rest.take() {
             let (stdin, tx) = (Arc::clone(&self.stdin), tx.clone());
-            thread::spawn(move || feed(rest, read, &stdin, &tx));
+            thread::spawn(move || feed(rest, &stdin, &tx));
         }
     }
 
@@ -411,6 +411,9 @@ pub(crate) struct Feed {
     ended: bool,
     /// A `StdinGrew` is on its way that no load has answered yet.
     told: bool,
+    /// The text isn't the one a document has with more after it, but another since: a view, which
+    /// is read again whole (ACT-024).
+    replaced: bool,
 }
 
 impl Feed {
@@ -418,27 +421,102 @@ impl Feed {
     fn waiting(&self) -> &[u8] {
         &self.pending[self.start..]
     }
-}
 
-/// Read the rest of stdin into `stdin`'s feed, after the bytes `read` of it, posting
-/// `StdinGrew` to `tx` when bytes arrive and nothing told of them yet, and when it ends.
-fn feed(mut rest: Chunks, read: Vec<u8>, stdin: &Stdin, tx: &Sender<Msg>) {
-    let lock = || stdin.lock().unwrap_or_else(PoisonError::into_inner);
-    let tell = |feed: &mut Feed| {
-        if !mem::replace(&mut feed.told, true) {
+    /// Post `StdinGrew` to `tx`, unless one is on its way.
+    fn tell(&mut self, tx: &Sender<Msg>) {
+        if !mem::replace(&mut self.told, true) {
             let _ = tx.send(Msg::StdinGrew { ended: false });
         }
+    }
+}
+
+fn lock(stdin: &Stdin) -> MutexGuard<'_, Feed> {
+    stdin.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The rest of stdin, after what the viewer shows of it at first.
+pub struct StdinRest {
+    pub input: Chunks,
+    pub shown: Shown,
+    /// The type `-l` gives it.
+    pub forced: Option<FileType>,
+}
+
+/// What the viewer shows of stdin at first.
+pub enum Shown {
+    /// Its whole lines, as text: the bytes read `past` them, and all the bytes read, when more of them
+    /// may tell that it is a view ([`hexview::tell`]).
+    Text {
+        past: Vec<u8>,
+        unsure: Option<Vec<u8>>,
+    },
+    /// The view of all the bytes read.
+    View(Vec<u8>),
+}
+
+/// Read the rest of stdin into `stdin`'s feed, posting `StdinGrew` to `tx` when bytes arrive and
+/// nothing told of them yet, and when it ends.
+fn feed(rest: StdinRest, stdin: &Stdin, tx: &Sender<Msg>) {
+    let StdinRest {
+        mut input,
+        shown,
+        forced,
+    } = rest;
+    let read = match shown {
+        Shown::Text { past, unsure } => feed_text(&mut input, past, unsure, forced, stdin, tx),
+        Shown::View(read) => Some(read),
     };
+    if let Some(read) = read {
+        feed_view(&mut input, read, forced, stdin, tx);
+    }
+    lock(stdin).ended = true;
+    let _ = tx.send(Msg::StdinGrew { ended: true });
+}
+
+/// [`feed`] of text: until its end, or until what comes tells that it is a view (ACT-024), which it
+/// puts in the text's place. Then the bytes read, all of those the view is of.
+fn feed_text(
+    input: &mut Chunks,
+    past: Vec<u8>,
+    mut unsure: Option<Vec<u8>>,
+    forced: Option<FileType>,
+    stdin: &Stdin,
+    tx: &Sender<Msg>,
+) -> Option<Vec<u8>> {
     {
-        let mut feed = lock();
-        feed.pending = read;
+        let mut feed = lock(stdin);
+        feed.pending = past;
         if !feed.pending.is_empty() {
-            tell(&mut feed);
+            feed.tell(tx);
         }
     }
-    // failing, what was read stands
-    while let Ok(Chunk::Bytes(mut bytes)) = rest.next(None) {
-        let mut feed = lock();
+    loop {
+        let mut bytes = match input.next(None) {
+            Ok(Chunk::Bytes(bytes)) => bytes,
+            Ok(_) => Vec::new(),
+            // failing, what was read stands
+            Err(_) => return None,
+        };
+        let ended = bytes.is_empty();
+        if let Some(mut read) = unsure.take() {
+            read.extend_from_slice(&bytes);
+            match hexview::tell(&read, ended, forced) {
+                Told::View => match hexview::show_read(&read, forced) {
+                    Ok(view) => {
+                        show(view.text, stdin, tx);
+                        return view.whole.then_some(read);
+                    }
+                    // it stays text
+                    Err(error) => fail(error, tx),
+                },
+                Told::Unsure => unsure = Some(read),
+                Told::Text => {}
+            }
+        }
+        if ended {
+            return None;
+        }
+        let mut feed = lock(stdin);
         let had = feed.text.as_ref().map_or(0, |t| t.len()) + feed.waiting().len();
         // past the cap, what was read stands
         let room = (MAX_DOC_BYTES as usize).saturating_sub(had);
@@ -448,13 +526,74 @@ fn feed(mut rest: Chunks, read: Vec<u8>, stdin: &Stdin, tx: &Sender<Msg>) {
             true => (feed.pending, feed.start) = (bytes, 0),
             false => feed.pending.extend_from_slice(&bytes),
         }
-        tell(&mut feed);
+        feed.tell(tx);
         if over {
-            break;
+            return None;
         }
     }
-    lock().ended = true;
-    let _ = tx.send(Msg::StdinGrew { ended: true });
+}
+
+/// The least time between two views of a pipe that goes on, whatever time they take to make.
+const VIEW_EVERY: Duration = Duration::from_millis(250);
+
+/// [`feed`] of a view, which shows all of the bytes `read`: made again of all that came, a fifth of the
+/// time at most, until the input ends or there is more than shows.
+fn feed_view(
+    input: &mut Chunks,
+    mut read: Vec<u8>,
+    forced: Option<FileType>,
+    stdin: &Stdin,
+    tx: &Sender<Msg>,
+) {
+    let mut due = Instant::now() + VIEW_EVERY;
+    // past what is shown, always
+    let mut enough = hexview::ENOUGH.max(2 * read.len());
+    let (mut grew, mut ended) = (false, false);
+    while !ended {
+        while !ended && read.len() < enough {
+            let wait = grew.then(|| due.saturating_duration_since(Instant::now()));
+            match input.next(wait) {
+                Ok(Chunk::Bytes(bytes)) => {
+                    read.extend_from_slice(&bytes);
+                    grew = true;
+                }
+                Ok(Chunk::Paused) => break,
+                // failing, what was read stands
+                Ok(Chunk::Ended) | Err(_) => ended = true,
+            }
+        }
+        if !mem::take(&mut grew) {
+            continue;
+        }
+        let from = Instant::now();
+        match hexview::show_read(&read, forced) {
+            Ok(view) => {
+                show(view.text, stdin, tx);
+                if !view.whole {
+                    return;
+                }
+            }
+            // the last one stands
+            Err(error) => return fail(error, tx),
+        }
+        due = Instant::now() + VIEW_EVERY.max(4 * from.elapsed());
+        enough = enough.max(2 * read.len());
+    }
+}
+
+/// Put `view` in the place of stdin's text.
+fn show(view: String, stdin: &Stdin, tx: &Sender<Msg>) {
+    let mut feed = lock(stdin);
+    feed.text = Some(view.into());
+    (feed.pending, feed.start) = (Vec::new(), 0);
+    feed.replaced = true;
+    feed.tell(tx);
+}
+
+/// Say why there is no view of stdin.
+fn fail(error: String, tx: &Sender<Msg>) {
+    let path = Source::Stdin;
+    let _ = tx.send(Msg::DocFailed { path, error });
 }
 
 /// What a load of `source` reads for stdin: stdin's text with the whole lines read since taken
@@ -463,7 +602,8 @@ pub(crate) fn stdin_for(stdin: &Stdin, source: &Source) -> Option<Text> {
     if !source.is_stdin() {
         return None;
     }
-    let mut feed = stdin.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut feed = lock(stdin);
+    feed.replaced = false;
     take(&mut feed, usize::MAX);
     feed.text.clone()
 }
@@ -478,7 +618,15 @@ const TAKE: usize = 4 << 20;
 /// onto its text (FEAT-027), [`TAKE`] at most: `Appended` with them, even when there were none.
 /// When more is left, `StdinGrew` is posted to `tx` for it, behind what's queued.
 pub(crate) fn take_stdin(stdin: &Stdin, tx: Option<&Sender<Msg>>) -> Msg {
-    let mut feed = stdin.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut feed = lock(stdin);
+    // no document's text, so it is read again whole, by a load that answers what was told
+    if feed.replaced {
+        return Msg::Appended {
+            path: Source::Stdin,
+            from: u64::MAX,
+            more: Tail::default(),
+        };
+    }
     let from = feed.text.as_ref().map_or(0, |t| t.len());
     if take(&mut feed, TAKE)
         && let Some(tx) = tx
@@ -643,10 +791,7 @@ fn derive(
             Err(e) => return Err(format!("{}: {e}", path.display())),
         },
         // as the documents have it: what came since waits for stdin's own to take it
-        (_, Source::Stdin) => {
-            let feed = stdin.lock().unwrap_or_else(PoisonError::into_inner);
-            feed.text.clone().unwrap_or_default()
-        }
+        (_, Source::Stdin) => lock(stdin).text.clone().unwrap_or_default(),
         (_, Source::Derived(from)) => derive(from, held, stdin)?.into(),
     };
     derived.derive(&origin)
@@ -1074,6 +1219,89 @@ mod tests {
         assert_eq!(read(8), (8, String::new()), "a line not ended yet waits");
         assert_eq!(read(20), (u64::MAX, String::new()), "truncated");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A pipe read by [`feed`] after `shown`, and what it is read into and told by.
+    #[cfg(unix)]
+    fn fed(shown: Shown, text: &str) -> (io::PipeWriter, Stdin, mpsc::Receiver<Msg>) {
+        let (from, to) = io::pipe().unwrap();
+        let rest = StdinRest {
+            input: Chunks::spawn(Box::new(from)),
+            shown,
+            forced: None,
+        };
+        let stdin = Stdin::default();
+        lock(&stdin).text = Some(text.into());
+        let ((tx, rx), feeds) = (mpsc::channel(), Arc::clone(&stdin));
+        thread::spawn(move || feed(rest, &feeds, &tx));
+        (to, stdin, rx)
+    }
+
+    /// The next message of a [`fed`] pipe.
+    #[cfg(unix)]
+    fn next(rx: &mpsc::Receiver<Msg>) -> Msg {
+        rx.recv_timeout(Duration::from_secs(20)).unwrap()
+    }
+
+    /// ACT-024: a pipe shown as text whose next bytes tell that it is binary becomes a view, which a take
+    /// has read again whole, and which is made again of all that comes after, before the pipe ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_told_binary_late_becomes_a_view() {
+        use std::io::Write;
+        let start = b"%PDF-1.4\n%some";
+        let shown = Shown::Text {
+            past: b"%some".to_vec(),
+            unsure: Some(start.to_vec()),
+        };
+        let (mut to, stdin, rx) = fed(shown, "%PDF-1.4\n");
+        assert_eq!(next(&rx), Msg::StdinGrew { ended: false });
+        let text = |stdin: &Stdin| stdin_for(stdin, &Source::Stdin).unwrap().to_string();
+        // a line not ended isn't taken
+        assert_eq!(text(&stdin), "%PDF-1.4\n");
+        to.write_all(b" text\n").unwrap();
+        assert_eq!(next(&rx), Msg::StdinGrew { ended: false });
+        assert_eq!(text(&stdin), "%PDF-1.4\n%some text\n");
+        to.write_all(b"\0\x01\0").unwrap();
+        assert_eq!(next(&rx), Msg::StdinGrew { ended: false });
+        let Msg::Appended { from, more, .. } = take_stdin(&stdin, None) else {
+            panic!("no `Appended`");
+        };
+        assert_eq!((from, more.more()), (u64::MAX, ""));
+        let view = text(&stdin);
+        assert!(hexview::is_view(&view) && view.contains("23 bytes"));
+        to.write_all(&[7; 77]).unwrap();
+        assert_eq!(next(&rx), Msg::StdinGrew { ended: false });
+        assert!(text(&stdin).contains("100 bytes"));
+        drop(to);
+        assert_eq!(next(&rx), Msg::StdinGrew { ended: true });
+        assert!(text(&stdin).contains("100 bytes"));
+    }
+
+    /// ACT-024: what only the end tells, CBOR here, is a view then; and text stays text.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_told_by_its_end() {
+        // ["aaa…", 5 of 22 letters]
+        let mut cbor = vec![0x85];
+        for _ in 0..5 {
+            cbor.push(0x76);
+            cbor.extend([b'a'; 22]);
+        }
+        for (read, is_view) in [(&cbor[..], true), (b"some words\n", false)] {
+            let (first, rest) = read.split_at(5);
+            let shown = Shown::Text {
+                past: first.to_vec(),
+                unsure: Some(first.to_vec()),
+            };
+            let (mut to, stdin, rx) = fed(shown, "");
+            io::Write::write_all(&mut to, rest).unwrap();
+            drop(to);
+            while next(&rx) != (Msg::StdinGrew { ended: true }) {}
+            let text = stdin_for(&stdin, &Source::Stdin).unwrap();
+            assert_eq!(hexview::is_view(&text), is_view, "{text:?}");
+            assert!(is_view || *text == *"some words\n");
+        }
     }
 
     /// FEAT-027: a take holds `max` bytes of whole lines at most, the rest left for the next,

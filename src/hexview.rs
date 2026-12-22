@@ -30,6 +30,10 @@ const PROGRAM: &str = "ada-hex";
 /// The most of a view that is read: 64 MiB, the bytes of a file of ~8 MiB. The rest isn't shown.
 const MAX_VIEW: usize = if cfg!(test) { 4 << 10 } else { 64 << 20 };
 
+/// As much of an input as fills the longest view that is read, whatever its bytes: 8 MiB of most, 11.4 of
+/// zeros.
+pub const ENOUGH: usize = 12 << 20;
+
 /// A file of this many bytes or more is looked at before it's read whole: a binary one needn't be.
 const LARGE: u64 = 1 << 20;
 
@@ -180,6 +184,45 @@ pub fn may_take_text(path: &Path, start: &[u8], forced: Option<FileType>) -> boo
         && program().is_some()
 }
 
+/// What stdin is told to be by what was read of it so far, or by all of it (ACT-024).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    View,
+    /// Text, which more of it won't change.
+    Text,
+    /// Text so far: more of it, or its end, may tell that it is a view.
+    Unsure,
+}
+
+/// What stdin is told to be as more of it comes, `read` all that came: by its start until a binary file would
+/// be told by it, then by all of it, once it has `ended`. Text around PEM stays the text it was shown as, which
+/// may have been read for minutes, as what `openssl s_client` writes over its open pipe.
+pub fn tell(read: &[u8], ended: bool, forced: Option<FileType>) -> Told {
+    let path = Path::new("-");
+    let items = || read.len() <= MAX_TEXT && encoded::may_be_items(read);
+    match forced {
+        Some(_) if takes(path, read, forced) => Told::View,
+        Some(_) => Told::Text,
+        None if ended => match takes(path, read, None) || items() && takes_text(path, read, None) {
+            true => Told::View,
+            false => Told::Text,
+        },
+        None if takes(path, whole_chars(read), None) => Told::View,
+        None if read.len() < filetype::BINARY_SAMPLE => Told::Unsure,
+        // CBOR that starts with an array, a map or a tag, or bytes written as text
+        None if read.len() <= MAX_TEXT && matches!(read[0], 0x81..=0xdb) || items() => Told::Unsure,
+        None => Told::Text,
+    }
+}
+
+/// `read` without the character it was cut in, if it is text: cut text isn't binary.
+fn whole_chars(read: &[u8]) -> &[u8] {
+    match std::str::from_utf8(read) {
+        Err(e) if e.error_len().is_none() => &read[..e.valid_up_to()],
+        _ => read,
+    }
+}
+
 /// [`takes_text`], whether or not the program is there.
 fn holds_items(path: &Path, text: &[u8]) -> bool {
     if text.len() > MAX_TEXT {
@@ -290,7 +333,7 @@ pub fn show(path: &Path, forced: Option<FileType>, lines: Option<usize>) -> Resu
     match program() {
         Some(program) => {
             let format = forced.and_then(FileType::view_format);
-            run(&program, Input::File(path), format, lines)
+            run(&program, Input::File(path), format, lines).map(|shown| shown.text)
         }
         None => {
             let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
@@ -307,7 +350,7 @@ pub fn show_stdin(
     rest: impl Read + Send + 'static,
     forced: Option<FileType>,
     lines: Option<usize>,
-) -> Result<String, String> {
+) -> Result<Shown, String> {
     let mut from = io::Cursor::new(start).chain(rest);
     let name = "stdin";
     match program() {
@@ -320,16 +363,34 @@ pub fn show_stdin(
             // a pipe has no size to ask for, and may have no end
             let size = io::copy(&mut from.by_ref().take(LARGE + 1), &mut io::sink())
                 .map_err(|e| format!("stdin: {e}"))?;
-            Ok(placeholder(name, (size <= LARGE).then_some(size)))
+            let whole = size <= LARGE;
+            Ok(Shown {
+                text: placeholder(name, whole.then_some(size)),
+                whole,
+            })
         }
     }
+}
+
+/// [`show_stdin`] of what was `read` of it so far, more of which may come (ACT-024).
+pub fn show_read(read: &[u8], forced: Option<FileType>) -> Result<Shown, String> {
+    show_stdin(read.to_vec(), io::empty(), forced, None)
 }
 
 /// The view of `bytes`, named `name`, read as `format`, `ada-hex`'s name of it.
 pub fn show_bytes(name: &str, bytes: Vec<u8>, format: &str) -> Result<String, String> {
     let program = program().ok_or("ada-hex shows bytes: cargo install ada-hex")?;
     let from = Box::new(io::Cursor::new(bytes));
-    run(&program, Input::Piped { name, from }, Some(format), None)
+    run(&program, Input::Piped { name, from }, Some(format), None).map(|shown| shown.text)
+}
+
+/// A view as `ada-hex` wrote it.
+#[derive(Debug)]
+pub struct Shown {
+    pub text: String,
+    /// It is of all the input: not cut at the lines asked for, or where it grew too long to show, which more
+    /// input wouldn't change.
+    pub whole: bool,
 }
 
 /// What a view is written of.
@@ -371,7 +432,7 @@ fn run(
     input: Input,
     format: Option<&str>,
     lines: Option<usize>,
-) -> Result<String, String> {
+) -> Result<Shown, String> {
     let failed = |e: io::Error| format!("{PROGRAM}: {e}");
     let mut command = Command::new(program);
     command.arg("--view");
@@ -430,7 +491,7 @@ fn run(
     {
         return Err(format!("stdin: {e}"));
     }
-    Ok(text)
+    Ok(Shown { text, whole })
 }
 
 /// Read a view from `out`: whether to its end, not to its first `lines` lines or [`MAX_VIEW`], where a line
@@ -543,6 +604,44 @@ pub(crate) mod tests {
         assert_eq!(named("cbor").and_then(FileType::view_format), Some("cbor"));
         assert_eq!(named("der").and_then(FileType::view_format), Some("asn1"));
         assert_eq!(FileType::DIFF.view_format(), None);
+    }
+
+    /// ACT-024: what a slow pipe is, asked again as it comes. What needs `ada-hex` to be there is left out.
+    #[test]
+    fn a_slow_pipe_is_told_as_it_comes() {
+        let tell = |read: &[u8], ended| tell(read, ended, None);
+        assert_eq!(tell(b"%PDF-1.4\n%some\n", false), Told::Unsure);
+        assert_eq!(tell(b"%PDF-1.4\n%some\n\0\0", false), Told::View);
+        assert_eq!(tell(b"%PDF-1.4\n%some\n", true), Told::Text);
+        // past what tells a binary file, a NUL changes nothing
+        let long = b"some words\n".repeat(filetype::BINARY_SAMPLE / 11 + 1);
+        assert_eq!(tell(&long, false), Told::Text);
+        assert_eq!(tell(&[&long[..], b"\0"].concat(), true), Told::Text);
+        // DER that is cut
+        assert_eq!(tell(&[0x30], false), Told::Unsure);
+        let cut = [0x30, 60, 2, 1, 5, 2, 1, 6, 2, 1, 0xff, 4, 40, 0xff];
+        assert_eq!(tell(&cut, false), Told::View);
+        // CBOR without a zero byte, which only its end tells: 200 strings of 50 bytes
+        let mut cbor = vec![0x98, 200];
+        for _ in 0..200 {
+            cbor.extend([0x78, 50]);
+            cbor.extend([b'a'; 50]);
+        }
+        let part = &cbor[..cbor.len() - 1];
+        assert!(part.len() > filetype::BINARY_SAMPLE);
+        assert_eq!(tell(part, false), Told::Unsure);
+        assert_eq!(tell(&cbor, true), Told::View);
+        assert_eq!(
+            tell(&[&cbor[..2], &[0xff; 1 << 20]].concat(), false),
+            Told::Text
+        );
+        // text cut inside a character is text
+        assert_eq!(whole_chars(&"0é".as_bytes()[..2]), b"0");
+        assert_eq!(whole_chars(b"0\xe9t\xe9"), b"0\xe9t\xe9");
+        // -l says what it is
+        let named = |name, read| super::tell(read, false, FileType::named(name));
+        assert_eq!(named("txt", b"\0"), Told::Text);
+        assert_eq!(named("hex", b"words"), Told::View);
     }
 
     /// ACT-010: PEM after other text, by the file's name or by what the text is.
@@ -718,13 +817,11 @@ pub(crate) mod tests {
         assert!(
             run(&endless, open(), None, Some(5))
                 .unwrap()
+                .text
                 .contains("line")
         );
-        assert!(
-            run(&endless, open(), None, None)
-                .unwrap()
-                .contains("isn't shown")
-        );
+        let cut = run(&endless, open(), None, None).unwrap();
+        assert!(cut.text.contains("isn't shown") && !cut.whole);
         let fails = program("fails", "echo 'ada-hex: no' >&2; exit 1");
         assert_eq!(run(&fails, open(), None, None).unwrap_err(), "ada-hex: no");
         fs::remove_dir_all(&dir).unwrap();
