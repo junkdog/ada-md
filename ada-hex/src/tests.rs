@@ -177,6 +177,113 @@ Bytes
     assert!(text.contains("00000000  2d 2d 2d 2d 2d 42"), "{text}");
 }
 
+/// The view of `text` above its bytes, without the places.
+fn rows(text: &str, wanted: Option<As>) -> Vec<String> {
+    let text = plain("a.pem", text.as_bytes(), wanted);
+    let rows = text.split("\n\nBytes\n").next().unwrap().lines();
+    let rows = rows.filter(|l| !l.is_empty() && !l.starts_with("offset"));
+    rows.map(|l| {
+        l.get(16..)
+            .filter(|_| l.starts_with(' '))
+            .unwrap_or(l)
+            .to_owned()
+    })
+    .collect()
+}
+
+#[test]
+fn a_block_that_is_no_der_is_hex_under_its_label() {
+    let block = |label: &str, body: &str| {
+        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+    };
+    let signature = block("SSH SIGNATURE", "U1NIU0lHAAAAAQ==");
+    assert_eq!(
+        plain("a.sig", signature.as_bytes(), None),
+        "\
+a.sig  PEM  10 bytes
+
+offset  length  item
+                SSH SIGNATURE  not ASN.1, 10 bytes
+
+Bytes
+00000000  53 53 48 53 49 47 00 00  00 01                    SSHSIG....
+"
+    );
+    // beside one that is, and an identifier alone
+    let key = block("RSA PRIVATE KEY", "Proc-Type: 4,ENCRYPTED\n\nMAMCAQU=");
+    let curve = block("EC PARAMETERS", "BggqhkjOPQMBBw==");
+    assert_eq!(
+        rows(&(key + &curve), None),
+        [
+            "a.pem  ASN.1 in PEM  15 bytes",
+            "RSA PRIVATE KEY  encrypted, 5 bytes",
+            "EC PARAMETERS",
+            "  OBJECT IDENTIFIER  1.2.840.10045.3.1.7  prime256v1",
+        ]
+    );
+    // any item, when ASN.1 is asked for: an INTEGER
+    let number = block("X", "AgEF");
+    assert_eq!(rows(&number, None)[1], "X  not ASN.1, 3 bytes");
+    assert_eq!(rows(&number, As::named("asn1"))[2], "  INTEGER  5");
+    assert_eq!(
+        rows(&signature, As::named("asn1"))[1],
+        "SSH SIGNATURE  not ASN.1, 10 bytes"
+    );
+}
+
+#[test]
+fn a_broken_block_says_why() {
+    let good = "-----BEGIN X-----\nMAMCAQU=\n-----END X-----\n";
+    let bad = good.replace("AQU=", "\nAQ*=");
+    let shown = ["X", "  SEQUENCE  1 item", "    INTEGER  5"];
+    let broken = |bad: &str, why: &[&str]| {
+        let rows = rows(&format!("{good}{bad}{good}"), None);
+        assert_eq!(rows[1..4], shown);
+        assert_eq!(rows[4..rows.len() - 3], *why);
+        assert_eq!(rows[rows.len() - 3..], shown);
+    };
+    // as far as it goes, to the item it is cut in, and why once
+    let start = [
+        "X",
+        "  SEQUENCE  1 item",
+        "    INTEGER",
+        "✗ line 6 isn't base64",
+    ];
+    broken(&bad, &start);
+    broken(
+        "-----BEGIN X-----\nMAMCAQU=\n",
+        &[&shown[..], &["✗ no line ends the block"]].concat(),
+    );
+    broken(
+        "-----BEGIN X-----\n*\n-----END X-----\n",
+        &["X", "✗ line 5 isn't base64"],
+    );
+    // alone, with no bytes to show
+    assert_eq!(
+        plain("a.pem", b"-----BEGIN X-----\n*\n", None),
+        "a.pem  PEM  0 bytes\n\noffset  length  item\n                X\n                \
+         ✗ no line ends the block\n"
+    );
+    // a line of some other text
+    let text = plain("a.txt", b"write\n-----BEGIN X-----\nand so on\n", None);
+    assert!(text.starts_with("a.txt  34 bytes\n"), "{text}");
+}
+
+#[test]
+fn a_byte_order_mark_hides_nothing() {
+    let block = "-----BEGIN X-----\nMAMCAQU=\n-----END X-----\n";
+    for text in [
+        block.to_owned(),
+        block.repeat(2),
+        "MAMCAQU=".into(),
+        "3003020105".into(),
+    ] {
+        let marked = plain("a", format!("\u{feff}{text}").as_bytes(), None);
+        assert_eq!(marked, plain("a", text.as_bytes(), None));
+        assert!(marked.contains("INTEGER  5"), "{marked}");
+    }
+}
+
 #[test]
 fn a_cut_file_says_where() {
     let text = plain("cut.der", &NAME[..13], None);
@@ -266,7 +373,9 @@ fn any_input_has_a_view_whose_links_lead_somewhere() {
         seed
     };
     let hex = ada_tlv::hex::decode(SIGN1.as_bytes()).unwrap();
-    for (name, whole) in [("a.der", NAME), ("a.cbor", &hex[..])] {
+    let pem =
+        b"-----BEGIN X-----\nMAMCAQU=\n-----END X-----\n-----BEGIN Y-----\nU1NI\n-----END Y-----\n";
+    for (name, whole) in [("a.der", NAME), ("a.cbor", &hex[..]), ("a.pem", pem)] {
         for wanted in ["asn1", "cbor", "hex", ""].map(As::named) {
             check(name, whole, wanted);
             for _ in 0..3000 {

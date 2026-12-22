@@ -18,6 +18,11 @@ pub mod pem;
 /// How deep items are read: an item deeper than this is an error.
 pub const MAX_DEPTH: u16 = 64;
 
+/// `text` without the byte order mark it may start with, which Windows' editors write.
+pub fn without_bom(text: &[u8]) -> &[u8] {
+    text.strip_prefix("\u{feff}".as_bytes()).unwrap_or(text)
+}
+
 /// One item: a tag, a length and a value, and where they are in the input.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {

@@ -17,7 +17,7 @@ pub fn geometry(line: u32) -> Geometry {
 }
 
 /// A byte's style when nothing says what it is.
-fn class(byte: u8) -> Style {
+pub fn class(byte: u8) -> Style {
     match byte {
         0 => Style::Dim,
         b'!'..=b'~' => Style::Text,

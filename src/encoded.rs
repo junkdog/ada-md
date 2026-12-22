@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use ada_tlv::{Format, base64, cbor, hex, pem};
+use ada_tlv::{Format, base64, cbor, hex, pem, without_bom};
 use memchr::memmem;
 
 use crate::json;
@@ -174,6 +174,7 @@ const DIGESTS: [usize; 6] = [16, 20, 28, 32, 48, 64];
 
 /// Whether `text`, all of a file, is DER, CBOR or PEM in base64 or hex, and nothing else.
 pub fn is_items(text: &str) -> bool {
+    let text = text.strip_prefix(BOM).unwrap_or(text);
     may_be_items(text.as_bytes())
         // past the start too: `ada-hex` reads no escapes but hex's `\x`
         && memchr::memchr2(b'\\', b'%', text.as_bytes()).is_none()
@@ -189,7 +190,7 @@ pub fn is_items(text: &str) -> bool {
 /// lines as long as each other but the last, whose first bytes start an item. Most text is told apart
 /// by its first few words.
 pub fn may_be_items(start: &[u8]) -> bool {
-    let start = start[..start.len().min(8 << 10)].trim_ascii_start();
+    let start = without_bom(&start[..start.len().min(8 << 10)]).trim_ascii_start();
     let head = start[..start.len().min(32)].trim_ascii_end();
     let starts_item = |decode: fn(&[u8]) -> Option<Vec<u8>>| {
         // the head may be cut inside a byte
@@ -226,17 +227,26 @@ fn is_pem(text: &[u8]) -> bool {
     pem::starts_der(text) && has_pem(text)
 }
 
-/// Whether `text` has DER in a block of PEM on lines of its own, as `ada-hex` reads them: not one in a line,
-/// which [`find`] finds too.
+/// Whether `text` has DER in a whole block of PEM on lines of its own, as `ada-hex` reads them: not one in a
+/// line, which [`find`] finds too.
 pub fn has_pem(text: &[u8]) -> bool {
-    let der = |block: &pem::Block| Format::detect(&block.bytes) == Some(Format::Asn1);
-    pem::blocks(text).iter().any(der)
+    pem::blocks(text).iter().any(is_whole)
+}
+
+/// Whether `block` is one item of DER, and nothing is wrong with it.
+fn is_whole(block: &pem::Block) -> bool {
+    let whole = block.broken.is_none() && !block.encrypted;
+    whole && Format::detect(&block.bytes) == Some(Format::Asn1)
 }
 
 /// Whether a line of `text` begins a block of PEM that may be DER.
 pub fn begins_pem(text: &[u8]) -> bool {
     memmem::find_iter(text, BEGIN.as_bytes()).any(|at| {
-        let line = at == 0 || text[at - 1] == b'\n';
+        let before = text[..at].strip_suffix(BOM.as_bytes());
+        let line = matches!(
+            before.unwrap_or(&text[..at]).last(),
+            None | Some(b'\n' | b'\r')
+        );
         line && pem::starts_der(&text[at..])
     })
 }
@@ -277,6 +287,9 @@ fn merge(sure: Vec<Found>, more: Vec<Found>) -> Vec<Found> {
     out.extend(more);
     out
 }
+
+/// The mark a text may start with.
+const BOM: &str = "\u{feff}";
 
 const BEGIN: &str = "-----BEGIN ";
 const DASHES: &str = "-----";
@@ -323,7 +336,7 @@ fn pem_block(text: &str) -> Option<Decoded> {
     let blocks = pem::blocks(format!("{begin}\n{body}\n{end}").as_bytes());
     let [block] = <[pem::Block; 1]>::try_from(blocks).ok()?;
     // not an OpenSSH key, a PGP message or an encrypted one
-    Some(Decoded::new(Form::Pem, block.bytes)).filter(|d| d.holds == Holds::Asn1)
+    is_whole(&block).then(|| Decoded::new(Form::Pem, block.bytes))
 }
 
 /// What an escape writes.

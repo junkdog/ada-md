@@ -1,68 +1,204 @@
 //! PEM (RFC 7468): blocks of base64 between a line that begins one and a line that ends it.
+//!
+//! What is wrong with a block is said of it, as a bundle is often opened for the one that is broken.
 
-use crate::base64;
+use std::fmt;
+
+use crate::{asn1, base64, without_bom};
 
 /// One block, decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     /// What it says it is: `CERTIFICATE`.
     pub label: String,
+    /// Those before what is wrong with it, when something is.
     pub bytes: Vec<u8>,
+    /// Encrypted as OpenSSL once did, which its headers say (RFC 1421): the bytes are no DER.
+    pub encrypted: bool,
+    pub broken: Option<Broken>,
+}
+
+impl Block {
+    /// Whether it holds DER, or the start of some: not an OpenSSH key, an SSH signature or a PGP message.
+    pub fn is_der(&self) -> bool {
+        !self.encrypted && starts_item(&self.bytes)
+    }
+}
+
+/// Why a block can't be read to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Broken {
+    /// This line of the text, from 1, isn't base64.
+    Line(usize),
+    /// Letters are missing, or the padding is wrong.
+    Short,
+    /// Another begins, or the text ends, before a line that ends it.
+    NoEnd,
+}
+
+impl fmt::Display for Broken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Broken::Line(n) => write!(f, "line {n} isn't base64"),
+            Broken::Short => write!(f, "letters of its base64 are missing"),
+            Broken::NoEnd => write!(f, "no line ends the block"),
+        }
+    }
+}
+
+/// Whether `bytes` start as the DER that PEM holds does: a `SEQUENCE`, or the identifier that `EC PARAMETERS`
+/// is, which `openssl ecparam -genkey` writes before the key.
+fn starts_item(bytes: &[u8]) -> bool {
+    matches!(bytes, [0x30, 0..=0x84, ..] | [0x06, 1..=0x20, ..])
+}
+
+/// The lines of `text`, each ended by `\n`, `\r\n` or `\r`.
+fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    text.split(|&b| b == b'\n').flat_map(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        line.split(|&b| b == b'\r')
+    })
 }
 
 /// The label a line gives a block it begins.
 fn begins(line: &[u8]) -> Option<&str> {
-    let label = line
-        .trim_ascii()
+    // files put together have a mark each
+    let label = without_bom(line.trim_ascii())
         .strip_prefix(b"-----BEGIN ")?
         .strip_suffix(b"-----")?;
     let label = std::str::from_utf8(label).ok()?;
     let plain = label.bytes().all(|b| matches!(b, b' '..=b'~'));
-    (plain && !label.is_empty()).then_some(label)
+    // text as it is, up to the signature's block
+    let signed = label == "PGP SIGNED MESSAGE";
+    (plain && !signed && !label.is_empty()).then_some(label)
 }
 
-/// Whether `text` starts with a block of DER: a certificate, a key, a request, not an OpenSSH key or a PGP
-/// message, and not one encrypted as OpenSSL once did, whose headers say how.
+/// Whether `text` starts with a block of DER, told by the first letters of its base64: a certificate, a key, a
+/// request, not an OpenSSH key or a PGP message, and not one with headers, which say that it is encrypted.
 pub fn starts_der(text: &[u8]) -> bool {
-    let text = text.trim_ascii_start();
-    // no longer than a line is
-    let text = &text[..text.len().min(1024)];
-    let mut lines = text.split(|&b| b == b'\n');
-    let label = lines.next().and_then(begins);
-    let other = |label: &str| {
-        ["OPENSSH ", "SSH2 ", "PGP "]
-            .iter()
-            .any(|o| label.starts_with(o))
-    };
-    label.is_some_and(|l| !other(l)) && lines.next().is_some_and(|line| !line.contains(&b':'))
+    let text = without_bom(text.trim_ascii_start()).trim_ascii_start();
+    // most text, whose first line may be long, is none
+    if !text.starts_with(b"-----BEGIN ") {
+        return false;
+    }
+    // told as `blocks` reads it: what starts as DER is shown as a block of it
+    let mut lines = lines(text).map(<[u8]>::trim_ascii);
+    if lines.next().and_then(begins).is_none() {
+        return false;
+    }
+    let body = lines.find(|line| !line.is_empty()).unwrap_or_default();
+    let first = base64::decode(&body[..body.len().min(4)]);
+    !body.contains(&b':') && first.is_some_and(|bytes| starts_item(&bytes))
 }
 
-/// The blocks of `text`, whatever is between them passed over, and one that doesn't end or isn't base64.
-pub fn blocks(text: &[u8]) -> Vec<Block> {
-    let mut blocks = Vec::new();
-    let mut open: Option<(&str, Vec<u8>)> = None;
-    for line in text.split(|&b| b == b'\n') {
-        if let Some(label) = begins(line) {
-            open = Some((label, Vec::new()));
-            continue;
-        }
-        let Some((label, body)) = &mut open else {
-            continue;
-        };
-        let line = line.trim_ascii();
-        if line.starts_with(b"-----END ") {
-            if let Some(bytes) = base64::decode(body) {
-                blocks.push(Block {
-                    label: (*label).to_owned(),
-                    bytes,
-                });
-            }
-            open = None;
-        // a header's (RFC 1421), no base64
-        } else if !line.contains(&b':') {
-            body.extend_from_slice(line);
+/// A block being read.
+struct Open<'a> {
+    label: &'a str,
+    /// Its base64, without blanks.
+    body: Vec<u8>,
+    /// The padding was read, which ends the base64.
+    padded: bool,
+    encrypted: bool,
+    /// The indent of the last header, up to the blank line after them: a line indented more goes on with it.
+    header: Option<usize>,
+    /// The first line that isn't base64: those after it aren't read.
+    bad: Option<usize>,
+}
+
+impl<'a> Open<'a> {
+    fn new(label: &'a str) -> Self {
+        Open {
+            label,
+            body: Vec::new(),
+            padded: false,
+            encrypted: false,
+            header: None,
+            bad: None,
         }
     }
+
+    /// Read `line`, the `n`th of the text.
+    fn line(&mut self, n: usize, line: &[u8]) {
+        let indent = line.len() - line.trim_ascii_start().len();
+        let line = line.trim_ascii();
+        if self.bad.is_some() {
+            return;
+        }
+        if line.is_empty() {
+            self.header = None;
+            return;
+        }
+        if self.body.is_empty() {
+            let goes_on = self.header.is_some_and(|header| indent > header);
+            if goes_on || line.contains(&b':') {
+                self.encrypted |= line.ends_with(b"ENCRYPTED");
+                self.header = self.header.filter(|_| goes_on).or(Some(indent));
+                return;
+            }
+        }
+        // PGP's checksum, after the base64
+        if line.len() == 5 && line[0] == b'=' {
+            return;
+        }
+        let end = line.iter().rposition(|&b| b != b'=').map_or(0, |i| i + 1);
+        let letter =
+            |b: &u8| b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || b"+/-_".contains(b);
+        // up to what breaks it, as all of a block may be one line
+        let good = match self.padded {
+            true => 0,
+            false => line[..end].iter().take_while(|b| letter(b)).count(),
+        };
+        let read = if good < end {
+            self.bad = Some(n);
+            &line[..good]
+        } else {
+            self.padded = end < line.len();
+            line
+        };
+        let letters = read.iter().filter(|b| !b.is_ascii_whitespace());
+        self.body.extend(letters);
+    }
+
+    /// The block, which a line `ended` or not.
+    fn block(mut self, ended: bool) -> Block {
+        let mut broken = self.bad.map(Broken::Line);
+        let mut bytes = base64::decode(&self.body).unwrap_or_else(|| {
+            broken = broken.or(Some(Broken::Short));
+            let letters = self.body.iter().take_while(|&&b| b != b'=').count();
+            self.body.truncate(letters / 4 * 4);
+            base64::decode(&self.body).unwrap_or_default()
+        });
+        if !ended {
+            broken = Some(Broken::NoEnd);
+            // words after it are base64's letters too
+            let item = asn1::header(&bytes, 0).ok().and_then(|item| item.end());
+            if let Some(end) = item.filter(|_| starts_item(&bytes)) {
+                bytes.truncate(end);
+            }
+        }
+        Block {
+            label: self.label.to_owned(),
+            bytes,
+            encrypted: self.encrypted,
+            broken,
+        }
+    }
+}
+
+/// The blocks of `text`, whatever is between them passed over, the broken ones among them.
+pub fn blocks(text: &[u8]) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut open: Option<Open> = None;
+    for (i, line) in lines(text).enumerate() {
+        if let Some(label) = begins(line) {
+            blocks.extend(open.replace(Open::new(label)).map(|b| b.block(false)));
+        } else if line.trim_ascii().starts_with(b"-----END ") {
+            blocks.extend(open.take().map(|b| b.block(true)));
+        } else if let Some(open) = &mut open {
+            open.line(i + 1, line);
+        }
+    }
+    blocks.extend(open.map(|b| b.block(false)));
     blocks
 }
 
@@ -82,24 +218,129 @@ Proc-Type: 4,ENCRYPTED
 
 MAMCAQU=
 -----END RSA PRIVATE KEY-----
------BEGIN X-----
-no end
 ";
+
+    /// A block of `body`.
+    fn pem(body: &str) -> String {
+        format!("-----BEGIN X-----\n{body}\n-----END X-----\n")
+    }
+
+    /// The bytes of each block of `text`, and what is wrong with it.
+    fn read(text: &str) -> Vec<(Vec<u8>, Option<Broken>)> {
+        let blocks = blocks(text.as_bytes()).into_iter();
+        blocks.map(|b| (b.bytes, b.broken)).collect()
+    }
+
+    const DER: [u8; 5] = [0x30, 3, 2, 1, 5];
 
     #[test]
     fn reads_every_whole_block() {
-        let blocks = blocks(TWO.as_bytes());
-        let labels: Vec<&str> = blocks.iter().map(|b| &*b.label).collect();
-        assert_eq!(labels, ["CERTIFICATE", "RSA PRIVATE KEY"]);
-        assert!(blocks.iter().all(|b| b.bytes == [0x30, 3, 2, 1, 5]));
+        for text in [
+            TWO.to_owned(),
+            TWO.replace("\r\n", "\n").replace('\n', "\r"),
+        ] {
+            let blocks = blocks(text.as_bytes());
+            let labels: Vec<&str> = blocks.iter().map(|b| &*b.label).collect();
+            assert_eq!(labels, ["CERTIFICATE", "RSA PRIVATE KEY"]);
+            assert!(blocks.iter().all(|b| b.bytes == DER && b.broken.is_none()));
+            assert_eq!([false, true], [blocks[0].encrypted, blocks[1].encrypted]);
+            assert_eq!([true, false], [blocks[0].is_der(), blocks[1].is_der()]);
+        }
+    }
+
+    #[test]
+    fn a_broken_block_says_why() {
+        let whole = (DER.to_vec(), None);
+        let good = pem("MAMCAQU=");
+        let bad = |body: &str| read(&format!("{good}{}{good}", pem(body)));
+        // the good ones around it, and what of it comes before the break
+        let start = DER[..3].to_vec();
+        for (body, bytes, why) in [
+            ("MAMC\nAQ*=", DER[..4].to_vec(), Broken::Line(6)),
+            ("MAMCAQU=\nMAMC", DER.to_vec(), Broken::Line(6)),
+            ("MAMC\nA: x", start.clone(), Broken::Line(6)),
+            // on one line
+            ("MAMC*QU=", start.clone(), Broken::Line(5)),
+            ("MAMCAQU=MAMC", DER.to_vec(), Broken::Line(5)),
+            ("MAMCAQU", DER.to_vec(), Broken::Short),
+            ("MAMCA", start.clone(), Broken::Short),
+            ("MAMCAQ=", start.clone(), Broken::Short),
+        ] {
+            // the padding may be left out
+            let why = (body != "MAMCAQU").then_some(why);
+            assert_eq!(bad(body), [whole.clone(), (bytes, why), whole.clone()]);
+        }
+        // without its end: at the text's, at the next one's, and with words after it
+        for after in ["", "Site root\n", "# Site\n"] {
+            let cut = format!("-----BEGIN X-----\nMAMCAQU=\n{after}");
+            let no_end = (DER.to_vec(), Some(Broken::NoEnd));
+            assert_eq!(
+                read(&format!("{cut}{good}")),
+                [no_end.clone(), whole.clone()]
+            );
+            assert_eq!(read(&cut), [no_end]);
+        }
+        assert_eq!(
+            read("-----BEGIN X-----"),
+            [(Vec::new(), Some(Broken::NoEnd))]
+        );
+    }
+
+    /// What the first letters say, all of the block does, whatever breaks it.
+    #[test]
+    fn a_block_that_starts_as_der_is_read_as_der() {
+        let cr = pem("MAMC\nAQU=").replace('\n', "\r");
+        for text in [
+            // other line ends further on
+            format!("{cr}{}", "words\r\n\n".repeat(400)),
+            format!("-----BEGIN X-----\n{}MAMCAQU=\n", " \n".repeat(1000)),
+            pem("MAMC*"),
+            pem(&format!("MAMC{}*", "A".repeat(2000))),
+        ] {
+            assert!(starts_der(text.as_bytes()), "{text:?}");
+            assert!(blocks(text.as_bytes())[0].is_der(), "{text:?}");
+        }
+        // a header, however long
+        let header = pem(&format!("MAMC{}: x", "A".repeat(2000)));
+        assert!(!starts_der(header.as_bytes()));
+    }
+
+    #[test]
+    fn headers_marks_and_checksums_are_passed_over() {
+        let folded = "Proc-Type: 4,\n  ENCRYPTED\nDEK-Info: DES-CBC,\n 00\n\nMAMCAQU=";
+        let indented = " Proc-Type: 4,ENCRYPTED\n DEK-Info: DES-CBC,00\n MAMCAQU=";
+        for body in [folded, indented] {
+            let blocks = blocks(pem(body).as_bytes());
+            assert_eq!((&blocks[0].bytes[..], blocks.len()), (&DER[..], 1));
+            assert!(blocks[0].encrypted && blocks[0].broken.is_none(), "{body}");
+        }
+        let marked = format!("\u{feff}{}", pem("MAMCAQU="));
+        assert!(starts_der(marked.as_bytes()));
+        assert_eq!(read(&marked.repeat(2)), vec![(DER.to_vec(), None); 2]);
+        let pgp = pem("Version: 1\n\nhQEM\n=njUN");
+        assert_eq!(read(&pgp), [(vec![0x85, 1, 12], None)]);
+        let signed = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nsome words\n";
+        assert_eq!(read(&format!("{signed}{pgp}")).len(), 1);
     }
 
     #[test]
     fn a_file_of_der_starts_with_its_block() {
         assert!(!starts_der(TWO.as_bytes()));
-        assert!(starts_der(b"\n-----BEGIN CERTIFICATE-----\r\nMAMC\n"));
+        for der in [
+            "\n-----BEGIN CERTIFICATE-----\r\nMAMC\n",
+            "-----BEGIN CERTIFICATE-----\n\nMAMC\n",
+            "-----BEGIN CERTIFICATE-----\rMAMC\r",
+            // of a length its end tells
+            "-----BEGIN PKCS7-----\nMIAG\n",
+            "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n",
+        ] {
+            assert!(starts_der(der.as_bytes()), "{der:?}");
+        }
         for other in [
             "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n",
+            "-----BEGIN SSH SIGNATURE-----\nU1NIU0lH\n",
+            "-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n",
+            "-----BEGIN ENCRYPTED COSIGN PRIVATE KEY-----\neyJr\n",
             "-----BEGIN PGP MESSAGE-----\n\nhQ\n",
             "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n",
             "-----BEGIN CERTIFICATE-----",

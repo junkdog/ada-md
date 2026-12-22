@@ -6,7 +6,8 @@ use std::io;
 
 use ada_tlv::asn1::{self, Class, Tag, universal};
 use ada_tlv::cbor::Head;
-use ada_tlv::{Error, Format, Item, What};
+use ada_tlv::pem::Broken;
+use ada_tlv::{Error, Format, Item, What, Why};
 
 use crate::Part;
 use crate::cose::{self, In, Kind};
@@ -37,10 +38,12 @@ pub fn bytes(n: u64) -> String {
 
 /// A line of the tree.
 enum Row {
-    /// A PEM block's label.
-    Label(String),
+    /// A PEM block's label; its bytes and what they are, when they are no items.
+    Label(String, Option<(Bytes, &'static str)>),
     Item(Node),
     Error(Error),
+    /// Why a PEM block isn't all there.
+    Broken(Broken),
 }
 
 /// An item's line.
@@ -77,12 +80,28 @@ pub fn show(
     out: &mut impl Sink,
 ) -> io::Result<()> {
     let mut tree = Tree::default();
+    // the first bytes of items, and of blocks that hold none, each with its line
+    let mut starts: Vec<(usize, u32)> = Vec::new();
     for part in parts {
-        let read = format.read(&bytes[part.start..part.end]);
-        let level = u16::from(part.label.is_some());
-        if let Some(label) = &part.label {
-            tree.rows.push(Row::Label(view::shown(label)));
+        let level = u16::from(part.block.is_some());
+        let broken = part.block.as_ref().and_then(|block| block.broken);
+        if let Some(block) = &part.block {
+            let opaque = block.opaque.map(|why| {
+                starts.push((part.start, ABOVE + tree.rows.len() as u32));
+                let all = Bytes {
+                    start: part.start as u64,
+                    header: 0,
+                    content: (part.end - part.start) as u64,
+                    trailer: 0,
+                };
+                (all, why)
+            });
+            tree.rows.push(Row::Label(view::shown(&block.name), opaque));
         }
+        let read = match part.opaque() {
+            Some(_) => ada_tlv::Tree::default(),
+            None => format.read(&bytes[part.start..part.end]),
+        };
         let from = tree.items.len();
         tree.items.extend(read.items.into_iter().map(|mut item| {
             item.start += part.start;
@@ -93,10 +112,15 @@ pub fn show(
         while next < tree.items.len() {
             next = tree.walk(next, level, In::Nothing, None, false);
         }
-        if let Some(Error { at, why }) = read.error {
+        let items = tree.items[from..].iter().zip(&tree.row_of[from..]);
+        starts.extend(items.map(|(item, row)| (item.start, ABOVE + row)));
+        // that the bytes of a broken block end early is said by what broke it
+        let cut = |why| broken.is_some() && matches!(why, Why::Cut | Why::Past(_));
+        if let Some(Error { at, why }) = read.error.filter(|e| !cut(e.why)) {
             let at = at + part.start;
             tree.rows.push(Row::Error(Error { at, why }));
         }
+        tree.rows.extend(broken.map(Row::Broken));
     }
     let first = ABOVE + tree.rows.len() as u32 + BETWEEN;
     out.begin((!bytes.is_empty()).then(|| hex::geometry(first)))?;
@@ -104,15 +128,23 @@ pub fn show(
     let mut line = Line::default();
     out.line(&line)?;
     tree.lines(bytes, out)?;
+    // blocks alone that nothing could be read of
+    if bytes.is_empty() {
+        return Ok(());
+    }
     line.clear();
     out.line(&line)?;
     line.add(Style::Heading, "Bytes");
     line.level = Some(0);
     out.line(&line)?;
-    let starts: Vec<(usize, u32)> = (tree.items.iter().zip(&tree.row_of))
-        .map(|(item, row)| (item.start, ABOVE + row))
-        .collect();
-    hex::styled(bytes, &tree.styles(bytes), &starts, out)
+    let mut styles = tree.styles(bytes);
+    for part in parts.iter().filter(|part| part.opaque().is_some()) {
+        let part = part.start..part.end;
+        for (style, &byte) in styles[part.clone()].iter_mut().zip(&bytes[part]) {
+            *style = hex::class(byte);
+        }
+    }
+    hex::styled(bytes, &styles, &starts, out)
 }
 
 /// The value of an integer label or value.
@@ -306,10 +338,20 @@ impl Tree {
         out.line(&line)?;
         for row in &self.rows {
             match row {
-                Row::Label(label) => {
+                Row::Label(label, opaque) => {
                     start(&mut line, "", "");
+                    let from = line.len();
                     line.add(Style::Heading, label);
+                    if let Some((all, why)) = opaque {
+                        let size = self::bytes(all.content);
+                        line.add(Style::Dim, &format!("  {why}, {size}"));
+                        line.link(from, To::Bytes(*all));
+                    }
                     line.level = Some(0);
+                }
+                Row::Broken(why) => {
+                    start(&mut line, "", "");
+                    line.add(Style::Error, &format!("✗ {why}"));
                 }
                 Row::Error(error) => {
                     start(&mut line, "", "");

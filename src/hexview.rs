@@ -538,6 +538,13 @@ pub(crate) mod tests {
         ));
         // a bundle's comments, on stdin
         assert!(holds("-", &format!("# Root\n{pem}\n# Site\n{pem}")));
+        // after a byte order mark, and a block that is broken beside one that isn't
+        let marked = format!("\u{feff}{pem}");
+        assert!(holds("-", &marked) && pem::starts_der(marked.as_bytes()));
+        assert!(holds("-", &format!("\u{feff}{der}\n")));
+        let broken = format!("# Root\n{}{pem}", pem.replace("\n-----END", "*\n-----END"));
+        assert!(holds("-", &broken));
+        assert!(view_of("-", broken.as_bytes()).contains("✗ line 3 isn't base64"));
         // text the block is a part of, but in a file named as a certificate
         for text in [
             format!("# A note\n\nThe key:\n\n```\n{pem}```\n"),

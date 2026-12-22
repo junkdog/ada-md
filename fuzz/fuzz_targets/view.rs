@@ -19,7 +19,8 @@
 //!   - the input, and a `SEQUENCE` around it, written as hex, base64 and PEM (`written`) are found in a line,
 //!     read back as they were, open as a view when they are all of a file, and show as the bytes themselves do
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
-//!     been from its start, and shows as items, not as the hex of a text
+//!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
+//!     and a broken block hides none of those around it
 //!   - a view prints, and `ada-hex` alone writes the same text without its colors
 //!
 //! ```zsh
@@ -328,10 +329,28 @@ fn written(bytes: &[u8]) {
             reads(&block(end), Form::Pem);
             in_a_line(&block(end), Form::Pem);
         }
-        assert!(pem::starts_der(block("\n").as_bytes()));
-        let after = format!("Certificate:\n  of: x\n{}\n", block("\n"));
+        let whole = block("\n");
+        assert!(pem::starts_der(whole.as_bytes()));
+        let after = format!("Certificate:\n  of: x\n{whole}\n");
         assert!(encoded::begins_pem(after.as_bytes()));
         taken(after.as_bytes(), Some(&["-", "a.pem", "a.crt", "NOTES"]));
+        // a byte order mark before it, and broken blocks between two of it, hide none (ACT-016)
+        let bad = whole.replacen("-----\n", "-----\n*", 1);
+        let begun = "-----BEGIN Z-----";
+        let bundle = format!("\u{feff}{whole}\n{bad}\n{begun}\n{whole}");
+        assert!(pem::starts_der(bundle.as_bytes()));
+        let blocks = pem::blocks(bundle.as_bytes());
+        let read: Vec<_> = (blocks.iter())
+            .map(|b| (b.bytes == bytes, b.broken))
+            .collect();
+        let line = whole.lines().count() + 2;
+        let expected = [
+            (true, None),
+            (false, Some(pem::Broken::Line(line))),
+            (false, Some(pem::Broken::NoEnd)),
+            (true, None),
+        ];
+        assert_eq!(read, expected, "{bundle:?}");
     }
 }
 
@@ -354,8 +373,12 @@ fn taken(input: &[u8], sure: Option<&[&str]>) {
         if sure.is_some_and(|names| names.contains(&name)) {
             assert!(takes, "{name}: {:?}", String::from_utf8_lossy(input));
         }
+        // a block's first letters say that it is DER, whatever comes after them
+        let starts = pem::starts_der(input);
         if takes {
             assert!(hexview::may_take_text(path, input, None), "{name}");
+        }
+        if takes || starts {
             let mut out = Vec::new();
             show(name, input, None, &mut Writer::new(&mut out)).unwrap();
             let text = String::from_utf8(out).unwrap();

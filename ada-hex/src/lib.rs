@@ -13,7 +13,7 @@ pub mod view;
 use std::borrow::Cow;
 use std::io::{self, BufRead, Read};
 
-use ada_tlv::{Format, base64, pem};
+use ada_tlv::{Format, base64, pem, without_bom};
 use view::{Line, Sink, Style};
 
 /// The most bytes shown as a tree: past it an input is hex alone, a row at a time. A view takes about twenty
@@ -42,9 +42,23 @@ impl As {
 
 /// A part of the bytes shown, read by itself: all of them, or a PEM block's.
 struct Part {
-    label: Option<String>,
+    block: Option<Label>,
     start: usize,
     end: usize,
+}
+
+/// What a PEM block says it is, and what is said of it.
+struct Label {
+    name: String,
+    /// Why its bytes are shown as hex alone: they are no items.
+    opaque: Option<&'static str>,
+    broken: Option<pem::Broken>,
+}
+
+impl Part {
+    fn opaque(&self) -> Option<&'static str> {
+        self.block.as_ref()?.opaque
+    }
 }
 
 /// Write the view of `input`, named `name`, to `out`.
@@ -73,8 +87,13 @@ pub fn show(
     }
     let extension = name.rsplit_once('.').map(|(_, ext)| ext);
     let (bytes, parts, format) = decode(&read, extension, wanted);
-    let what = match (format, parts.iter().any(|p| p.label.is_some())) {
-        (Some(Format::Asn1), true) => "ASN.1 in PEM  ",
+    let in_pem = parts.iter().any(|p| p.block.is_some());
+    let items = parts
+        .iter()
+        .any(|p| p.end > p.start && p.opaque().is_none());
+    let what = match (format, in_pem) {
+        (Some(Format::Asn1), true) if items => "ASN.1 in PEM  ",
+        (Some(Format::Asn1), true) => "PEM  ",
         (Some(Format::Asn1), false) => "ASN.1  ",
         (Some(Format::Cbor), _) => "CBOR  ",
         (None, _) => "",
@@ -97,13 +116,31 @@ pub fn show(
 }
 
 /// The bytes of the blocks of PEM in `text`, one after another, and a part for each; `None` without any.
-fn blocks(text: &[u8]) -> Option<(Vec<u8>, Vec<Part>)> {
+/// `is_items` tells whether a block that doesn't start as DER does is read as items all the same.
+fn blocks(text: &[u8], is_items: impl Fn(&[u8]) -> bool) -> Option<(Vec<u8>, Vec<Part>)> {
+    let blocks = pem::blocks(text);
+    // a line that begins a block in some other text begins none, unless there is something in it
+    let start = without_bom(text.trim_ascii_start()).trim_ascii_start();
+    let told = |b: &pem::Block| b.broken.is_none() || b.is_der();
+    if !start.starts_with(b"-----BEGIN ") && !blocks.iter().any(told) {
+        return None;
+    }
     let (mut bytes, mut parts) = (Vec::new(), Vec::new());
-    for block in pem::blocks(text) {
+    for block in blocks {
         let start = bytes.len();
         bytes.extend_from_slice(&block.bytes);
+        let opaque = match () {
+            () if block.bytes.is_empty() => None,
+            () if block.encrypted => Some("encrypted"),
+            () if block.is_der() || is_items(&block.bytes) => None,
+            () => Some("not ASN.1"),
+        };
         parts.push(Part {
-            label: Some(block.label),
+            block: Some(Label {
+                name: block.label,
+                opaque,
+                broken: block.broken,
+            }),
             start,
             end: bytes.len(),
         });
@@ -119,7 +156,7 @@ fn decode<'a>(
 ) -> (Cow<'a, [u8]>, Vec<Part>, Option<Format>) {
     let whole = |bytes: Cow<'a, [u8]>, format| {
         let part = Part {
-            label: None,
+            block: None,
             start: 0,
             end: bytes.len(),
         };
@@ -141,13 +178,16 @@ fn decode<'a>(
     if let Some(format) = told(input) {
         return whole(input.into(), Some(format));
     }
-    let blocks = |text: &[u8]| (wanted != Some(Format::Cbor)).then(|| blocks(text))?;
+    // asked for ASN.1, a block may be any item
+    let is_items = |bytes: &[u8]| wanted.is_some() && told(bytes).is_some();
+    let blocks = |text: &[u8]| (wanted != Some(Format::Cbor)).then(|| blocks(text, is_items))?;
     if let Some((bytes, parts)) = blocks(input) {
         return (bytes.into(), parts, Some(Format::Asn1));
     }
     // the text of bytes, when they are what is looked for
-    if input.is_ascii() && !input.is_empty() {
-        let texts = [ada_tlv::hex::decode(input), base64::decode(input)];
+    let text = without_bom(input);
+    if text.is_ascii() && !text.is_empty() {
+        let texts = [ada_tlv::hex::decode(text), base64::decode(text)];
         for bytes in texts.into_iter().flatten() {
             if let Some(format) = told(&bytes) {
                 return whole(bytes.into(), Some(format));
