@@ -991,9 +991,9 @@ mod tests {
             })
         );
         std::fs::write(&file, "a\nb\nc\nd\n").unwrap();
-        // a name git would read as a pattern matches only itself
-        std::fs::write(dir.join("n*.md"), "x\n").unwrap();
-        assert!(sh(&["add", "--", "note.md", ":(literal)n*.md"]));
+        // a name git would read as a pattern matches only itself (brackets: Windows has no `*` in names)
+        std::fs::write(dir.join("n[o]te.md"), "x\n").unwrap();
+        assert!(sh(&["add", "--", "note.md", ":(literal)n[o]te.md"]));
         assert!(sh(&["commit", "-q", "-m", "init"]));
         let marks = |path: &Path| {
             let diffs = run(path).expect("in a repo");
@@ -1012,7 +1012,7 @@ mod tests {
         );
         std::fs::write(&file, "a\nb\nc\nD\n").unwrap();
         assert_eq!(marks(&file), [(4, m(Unstaged, Modified))], "unstaged only");
-        assert_eq!(marks(&dir.join("n*.md")), [], "the pattern's own file");
+        assert_eq!(marks(&dir.join("n[o]te.md")), [], "the pattern's own file");
         std::fs::write(&file, "a\nB\nc\nd\n").unwrap();
         assert!(sh(&["add", "note.md"]));
         assert_eq!(marks(&file), [(2, m(Staged, Modified))], "staged only");
@@ -1077,7 +1077,11 @@ mod tests {
         );
         assert!(may_have_commits(Some(&file)));
         let top = top(Some(&file), &hash[..8]).unwrap();
-        assert_eq!(top, fs::canonicalize(&dir).unwrap());
+        // both resolved: on Windows git writes `C:/…`, and `canonicalize` `\\?\C:\…`
+        assert_eq!(
+            fs::canonicalize(top).unwrap(),
+            fs::canonicalize(&dir).unwrap()
+        );
 
         assert_eq!(since(&file, &hash).as_deref(), Some(""));
         std::fs::write(&file, "new\na\nB\nc\nd\nE\n").unwrap();

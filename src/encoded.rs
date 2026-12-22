@@ -760,6 +760,12 @@ pub(crate) mod tests {
     /// Long texts of what nearly is any of them are read in time to their length.
     #[test]
     fn hostile_text_is_quick() {
+        // scaled to the build: CI's runners take over 20 s for all of it unoptimized
+        let size = if cfg!(debug_assertions) {
+            512 << 10
+        } else {
+            4 << 20
+        };
         let start = std::time::Instant::now();
         for part in [
             BEGIN,
@@ -777,7 +783,7 @@ pub(crate) mod tests {
             "c29tZSB3b3Jkcywg ",
             "9f86d081884c7d65 ",
         ] {
-            let text = part.repeat((4 << 20) / part.len());
+            let text = part.repeat(size / part.len());
             for found in find(&text) {
                 assert!(found.range.end <= text.len());
             }

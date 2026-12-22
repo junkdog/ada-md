@@ -1289,9 +1289,15 @@ mod tests {
     /// 6 s, each value's line counted from the line's start.
     #[test]
     fn a_long_line_of_many_values_is_quick() {
-        let text = format!("[{}\n", "{\"a\":1},".repeat(500_000));
-        let colored = format!("\x1b[1m[\x1b[0m{}\n", "{\"a\":1},".repeat(500_000));
-        let hashes = format!("{}\n", "9d552f3 ".repeat(1_000_000));
+        // scaled to the build: CI's runners take over 2 s for all of it unoptimized
+        let n = if cfg!(debug_assertions) {
+            62_500
+        } else {
+            500_000
+        };
+        let text = format!("[{}\n", "{\"a\":1},".repeat(n));
+        let colored = format!("\x1b[1m[\x1b[0m{}\n", "{\"a\":1},".repeat(n));
+        let hashes = format!("{}\n", "9d552f3 ".repeat(2 * n));
         for (path, text) in [("a.log", text), ("-", colored), ("b.log", hashes)] {
             let mut state = loaded(path, &text, 80, 24);
             let doc_gen = state.doc.as_ref().unwrap().generation;
