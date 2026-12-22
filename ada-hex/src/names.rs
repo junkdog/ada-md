@@ -187,6 +187,19 @@ mod tests {
             // OpenSSL's and OpenLDAP's
             ("1.2.156.10197.1.104.1", "sm4-ecb"),
             ("1.2.840.113556.1.4.221", "sAMAccountName"),
+            // ones `dumpasn1.cfg` has wrong, and some beside them
+            ("1.2.410.200004.1.4", "seedCBC"),
+            ("1.2.410.200004.1.5", "seedCFB"),
+            ("1.2.410.200004.1.6", "seedOFB"),
+            ("1.2.840.113549.1.9.16.0.7", "id-mod-ets-eSigPolicy-88"),
+            ("1.2.840.113549.1.9.16.0.8", "id-mod-ets-eSigPolicy-97"),
+            ("1.3.6.1.5.5.7.5.2", "id-regInfo"),
+            ("1.3.6.1.5.5.7.5.2.1", "utf8Pairs"),
+            ("1.3.6.1.5.5.7.10.6", "id-aca-encAttrs"),
+            ("1.3.6.1.5.5.7.10.7", "id-aca-wlanSSID"),
+            ("1.3.6.1.5.5.7.9", "personalData"),
+            ("1.3.6.1.5.5.7.11", "id-qcs"),
+            ("2.5.4.28", "preferredDeliveryMethod"),
             // an enterprise number, its first and its last line of a stride
             ("1.3.6.1.4.1.311", "Microsoft"),
             ("1.3.6.1.4.1.63", "Apple Computer, Inc."),

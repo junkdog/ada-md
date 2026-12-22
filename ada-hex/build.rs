@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::path::Path;
 use std::{env, fs};
 
-/// The lists, the first to name an identifier winning.
+/// The lists, the first to name an identifier winning, after `RIGHT`.
 const DUMPASN1: &str = "assets/dumpasn1.cfg";
 const LISTS: [&str; 3] = [
     "assets/iana.txt",
@@ -16,6 +16,30 @@ const LISTS: [&str; 3] = [
 ];
 /// Line `n` is the organization with the private enterprise number `n`.
 const ENTERPRISES: &str = "assets/enterprises.txt";
+
+/// The right names of identifiers that `dumpasn1.cfg`, kept as its author has it, names wrongly, and where
+/// they are from.
+const RIGHT: [(&str, &str); 10] = [
+    // OpenSSL's: the file has the two the other way round
+    ("1.2.410.200004.1.5", "seedCFB"),
+    ("1.2.410.200004.1.6", "seedOFB"),
+    // IANA's: the file has the name of the one before it
+    ("1.2.840.113549.1.9.16.0.8", "id-mod-ets-eSigPolicy-97"),
+    // RFC 5126
+    ("1.2.840.113549.1.9.16.5.1", "id-spq-ets-uri"),
+    // RFC 4211: `utf8Pairs` is the one under it
+    ("1.3.6.1.5.5.7.5.2", "id-regInfo"),
+    // RFC 5755: `wlanSSID` is 7
+    ("1.3.6.1.5.5.7.10.6", "id-aca-encAttrs"),
+    // RFC 3739: `personalData` is 1.3.6.1.5.5.7.9
+    ("1.3.6.1.5.5.7.11", "id-qcs"),
+    // RFC 4387
+    ("1.3.6.1.5.5.7.48.7", "id-ad-http-crls"),
+    // X.520
+    ("2.5.4.28", "preferredDeliveryMethod"),
+    // RFC 4523
+    ("2.5.6.16", "certificationAuthority"),
+];
 
 /// A place in `enterprises.txt` is kept for every so many lines.
 const STRIDE: usize = 64;
@@ -38,6 +62,9 @@ fn main() {
         fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"))
     };
     let mut names = Names::new();
+    for (oid, name) in RIGHT {
+        add(&mut names, value_of(oid.split('.')).expect(oid), name);
+    }
     dumpasn1(&read(DUMPASN1), &mut names);
     assert!(names.len() > 2800, "{} names in {DUMPASN1}", names.len());
     for file in LISTS {

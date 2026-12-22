@@ -10,7 +10,8 @@ The names of object identifiers are from the lists in assets/, each with its own
   openldap.txt      from OpenLDAP's schemas                       OpenLDAP Public License 2.8
 
 All but dumpasn1.cfg are changed from their sources: each keeps only the identifiers and a name for each. The
-binary merges the lists and gives a few of the names in US spelling.
+binary merges the lists, has names of its own for a few that dumpasn1.cfg has wrong (RIGHT in build.rs), and
+gives a few of the names in US spelling.
 
 
 ===== assets/dumpasn1.cfg
