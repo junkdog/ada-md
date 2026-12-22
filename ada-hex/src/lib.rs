@@ -130,10 +130,6 @@ fn decode<'a>(
         Some(As::Format(format)) => Some(format),
         None => None,
     };
-    let blocks = |text: &[u8]| (wanted != Some(Format::Cbor)).then(|| blocks(text))?;
-    if let Some((bytes, parts)) = blocks(input) {
-        return (bytes.into(), parts, Some(Format::Asn1));
-    }
     let told = |bytes: &[u8]| match wanted {
         Some(format) => {
             let tree = format.read(bytes);
@@ -141,8 +137,13 @@ fn decode<'a>(
         }
         None => Format::detect(bytes),
     };
+    // before the PEM in it: an item may hold some as text, a CBOR map a bundle of certificates
     if let Some(format) = told(input) {
         return whole(input.into(), Some(format));
+    }
+    let blocks = |text: &[u8]| (wanted != Some(Format::Cbor)).then(|| blocks(text))?;
+    if let Some((bytes, parts)) = blocks(input) {
+        return (bytes.into(), parts, Some(Format::Asn1));
     }
     // the text of bytes, when they are what is looked for
     if input.is_ascii() && !input.is_empty() {

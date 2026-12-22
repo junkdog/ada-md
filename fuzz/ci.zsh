@@ -154,8 +154,9 @@ lang_list() {
 # fraction of what only the others did. They build into target/notc, so neither build's flags rebuild
 # the other's dependencies. `reparse` (RLD-004) is built so as a markdown target like `render`, without
 # a measurement of its own: its oracle compares whole debug prints, where the compare hooks cost most. So is
-# `markdown` (PAR-025), the parser alone.
-NOTC=(tokens session print render reparse markdown)
+# `markdown` (PAR-025), the parser alone, and `view`, 60% of whose time they were (2026-12-22), with a
+# dictionary and seeds for what they would find.
+NOTC=(tokens session print render reparse markdown view)
 
 binary() {
   if (( ${NOTC[(Ie)$1]} )); then
@@ -238,7 +239,8 @@ flags() {
     diagram) args=(-dict=diagram.dict) ;;
     stream|tokens) args=(-dict=tokens.dict -max_len=65536) ;;
     images) args=(-dict=images.dict -max_len=65536) ;;
-    probe|view) args=(-max_len=4096) ;;
+    probe) args=(-max_len=4096) ;;
+    view) args=(-dict=view.dict -max_len=8192) ;;
     sixel) args=(-max_len=8192) ;;
     roots) args=(-max_len=1024) ;;
     # a target added since, until it has a row: its own dictionary if it has one

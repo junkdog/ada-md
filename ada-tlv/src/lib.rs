@@ -4,7 +4,7 @@
 //
 // One [`Reader`] walks both formats, as each can hold the other's items: a certificate in a COSE header's
 // byte string. A string is tried as an item once, and its items dropped when it isn't one, so nested
-// strings that nearly are items take time in their length, not twice it a level (`fuzz_targets/tlv.rs`).
+// strings that nearly are items take time in their length, not twice it a level (`fuzz_targets/view.rs`).
 
 use std::fmt;
 use std::ops::Range;

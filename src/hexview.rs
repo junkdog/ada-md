@@ -191,7 +191,7 @@ fn holds_items(path: &Path, text: &[u8]) -> bool {
     }
     std::str::from_utf8(text).is_ok_and(|text| match items {
         true => encoded::is_items(text),
-        false => encoded::pem_blocks(text).next().is_some(),
+        false => encoded::has_pem(text.as_bytes()),
     })
 }
 
@@ -552,11 +552,20 @@ pub(crate) mod tests {
             x509.replace("MBEC", "MBAC"),
             x509.replace("-----BEGIN", "> -----BEGIN"),
             format!("{}{pem}", "Some words.\n".repeat(BEFORE_PEM / 12 + 1)),
+            // one block in a line, which `ada-hex` doesn't read, and one cut
+            format!(
+                "some words -----BEGIN X-----\n{der}\n-----END X-----\n-----BEGIN Y-----\nMBE\n"
+            ),
         ] {
             assert!(!holds("-", &text) && !holds("a.pem", &text));
         }
         // all of it encoded, whatever it's called, but not when there is more than a tree is made of
         assert!(holds("a.txt", der) && holds("-", der));
+        // `ada-hex` reads what ada takes for items: a form feed is a blank to both, and a no-break
+        // space to neither
+        let fed = format!("\x0c{der}\x0c\n");
+        assert!(holds("-", &fed) && view_of("-", fed.as_bytes()).contains("SEQUENCE"));
+        assert!(!holds("-", &format!("{der}{}\u{a0}", "\n".repeat(9 << 10))));
         let long = pem.clone() + &" ".repeat(MAX_TEXT);
         assert!(!holds("a.pem", &long));
         // -l says what the file is

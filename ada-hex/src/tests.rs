@@ -201,6 +201,25 @@ fn a_long_file_is_hex_alone() {
     assert_eq!(text.lines().count(), 2 + long.len().div_ceil(16));
 }
 
+#[test]
+fn an_item_that_holds_pem_shows_whole() {
+    // {"c": a bundle}, whose second block starts a line of its own
+    let block = "-----BEGIN X-----\nMAMCAQU=\n-----END X-----\n";
+    let bundle = block.repeat(2);
+    let mut input = vec![0xa1, 0x61, b'c', 0x78, bundle.len() as u8];
+    input.extend(bundle.bytes());
+    for wanted in ["", "cbor"].map(As::named) {
+        let text = plain("bundle", &input, wanted);
+        assert!(text.starts_with("bundle  CBOR  "), "{text}");
+    }
+    // the bundle by itself is its blocks
+    let text = plain("bundle", bundle.as_bytes(), None);
+    assert!(
+        text.starts_with("bundle  ASN.1 in PEM  10 bytes\n"),
+        "{text}"
+    );
+}
+
 /// The view of `input` reads back: its links lead to lines and bytes that are there, and back.
 fn check(name: &str, input: &[u8], wanted: Option<As>) {
     let mut out = Vec::new();

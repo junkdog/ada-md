@@ -13,18 +13,35 @@
 //! is found encoded in it (ACT-007) is in order and apart, and reads again by itself as it was found; and
 //! when all of it is a certificate or the like (ACT-010), its start says that it may be.
 //!
+//! Where the crates meet:
+//!   - an item's bytes, where ada tints them, are digits and the character of the same byte, and the first
+//!     one's digits link back to the item
+//!   - the input, and a `SEQUENCE` around it, written as hex, base64 and PEM (`written`) are found in a line,
+//!     read back as they were, open as a view when they are all of a file, and show as the bytes themselves do
+//!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
+//!     been from its start, and shows as items, not as the hex of a text
+//!   - a view prints, and `ada-hex` alone writes the same text without its colors
+//!
 //! ```zsh
-//! cargo +nightly fuzz run -s none -a view -- -max_len=4096
+//! cargo +nightly fuzz run -s none -a view -- -dict=fuzz/view.dict -max_len=8192
 //! ```
 
 #![no_main]
 
-use ada::encoded::{self, Found, Holds};
+use std::path::Path;
+use std::sync::Once;
+
+use ada::encoded::{self, Form, Found, Holds};
+use ada::filetype::FileType;
 use ada::hexview;
 use ada::highlight::{SyntaxTheme, highlight};
+use ada::layout::{LayoutParams, LineNumbers, TableMode};
+use ada::print::{self, Options};
+use ada::theme::Theme;
+use ada_hex::ansi::Ansi;
 use ada_hex::view::{self, To, Writer};
 use ada_hex::{As, show};
-use ada_tlv::{Format, MAX_DEPTH, base64, hex, pem};
+use ada_tlv::{Format, MAX_DEPTH, base64, cbor, hex, pem};
 use libfuzzer_sys::fuzz_target;
 
 fn tree(input: &[u8], format: Format) {
@@ -98,18 +115,253 @@ fn views(input: &[u8], theme: &SyntaxTheme) {
         let text = String::from_utf8(out).unwrap();
         let header = view::header(&text).unwrap();
         let lines: Vec<&str> = text[header.len..].split_terminator('\n').collect();
-        for line in &lines {
+        for (n, line) in lines.iter().enumerate() {
             let fields = view::fields(line);
             assert!(!fields.text.contains(char::is_control), "{line:?}");
             for link in fields.links() {
                 let at = match link.to {
                     To::Line(line) => line,
-                    To::Bytes(bytes) => header.bytes.unwrap().line_of(bytes.start),
+                    To::Bytes(bytes) => {
+                        let shown = header.bytes.unwrap();
+                        tinted(&lines, shown, &bytes, n as u32);
+                        shown.line_of(bytes.start)
+                    }
                 };
                 assert!((at as usize) < lines.len(), "{line:?}");
             }
         }
         document(&text, theme);
+        // `ada-hex` alone: the same lines, less the blanks at their ends
+        let mut plain = Vec::new();
+        show(
+            "in\x1bput.der",
+            input,
+            wanted,
+            &mut Ansi::new(&mut plain, false),
+        )
+        .unwrap();
+        let plain = String::from_utf8(plain).unwrap();
+        let plain: Vec<&str> = plain.split_terminator('\n').collect();
+        assert_eq!(plain.len(), lines.len());
+        for (plain, line) in plain.iter().zip(&lines) {
+            assert_eq!(*plain, view::fields(line).text.trim_end_matches(' '));
+        }
+    }
+}
+
+/// An item's bytes, which line `from` links to, are where ada tints them: on each line digits and the
+/// character of the same bytes, no more of them than the item has; and the first one leads back.
+fn tinted(lines: &[&str], shown: view::Geometry, item: &view::Bytes, from: u32) {
+    let [_, end] = item.ends();
+    let (first, last) = (shown.line_of(item.start), shown.line_of(end - 1));
+    let mut count = 0;
+    for n in first..=last {
+        let text = view::fields(lines[n as usize]).text;
+        let [digits, characters] = shown.columns(n, item.start..end).unwrap();
+        let digits = &text[digits.0 as usize..digits.1 as usize];
+        let characters = &text.as_bytes()[characters.0 as usize..characters.1 as usize];
+        let bytes = hex::decode(digits.as_bytes()).unwrap();
+        let as_shown = |&b: &u8| if matches!(b, b' '..=b'~') { b } else { b'.' };
+        assert!(
+            bytes.iter().map(as_shown).eq(characters.iter().copied()),
+            "{item:?}: {text:?}"
+        );
+        count += bytes.len() as u64;
+    }
+    assert_eq!(count, end - item.start, "{item:?}");
+    // an error's place is no item's
+    if item.header > 0 {
+        let at = shown.columns(first, item.start..item.start + 1).unwrap()[0].0;
+        let mut back = view::fields(lines[first as usize]).links();
+        assert!(
+            back.any(|l| l.start == at && l.to == To::Line(from)),
+            "{item:?} from line {from}"
+        );
+    }
+}
+
+/// `ada-hex`'s view of `input`, told by nothing but its bytes.
+fn view_of(input: &[u8]) -> String {
+    let mut out = Vec::new();
+    show("bytes", input, None, &mut Writer::new(&mut out)).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+/// `text` in lines of `width` bytes.
+fn in_lines(text: &str, width: usize) -> String {
+    let lines: Vec<&str> = (text.as_bytes().chunks(width))
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect();
+    lines.join("\n")
+}
+
+fn to_base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in bytes.chunks(3) {
+        let n = (0..3).fold(0, |n, i| {
+            n << 8 | u32::from(three.get(i).copied().unwrap_or(0))
+        });
+        for i in 0..4 {
+            out.push(match i <= three.len() {
+                true => char::from(LETTERS[(n >> (18 - 6 * i)) as usize & 63]),
+                false => '=',
+            });
+        }
+    }
+    out
+}
+
+/// `bytes`, one item, as the texts that write them: each is found in a line, reads back, is told for a file
+/// of items, and shows as the bytes do.
+fn written(bytes: &[u8]) {
+    let format = match Format::detect(bytes) {
+        Some(format) if bytes.len() >= 16 => format,
+        _ => return,
+    };
+    let view = view_of(bytes);
+    let holds = match format {
+        Format::Asn1 => Holds::Asn1,
+        // fewer are as often a digest
+        Format::Cbor if cbor::read(bytes).items.len() > 2 => Holds::Cbor,
+        Format::Cbor => return,
+    };
+    // what a digest's length says of CBOR in a file (`encoded::is_items`)
+    let digest = holds == Holds::Cbor && [16, 20, 28, 32, 48, 64].contains(&bytes.len());
+
+    let reads = |text: &str, form: Form| {
+        let decoded = encoded::decode(text).unwrap_or_else(|| panic!("{form:?}: {text:?}"));
+        assert_eq!((decoded.form, decoded.holds), (form, holds), "{text:?}");
+        assert!(decoded.bytes == bytes, "{form:?}: {text:?}");
+    };
+    let in_a_line = |text: &str, form: Form| {
+        let line = format!("12:00 INFO body=\"{text}\", done\n");
+        let found = encoded::find(&line);
+        let at = 17..17 + text.len();
+        assert!(
+            (found.iter())
+                .any(|f| f.range == at && (f.form, f.holds, f.len) == (form, holds, bytes.len())),
+            "{found:?} in {line:?}"
+        );
+    };
+    // all told, and one of `forms`, by the input's length, shown: a view takes the longest
+    let is_file = |text: &str, form: usize, forms: usize| {
+        // the text itself may read as an item, by a rare chance
+        if Format::detect(text.as_bytes()).is_none() {
+            assert_eq!(encoded::is_items(text), !digest, "{text:?}");
+            if bytes.len() % forms == form {
+                assert!(view_of(text.as_bytes()) == view, "{text:?}");
+            }
+        }
+    };
+
+    let digits: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    in_a_line(&digits.concat(), Form::Hex);
+    in_a_line(&digits.join(":"), Form::Hex);
+    let rows: Vec<String> = digits.chunks(16).map(|row| row.join(" ")).collect();
+    let texts = [
+        digits.concat(),
+        in_lines(&digits.concat(), 64),
+        digits.join(" "),
+        digits.join(":"),
+        format!("0x{}", digits.join(", 0x")),
+        rows.join("\n"),
+    ];
+    for (form, text) in texts.iter().enumerate() {
+        reads(text, Form::Hex);
+        is_file(text, form, texts.len());
+    }
+
+    let text = to_base64(bytes);
+    let has = |of: fn(&u8) -> bool| text.as_bytes().iter().any(of);
+    // hex is tried first, and base64 in one case is a name
+    let told = hex::decode(text.as_bytes()).is_none()
+        && has(u8::is_ascii_uppercase)
+        && has(u8::is_ascii_lowercase);
+    if told {
+        in_a_line(&text, Form::Base64);
+        let texts = [text.clone(), in_lines(&text, 64), in_lines(&text, 76)];
+        for (form, text) in texts.iter().enumerate() {
+            reads(text, Form::Base64);
+            is_file(text, form, texts.len());
+        }
+    }
+
+    if format == Format::Asn1 {
+        let block = |end: &str| {
+            let body = in_lines(&text, 64).replace('\n', end);
+            format!("-----BEGIN X Y-----{end}{body}{end}-----END X Y-----")
+        };
+        for end in ["\n", "\r\n", "\\n"] {
+            reads(&block(end), Form::Pem);
+            in_a_line(&block(end), Form::Pem);
+        }
+        assert!(pem::starts_der(block("\n").as_bytes()));
+        let after = format!("Certificate:\n  of: x\n{}\n", block("\n"));
+        assert!(encoded::begins_pem(after.as_bytes()));
+        taken(after.as_bytes(), Some(&["-", "a.pem", "a.crt", "NOTES"]));
+    }
+}
+
+/// What ada hands to `ada-hex` for what is written in it: a text that may be so from its start, and that
+/// `ada-hex` then reads as items. `sure` names files it's taken from.
+fn taken(input: &[u8], sure: Option<&[&str]>) {
+    // the rules ask whether the program is there: a file of its name does
+    static PROGRAM: Once = Once::new();
+    PROGRAM.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("ada-fuzz-view-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        std::fs::write(dir.join("ada-hex"), "").expect("scratch file");
+        // SAFETY: the first input's, and libFuzzer runs inputs on one thread
+        unsafe { std::env::set_var("PATH", dir) };
+    });
+    for name in ["-", "a.pem", "a.KEY", "a.crt", "a.md", "a.log", "NOTES"] {
+        let path = Path::new(name);
+        let _ = hexview::takes(path, input, None);
+        let takes = hexview::takes_text(path, input, None);
+        if sure.is_some_and(|names| names.contains(&name)) {
+            assert!(takes, "{name}: {:?}", String::from_utf8_lossy(input));
+        }
+        if takes {
+            assert!(hexview::may_take_text(path, input, None), "{name}");
+            let mut out = Vec::new();
+            show(name, input, None, &mut Writer::new(&mut out)).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            let title = text[view::header(&text).unwrap().len..].lines().next();
+            let title = title.unwrap_or_default();
+            assert!(
+                title.contains("  ASN.1") || title.contains("  CBOR"),
+                "{name}: {title:?}"
+            );
+        }
+    }
+}
+
+/// The view `text` printed, wrapped and cut, at a width of its own.
+fn printed(text: &str, theme: &Theme) {
+    let doc = hexview::doc(&text.into());
+    for code_wrap in [true, false] {
+        let params = LayoutParams {
+            width: (text.len() % 160) as u16 + 1,
+            max_width: None,
+            table_mode: TableMode::Auto,
+            properties: Default::default(),
+            code_wrap,
+            code_labels: false,
+            bare: text.len() & 1 == 0,
+            line_numbers: LineNumbers::Code,
+            glyphs_gen: theme.glyphs.generation(),
+            images: None,
+        };
+        let opts = Options {
+            align: None,
+            rows: Some(200),
+            images: None,
+            matches: None,
+            gutter: None,
+        };
+        let out = print::render(&doc, theme, FileType::VIEW.params(params), opts);
+        assert!(!out.contains('\u{fffd}') || text.contains('\u{fffd}'));
     }
 }
 
@@ -150,7 +402,11 @@ fn encoded_in(text: &str) {
 
 fuzz_target!(|data: &[u8]| {
     thread_local! {
-        static THEME: SyntaxTheme = SyntaxTheme::new(&ada::theme::Theme::builtin().syntax);
+        static THEME: (Theme, SyntaxTheme) = {
+            let theme = Theme::builtin();
+            let syntax = SyntaxTheme::new(&theme.syntax);
+            (theme, syntax)
+        };
     }
     for format in [Format::Asn1, Format::Cbor] {
         tree(data, format);
@@ -163,12 +419,22 @@ fuzz_target!(|data: &[u8]| {
         base64::decode(data),
         hex::decode(data),
     );
-    THEME.with(|theme| {
-        views(data, theme);
+    written(data);
+    // a SEQUENCE around the input, whatever that is: told by its length alone
+    let mut around = vec![0x30, 0x82];
+    around.extend((data.len() as u16).to_be_bytes());
+    around.extend(data);
+    written(&around);
+    taken(data, None);
+    THEME.with(|(theme, syntax)| {
+        views(data, syntax);
+        printed(&view_of(data), theme);
         if let Ok(text) = std::str::from_utf8(data) {
             encoded_in(text);
-            document(text, theme);
-            document(&format!("{}{text}", view::MAGIC), theme);
+            document(text, syntax);
+            let claimed = format!("{}{text}", view::MAGIC);
+            document(&claimed, syntax);
+            printed(&claimed, theme);
         }
     });
 });

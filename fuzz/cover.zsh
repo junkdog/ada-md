@@ -33,11 +33,13 @@
 #                                         then their new inputs, and the seeds, that add to the corpus's
 #                                         features are copied into it. Findings and logs in out/cover/NAME/
 #
-# SPEC is a target (`session`: corpus/session) or `tokens:LANG` (corpus/tokens-LANG, run as
-# ADA_FUZZ_LANGS=LANG, as lang.zsh's). A run's lists, logs, picks and replay findings are in target/cover/NAME/
+# SPEC is a target (`session`: corpus/session), `tokens:LANG` (corpus/tokens-LANG, run as
+# ADA_FUZZ_LANGS=LANG, as lang.zsh's) or `session:view` (corpus/session-view, run as ADA_FUZZ_VIEW=1: only
+# documents that are `ada-hex`'s views or hold encoded bytes; its inputs mean the same to `session`, so
+# they can be copied into its corpus). A run's lists, logs, picks and replay findings are in target/cover/NAME/
 # until the next (its control files are removed at the end: print's are 5 GB); an input that failed in a
 # replay is a finding (`failed:` in its cover log). Each command builds the target first, as CI does
-# (`ci.zsh build`: `tokens`, `session`, `print`, `render`, `reparse` and `markdown` without trace-compares, F-019, F-021;
+# (`ci.zsh build`: `tokens`, `session`, `print`, `render`, `reparse`, `markdown` and `view` without trace-compares, F-019, F-021;
 # COVER_BUILD=0 skips it). Timers: an input times
 # out after COVER_INPUT_TIMEOUT seconds (30, as the rounds' -timeout), and runs over 3072 MB of RSS
 # (COVER_RSS_MB) as an OOM; a smoke's worker still running COVER_STOP_GRACE seconds (60) after the SIGTERM
@@ -71,13 +73,14 @@ setup() {
   local cut=${f[(i)--]}
   (( cut <= ${#f} )) || die "no target $t"
   args=(${f[1,cut-1]}) extra=(${f[cut+1,-1]})
-  if [[ -n $lang ]]; then
-    name=$t-$lang
-    export ADA_FUZZ_LANGS=$lang
-  else
-    name=$t
-    unset ADA_FUZZ_LANGS
-  fi
+  name=$t${lang:+-$lang}
+  unset ADA_FUZZ_LANGS ADA_FUZZ_VIEW
+  case $t:$lang in
+    *:) ;;
+    session:view) export ADA_FUZZ_VIEW=1 ;;
+    tokens:*) export ADA_FUZZ_LANGS=$lang ;;
+    *) die "$1: only session:view and tokens:LANG" ;;
+  esac
   corpus=corpus/$name
   bin=$(zsh $F/ci.zsh binary $t)
   W=target/cover/$name

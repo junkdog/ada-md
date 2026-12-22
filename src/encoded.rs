@@ -143,7 +143,8 @@ impl Decoded {
 
 /// What `text`, all of it but the blanks around it, holds encoded.
 pub fn decode(text: &str) -> Option<Decoded> {
-    let text = text.trim();
+    // the blanks the decoders pass over, `ada-hex`'s too: a file is handed to it as it is
+    let text = text.trim_ascii();
     pem_block(text)
         .or_else(|| token(text))
         .or_else(|| hex_bytes(text))
@@ -152,9 +153,9 @@ pub fn decode(text: &str) -> Option<Decoded> {
 
 /// All of `text`, as [`decode`] reads it: base64 or hex over several lines is known by nothing else.
 pub fn whole(text: &str) -> Option<Found> {
-    let start = text.len() - text.trim_start().len();
+    let start = text.len() - text.trim_ascii_start().len();
     let decoded = decode(text)?;
-    Some(decoded.found(start..start + text.trim().len()))
+    Some(decoded.found(start..start + text.trim_ascii().len()))
 }
 
 /// The lengths of digests, in bytes: MD5's, SHA-1's and SHA-2's.
@@ -209,8 +210,14 @@ pub fn may_be_items(start: &[u8]) -> bool {
 
 /// Whether `text` starts as PEM does and has DER in a block.
 fn is_pem(text: &[u8]) -> bool {
+    pem::starts_der(text) && has_pem(text)
+}
+
+/// Whether `text` has DER in a block of PEM on lines of its own, as `ada-hex` reads them: not one in a line,
+/// which [`find`] finds too.
+pub fn has_pem(text: &[u8]) -> bool {
     let der = |block: &pem::Block| Format::detect(&block.bytes) == Some(Format::Asn1);
-    pem::starts_der(text) && pem::blocks(text).iter().any(der)
+    pem::blocks(text).iter().any(der)
 }
 
 /// Whether a line of `text` begins a block of PEM that may be DER.
@@ -228,9 +235,12 @@ pub fn find(text: &str) -> Vec<Found> {
         return Vec::new();
     }
     // the surer first, which what overlaps them gives way to: a token's parts are base64, and so
-    // is a digest
+    // is a digest. But a whole item or JSON is surer than the hex in it, which its zeros may be:
+    // `/8AAAAAAAAAAAAAAA/`
+    let (texts, items): (Vec<_>, Vec<_>) =
+        (base64s(text).into_iter()).partition(|found| found.holds == Holds::Text);
     let mut found: Vec<Found> = pem_blocks(text).collect();
-    for more in [tokens(text), hexes(text), base64s(text)] {
+    for more in [tokens(text), items, hexes(text), texts] {
         found = merge(found, more);
     }
     found
@@ -545,6 +555,11 @@ pub(crate) mod tests {
         // a part of a path that isn't the last has no padding to its run
         let line = format!("/v1/items/{bare}/next");
         assert_eq!(found(&line), [(Form::Base64, Holds::Text, bare)]);
+        // an item's zeros between slashes are hex digits, but a part of it
+        let item = "MBkCAQUEFP////8AAAAAAAAAAAAAAAAA////";
+        assert!(hex_bytes("8AAAAAAAAAAAAAAAAA").is_some());
+        let line = format!("body=\"{item}\", done");
+        assert_eq!(found(&line), [(Form::Base64, Holds::Asn1, item)]);
         // a name that is base64 of text, and its value
         let line = "c29tZSB3b3JkcyBv=1";
         assert_eq!(found(line), [(Form::Base64, Holds::Text, &line[..16])]);

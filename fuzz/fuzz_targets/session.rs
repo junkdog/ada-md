@@ -12,8 +12,11 @@
 //! says stdin grew, until it says stdin ended (FEAT-027). `S` and the settings popup (`F2`, `,`)
 //! read a fuzzed config file, answered at once as the interactive loop does. The picker (`a`, a right
 //! click) hears through the keymap what it has open, and what it views must be made from the text it
-//! was picked in (ACT-002), but for a commit (ACT-005) and `ada-hex`'s view of encoded bytes (ACT-007),
-//! which the stub world makes up. The config
+//! was picked in (ACT-002), but for a commit (ACT-005), which the stub world makes up; encoded bytes
+//! (ACT-007) are shown as `ada-hex` writes their view, by its library. A document whose first byte is NUL
+//! is one of that code's ([`marked`]): the view of the bytes after it, a log with them in base64, hex and
+//! PEM, or a text that says it is a view. `ADA_FUZZ_VIEW=1` takes no other (`cover.zsh`'s `session:view`).
+//! The config
 //! file is never written: what `S` would write, and what the
 //! popup's `s` writes, must read back with nothing left to save. Every step is painted, and the rows
 //! kept on quit replay to the last frame. Nothing may panic. A `Graphics` intent sets the image encoder too, as the interactive loop does, so images
@@ -60,7 +63,7 @@ use ada::text::Tail;
 use ada::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use libfuzzer_sys::arbitrary::{self, Arbitrary, Result, Unstructured};
-use libfuzzer_sys::fuzz_target;
+use libfuzzer_sys::{Corpus, fuzz_target};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -427,6 +430,85 @@ fn shown(source: &Source) -> bool {
     (source.derived()).is_some_and(|d| run(d.action) || shown(&d.from))
 }
 
+/// `ada-hex`'s view of `bytes`, read as `format`, its name of it.
+fn view_of(name: &str, bytes: &[u8], format: &str) -> String {
+    let mut out = Vec::new();
+    let wanted = ada_hex::As::named(format);
+    ada_hex::show(
+        name,
+        bytes,
+        wanted,
+        &mut ada_hex::view::Writer::new(&mut out),
+    )
+    .expect("memory");
+    String::from_utf8(out).expect("a view is text")
+}
+
+/// The view `cmd` asks for of the bytes encoded in a document held (ACT-007), made as `Derived::derive`
+/// makes it but for running the program.
+fn encoded_view(cmd: &Cmd) -> Option<String> {
+    let Cmd::LoadDoc {
+        source, prepare, ..
+    } = cmd
+    else {
+        return None;
+    };
+    let made = source.derived().filter(|d| d.action == Action::Bytes)?;
+    let (_, text) = (prepare.origin.as_ref()).filter(|(from, _)| *from == made.from)?;
+    let decoded = ada::encoded::decode(&made.span_text(text).ok()?)?;
+    Some(view_of("bytes", &decoded.bytes, decoded.holds.format()))
+}
+
+/// The document of an input that starts with a NUL, which no text does: its next byte says which, and the
+/// rest, 2 KiB at most as a view is many times its bytes, is what it holds.
+fn marked(doc: &[u8]) -> Option<String> {
+    let [0, kind, bytes @ ..] = doc else {
+        return None;
+    };
+    let bytes = &bytes[..bytes.len().min(2 << 10)];
+    Some(match kind % 8 {
+        0..=3 => {
+            let format = ["", "asn1", "cbor", "hex"][usize::from(kind >> 3) % 4];
+            view_of("fuzz.der", bytes, format)
+        }
+        4 | 5 => {
+            let base64 = base64(bytes);
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            format!(
+                "12:00 INFO body={base64} done\n12:01 {{\"key\": \"{hex}\", \"n\": 1}}\n\
+                 -----BEGIN X-----\n{base64}\n-----END X-----\n12:02 \"-----BEGIN X-----\\n{base64}\\n\
+                 -----END X-----\\n\"\n"
+            )
+        }
+        // the bytes as text, encoded or not, and as a view's
+        6 => String::from_utf8_lossy(bytes).into_owned(),
+        _ => format!("{}{}", ada_hex::view::MAGIC, String::from_utf8_lossy(bytes)),
+    })
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in bytes.chunks(3) {
+        let n = (0..3).fold(0, |n, i| {
+            n << 8 | u32::from(three.get(i).copied().unwrap_or(0))
+        });
+        for i in 0..4 {
+            out.push(match i <= three.len() {
+                true => char::from(LETTERS[(n >> (18 - 6 * i)) as usize & 63]),
+                false => '=',
+            });
+        }
+    }
+    out
+}
+
+/// `ADA_FUZZ_VIEW=1`: only [`marked`] documents, on a corpus of their own.
+fn views_only() -> bool {
+    static ONLY: OnceLock<bool> = OnceLock::new();
+    *ONLY.get_or_init(|| std::env::var_os("ADA_FUZZ_VIEW").is_some())
+}
+
 /// The stub world's answer to a command, if it has one. `drawn`: the encoder draws images for a
 /// terminal's protocol, kitty, sixel or iTerm2.
 fn answer(
@@ -451,11 +533,17 @@ fn answer(
                 false => msg,
             }
         }
-        Cmd::LoadDoc {
-            source: path,
-            prepare,
-            ..
-        } => {
+        cmd @ Cmd::LoadDoc { .. } => {
+            let view = encoded_view(&cmd).map(Arc::from);
+            let doc = view.as_ref().unwrap_or(doc);
+            let Cmd::LoadDoc {
+                source: path,
+                prepare,
+                ..
+            } = cmd
+            else {
+                unreachable!("matched above");
+            };
             let msg = match u.int_in_range(0..=7)? {
                 0 => Msg::DocFailed {
                     path,
@@ -1055,9 +1143,12 @@ fn reach() -> bool {
 }
 
 /// How far a session got: the images it asked the probe and the decoder for, the ones that
-/// arrived decoded, and the kitty placeholders [`shows`] checked.
+/// arrived decoded, and the kitty placeholders [`shows`] checked; the encoded bytes picked to be
+/// viewed (ACT-007), and the messages after which an item's bytes were tinted (ACT-006).
 #[derive(Default)]
 struct Reach {
+    picked: u32,
+    tinted: u32,
     probes: u32,
     decodes: u32,
     ready: u32,
@@ -1094,10 +1185,13 @@ impl Drop for Session<'_> {
                 decodes,
                 ready,
                 placed,
+                picked,
+                tinted,
             } = self.reach;
             let proto = self.proto.map_or("none", Proto::name);
             eprintln!(
-                "reach {proto} probes={probes} decodes={decodes} ready={ready} placed={placed}"
+                "reach {proto} probes={probes} decodes={decodes} ready={ready} placed={placed} \
+                 picked={picked} tinted={tinted}"
             );
         }
     }
@@ -1141,6 +1235,22 @@ impl Session<'_> {
                 "picked: {msg:?}"
             );
         }
+        // and the bytes it offers are there, read again from their place
+        for cmd in cmds.iter().filter(|_| picked) {
+            let Cmd::LoadDoc {
+                source, prepare, ..
+            } = cmd
+            else {
+                continue;
+            };
+            let bytes = source.derived().is_some_and(|d| d.action == Action::Bytes);
+            assert!(
+                !bytes || prepare.origin.is_none() || encoded_view(cmd).is_some(),
+                "picked: {source:?}"
+            );
+            self.reach.picked += u32::from(bytes);
+        }
+        self.reach.tinted += u32::from(self.state.landed_bytes.is_some());
         // the input thread hears whether a change in the settings opened the theme list
         if listing {
             self.keymap.theme_list(self.state.outline.is_some());
@@ -1425,13 +1535,17 @@ fn doc_path(name: usize) -> PathBuf {
     world().dir.join(DOC_NAMES[name % DOC_NAMES.len()])
 }
 
-fuzz_target!(|data: &[u8]| {
+fuzz_target!(|data: &[u8]| -> Corpus {
     let [lo, hi, rest @ ..] = data else {
-        return;
+        return Corpus::Keep;
     };
     let len = usize::from(u16::from_le_bytes([*lo, *hi])).min(rest.len());
     let (doc, script) = rest.split_at(len);
-    let doc: Arc<str> = String::from_utf8_lossy(doc).into();
+    let doc: Arc<str> = match marked(doc) {
+        Some(doc) => doc.into(),
+        None if views_only() => return Corpus::Reject,
+        None => String::from_utf8_lossy(doc).into(),
+    };
     let mut u = Unstructured::new(script);
 
     let (w, h): (u16, u8) = u.arbitrary().unwrap_or((79, 23));
@@ -1526,7 +1640,7 @@ fuzz_target!(|data: &[u8]| {
     for _ in 0..MAX_OPS {
         if s.state.quit {
             s.kept();
-            return;
+            return Corpus::Keep;
         }
         // an exhausted `Unstructured` yields defaults forever, not errors
         if s.u.is_empty() {
@@ -1543,4 +1657,5 @@ fuzz_target!(|data: &[u8]| {
     s.settle();
     s.reach.placed += shows(s.term.screen(), s.screen.shown(), None, &s.sent);
     s.kept();
+    Corpus::Keep
 });

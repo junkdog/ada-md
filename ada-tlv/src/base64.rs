@@ -15,7 +15,7 @@ pub fn decode(text: &[u8]) -> Option<Vec<u8>> {
                 padding += 1;
                 continue;
             }
-            b' ' | b'\t' | b'\r' | b'\n' => continue,
+            b if b.is_ascii_whitespace() => continue,
             _ => return None,
         };
         if padding > 0 {
@@ -45,7 +45,8 @@ mod tests {
 
     #[test]
     fn decodes_both_alphabets() {
-        let cases: [(&str, &[u8]); 9] = [
+        let cases: [(&str, &[u8]); 10] = [
+            ("\x0c Zg==\x0c", b"f"),
             ("", b""),
             ("Zg==", b"f"),
             ("Zg", b"f"),

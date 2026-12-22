@@ -6,7 +6,7 @@ pub fn decode(text: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 2);
     let mut at = 0;
     while let Some(&b) = text.get(at) {
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b':' | b',') {
+        if b.is_ascii_whitespace() || matches!(b, b':' | b',') {
             at += 1;
             continue;
         }
@@ -29,6 +29,7 @@ mod tests {
         for text in [
             "3082ff",
             "30 82 FF\n",
+            "\x0c30 82 ff\x0c\n",
             "30:82:ff",
             "0x30, 0x82, 0xff",
             "0x3082ff",
