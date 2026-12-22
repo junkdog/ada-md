@@ -1,6 +1,6 @@
 //! CBOR (RFC 8949): its items' heads, and byte strings that hold CBOR or a certificate.
 
-use crate::{Error, Item, Reader, Tree, What, Why, check_depth};
+use crate::{Error, Item, MAX_DEPTH, Reader, Tree, What, Why, check_depth};
 
 /// What an item's head says it is. A length or a count is `None` when it is indefinite.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,7 +35,108 @@ pub fn read(input: &[u8]) -> Tree {
 
 /// Whether `input` is one item, its text UTF-8.
 pub fn is_one(input: &[u8]) -> bool {
-    Reader::new(input, true).reads_one(Reader::cbor)
+    lacks(input) == Some(0)
+}
+
+/// How many bytes at least `input` lacks of the one item it starts, its text UTF-8: none when it is all of it.
+/// `None` when it starts none, or goes on after one. Keeps no items, so it takes no memory by the input's length.
+pub fn lacks(input: &[u8]) -> Option<u64> {
+    // the containers around the item at `at`, under them the input, which holds one
+    let mut open = vec![Open::Items(1)];
+    let mut at = 0;
+    loop {
+        // one more than the depth of the item at `at`
+        let around = open.len();
+        let Some(top) = open.last_mut() else {
+            return (at == input.len()).then_some(0);
+        };
+        if *top == Open::Items(0) {
+            open.pop();
+            continue;
+        }
+        // each item to come takes a byte at least, and so does an end mark
+        let rest = |open: &[Open]| {
+            let least = open.iter().map(|of| match *of {
+                Open::Items(n) => n,
+                Open::Marked { .. } | Open::Parts { .. } => 1,
+            });
+            least.fold(0, u64::saturating_add)
+        };
+        if at == input.len() {
+            return Some(rest(&open));
+        }
+        if input[at] == BREAK {
+            match *top {
+                // a key without its value
+                Open::Items(_) | Open::Marked { odd: true, .. } => return None,
+                Open::Marked { .. } | Open::Parts { .. } => {}
+            }
+            open.pop();
+            at += 1;
+            continue;
+        }
+        if around > usize::from(MAX_DEPTH) {
+            return None;
+        }
+        let (item, header) = match head(input, at) {
+            Ok(read) => read,
+            Err(Error { why: Why::Cut, .. }) => return Some(rest(&open)),
+            Err(_) => return None,
+        };
+        at += usize::from(header);
+        match top {
+            Open::Items(n) => *n -= 1,
+            Open::Marked { map, odd } => *odd = *map && !*odd,
+            Open::Parts { text } => match item {
+                Head::Text(Some(_)) if *text => {}
+                Head::Bytes(Some(_)) if !*text => {}
+                _ => return None,
+            },
+        }
+        match item {
+            Head::Uint(_) | Head::Nint(_) | Head::Simple(_) | Head::Float(_) => {}
+            Head::Bytes(Some(n)) | Head::Text(Some(n)) => {
+                let left = &input[at..];
+                let len = usize::try_from(n).map_or(left.len(), |n| n.min(left.len()));
+                let past = n - len as u64;
+                if matches!(item, Head::Text(_))
+                    && let Err(e) = std::str::from_utf8(&left[..len])
+                    // cut inside a character
+                    && (past == 0 || e.error_len().is_some())
+                {
+                    return None;
+                }
+                if past > 0 {
+                    return Some(past.saturating_add(rest(&open)));
+                }
+                at += len;
+            }
+            Head::Bytes(None) => open.push(Open::Parts { text: false }),
+            Head::Text(None) => open.push(Open::Parts { text: true }),
+            Head::Array(Some(n)) => open.push(Open::Items(n)),
+            Head::Map(Some(n)) => open.push(Open::Items(n.saturating_mul(2))),
+            Head::Array(None) => open.push(Open::Marked {
+                map: false,
+                odd: false,
+            }),
+            Head::Map(None) => open.push(Open::Marked {
+                map: true,
+                odd: false,
+            }),
+            Head::Tag(_) => open.push(Open::Items(1)),
+        }
+    }
+}
+
+/// A container [`lacks`] is in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Open {
+    /// So many more items.
+    Items(u64),
+    /// Items up to an end mark: a map's `odd` ones are keys whose value is to come.
+    Marked { map: bool, odd: bool },
+    /// The parts of a string, up to an end mark.
+    Parts { text: bool },
 }
 
 /// The byte that ends an item of an indefinite length.
@@ -382,5 +483,74 @@ mod tests {
         let many = [0x9b, 255, 255, 255, 255, 255, 255, 255, 255, 1];
         assert_eq!(why(&many), Some((0, Why::Cut)));
         assert!(!is_one(&[0x61, 0xff]) && is_one(&[0x61, 0x61]));
+    }
+
+    /// ACT-025: what a cut start lacks.
+    #[test]
+    fn a_start_of_an_item() {
+        // two strings of three: the last, and nothing said of its length
+        assert_eq!(lacks(&[0x83, 0x61, 0x61, 0x61, 0x61]), Some(1));
+        // a string's end, and the item after it
+        assert_eq!(lacks(&[0x82, 0x65, 0x61]), Some(5));
+        assert_eq!(lacks(&[0x82, 0x19, 1]), Some(2));
+        // inside a character, or with one that is none
+        assert_eq!(lacks(&[0x62, 0xc3]), Some(1));
+        assert_eq!(lacks(&[0x62, 0xc3, 0x28]), None);
+        assert_eq!(lacks(&[0x63, 0xff]), None);
+        // an end mark to come, and one inside a pair
+        assert_eq!(lacks(&[0x9f, 1]), Some(1));
+        assert_eq!(lacks(&[0x81, 0xbf, 1, 2]), Some(1));
+        assert_eq!(lacks(&[0xbf, 1, 0xff]), None);
+        assert_eq!((lacks(&[0x5f, 0x41]), lacks(&[0x5f, 1])), (Some(2), None));
+        // as many items as 64 bits count, and twice as many
+        let many = [0xbb, 255, 255, 255, 255, 255, 255, 255, 255, 1];
+        assert_eq!(lacks(&many), Some(u64::MAX - 1));
+        // all of one, one that goes on, and none
+        assert_eq!((lacks(&[0x80]), lacks(&[0x80, 1])), (Some(0), None));
+        assert_eq!((lacks(&[]), lacks(&[0xff])), (Some(1), None));
+        // as deep as items are read
+        let deep = |n: usize| [vec![0x81; n], vec![1]].concat();
+        assert_eq!((lacks(&deep(63)), lacks(&deep(64))), (Some(0), None));
+    }
+
+    /// `lacks` against the reader that keeps the items, on inputs of tags, lengths and end marks.
+    #[test]
+    fn a_start_is_told_as_the_items_are_read() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        const LIKELY: [u8; 16] = [
+            0x81, 0x82, 0xa1, 0x9f, 0xbf, 0x5f, 0x7f, 0xff, 0x41, 0x61, 0x62, 0xc3, 0xa9, 0x01,
+            0x19, 0xd8,
+        ];
+        let mut whole = 0;
+        for _ in 0..200_000 {
+            let len = (next() % 16) as usize;
+            let input: Vec<u8> = (0..len)
+                .map(|_| match next() {
+                    r if r % 8 == 0 => (r >> 8) as u8,
+                    r => LIKELY[(r >> 8) as usize % LIKELY.len()],
+                })
+                .collect();
+            let read = Reader::new(&input, true).reads_one(Reader::cbor);
+            assert_eq!(is_one(&input), read, "{input:02x?}");
+            if !read {
+                continue;
+            }
+            whole += 1;
+            for end in 0..len {
+                let left = (len - end) as u64;
+                let lacks = lacks(&input[..end]);
+                assert!(
+                    lacks.is_some_and(|n| (1..=left).contains(&n)),
+                    "{lacks:?}, {end} of {input:02x?}"
+                );
+            }
+        }
+        assert!(whole > 1000, "{whole}");
     }
 }

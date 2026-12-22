@@ -46,8 +46,9 @@ use crate::source::Source;
 use crate::text::{Tail, Text};
 use crate::theme::{Glyphs, Theme};
 
+pub(crate) use effects::size_past;
 pub use effects::{
-    Effects, Head, MAX_DOC_BYTES, Shown, StdinRest, cut_to_head, editor_command, load_doc,
+    Effects, Head, Load, MAX_DOC_BYTES, Shown, StdinRest, cut_to_head, editor_command, load_doc,
     load_doc_head, osc52, read_capped,
 };
 pub use find::{Listing, Outline, OutlineEntry, Prompt, Search};
@@ -7214,7 +7215,7 @@ mod tests {
         std::fs::write(&path, b"ELF\0\0\x01").unwrap();
         let load = |forced| {
             let resolver = &crate::links::BuiltinResolver;
-            match load_doc(path.clone().into(), None, resolver, forced) {
+            match load_doc(path.clone().into(), None, resolver, forced).msg {
                 Msg::DocLoaded { text, .. } => text,
                 other => panic!("{other:?}"),
             }

@@ -8,11 +8,11 @@
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::{env, fs, thread};
+use std::process::{ChildStderr, ChildStdout, Command, Stdio};
+use std::{env, fs, iter, thread};
 
 use ada_hex::view::{self, Geometry, Line, Sink, Style, To, Writer};
-use ada_tlv::{Format, pem};
+use ada_tlv::{Format, pem, whole_chars};
 
 use crate::doc::{BlockKind, CodeLink, Doc, ImageSize, LinkId, LinkKind, LinkRef, content_hash};
 use crate::filetype::{self, FileType};
@@ -39,6 +39,10 @@ const LARGE: u64 = 1 << 20;
 
 /// The most text that is looked at for the bytes written in it (ACT-010): `ada-hex` makes no tree of more.
 const MAX_TEXT: usize = ada_hex::TREE_MAX;
+
+/// The bytes that tell what any file is, a tree's most and one more: a file of no more is told by all of it, and
+/// a longer one, which shows as hex alone, by so much of its start, however much of it was read.
+const TELLS: usize = MAX_TEXT + 1;
 
 /// How much of a text is looked at for a block of PEM after other text: `openssl` writes the numbers of a
 /// 4096-bit key out in 8 KB before its block.
@@ -155,18 +159,78 @@ impl Styles {
     }
 }
 
-/// Whether the file `path`, `bytes` of it read (all, or its start), shows as a view: one that `-l` asks one
-/// of, or one that isn't text or is DER in PEM, unless `-l` names a type. What only all of a text tells
-/// is [`takes_text`]'s.
+/// Whether the file `path`, all of whose bytes are `bytes`, shows as a view: one that `-l` asks one
+/// of, or one that isn't text or is DER in PEM, unless `-l` names a type. What is written in a text
+/// is [`takes_text`]'s, and a file read in part [`tell_start`]'s.
 pub fn takes(path: &Path, bytes: &[u8], forced: Option<FileType>) -> bool {
     if let Some(forced) = forced {
         return forced.view_format().is_some();
     }
-    let extension = path.extension().and_then(OsStr::to_str);
-    filetype::is_binary(bytes)
-        || Format::of_file(extension, bytes).is_some()
+    let format = match bytes.len() <= TELLS {
+        true => Format::of_file(extension(path), bytes),
+        false => Format::of_start(extension(path), &bytes[..TELLS], Some(bytes.len() as u64)),
+    };
+    format.is_some() || starts_view(bytes)
+}
+
+/// Whether the first bytes of a file say that it shows as a view, whatever comes after `start`.
+fn starts_view(start: &[u8]) -> bool {
+    filetype::is_binary(start)
         // text, which shows as it is without the program
-        || pem::starts_der(bytes) && program().is_some()
+        || pem::starts_der(start) && program().is_some()
+}
+
+fn extension(path: &Path) -> Option<&str> {
+    path.extension().and_then(OsStr::to_str)
+}
+
+/// What the file `path`, of `size` bytes when that is known, is told to be by its `start`, all of it or not
+/// (ACT-025): unsure when more of it may tell, up to `TELLS` bytes. A preview and a print a piece at a time
+/// read no more than a start, and it must show as the whole file does.
+pub fn tell_start(path: &Path, start: &[u8], size: Option<u64>, forced: Option<FileType>) -> Told {
+    let told = |view| if view { Told::View } else { Told::Text };
+    if forced.is_some() || size == Some(start.len() as u64) {
+        return told(takes(path, start, forced) || takes_text(path, start, forced));
+    }
+    if starts_view(start) {
+        return Told::View;
+    }
+    let start = &start[..start.len().min(TELLS)];
+    let may_be_text = || size.is_none_or(|size| size <= MAX_TEXT as u64);
+    if start.len() < TELLS
+        && (Format::may_be_cbor(start, size) || may_be_text() && may_take_text(path, start, forced))
+    {
+        return Told::Unsure;
+    }
+    told(Format::of_start(extension(path), start, size).is_some())
+}
+
+/// Whether the file `path` shows as a view, by its `start` or, where that doesn't tell, by as much `more` of it
+/// as does, read onto `start`: [`tell_start`]'s answer, never unsure.
+pub fn takes_start(
+    path: &Path,
+    start: &mut Vec<u8>,
+    more: &mut impl Read,
+    size: Option<u64>,
+    forced: Option<FileType>,
+) -> io::Result<bool> {
+    let mut told = tell_start(path, start, size, forced);
+    if told == Told::Unsure {
+        let left = TELLS - start.len();
+        more.take(left as u64).read_to_end(start)?;
+        // or it ended
+        let ended = (start.len() < TELLS).then_some(start.len() as u64);
+        told = tell_start(path, start, ended.or(size), forced);
+    }
+    Ok(told == Told::View)
+}
+
+/// Whether the file `path`, `bytes` of it read, is text that shows as a view for what is written in it: it
+/// shows as it is when `ada-hex` fails, as it does without one (ACT-026).
+pub fn is_written(path: &Path, bytes: &[u8], forced: Option<FileType>) -> bool {
+    forced.is_none()
+        && !filetype::is_binary(bytes)
+        && (pem::starts_der(bytes) || holds_items(path, bytes))
 }
 
 /// Whether the file `path`, all of whose bytes are `text`, shows as a view for what is written in it
@@ -184,7 +248,7 @@ pub fn may_take_text(path: &Path, start: &[u8], forced: Option<FileType>) -> boo
         && program().is_some()
 }
 
-/// What stdin is told to be by what was read of it so far, or by all of it (ACT-024).
+/// What a file or stdin is told to be by what was read of it so far, or by all of it (ACT-024, ACT-025).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Told {
     View,
@@ -209,17 +273,10 @@ pub fn tell(read: &[u8], ended: bool, forced: Option<FileType>) -> Told {
         },
         None if takes(path, whole_chars(read), None) => Told::View,
         None if read.len() < filetype::BINARY_SAMPLE => Told::Unsure,
-        // CBOR that starts with an array, a map or a tag, or bytes written as text
-        None if read.len() <= MAX_TEXT && matches!(read[0], 0x81..=0xdb) || items() => Told::Unsure,
+        // enough for good
+        None if read.len() >= TELLS => tell_start(path, read, None, None),
+        None if Format::may_be_cbor(read, None) || items() => Told::Unsure,
         None => Told::Text,
-    }
-}
-
-/// `read` without the character it was cut in, if it is text: cut text isn't binary.
-fn whole_chars(read: &[u8]) -> &[u8] {
-    match std::str::from_utf8(read) {
-        Err(e) if e.error_len().is_none() => &read[..e.valid_up_to()],
-        _ => read,
     }
 }
 
@@ -314,27 +371,96 @@ pub fn takes_large(path: &Path, forced: Option<FileType>) -> bool {
         && sample().is_ok_and(|sample| filetype::is_binary(&sample))
 }
 
-/// `ada-hex` beside ada's own binary, else on `$PATH`.
+/// The first [`programs`].
 fn program() -> Option<PathBuf> {
+    programs().next()
+}
+
+/// Each `ada-hex` that can be run, looked for as they are asked for: beside ada's own binary, then on `$PATH`.
+fn programs() -> impl Iterator<Item = PathBuf> {
+    // the folder of the link ada was run by, where the system says that one, then of what it leads to
+    let exe = env::current_exe().ok();
+    let real = {
+        let exe = exe.clone();
+        iter::once_with(move || fs::canonicalize(exe?).ok()).flatten()
+    };
+    let beside = exe.into_iter().chain(real);
+    let beside = beside.filter_map(|exe| exe.parent().map(Path::to_owned));
+    let path = iter::once_with(|| {
+        let path = env::var_os("PATH").unwrap_or_default();
+        env::split_paths(&path).collect::<Vec<_>>()
+    });
+    programs_in(beside.chain(path.flatten()))
+}
+
+/// Each `ada-hex` in `dirs` that can be run, once.
+fn programs_in(dirs: impl Iterator<Item = PathBuf>) -> impl Iterator<Item = PathBuf> {
     let name = format!("{PROGRAM}{}", env::consts::EXE_SUFFIX);
-    let beside = env::current_exe().ok();
-    let beside = beside.as_deref().and_then(Path::parent).map(Path::to_owned);
-    let path = env::var_os("PATH").unwrap_or_default();
-    (beside.into_iter().chain(env::split_paths(&path)))
-        // an empty entry of `$PATH`, or a relative one, would be a file of the directory ada is in
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(&name))
-        .find(|program| program.is_file())
+    let mut seen = Vec::new();
+    // an empty entry of `$PATH`, or a relative one, would be a file of the directory ada is in
+    dirs.filter(|dir| dir.is_absolute())
+        .map(move |dir| dir.join(&name))
+        .filter(|program| can_run(program))
+        .filter(move |program| {
+            let new = !seen.contains(program);
+            if new {
+                seen.push(program.clone());
+            }
+            new
+        })
+}
+
+/// Whether `program` is a file that says it may be run.
+fn can_run(program: &Path) -> bool {
+    let Ok(meta) = fs::metadata(program) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    meta.is_file() && runs
+}
+
+/// What the first of `programs` that doesn't fail `shows` (ACT-026), else how the first of them did; `None` without
+/// one.
+fn first_that_shows(
+    programs: impl Iterator<Item = PathBuf>,
+    mut shows: impl FnMut(&Path) -> Result<Shown, String>,
+) -> Option<Result<Shown, String>> {
+    let mut failed = None;
+    for program in programs {
+        match shows(&program) {
+            Ok(shown) => return Some(Ok(shown)),
+            Err(error) => _ = failed.get_or_insert(error),
+        }
+    }
+    failed.map(Err)
+}
+
+/// The one of `programs` to hand a pipe to, which can't be read again for the next: the first that shows an
+/// empty input, asked only when there are several.
+fn one_that_works(programs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let mut programs: Vec<PathBuf> = programs.collect();
+    let works = |program: &PathBuf| {
+        let from = Box::new(io::empty());
+        run(program, Input::Piped { name: "", from }, None, None).is_ok()
+    };
+    let first = match programs.len() {
+        0 => return None,
+        1 => 0,
+        _ => programs.iter().position(works).unwrap_or(0),
+    };
+    Some(programs.swap_remove(first))
 }
 
 /// The view of the file `path`, as `-l` asks for it; its first `lines` lines at least, when a preview needs no
 /// more. Without `ada-hex`, a view that says so.
 pub fn show(path: &Path, forced: Option<FileType>, lines: Option<usize>) -> Result<String, String> {
-    match program() {
-        Some(program) => {
-            let format = forced.and_then(FileType::view_format);
-            run(&program, Input::File(path), format, lines).map(|shown| shown.text)
-        }
+    let format = forced.and_then(FileType::view_format);
+    let show = |program: &Path| run(program, Input::File(path), format, lines);
+    match first_that_shows(programs(), show) {
+        Some(shown) => shown.map(|shown| shown.text),
         None => {
             let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
             let name = path.file_name().unwrap_or(path.as_os_str());
@@ -353,7 +479,7 @@ pub fn show_stdin(
 ) -> Result<Shown, String> {
     let mut from = io::Cursor::new(start).chain(rest);
     let name = "stdin";
-    match program() {
+    match one_that_works(programs()) {
         Some(program) => {
             let format = forced.and_then(FileType::view_format);
             let from = Box::new(from);
@@ -378,10 +504,15 @@ pub fn show_read(read: &[u8], forced: Option<FileType>) -> Result<Shown, String>
 }
 
 /// The view of `bytes`, named `name`, read as `format`, `ada-hex`'s name of it.
-pub fn show_bytes(name: &str, bytes: Vec<u8>, format: &str) -> Result<String, String> {
-    let program = program().ok_or("ada-hex shows bytes: cargo install ada-hex")?;
-    let from = Box::new(io::Cursor::new(bytes));
-    run(&program, Input::Piped { name, from }, Some(format), None).map(|shown| shown.text)
+pub fn show_bytes(name: &str, bytes: &[u8], format: &str) -> Result<String, String> {
+    let show = |program: &Path| {
+        let from = Box::new(io::Cursor::new(bytes.to_vec()));
+        run(program, Input::Piped { name, from }, Some(format), None)
+    };
+    let shown = first_that_shows(programs(), show);
+    shown
+        .ok_or("ada-hex shows bytes: cargo install ada-hex")?
+        .map(|shown| shown.text)
 }
 
 /// A view as `ada-hex` wrote it.
@@ -456,25 +587,32 @@ fn run(
         .spawn()
         .map_err(failed)?;
     let mut read = Vec::new();
-    let (to, out) = (child.stdin.take(), child.stdout.take());
+    let to = child.stdin.take();
+    let mut out =
+        (child.stdout.take().zip(child.stderr.take())).map(|(out, err)| Output::of(out, err));
     // beside the reading, as the program writes before it has read all. Not waited for when the view is cut:
     // a pipe may pause, or never end, past what shows
     let handed = to
         .zip(from)
         .map(|(mut to, mut from)| thread::spawn(move || io::copy(&mut from, &mut to)));
-    let whole = match out {
+    let whole = match &mut out {
         Some(out) => read_view(out, &mut read, lines),
         None => Ok(true),
     };
-    if !matches!(whole, Ok(true)) {
-        let _ = child.kill();
+    let mut said = String::new();
+    match (&whole, out) {
+        // before the program is waited for, as it waits for its reader
+        (Ok(true), Some(out)) => said = out.said(),
+        _ => _ = child.kill(),
     }
-    let ended = child.wait_with_output().map_err(failed)?;
+    let status = child.wait().map_err(failed)?;
     let whole = whole.map_err(failed)?;
-    if whole && !ended.status.success() {
-        let said = String::from_utf8_lossy(&ended.stderr);
-        let said = said.lines().next().unwrap_or("it failed");
-        let said = said.trim_start_matches("ada-hex: ");
+    if whole && !status.success() {
+        let said = said.lines().next().unwrap_or_default();
+        let said = match said.trim_start_matches("ada-hex: ") {
+            "" => "it failed",
+            said => said,
+        };
         return Err(format!("{PROGRAM}: {}", view::shown(said)));
     }
     let text = utf8::lossy(read);
@@ -492,6 +630,106 @@ fn run(
         return Err(format!("stdin: {e}"));
     }
     Ok(Shown { text, whole })
+}
+
+/// What a program writes, and beside it what it says on stderr, all of it read and the start kept: a program
+/// that has more to say than a pipe holds waits for its reader, and its view with it (ACT-026).
+#[cfg(unix)]
+struct Output {
+    out: ChildStdout,
+    /// Until its end.
+    err: Option<ChildStderr>,
+    said: Vec<u8>,
+}
+
+#[cfg(unix)]
+impl Output {
+    fn of(out: ChildStdout, err: ChildStderr) -> Output {
+        Output {
+            out,
+            err: Some(err),
+            said: Vec::new(),
+        }
+    }
+
+    /// Read some of what the program says, once there is some or it ends.
+    fn hear(&mut self) {
+        let mut chunk = [0; 4 << 10];
+        let read = self.err.as_mut().map(|err| err.read(&mut chunk));
+        match read {
+            Some(Ok(n @ 1..)) if self.said.len() < chunk.len() => {
+                self.said.extend_from_slice(&chunk[..n]);
+            }
+            Some(Ok(1..)) => {}
+            Some(Err(e)) if e.kind() == io::ErrorKind::Interrupted => {}
+            // failing, what was read stands
+            _ => self.err = None,
+        }
+    }
+
+    /// What the program said, once it has said all.
+    fn said(mut self) -> String {
+        while self.err.is_some() {
+            self.hear();
+        }
+        String::from_utf8_lossy(&self.said).into_owned()
+    }
+}
+
+#[cfg(unix)]
+impl Read for Output {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use rustix::event::{PollFd, PollFlags, poll};
+        while let Some(err) = &self.err {
+            let mut fds = [&self.out as &dyn std::os::fd::AsFd, err]
+                .map(|fd| PollFd::from_borrowed_fd(fd.as_fd(), PollFlags::IN));
+            match poll(&mut fds, None) {
+                Err(rustix::io::Errno::INTR) => continue,
+                polled => polled?,
+            };
+            let [out, err] = fds.map(|fd| !fd.revents().is_empty());
+            if err {
+                self.hear();
+            }
+            if out {
+                break;
+            }
+        }
+        self.out.read(buf)
+    }
+}
+
+/// The same, stderr read on a thread.
+#[cfg(not(unix))]
+struct Output {
+    out: ChildStdout,
+    said: thread::JoinHandle<Vec<u8>>,
+}
+
+#[cfg(not(unix))]
+impl Output {
+    fn of(out: ChildStdout, mut err: ChildStderr) -> Output {
+        let said = thread::spawn(move || {
+            let mut said = Vec::new();
+            // failing, what was read stands
+            let _ = err.by_ref().take(4 << 10).read_to_end(&mut said);
+            let _ = io::copy(&mut err, &mut io::sink());
+            said
+        });
+        Output { out, said }
+    }
+
+    fn said(self) -> String {
+        let said = self.said.join().unwrap_or_default();
+        String::from_utf8_lossy(&said).into_owned()
+    }
+}
+
+#[cfg(not(unix))]
+impl Read for Output {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.out.read(buf)
+    }
 }
 
 /// Read a view from `out`: whether to its end, not to its first `lines` lines or [`MAX_VIEW`], where a line
@@ -636,6 +874,10 @@ pub(crate) mod tests {
             tell(&[&cbor[..2], &[0xff; 1 << 20]].concat(), false),
             Told::Text
         );
+        // CBOR of more than a tree is made of is told before its end (ACT-025)
+        let long = [&[0x9f][..], &cbor.repeat(TELLS / cbor.len() + 1)].concat();
+        assert_eq!(tell(&long[..TELLS - 1], false), Told::Unsure);
+        assert_eq!(tell(&long, false), Told::View);
         // text cut inside a character is text
         assert_eq!(whole_chars(&"0é".as_bytes()[..2]), b"0");
         assert_eq!(whole_chars(b"0\xe9t\xe9"), b"0\xe9t\xe9");
@@ -794,19 +1036,145 @@ pub(crate) mod tests {
         assert!(run(Path::new("/bin/false"), input, None, None).is_err());
     }
 
+    /// A shell's command that writes a view with nothing in it.
+    #[cfg(unix)]
+    const VIEW: &str = "printf 'ada-view 1\\n\\n\\n'";
+
+    /// A program at `path`, in a folder made for it, that runs `script`. Written by another process: while this
+    /// one had it open to write, a child that another test's thread starts would too, and running it would fail.
+    #[cfg(unix)]
+    fn script_at(path: &Path, script: &str) -> PathBuf {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let write = "printf '#!/bin/sh\\n%s\\n' \"$2\" >\"$1\" && chmod 755 \"$1\"";
+        let mut sh = Command::new("/bin/sh");
+        let written = sh.args(["-c", write, "sh"]).arg(path).arg(script).status();
+        assert!(written.unwrap().success());
+        path.to_owned()
+    }
+
+    /// ACT-026: one that can't be run is passed over, and one that fails, for the next that works.
+    #[cfg(unix)]
+    #[test]
+    fn a_bad_program_leaves_the_next_one() {
+        let root = env::temp_dir().join(format!("ada-programs-{}", std::process::id()));
+        let program = |dir: &str, script: &str| script_at(&root.join(dir).join(PROGRAM), script);
+        let crashes = program("crashes", "echo 'ada-hex: no' >&2; exit 1");
+        let other = program("other", "echo ada-view 0");
+        let works = program("works", &format!("cat >/dev/null; {VIEW}; echo works"));
+        let not = program("not", VIEW);
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+        fs::set_permissions(&not, mode).unwrap();
+        fs::create_dir_all(root.join("folder").join(PROGRAM)).unwrap();
+        let found = |dirs: &[&str]| {
+            let dirs: Vec<_> = dirs.iter().map(|dir| root.join(dir)).collect();
+            programs_in(dirs.into_iter()).collect::<Vec<_>>()
+        };
+        let all = found(&[
+            "none", "folder", "not", "crashes", "other", "crashes", "works",
+        ]);
+        assert_eq!(all, [&*crashes, &*other, &*works]);
+        let relative = programs_in([PathBuf::new(), "works".into()].into_iter());
+        assert_eq!(relative.count(), 0);
+
+        let show = |program: &Path| run(program, Input::File(Path::new("/dev/null")), None, None);
+        let shown = |programs: &[PathBuf]| first_that_shows(programs.iter().cloned(), show);
+        assert!(shown(&all).unwrap().unwrap().text.ends_with("works\n"));
+        // the first one's error, when none works
+        assert_eq!(shown(&all[..2]).unwrap().unwrap_err(), "ada-hex: no");
+        assert!(shown(&[]).is_none());
+
+        let one = |programs: &[PathBuf]| one_that_works(programs.iter().cloned());
+        assert_eq!(one(&all).as_ref(), Some(&works));
+        assert_eq!(one(&all[..2]).as_ref(), Some(&crashes));
+        assert_eq!((one(&all[..1]).as_ref(), one(&[])), (Some(&crashes), None));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// ACT-026: a program that says more than a pipe holds, before its view or as it fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_says_a_lot_is_read() {
+        let dir = env::temp_dir().join(format!("ada-says-a-lot-{}", std::process::id()));
+        let says = "echo 'ada-hex: first' >&2; head -c 300000 /dev/zero | tr '\\0' x >&2";
+        let show = |program: &Path| run(program, Input::File(Path::new("/dev/null")), None, None);
+        let shows = script_at(&dir.join("shows"), &format!("{says}; {VIEW}"));
+        assert!(show(&shows).unwrap().whole);
+        let fails = script_at(&dir.join("fails"), &format!("{says}; exit 1"));
+        assert_eq!(show(&fails).unwrap_err(), "ada-hex: first");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// ACT-025: a file is told by its start as it is by all of it, `more` read only where that doesn't tell.
+    #[test]
+    fn a_start_is_told_as_the_whole_is() {
+        // the answer, and how much was read, by a start of `start` bytes
+        let told = |name: &str, whole: &[u8], start: usize, sized: bool| {
+            let (mut read, mut more) = (whole[..start].to_vec(), &whole[start..]);
+            let size = sized.then_some(whole.len() as u64);
+            let takes = takes_start(Path::new(name), &mut read, &mut more, size, None);
+            (takes.unwrap(), read.len())
+        };
+        // CBOR without a zero byte: an array of strings of 50 letters
+        let strings = |n: u16| {
+            let mut cbor = vec![0x99];
+            cbor.extend(n.to_be_bytes());
+            for _ in 0..n {
+                cbor.extend([0x78, 50]);
+                cbor.extend([b'a'; 50]);
+            }
+            cbor
+        };
+        let start = 64 << 10;
+        for sized in [true, false] {
+            let cbor = strings(0x3535);
+            assert_eq!(told("a", &cbor, start, sized), (true, cbor.len()));
+            // with bytes after it, it is none, as by all of it
+            let more = [&cbor[..], b"\xff"].concat();
+            assert_eq!(told("a", &more, start, sized), (false, more.len()));
+            assert!(!takes(Path::new("a"), &more, None));
+            // of more than a tree is made of, by as much
+            let long = strings(0x7575);
+            assert!(long.len() > TELLS && takes(Path::new("a"), &long, None));
+            assert_eq!(told("a", &long, start, sized), (true, TELLS));
+            // Latin-1 that starts as an array does
+            let latin = [&b"\x93Words\x94, "[..], &b"and more of them\n".repeat(9000)].concat();
+            assert_eq!(told("a.txt", &latin, start, sized), (false, start));
+            // a text cut inside a character, whatever it's named
+            let text = "é".repeat(start);
+            for name in ["a.crt", "a.cer", "a.csr", "a.cbor", "a"] {
+                assert_eq!(
+                    told(name, text.as_bytes(), start + 1, sized),
+                    (false, start + 1)
+                );
+            }
+            // but bytes that are no text are what the name says
+            let bytes = [0xff; 9000];
+            assert_eq!(told("a.crt", &bytes, 8500, sized), (true, 8500));
+        }
+        // all of it is there
+        assert!(told("a", &strings(3), strings(3).len(), true).0);
+        // -l says what it is, by nothing read
+        let forced = |name| tell_start(Path::new("a"), b"\x82a", None, FileType::named(name));
+        assert_eq!((forced("txt"), forced("cbor")), (Told::Text, Told::View));
+    }
+
+    /// ACT-026: only a text shows without `ada-hex`.
+    #[test]
+    fn what_shows_when_a_view_fails() {
+        let written = |bytes: &[u8], forced| is_written(Path::new("-"), bytes, forced);
+        let der64 = crate::encoded::tests::DER;
+        let pem = format!("-----BEGIN X-----\n{der64}\n-----END X-----\n");
+        assert!(written(pem.as_bytes(), None) && written(der64.as_bytes(), None));
+        assert!(!written(&der(), None) && !written(b"\0", None));
+        assert!(!written(pem.as_bytes(), FileType::named("asn1")));
+    }
+
     /// ACT-023: a cut view, and one of a program that failed, wait for no more of a pipe that stays open.
     #[cfg(unix)]
     #[test]
     fn a_pipe_that_stays_open_is_left() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = env::temp_dir().join(format!("ada-open-pipe-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let program = |name: &str, script: &str| {
-            let path = dir.join(name);
-            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
+        let program = |name: &str, script: &str| script_at(&dir.join(name), script);
         // the writer is kept, so the pipe has no end
         let (from, _to) = io::pipe().unwrap();
         let open = || Input::Piped {
@@ -839,14 +1207,7 @@ pub(crate) mod tests {
             }
         }
         let dir = env::temp_dir().join(format!("ada-failing-pipe-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("reads");
-        fs::write(
-            &path,
-            "#!/bin/sh\ncat >/dev/null; printf 'ada-view 1\\n\\n\\n'\n",
-        )
-        .unwrap();
-        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let path = script_at(&dir.join("reads"), &format!("cat >/dev/null; {VIEW}"));
         let from = Box::new(io::Cursor::new(b"start".to_vec()).chain(Fails));
         let input = Input::Piped {
             name: "stdin",

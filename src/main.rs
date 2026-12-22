@@ -1,6 +1,7 @@
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -187,7 +188,10 @@ fn run() -> Result<(), String> {
     };
     // a piped image is shown from a file of its own, which goes when ada does
     let (stdin, own) = match piped {
-        Some(Piped::Text(text)) => (Some(text), None),
+        Some(Piped::Text { text, warning }) => {
+            warnings.extend(warning);
+            (Some(text), None)
+        }
         Some(Piped::Image(image)) => (None, Some(image)),
         None => (None, None),
     };
@@ -262,8 +266,8 @@ const PREVIEW_ROWS: usize = 2000;
 
 /// What stdin holds.
 enum Piped {
-    /// Its text, or the view of what isn't text.
-    Text(Text),
+    /// Its text, or the view of what isn't text; and why a text that would show as a view doesn't.
+    Text { text: Text, warning: Option<String> },
     /// A PNG, JPEG or GIF, written to a file: ada's images are read from files.
     Image(PipedImage),
 }
@@ -272,8 +276,8 @@ enum Piped {
 /// whole, or with a `head` only the head of what isn't markdown, which the first bytes tell.
 /// An image is told by its first bytes and read whole. What isn't text, or `-l` asks a view of, is
 /// read as far as its view shows (ACT-023); what only all of it tells to be one, whole
-/// ([`hexview::takes`], [`hexview::takes_text`]). Input over [`app::MAX_DOC_BYTES`] fails, but for
-/// such a view's.
+/// ([`hexview::takes`], [`hexview::takes_text`]), with a `head` as far as that tells
+/// ([`hexview::takes_start`]). Input over [`app::MAX_DOC_BYTES`] fails, but for such a view's.
 fn read_stdin(
     read: Vec<u8>,
     head: Option<Head>,
@@ -302,9 +306,18 @@ fn read_stdin_from(
             return PipedImage::new(&bytes, ext).map(Piped::Image);
         }
     }
+    let path = Path::new("-");
     let view = |bytes, rest| {
         let lines = head.map(|h| h.lines);
-        hexview::show_stdin(bytes, rest, forced, lines).map(|view| Piped::Text(view.text.into()))
+        hexview::show_stdin(bytes, rest, forced, lines).map(|view| view.text.into())
+    };
+    let text = |bytes, warning| {
+        let text = utf8(bytes);
+        Ok(Piped::Text { text, warning })
+    };
+    let shown = |text| Piped::Text {
+        text,
+        warning: None,
     };
     // the bytes that tell a binary file, which more of them don't change
     (&mut stdin)
@@ -313,31 +326,55 @@ fn read_stdin_from(
         .map_err(err)?;
     let as_view = forced.is_some_and(|t| t.view_format().is_some());
     if as_view || forced.is_none() && filetype::is_binary(&bytes) {
-        return view(bytes, stdin);
+        return view(bytes, stdin).map(shown);
     }
     if let Some(head) = head {
+        let most = (head.bytes as u64).min(app::MAX_DOC_BYTES);
         (&mut stdin)
-            .take(
-                (head.bytes as u64)
-                    .min(app::MAX_DOC_BYTES)
-                    .saturating_sub(bytes.len() as u64),
-            )
+            .take(most.saturating_sub(bytes.len() as u64))
             .read_to_end(&mut bytes)
             .map_err(err)?;
-        let sniffed = || FileType::of(Path::new("-"), &String::from_utf8_lossy(&bytes));
-        if !hexview::takes(Path::new("-"), &bytes, forced)
-            && !hexview::may_take_text(Path::new("-"), &bytes, forced)
-            && forced.unwrap_or_else(sniffed) != FileType::Markdown
-        {
+        let size = Some(bytes.len() as u64).filter(|&read| read < most);
+        let takes = hexview::takes_start(path, &mut bytes, &mut stdin, size, forced);
+        let takes = takes.map_err(err)?;
+        // a text that shows as a view is read whole, below: it shows itself when that fails
+        if takes && !hexview::is_written(path, &bytes, forced) {
+            return view(bytes, stdin).map(shown);
+        }
+        let sniffed = || FileType::of(path, &String::from_utf8_lossy(&bytes));
+        if !takes && forced.unwrap_or_else(sniffed) != FileType::Markdown {
+            // more may have been read to tell what it is
+            bytes.truncate(most as usize);
             app::cut_to_head(&mut bytes, head);
-            return Ok(Piped::Text(utf8(bytes)));
+            return text(bytes, None);
         }
     }
     app::read_capped(&mut stdin, &mut bytes).map_err(err)?;
-    let path = Path::new("-");
-    match hexview::takes(path, &bytes, forced) || hexview::takes_text(path, &bytes, forced) {
-        true => view(bytes, Box::new(io::empty())),
-        false => Ok(Piped::Text(utf8(bytes))),
+    if !hexview::takes(path, &bytes, forced) && !hexview::takes_text(path, &bytes, forced) {
+        return text(bytes, None);
+    }
+    let shared = Arc::new(bytes);
+    let from = io::Cursor::new(Shared(Arc::clone(&shared)));
+    match view(Vec::new(), Box::new(from)) {
+        // as it does without `ada-hex` (ACT-026)
+        Err(error) if hexview::is_written(path, &shared, forced) => {
+            let mut bytes = Arc::unwrap_or_clone(shared);
+            if let Some(head) = head {
+                bytes.truncate(head.bytes);
+                app::cut_to_head(&mut bytes, head);
+            }
+            text(bytes, Some(error))
+        }
+        view => view.map(shown),
+    }
+}
+
+/// Bytes that `ada-hex` is handed on a thread of its own, and that show as text when it fails.
+struct Shared(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
     }
 }
 
@@ -407,17 +444,28 @@ fn read_stdin_start(
         forced,
     };
     let told = hexview::tell(&bytes, false, forced);
+    let mut warning = None;
     if told == Told::View {
-        let view = hexview::show_read(&bytes, forced)?;
-        // more of the pipe wouldn't show in a view that is cut
-        let rest = view.whole.then(|| rest(Shown::View(bytes)));
-        return Ok((Piped::Text(view.text.into()), rest));
+        match hexview::show_read(&bytes, forced) {
+            Ok(view) => {
+                // more of the pipe wouldn't show in a view that is cut
+                let rest = view.whole.then(|| rest(Shown::View(bytes)));
+                let text = view.text.into();
+                return Ok((Piped::Text { text, warning }, rest));
+            }
+            // as it does without `ada-hex` (ACT-026)
+            Err(error) if hexview::is_written(Path::new("-"), &bytes, forced) => {
+                warning = Some(error);
+            }
+            Err(error) => return Err(error),
+        }
     }
     let unsure = (told == Told::Unsure).then(|| bytes.clone());
     let lines = memchr::memrchr(b'\n', &bytes).map_or(0, |nl| nl + 1);
     let past = bytes.split_off(lines);
     let rest = rest(Shown::Text { past, unsure });
-    Ok((Piped::Text(utf8(bytes)), Some(rest)))
+    let text = utf8(bytes);
+    Ok((Piped::Text { text, warning }, Some(rest)))
 }
 
 /// `bytes` as text, what isn't UTF-8 in them replaced, but a C1 ST ending a control string
@@ -549,11 +597,20 @@ fn print_doc(
         (path, text.clone(), Vault::of(path))
     } else if piped {
         match read_stdin(read, head, forced)? {
-            Piped::Text(text) => (path, text, Vault::None),
+            Piped::Text { text, warning } => {
+                if let Some(error) = warning {
+                    eprintln!("ada: warning: {error}");
+                }
+                (path, text, Vault::None)
+            }
             Piped::Image(image) => (own.insert(image).path(), Text::default(), Vault::None),
         }
     } else {
-        match app::load_doc_head(Source::File(path.to_owned()), None, head, forced) {
+        let loaded = app::load_doc_head(Source::File(path.to_owned()), None, head, forced);
+        if let Some(Msg::DocFailed { path, error }) = &loaded.warning {
+            eprintln!("ada: warning: {}: {error}", path.as_path().display());
+        }
+        match loaded.msg {
             Msg::DocLoaded { text, vault, .. } => (path, text, vault),
             Msg::DocFailed { path, error } => {
                 return Err(format!("{}: {error}", path.as_path().display()));

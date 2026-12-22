@@ -23,6 +23,8 @@
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
 //!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
 //!     and a broken block hides none of those around it
+//!   - a start of what ada takes, CBOR too, never says that it is text (`hexview::tell_start`), and lacks no more
+//!     of an item than there is (`cbor::lacks`)
 //!   - a view prints, and `ada-hex` alone writes the same text without its colors
 //!
 //! ```zsh
@@ -405,7 +407,10 @@ fn taken(input: &[u8], sure: Option<&[&str]>) {
     PROGRAM.call_once(|| {
         let dir = std::env::temp_dir().join(format!("ada-fuzz-view-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch dir");
-        std::fs::write(dir.join("ada-hex"), "").expect("scratch file");
+        let program = dir.join("ada-hex");
+        std::fs::write(&program, "").expect("scratch file");
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, runs).expect("a mode");
         // SAFETY: the first input's, and libFuzzer runs inputs on one thread
         unsafe { std::env::set_var("PATH", dir) };
     });
@@ -420,6 +425,20 @@ fn taken(input: &[u8], sure: Option<&[&str]>) {
         let starts = pem::starts_der(input);
         if takes {
             assert!(hexview::may_take_text(path, input, None), "{name}");
+        }
+        // its start never says that it is text, when it is written so or CBOR (ACT-025)
+        let is_cbor = matches!(input, [0x81..=0xdb, ..]) && cbor::is_one(input);
+        let items = takes && encoded::may_be_items(input);
+        if items || !starts && is_cbor && hexview::takes(path, input, None) {
+            let size = Some(input.len() as u64);
+            // enough of a text for `may_take_text`: a preview's start is 64 KiB at least
+            let blanks = input.len() - ada_tlv::without_bom(input).trim_ascii_start().len();
+            for end in [input.len() / 2, input.len() - 1] {
+                if end >= blanks + 32 {
+                    let told = hexview::tell_start(path, &input[..end], size, None);
+                    assert!(told != hexview::Told::Text, "{name}, {end}: {input:02x?}");
+                }
+            }
         }
         if takes || starts {
             let mut out = Vec::new();
@@ -508,6 +527,19 @@ fuzz_target!(|data: &[u8]| {
     }
     for format in [Format::Asn1, Format::Cbor] {
         tree(data, format);
+    }
+    // the items kept, and not: one, whose text is UTF-8, and as much of it lacking as was cut
+    if cbor::is_one(data) {
+        let read = cbor::read(data);
+        assert!(read.error.is_none() && read.items.iter().filter(|i| i.depth == 0).count() == 1);
+        for end in [0, data.len() / 3, data.len() / 2, data.len() - 1] {
+            let left = (data.len() - end) as u64;
+            let lacks = cbor::lacks(&data[..end]);
+            assert!(
+                lacks.is_some_and(|n| (1..=left).contains(&n)),
+                "{lacks:?} at {end}"
+            );
+        }
     }
     // what recognizes them, and the texts they are kept as
     let _ = (Format::detect(data), Format::of_file(Some("cer"), data));

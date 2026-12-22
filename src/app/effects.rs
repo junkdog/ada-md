@@ -162,7 +162,12 @@ impl Effects {
                 let Some(load::Job::Load(source, how)) = job else {
                     return None;
                 };
-                Some(load_with(source, &how, &self.stdin, &*self.resolver))
+                let loaded = load_with(source, &how, &self.stdin, &*self.resolver);
+                // taken once the document is
+                if let (Some(tx), Some(warning)) = (&self.loads, loaded.warning) {
+                    let _ = tx.send(warning);
+                }
+                Some(loaded.msg)
             }
             Cmd::Highlight(job) => match &self.highlight {
                 Some(worker) if job.first.is_none() => match worker.send(Request::Job(job)) {
@@ -756,12 +761,12 @@ pub(crate) fn load_with(
     how: &load::Prepare,
     stdin: &Stdin,
     resolver: &dyn Resolver,
-) -> Msg {
+) -> Load {
     let Some(derived) = source.derived() else {
         let text = stdin_for(stdin, &source);
         return load_doc(source, text.as_ref(), resolver, how.forced);
     };
-    match derive(derived, how.origin.as_ref(), stdin) {
+    Load::from(match derive(derived, how.origin.as_ref(), stdin) {
         Ok(text) => Msg::DocLoaded {
             path: source,
             mtime: None,
@@ -774,7 +779,7 @@ pub(crate) fn load_with(
             path: source,
             error,
         },
-    }
+    })
 }
 
 /// The text of `derived`, made from its origin's: what the viewer `held` of it, or else what the
@@ -805,8 +810,9 @@ pub fn load_doc(
     stdin: Option<&Text>,
     resolver: &dyn Resolver,
     forced: Option<FileType>,
-) -> Msg {
-    match load_doc_head(source, stdin, None, forced) {
+) -> Load {
+    let Load { msg, warning } = load_doc_head(source, stdin, None, forced);
+    let msg = match msg {
         Msg::DocLoaded {
             path,
             mtime,
@@ -829,6 +835,22 @@ pub fn load_doc(
             }
         }
         msg => msg,
+    };
+    Load { msg, warning }
+}
+
+/// What a load came to: `DocLoaded` or `DocFailed`.
+#[derive(Debug)]
+pub struct Load {
+    pub msg: Msg,
+    /// The `DocFailed` to post after a `DocLoaded`: what failed of it, when it shows all the same. A text that
+    /// `ada-hex` should have shown is one (ACT-026).
+    pub warning: Option<Msg>,
+}
+
+impl From<Msg> for Load {
+    fn from(msg: Msg) -> Load {
+        Load { msg, warning: None }
     }
 }
 
@@ -848,25 +870,25 @@ pub fn load_doc_head(
     stdin: Option<&Text>,
     head: Option<Head>,
     forced: Option<FileType>,
-) -> Msg {
+) -> Load {
     let path = match source {
         Source::File(path) => path,
         Source::Stdin => {
-            return Msg::DocLoaded {
+            return Load::from(Msg::DocLoaded {
                 path: Source::Stdin,
                 mtime: None,
                 text: stdin.cloned().unwrap_or_default(),
                 vault: Vault::None,
                 embeds: Default::default(),
                 doc: Computed(None),
-            };
+            });
         }
         // made by `load_with`, for the viewer alone
         Source::Derived(_) => {
-            return Msg::DocFailed {
+            return Load::from(Msg::DocFailed {
                 path: source,
                 error: "made from another document, not read".into(),
-            };
+            });
         }
     };
     // The time first: a write landing while we read leaves a newer time for the watcher.
@@ -875,66 +897,65 @@ pub fn load_doc_head(
     let as_view = forced.is_some_and(|t| t.view_format().is_some());
     let filetype = FileType::by_path(&path).filter(|_| !as_view);
     let of_text = !matches!(filetype, Some(FileType::Image | FileType::Markdown));
-    let view = |path: PathBuf| match hexview::show(&path, forced, head.map(|h| h.lines)) {
-        Ok(text) => Msg::DocLoaded {
-            path: Source::File(path),
-            mtime,
-            text: text.into(),
-            vault: Vault::None,
-            embeds: Default::default(),
-            doc: Computed(None),
-        },
-        Err(error) => Msg::DocFailed {
-            path: Source::File(path),
-            error,
-        },
+    let loaded = |path, text, vault| Msg::DocLoaded {
+        path: Source::File(path),
+        mtime,
+        text,
+        vault,
+        embeds: Default::default(),
+        doc: Computed(None),
     };
+    let failed = |path, error| Msg::DocFailed {
+        path: Source::File(path),
+        error,
+    };
+    let view = |path: &Path| hexview::show(path, forced, head.map(|h| h.lines));
     if of_text && hexview::takes_large(&path, forced) {
-        return view(path);
+        return Load::from(match view(&path) {
+            Ok(text) => loaded(path, text.into(), Vault::None),
+            Err(error) => failed(path, error),
+        });
     }
     let head = head.filter(|_| of_text);
-    // An image is read by the image worker; its document is only its name.
+    // The bytes read, and whether they show as a view. An image is read by the image worker; its
+    // document is only its name.
     let read = match (&filetype, head) {
-        (Some(FileType::Image), _) => fs::metadata(&path).map(|_| Vec::new()),
-        (_, None) => read_whole(&path),
-        (_, Some(head)) => read_start(&path, head),
+        (Some(FileType::Image), _) => fs::metadata(&path).map(|_| (Vec::new(), false)),
+        (_, None) => read_whole(&path).map(|bytes| {
+            let takes = |f: fn(&Path, &[u8], _) -> bool| f(&path, &bytes, forced);
+            let takes = of_text && (takes(hexview::takes) || takes(hexview::takes_text));
+            (bytes, takes)
+        }),
+        (_, Some(head)) => read_start(&path, head, forced),
     };
-    // told by all of the text, so by none of a longer file's start (ACT-010)
-    let takes_text = |bytes: &[u8]| match head {
-        Some(head) if bytes.len() >= head.bytes => {
-            hexview::may_take_text(&path, bytes, forced)
-                && read_whole(&path).is_ok_and(|all| hexview::takes_text(&path, &all, forced))
-        }
-        _ => hexview::takes_text(&path, bytes, forced),
+    let (mut bytes, takes) = match read {
+        Ok(read) => read,
+        Err(e) => return failed(path, e.to_string()).into(),
     };
-    match read {
-        Ok(bytes) if of_text && (hexview::takes(&path, &bytes, forced) || takes_text(&bytes)) => {
-            view(path)
-        }
-        Ok(mut bytes) => {
-            if let Some(head) = head {
-                cut_to_head(&mut bytes, head);
+    let mut warning = None;
+    if takes {
+        match view(&path) {
+            Ok(text) => return loaded(path, text.into(), Vault::None).into(),
+            // text, which shows as it is without `ada-hex` too (ACT-026)
+            Err(error) if hexview::is_written(&path, &bytes, forced) => {
+                warning = Some(failed(path.clone(), error));
             }
-            // only its name or only its text says it's markdown
-            let vault = match filetype {
-                Some(FileType::Markdown) | None => Vault::of(&path),
-                Some(_) => Vault::None,
-            };
-            Msg::DocLoaded {
-                path: Source::File(path),
-                mtime,
-                // the bytes read, where they were read to (MEM-028)
-                text: utf8::lossy(bytes).into(),
-                vault,
-                embeds: Default::default(),
-                doc: Computed(None),
-            }
+            Err(error) => return failed(path, error).into(),
         }
-        Err(e) => Msg::DocFailed {
-            path: Source::File(path),
-            error: e.to_string(),
-        },
     }
+    if let Some(head) = head {
+        // more may have been read to tell what it is
+        bytes.truncate(head.bytes);
+        cut_to_head(&mut bytes, head);
+    }
+    // only its name or only its text says it's markdown
+    let vault = match filetype {
+        Some(FileType::Markdown) | None => Vault::of(&path),
+        Some(_) => Vault::None,
+    };
+    // the bytes read, where they were read to (MEM-028)
+    let msg = loaded(path, utf8::lossy(bytes).into(), vault);
+    Load { msg, warning }
 }
 
 /// The most bytes of a document ada reads, 4 GiB less one: its byte offsets are `u32`s, which
@@ -978,13 +999,27 @@ fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The first `head.bytes` of a file, at most [`MAX_DOC_BYTES`], for [`cut_to_head`] to cut.
-fn read_start(path: &Path, head: Head) -> io::Result<Vec<u8>> {
+/// The first `head.bytes` of a file, at most [`MAX_DOC_BYTES`], for [`cut_to_head`] to cut, or as many as tell
+/// whether it shows as a view, and whether it does ([`hexview::takes_start`]).
+fn read_start(path: &Path, head: Head, forced: Option<FileType>) -> io::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take((head.bytes as u64).min(MAX_DOC_BYTES))
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
+    let mut file = fs::File::open(path)?;
+    let most = (head.bytes as u64).min(MAX_DOC_BYTES);
+    (&mut file).take(most).read_to_end(&mut bytes)?;
+    let read = bytes.len() as u64;
+    let size = match read < most {
+        true => Some(read),
+        false => size_past(&file, read),
+    };
+    let takes = hexview::takes_start(path, &mut bytes, &mut file, size, forced)?;
+    Ok((bytes, takes))
+}
+
+/// The size of `file`, `read` bytes of which were read; `None` where the system says less, as it does of
+/// `/proc`'s.
+pub(crate) fn size_past(file: &fs::File, read: u64) -> Option<u64> {
+    let meta = file.metadata().ok()?;
+    Some(meta.len()).filter(|&size| meta.is_file() && size >= read)
 }
 
 /// Cut text read up to `head.bytes` to its first `head.lines` lines, or else to its last whole
@@ -1333,7 +1368,7 @@ mod tests {
         // sparse: nothing is written, and the size alone refuses it, nothing read
         let dir = std::env::temp_dir().join(format!("ada-huge-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let load = |path: &Path, head| load_doc_head(path.to_owned().into(), None, head, None);
+        let load = |path: &Path, head| load_doc_head(path.to_owned().into(), None, head, None).msg;
         let error = |path: &Path, head| match load(path, head) {
             Msg::DocFailed { error, .. } => error,
             other => panic!("{other:?}"),
@@ -1372,7 +1407,7 @@ mod tests {
     fn a_preview_reads_the_head_of_a_text_file() {
         let dir = std::env::temp_dir().join(format!("ada-head-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let load = |path: &Path, head| load_doc_head(path.to_owned().into(), None, head, None);
+        let load = |path: &Path, head| load_doc_head(path.to_owned().into(), None, head, None).msg;
         let text = |path: &Path, head| match load(path, Some(head)) {
             Msg::DocLoaded { text, .. } => text.to_string(),
             other => panic!("{other:?}"),

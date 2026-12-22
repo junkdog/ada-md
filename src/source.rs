@@ -127,7 +127,7 @@ impl Action {
             Action::Bytes => {
                 let decoded = decoded()?;
                 let format = decoded.holds.format();
-                hexview::show_bytes(name, decoded.bytes, format)
+                hexview::show_bytes(name, &decoded.bytes, format)
             }
             Action::Text | Action::Token => decoded()?.text().map_err(unwritten),
         }

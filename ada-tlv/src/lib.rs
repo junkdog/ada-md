@@ -170,6 +170,39 @@ impl Format {
         })
     }
 
+    /// What a file that `start` is only the first bytes of holds, as [`Format::of_file`] would tell by all of
+    /// it, as far as they say: `size` is the file's, when it is known. CBOR and DER are what goes on at the
+    /// `start`'s end and may end with the file, and text may be cut inside a character.
+    pub fn of_start(extension: Option<&str>, start: &[u8], size: Option<u64>) -> Option<Format> {
+        let named = extension.and_then(Format::by_extension);
+        let told = match *start {
+            [0xd9, 0xd9, 0xf7, ..] => Some(Format::Cbor),
+            [0x30, 0x81..=0x84, ..] => {
+                let end = asn1::header(start, 0).ok().and_then(|h| h.end());
+                let whole = end.is_some_and(|end| size == Some(end as u64));
+                whole.then_some(Format::Asn1)
+            }
+            _ => Format::may_be_cbor(start, size).then_some(Format::Cbor),
+        };
+        // read only for a start that would be something else: nearly every file's is text
+        let is_text = || is_text(whole_chars(start));
+        told.filter(|_| named == told || !is_text()).or_else(|| {
+            let starts = || asn1::starts(start).then_some(Format::Asn1);
+            named.or_else(starts).filter(|_| !is_text())
+        })
+    }
+
+    /// Whether a file of `size` bytes, when that is known, that `start` is only the first bytes of may be the
+    /// one array, map or tagged item that [`Format::detect`] tells.
+    pub fn may_be_cbor(start: &[u8], size: Option<u64>) -> bool {
+        /// What is taken for the most to come of a file of any size: four letters or blanks of a text, read
+        /// as a string's length, say more.
+        const LONGEST: u64 = 0x1fff_ffff;
+        let left = size.map_or(LONGEST, |size| size.saturating_sub(start.len() as u64));
+        matches!(start, [0x81..=0xdb, ..])
+            && cbor::lacks(start).is_some_and(|lacks| (1..=left).contains(&lacks))
+    }
+
     /// Whether `input` is one whole item, each value in it what its tag says.
     pub fn is_one(self, input: &[u8]) -> bool {
         match self {
@@ -184,6 +217,14 @@ impl Format {
             Format::Asn1 => asn1::read(input),
             Format::Cbor => cbor::read(input),
         }
+    }
+}
+
+/// `start`, the first bytes of a text, without the character it was cut in; any other bytes as they are.
+pub fn whole_chars(start: &[u8]) -> &[u8] {
+    match std::str::from_utf8(start) {
+        Err(e) if e.error_len().is_none() => &start[..e.valid_up_to()],
+        _ => start,
     }
 }
 
@@ -364,6 +405,49 @@ mod tests {
         // its name goes first
         let other = Format::of_file(Some("cbor"), &der[..12]);
         assert_eq!(other, Some(Format::Cbor));
+    }
+
+    /// ACT-025: a file told by its first bytes alone.
+    #[test]
+    fn a_start_isnt_the_whole() {
+        // ["aaaa", …], 20 of them: never a control character, and no NUL
+        let mut cbor = vec![0x94];
+        for _ in 0..20 {
+            cbor.extend(b"\x64aaaa");
+        }
+        let size = Some(cbor.len() as u64);
+        for end in 1..cbor.len() {
+            let start = &cbor[..end];
+            for size in [size, None] {
+                assert_eq!(Format::of_start(None, start, size), Some(Format::Cbor));
+            }
+            // too short a file for what it says it holds
+            assert_eq!(Format::of_start(None, start, Some(end as u64)), None);
+        }
+        // one that goes on after it
+        assert!(!Format::may_be_cbor(&cbor, None));
+        // an array of 11 whose first item is a string of 0x206f_6620 bytes, ` of `
+        let latin = b"\x8bz of words";
+        assert!(!Format::may_be_cbor(latin, None) && !Format::may_be_cbor(latin, Some(1 << 20)));
+        // text cut inside a character, in a file named as a certificate; and what is none
+        let text = &"words é".as_bytes()[..7];
+        for name in [None, Some("crt"), Some("cbor")] {
+            assert_eq!(Format::of_start(name, text, None), None);
+        }
+        assert_eq!(
+            Format::of_start(Some("crt"), b"\xff\xfe", None),
+            Some(Format::Asn1)
+        );
+        // DER as long as the file is, whatever it holds; else by its first items
+        let der = [0x30, 0x82, 1, 0, 0xff];
+        let told = |size| Format::of_start(None, &der, size);
+        assert_eq!(
+            (told(Some(260)), told(Some(261))),
+            (Some(Format::Asn1), None)
+        );
+        assert_eq!(told(None), None);
+        let der = [0x30, 60, 2, 1, 5, 2, 1, 6, 2, 1, 7, 4];
+        assert_eq!(Format::of_start(None, &der, None), Some(Format::Asn1));
     }
 
     #[test]

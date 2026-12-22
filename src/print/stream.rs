@@ -100,13 +100,16 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
     }
     // a file's size tells whether it streams, and only its start is read to tell what it is;
     // stdin is read as far as that size
-    let (mut rest, want): (Box<dyn Read + Send>, usize) = if stdin {
+    let (mut rest, want, size): (Box<dyn Read + Send>, usize, Option<u64>) = if stdin {
         // as it comes: its type says whether its escapes are dropped (FEAT-022)
-        (crate::stdin::input(), FIRST)
+        (crate::stdin::input(), FIRST, None)
     } else {
         let big = fs::metadata(path).is_ok_and(|m| m.len() >= FIRST as u64);
         match File::open(path) {
-            Ok(file) if big => (Box::new(file), SAMPLE),
+            Ok(file) if big => {
+                let size = app::size_past(&file, FIRST as u64);
+                (Box::new(file), SAMPLE, size)
+            }
             _ => return Start::Whole(Vec::new()),
         }
     };
@@ -117,10 +120,13 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
     };
     // a piped image is shown whole, as an image
     let image = stdin && forced.is_none() && filetype::image_ext(&first).is_some();
-    // and what isn't text, or is asked for so, as a view (ACT-006)
-    let view = crate::hexview::takes(path, &first, forced) || crate::hexview::is_view_of(&first);
-    if !full || image || view || !first.contains(&b'\n') {
+    if !full || image || crate::hexview::is_view_of(&first) || !first.contains(&b'\n') {
         return whole(first);
+    }
+    // and what isn't text, or is asked for so, as a view (ACT-006), told as the whole print tells it (ACT-025)
+    match crate::hexview::takes_start(path, &mut first, &mut rest, size, forced) {
+        Ok(false) => {}
+        _ => return whole(first),
     }
     // the whole print's type: sniffing looks only at the first few KB and the first line
     let filetype = forced.unwrap_or_else(|| FileType::of(path, &String::from_utf8_lossy(&first)));

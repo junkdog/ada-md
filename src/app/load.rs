@@ -15,6 +15,7 @@
 
 use std::any::Any;
 use std::fmt;
+use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
@@ -187,7 +188,8 @@ pub enum Job {
 }
 
 /// Start the loader: it reads, parses and lays out each document it's sent (a reload parsed
-/// only, [`Prepare::lay_out`]), in order, and posts its `DocLoaded` or `DocFailed` to `tx`. It
+/// only, [`Prepare::lay_out`]), in order, and posts its `DocLoaded` or `DocFailed` to `tx`, and
+/// what failed of one that loaded ([`Load::warning`](super::effects::Load)). It
 /// finds the notes a note embeds with `resolver`. Between loads it moves the watch, whose
 /// `FileChanged` goes to `tx` too, and frees what's discarded.
 pub fn spawn_worker(
@@ -202,8 +204,10 @@ pub fn spawn_worker(
             match job {
                 Job::Load(source, how) => {
                     let loaded = load_with(source, &how, &stdin, &*resolver);
-                    if tx.send(prepare(loaded, &how)).is_err() {
-                        return;
+                    for msg in iter::once(prepare(loaded.msg, &how)).chain(loaded.warning) {
+                        if tx.send(msg).is_err() {
+                            return;
+                        }
                     }
                 }
                 Job::Watch(path, mtime, embeds) => watcher.watch(path, mtime, embeds),
