@@ -2,7 +2,7 @@
 //! in the document ([`crate::select`]), and the selection copies through OSC 52 on `y`, or as it's
 //! made ([`CopyOn`]).
 
-use super::{Cmd, ScrollBy, State};
+use super::{Cmd, State};
 use crate::select::{Copied, CopyOn, MAX_COPY, Pos, Selection, TableFormat, cut_copy};
 
 /// The press a drag selects from, and the screen cell the pointer was last at, to select to again
@@ -70,32 +70,16 @@ impl State {
         }
     }
 
-    /// A drag: select from the press to the text under the pointer. On the top or bottom row,
-    /// the document scrolls a row first, so a drag can reach past what's on screen.
-    pub(super) fn drag_to(&mut self, col: u16, row: u16) -> Vec<Cmd> {
+    /// A drag: select from the press to the text under the pointer. It never scrolls; the wheel
+    /// does while the button is down ([`follow_drag`](Self::follow_drag)), to reach past what's
+    /// on screen.
+    pub(super) fn drag_to(&mut self, col: u16, row: u16) {
         let Some(drag) = &mut self.drag else {
-            return Vec::new();
+            return;
         };
         drag.at = (col, row);
-        if !self.may_select() {
-            return Vec::new();
-        }
-        let height = self.viewport_height();
-        let by = if row == 0 && self.scroll > 0 {
-            -1
-        } else if u32::from(row) + 1 >= height && self.scroll < self.max_scroll() {
-            1
-        } else {
-            0
-        };
-        if by != 0 {
-            self.scroll_by(ScrollBy::Rows(by));
-        }
-        self.select_to(col, row);
-        if by != 0 {
-            self.visible_jobs()
-        } else {
-            Vec::new()
+        if self.may_select() {
+            self.select_to(col, row);
         }
     }
 
@@ -348,23 +332,27 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_at_the_edge_scrolls_and_the_wheel_carries_it_on() {
+    fn a_drag_at_the_edge_stays_put_and_the_wheel_carries_it_on() {
         let md: String = (1..=40).map(|i| format!("line {i}\n\n")).collect();
         let mut state = loaded(&md, Config::default(), 40, 10);
         let (col, row) = cell(&state, "line 1", false);
         update(&mut state, Msg::Press { col, row, count: 1 });
-        // the bottom row of the document: a row further each time
+        // the bottom row of the document
         for _ in 0..4 {
             update(&mut state, Msg::Drag { col: 20, row: 8 });
         }
-        assert_eq!(state.scroll, 4);
+        assert_eq!(state.scroll, 0);
         // the wheel scrolls the document under the pointer, which still holds the button
         update(
             &mut state,
             Msg::Scroll {
-                by: crate::app::ScrollBy::Rows(6),
+                by: crate::app::ScrollBy::Rows(10),
             },
         );
+        // the top row, and back
+        update(&mut state, Msg::Drag { col: 20, row: 0 });
+        assert_eq!(state.scroll, 10);
+        update(&mut state, Msg::Drag { col: 20, row: 8 });
         update(&mut state, Msg::Release);
         let text = copied(&update(&mut state, Msg::Yank)).unwrap().to_owned();
         assert!(text.starts_with("line 1\n\nline 2"), "{text}");

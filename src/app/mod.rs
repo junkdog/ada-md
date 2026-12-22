@@ -2625,7 +2625,10 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.press(col, row, count);
             Vec::new()
         }
-        Msg::Drag { col, row } => state.drag_to(col, row),
+        Msg::Drag { col, row } => {
+            state.drag_to(col, row);
+            Vec::new()
+        }
         Msg::Release => state.release(),
         Msg::Cancel => state.cancel(),
         Msg::Back => {
