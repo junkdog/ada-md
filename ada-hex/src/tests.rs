@@ -343,6 +343,112 @@ fn a_cut_file_says_where() {
 }
 
 #[test]
+fn a_text_is_no_item_and_der_that_goes_on_is() {
+    let title = |name: &str, input: &[u8], wanted| {
+        let text = plain(name, input, wanted);
+        text.lines().next().unwrap().to_owned()
+    };
+    // ACT-018: CBOR to its bytes, a tag of an array
+    let text =
+        "È possibile richiedere un pagamento per il trasferimento fisico di una\n".as_bytes();
+    assert_eq!(title("a.txt", text, None), "a.txt  72 bytes");
+    for (name, wanted) in [("a.cbor", None), ("a.txt", As::named("cbor"))] {
+        assert_eq!(title(name, text, wanted), format!("{name}  CBOR  72 bytes"));
+    }
+    // without a name that says so: a line end after it, and the start of it
+    let ended = plain("name", &[NAME, b"\n"].concat(), None);
+    assert!(ended.starts_with("name  ASN.1  17 bytes\n"), "{ended}");
+    assert!(ended.contains("commonName"), "{ended}");
+    assert!(
+        ended.contains("✗ ends inside the item at offset 16"),
+        "{ended}"
+    );
+    let two = [&[0x30, 0x40][..], NAME, NAME].concat();
+    let cut = plain("name", &two, None);
+    assert!(cut.starts_with("name  ASN.1  34 bytes\n"), "{cut}");
+    assert!(
+        cut.contains("✗ the item at offset 0 is 32 bytes longer"),
+        "{cut}"
+    );
+}
+
+/// The value column of `der`'s items.
+fn values(der: &[u8]) -> Vec<String> {
+    let text = plain("a.der", der, As::named("asn1"));
+    let rows = text.split("\n\nBytes\n").next().unwrap().lines().skip(3);
+    rows.map(|l| l[16..].trim_start().to_owned()).collect()
+}
+
+#[test]
+fn values_are_shown_as_they_are() {
+    // ACT-020
+    let one = |tag: u8, value: &[u8]| {
+        let der = [&[tag, value.len() as u8][..], value].concat();
+        values(&der).remove(0)
+    };
+    assert_eq!(
+        one(0x18, b"2026122123.5Z"),
+        "GeneralizedTime  2026-12-21T23:30:00Z"
+    );
+    // more digits than are scaled: as written
+    let long = format!("2026122123.{}Z", "3".repeat(31));
+    assert_eq!(
+        one(0x18, long.as_bytes()),
+        format!("GeneralizedTime  \"{long}\"")
+    );
+    assert_eq!(
+        one(2, &[0xff, 0, 0, 0, 0, 0, 0, 0, 0]),
+        "INTEGER  negative, 72 bits  ff0000000000000000"
+    );
+    assert_eq!(
+        one(2, &[0, 0xff, 0, 0, 0, 0, 0, 0, 0]),
+        "INTEGER  64 bits  ff00000000000000"
+    );
+    for (tag, name) in [
+        (0x07, "ObjectDescriptor"),
+        (0x15, "VideotexString"),
+        (0x19, "GraphicString"),
+        (0x1b, "GeneralString"),
+    ] {
+        assert_eq!(one(tag, b"EXAMPLE.COM"), format!("{name}  \"EXAMPLE.COM\""));
+    }
+    assert_eq!(one(0x1b, &[0xff, 1]), "GeneralString  ff01");
+    // a quote, a backslash and an `n`, and a line end
+    assert_eq!(one(0x0c, b"a\"  b\\n\n"), r#"UTF8String  "a\"  b\\n\n""#);
+}
+
+#[test]
+fn an_ip_address_is_no_text() {
+    // Extension { id, critical?, OCTET STRING { SEQUENCE { [2] "ab", [7] 50.51.52.53, [7] ::1 } } }
+    let names = [
+        &[
+            0x30, 28, 0x82, 2, b'a', b'b', 0x87, 4, 50, 51, 52, 53, 0x87, 16,
+        ][..],
+        &[0; 15],
+        &[1],
+    ]
+    .concat();
+    let extension = |id: u8, critical: &[u8]| {
+        let inside = [&[6, 3, 0x55, 0x1d, id][..], critical, &[4, 30], &names].concat();
+        [&[0x30, inside.len() as u8][..], &inside].concat()
+    };
+    let shown = |der: &[u8]| values(der).split_off(values(der).len() - 3);
+    let addresses = [
+        "[2]  2 bytes  \"ab\"",
+        "[7]  4 bytes  50.51.52.53",
+        "[7]  16 bytes  ::1",
+    ];
+    let critical = &[1, 1, 0xff][..];
+    assert_eq!(shown(&extension(0x11, &[])), addresses);
+    assert_eq!(shown(&extension(0x11, critical)), addresses);
+    assert_eq!(shown(&extension(0x12, &[])), addresses);
+    // nothing says that it's one: its bytes, though they are all letters
+    let unsaid = [addresses[0], "[7]  4 bytes  32333435"];
+    assert_eq!(shown(&extension(0x13, &[]))[..2], unsaid);
+    assert_eq!(shown(&names)[..2], unsaid);
+}
+
+#[test]
 fn a_long_file_is_hex_alone() {
     let mut long = vec![0x30, 0x84, 0, 0x50, 0, 0];
     long.resize(6 + 0x50_0000, 7);

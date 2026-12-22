@@ -153,14 +153,21 @@ impl Format {
         }
     }
 
-    /// What a file holds, by its bytes, `input`, or else by its `extension` when it isn't text.
+    /// What a file surely holds, by its bytes, `input`: what [`Format::detect`] tells, but for text, unless its
+    /// `extension` says the same. Prose reads as CBOR now and then: `È p` starts as a tag of an array does.
+    pub fn sure(extension: Option<&str>, input: &[u8]) -> Option<Format> {
+        let named = extension.and_then(Format::by_extension);
+        Format::detect(input).filter(|&told| named == Some(told) || !is_text(input))
+    }
+
+    /// What a file holds, when it isn't text: what it [surely](Format::sure) does, or else what its `extension`
+    /// says, or DER that was cut short or has other bytes after it.
     pub fn of_file(extension: Option<&str>, input: &[u8]) -> Option<Format> {
-        let is_text = || {
-            let control = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
-            std::str::from_utf8(input).is_ok_and(|text| !text.contains(control))
-        };
-        let named = || extension.and_then(Format::by_extension);
-        Format::detect(input).or_else(|| named().filter(|_| !is_text()))
+        Format::sure(extension, input).or_else(|| {
+            let named = extension.and_then(Format::by_extension);
+            let starts = || asn1::starts(input).then_some(Format::Asn1);
+            named.or_else(starts).filter(|_| !is_text(input))
+        })
     }
 
     /// Whether `input` is one whole item, each value in it what its tag says.
@@ -178,6 +185,12 @@ impl Format {
             Format::Cbor => cbor::read(input),
         }
     }
+}
+
+/// Whether `input` is UTF-8 without control characters but those that text has.
+fn is_text(input: &[u8]) -> bool {
+    let control = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
+    std::str::from_utf8(input).is_ok_and(|text| !text.contains(control))
 }
 
 /// Reads one item of a format from an offset, up to an end, at a depth: past its last byte.
@@ -313,6 +326,45 @@ mod tests {
             Some(Format::Cbor)
         );
         assert_eq!(Format::of_file(Some("cer"), b"plain\r\n\twords"), None);
+    }
+
+    #[test]
+    fn prose_is_no_item() {
+        let phrase = "È possibile richiedere un pagamento per il trasferimento fisico di una\n";
+        for text in [phrase, "Á\n"] {
+            let input = text.as_bytes();
+            // as bytes that were decoded, and in a file that says so, it's CBOR
+            assert_eq!(Format::detect(input), Some(Format::Cbor), "{text:?}");
+            assert_eq!(Format::sure(Some("cbor"), input), Some(Format::Cbor));
+            for extension in [None, Some("txt"), Some("cer")] {
+                assert_eq!(Format::of_file(extension, input), None, "{text:?}");
+            }
+        }
+        // a message's protected header, {1: -7}, has a control character
+        let message = [0xd2, 0x84, 0x43, 0xa1, 1, 0x26, 0xa0, 0x40, 0x40];
+        assert_eq!(Format::of_file(None, &message), Some(Format::Cbor));
+    }
+
+    #[test]
+    fn der_that_is_cut_or_goes_on() {
+        // SEQUENCE { INTEGER 5, SEQUENCE { NULL, BOOLEAN true }, INTEGER 7 }
+        let der = [0x30, 13, 2, 1, 5, 0x30, 5, 5, 0, 1, 1, 0xff, 2, 1, 7];
+        let told = |input: &[u8]| Format::of_file(None, input);
+        assert_eq!(told(&[&der[..], b"\n"].concat()), Some(Format::Asn1));
+        assert_eq!(told(&[&der[..], &[0xff; 99]].concat()), Some(Format::Asn1));
+        // cut, once three items of it are whole: the last ones may be inside one that isn't
+        for end in 0..der.len() {
+            let told = told(&der[..end]);
+            assert_eq!(told.is_some(), end >= 12, "{end}");
+        }
+        // an item longer than what holds it isn't cut; two items may be anything
+        let mut bad = [&der[..], b"\n"].concat();
+        bad[6] = 9;
+        assert_eq!(told(&bad), None);
+        assert_eq!(told(&[0x30, 3, 2, 1, 5, 0xff]), None);
+        // its name goes first
+        let other = Format::of_file(Some("cbor"), &der[..12]);
+        assert_eq!(other, Some(Format::Cbor));
     }
 
     #[test]

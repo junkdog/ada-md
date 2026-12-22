@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ada_hex::ansi::Ansi;
-use ada_hex::view::Writer;
+use ada_hex::view::{Writer, shown};
 use ada_hex::{As, show};
 
 const USAGE: &str = "\
@@ -118,11 +118,16 @@ fn run(args: &Args) -> io::Result<()> {
     out.flush()
 }
 
+/// Say what went wrong, the escapes of a file's name or an argument written out.
+fn say(error: &str) {
+    eprintln!("ada-hex: {}", shown(error));
+}
+
 fn main() -> ExitCode {
     let args = match parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("ada-hex: {e}");
+            say(&e);
             return ExitCode::from(2);
         }
     };
@@ -139,7 +144,7 @@ fn main() -> ExitCode {
         // a reader that has seen enough, as `head`
         Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
             let name = args.file.as_deref().unwrap_or(Path::new("stdin"));
-            eprintln!("ada-hex: {}: {e}", name.display());
+            say(&format!("{}: {e}", name.display()));
             ExitCode::from(1)
         }
         _ => ExitCode::SUCCESS,

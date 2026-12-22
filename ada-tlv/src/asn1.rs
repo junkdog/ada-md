@@ -27,6 +27,7 @@ pub mod universal {
     pub const OCTET_STRING: u32 = 4;
     pub const NULL: u32 = 5;
     pub const OBJECT_IDENTIFIER: u32 = 6;
+    pub const OBJECT_DESCRIPTOR: u32 = 7;
     pub const ENUMERATED: u32 = 10;
     pub const UTF8_STRING: u32 = 12;
     pub const RELATIVE_OID: u32 = 13;
@@ -35,10 +36,13 @@ pub mod universal {
     pub const NUMERIC_STRING: u32 = 18;
     pub const PRINTABLE_STRING: u32 = 19;
     pub const T61_STRING: u32 = 20;
+    pub const VIDEOTEX_STRING: u32 = 21;
     pub const IA5_STRING: u32 = 22;
     pub const UTC_TIME: u32 = 23;
     pub const GENERALIZED_TIME: u32 = 24;
+    pub const GRAPHIC_STRING: u32 = 25;
     pub const VISIBLE_STRING: u32 = 26;
+    pub const GENERAL_STRING: u32 = 27;
     pub const UNIVERSAL_STRING: u32 = 28;
     pub const BMP_STRING: u32 = 30;
 }
@@ -98,6 +102,41 @@ pub fn read(input: &[u8]) -> Tree {
 /// Whether `input` is one item whose values are what their tags say.
 pub fn is_one(input: &[u8]) -> bool {
     Reader::new(input, true).reads_one(Reader::asn1)
+}
+
+/// Whether `input` starts with a `SEQUENCE` that was cut short, or that other bytes come after: three items
+/// of it at least are whole, their values what their tags say.
+pub(crate) fn starts(input: &[u8]) -> bool {
+    const ENOUGH: usize = 3;
+    if input.first() != Some(&0x30) {
+        return false;
+    }
+    let mut reader = Reader::new(input, true);
+    let (mut at, mut depth, mut whole) = (0, 0, 0);
+    while at < input.len() && whole < ENOUGH {
+        let before = reader.items.len();
+        match reader.asn1(at, input.len(), depth) {
+            // the first one: what comes after it is none of its items
+            Ok(_) if depth == 0 => return reader.items.len() >= ENOUGH,
+            Ok(end) => {
+                whole += reader.items.len() - before;
+                at = end;
+            }
+            // the input ends in this one: on with what it holds
+            Err(Error {
+                at: cut,
+                why: Why::Past(_),
+            }) if cut == at => {
+                let item = &reader.items[before];
+                if !matches!(item.what, What::Asn1(tag) if tag.constructed) {
+                    return false;
+                }
+                (at, depth) = (item.content().start, depth + 1);
+            }
+            Err(_) => return false,
+        }
+    }
+    whole >= ENOUGH
 }
 
 pub(crate) struct Header {
@@ -406,15 +445,22 @@ pub fn time(bytes: &[u8], general: bool) -> Option<String> {
         6 if general => ("00", "00"),
         _ => return None,
     };
-    let fraction = match rest.strip_prefix(['.', ',']) {
+    let (fraction, zone) = match rest.strip_prefix(['.', ',']) {
         Some(more) if general => {
             let digits = more.bytes().take_while(u8::is_ascii_digit).count();
-            (digits > 0).then(|| &rest[..=digits])?
+            (digits > 0).then(|| more.split_at(digits))?
         }
         Some(_) => return None,
-        None => "",
+        None => ("", rest),
     };
-    let zone = match &rest.as_bytes()[fraction.len()..] {
+    // of the last unit written (X.680 §46.2): of an hour in `2026122123.5`
+    let written = match (fraction, date.len()) {
+        ("", _) => format!("{minute}:{second}"),
+        (_, 10) => format!("{minute}:{second}.{fraction}"),
+        (_, 8) => format!("{minute}:{}", scaled(fraction, 60)?),
+        _ => scaled(fraction, 3600)?,
+    };
+    let zone = match zone.as_bytes() {
         b"Z" => "Z".to_owned(),
         // local time
         b"" if general => String::new(),
@@ -426,10 +472,29 @@ pub fn time(bytes: &[u8], general: bool) -> Option<String> {
         }
         _ => return None,
     };
-    let fraction = fraction.replace(',', ".");
-    Some(format!(
-        "{year}-{month}-{day}T{hour}:{minute}:{second}{fraction}{zone}"
-    ))
+    Some(format!("{year}-{month}-{day}T{hour}:{written}{zone}"))
+}
+
+/// The decimal `fraction` of `unit` seconds, an hour's or a minute's: `30:00` of `5` and an hour, `30` of a
+/// minute, with what is left of a second after them. `None` for one of more digits than any clock's.
+fn scaled(fraction: &str, unit: u128) -> Option<String> {
+    let digits = fraction.len();
+    if digits > 30 {
+        return None;
+    }
+    let one = 10_u128.pow(digits as u32);
+    let parts = fraction.parse::<u128>().ok()? * unit;
+    let (seconds, rest) = (parts / one, parts % one);
+    let mut out = match unit {
+        3600 => format!("{:02}:{:02}", seconds / 60, seconds % 60),
+        _ => format!("{seconds:02}"),
+    };
+    if rest > 0 {
+        let rest = format!("{rest:0digits$}");
+        out.push('.');
+        out.push_str(rest.trim_end_matches('0'));
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -571,6 +636,21 @@ mod tests {
             general("20261221231200.5Z").unwrap(),
             "2026-12-21T23:12:00.5Z"
         );
+        // a fraction of an hour, and of a minute
+        for (text, time) in [
+            ("2026122123.5Z", "23:30:00Z"),
+            ("2026122123,25", "23:15:00"),
+            ("2026122123.0Z", "23:00:00Z"),
+            ("2026122123.0001+0100", "23:00:00.36+01:00"),
+            ("2026122123.99999Z", "23:59:59.964Z"),
+            ("202612212312.5Z", "23:12:30Z"),
+            ("202612212312.001Z", "23:12:00.06Z"),
+            ("20261221231200,50Z", "23:12:00.50Z"),
+        ] {
+            assert_eq!(general(text).unwrap(), format!("2026-12-21T{time}"));
+        }
+        let long = |digits: usize| format!("2026122123.{}Z", "9".repeat(digits));
+        assert!(general(&long(30)).is_some() && general(&long(31)).is_none());
         for bad in [
             "",
             "261321231200Z",

@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 use std::io;
+use std::net::IpAddr;
 
 use ada_tlv::asn1::{self, Class, Tag, universal};
 use ada_tlv::cbor::Head;
@@ -60,7 +61,9 @@ struct Node {
 
 /// The rows of a tree, and each item's.
 #[derive(Default)]
-struct Tree {
+struct Tree<'a> {
+    /// What the items are of.
+    bytes: &'a [u8],
     items: Vec<Item>,
     rows: Vec<Row>,
     row_of: Vec<u32>,
@@ -79,7 +82,10 @@ pub fn show(
     format: Format,
     out: &mut impl Sink,
 ) -> io::Result<()> {
-    let mut tree = Tree::default();
+    let mut tree = Tree {
+        bytes,
+        ..Tree::default()
+    };
     // the first bytes of items, and of blocks that hold none, each with its line
     let mut starts: Vec<(usize, u32)> = Vec::new();
     for part in parts {
@@ -127,7 +133,7 @@ pub fn show(
     out.line(title)?;
     let mut line = Line::default();
     out.line(&line)?;
-    tree.lines(bytes, out)?;
+    tree.lines(out)?;
     // blocks alone that nothing could be read of
     if bytes.is_empty() {
         return Ok(());
@@ -137,7 +143,7 @@ pub fn show(
     line.add(Style::Heading, "Bytes");
     line.level = Some(0);
     out.line(&line)?;
-    let mut styles = tree.styles(bytes);
+    let mut styles = tree.styles();
     for part in parts.iter().filter(|part| part.opaque().is_some()) {
         let part = part.start..part.end;
         for (style, &byte) in styles[part.clone()].iter_mut().zip(&bytes[part]) {
@@ -156,10 +162,26 @@ fn integer(item: &Item) -> Option<i64> {
     }
 }
 
-impl Tree {
+impl Tree<'_> {
     /// Whether item `i` is there, one level under `parent`: reading may have stopped before it.
     fn is_child(&self, i: usize, parent: usize) -> bool {
         (self.items.get(i)).is_some_and(|item| item.depth == self.items[parent].depth + 1)
+    }
+
+    /// Whether item `i` is the value of a certificate's `subjectAltName` or `issuerAltName`: a string after the
+    /// extension's identifier, and whether it is critical, if that is said.
+    fn is_names(&self, i: usize) -> bool {
+        const NAMES: [&[u8]; 2] = [&[0x55, 0x1d, 0x11], &[0x55, 0x1d, 0x12]];
+        let is =
+            |item: &Item, of| matches!(item.what, What::Asn1(tag) if tag.universal() == Some(of));
+        let string = &self.items[i];
+        let mut before = self.items[..i].iter().rev().take(2);
+        is(string, universal::OCTET_STRING)
+            && before.any(|item| {
+                item.depth == string.depth
+                    && is(item, universal::OBJECT_IDENTIFIER)
+                    && NAMES.contains(&&self.bytes[item.content()])
+            })
     }
 
     /// Add the rows of item `i` and what it holds, on level `level`: the item after them. `token` says
@@ -200,6 +222,9 @@ impl Tree {
     fn inside(&mut self, i: usize, level: u16, of: In, token: bool) -> usize {
         let (item, next, level) = (&self.items[i], i + 1, level + 1);
         let of = match (item.what, of) {
+            // the names themselves, not what one of them holds
+            (What::Asn1(tag), In::Names) if tag.universal() == Some(universal::SEQUENCE) => of,
+            (What::Asn1(_), _) if self.is_names(i) => In::Names,
             (What::Asn1(_), _) => In::Nothing,
             (What::Cbor(Head::Array(_)), In::Nothing) => match self.untagged(i) {
                 Some(kind) => In::Message(kind),
@@ -316,7 +341,7 @@ impl Tree {
     }
 
     /// Write the tree's lines, under the names of their columns.
-    fn lines(&self, bytes: &[u8], out: &mut impl Sink) -> io::Result<()> {
+    fn lines(&self, out: &mut impl Sink) -> io::Result<()> {
         let length = |item: &Item| match item.trailer {
             0 => format!("{}+{}", item.header, item.len),
             n => format!("{}+{}+{n}", item.header, item.len),
@@ -357,7 +382,7 @@ impl Tree {
                     start(&mut line, "", "");
                     let from = line.len();
                     line.add(Style::Error, &format!("✗ {error}"));
-                    if error.at < bytes.len() {
+                    if error.at < self.bytes.len() {
                         let at = Bytes {
                             start: error.at as u64,
                             header: 0,
@@ -374,7 +399,7 @@ impl Tree {
                         line.text.push_str("  ");
                     }
                     line.styled(Style::Dim);
-                    self.item(&mut line, node, bytes);
+                    self.item(&mut line, node);
                     line.level = Some(node.level);
                 }
             }
@@ -384,8 +409,8 @@ impl Tree {
     }
 
     /// Add an item to its line: its name or key, its type and its value.
-    fn item(&self, line: &mut Line, node: &Node, bytes: &[u8]) {
-        let item = &self.items[node.item];
+    fn item(&self, line: &mut Line, node: &Node) {
+        let (item, bytes) = (&self.items[node.item], self.bytes);
         let mut from = line.len();
         let mut label = None;
         if let Some(key) = node.key {
@@ -406,7 +431,10 @@ impl Tree {
             line.add(Style::Plain, ": ");
         }
         match item.what {
-            What::Asn1(tag) => asn1(line, tag, item, &bytes[item.content()]),
+            What::Asn1(tag) => {
+                let is_name = node.of == In::Names;
+                asn1(line, tag, item, &bytes[item.content()], is_name);
+            }
             What::Cbor(_) => cbor(line, item, bytes),
         }
         let value = label.zip(integer(item));
@@ -430,8 +458,8 @@ impl Tree {
     }
 
     /// Each byte's style: what it is of its item.
-    fn styles(&self, bytes: &[u8]) -> Vec<Style> {
-        let mut styles = vec![Style::Plain; bytes.len()];
+    fn styles(&self) -> Vec<Style> {
+        let mut styles = vec![Style::Plain; self.bytes.len()];
         for item in &self.items {
             let content = item.content();
             let tag = item.start + usize::from(item.tag);
@@ -471,9 +499,7 @@ fn value_style(what: What) -> Style {
             Some(INTEGER | ENUMERATED) => Style::Number,
             Some(BOOLEAN) => Style::Constant,
             Some(OBJECT_IDENTIFIER | RELATIVE_OID) => Style::Name,
-            Some(UTF8_STRING | NUMERIC_STRING..=T61_STRING | IA5_STRING..=BMP_STRING) => {
-                Style::Text
-            }
+            Some(OBJECT_DESCRIPTOR | UTF8_STRING | NUMERIC_STRING..=BMP_STRING) => Style::Text,
             _ => Style::Plain,
         },
         What::Cbor(Head::Text(_)) => Style::Text,
@@ -492,10 +518,12 @@ fn add_bytes(line: &mut Line, bytes: &[u8]) {
     }
 }
 
-/// Add `text` in quotes, cut when it's long.
+/// Add `text` in quotes, cut when it's long; a quote or a backslash of its own has one before it, so that
+/// nothing in it reads as the view's.
 fn add_text(line: &mut Line, text: &str) {
     let end = text.char_indices().nth(VALUE_CHARS).map(|(i, _)| i);
-    let shown = view::shown(&text[..end.unwrap_or(text.len())]);
+    let text = &text[..end.unwrap_or(text.len())];
+    let shown = view::shown(&text.replace('\\', "\\\\").replace('"', "\\\""));
     line.add(Style::Text, &format!("\"{shown}"));
     match end {
         Some(_) => line.add(Style::Dim, "…"),
@@ -503,8 +531,15 @@ fn add_text(line: &mut Line, text: &str) {
     }
 }
 
-/// Add an ASN.1 item's type and its value.
-fn asn1(line: &mut Line, tag: Tag, item: &Item, value: &[u8]) {
+/// The IP address `value` is, as a certificate's name has one: IPv4's 4 bytes or IPv6's 16.
+fn address(value: &[u8]) -> Option<IpAddr> {
+    let v4 = <[u8; 4]>::try_from(value).map(IpAddr::from);
+    v4.or_else(|_| <[u8; 16]>::try_from(value).map(IpAddr::from))
+        .ok()
+}
+
+/// Add an ASN.1 item's type and its value; `is_name` when it is one of a certificate's names ([`In::Names`]).
+fn asn1(line: &mut Line, tag: Tag, item: &Item, value: &[u8], is_name: bool) {
     use universal::*;
     let name = match (tag.name(), tag.class) {
         (Some(name), _) => name.to_owned(),
@@ -543,7 +578,13 @@ fn asn1(line: &mut Line, tag: Tag, item: &Item, value: &[u8]) {
                     _ => 0,
                 };
                 let bits = 8 * size.len() as u64 - u64::from(unused);
-                line.add(Style::Dim, &format!("{}  ", count(bits, "bit")));
+                // in two's complement, as the bytes are: a serial number without its leading zero reads so
+                let sign = if value[0] & 0x80 != 0 {
+                    "negative, "
+                } else {
+                    ""
+                };
+                line.add(Style::Dim, &format!("{sign}{}  ", count(bits, "bit")));
                 add_bytes(line, size);
             }
         },
@@ -570,9 +611,11 @@ fn asn1(line: &mut Line, tag: Tag, item: &Item, value: &[u8]) {
             Some(oid) => line.add(Style::Number, &oid),
             None => add_bytes(line, value),
         },
-        Some(UTF8_STRING | NUMERIC_STRING | PRINTABLE_STRING | IA5_STRING | VISIBLE_STRING) => {
-            text(line, utf8());
-        }
+        // the last four may change their alphabet by escapes, which hardly any does (Kerberos' names are ASCII)
+        Some(
+            UTF8_STRING | NUMERIC_STRING | PRINTABLE_STRING | IA5_STRING | VISIBLE_STRING
+            | OBJECT_DESCRIPTOR | GRAPHIC_STRING | VIDEOTEX_STRING | GENERAL_STRING,
+        ) => text(line, utf8()),
         // read as Latin-1, as most that is written in it is
         Some(T61_STRING) => text(line, Some(value.iter().copied().map(char::from).collect())),
         Some(BMP_STRING) if value.len().is_multiple_of(2) => {
@@ -599,10 +642,15 @@ fn asn1(line: &mut Line, tag: Tag, item: &Item, value: &[u8]) {
             line.add(Style::Dim, &format!("{}  ", bytes(value.len() as u64)));
             // a name or an address (a certificate's subjectAltName) has only its tag
             let words = value.len() > 1 && value.iter().all(|b| matches!(b, b' '..=b'~'));
-            match (item.children, words && tag.class == Class::Context) {
-                (1.., _) => {}
-                (_, true) => text(line, utf8()),
-                (_, false) => add_bytes(line, value),
+            let context = tag.class == Class::Context;
+            // `[7]` is a name's IP address, whose bytes may all be letters: never text, and an address where
+            // it surely is one
+            let address = address(value).filter(|_| context && tag.number == 7);
+            match address {
+                _ if item.children > 0 => {}
+                Some(address) if is_name => line.add(Style::Text, &address.to_string()),
+                None if words && context => text(line, utf8()),
+                _ => add_bytes(line, value),
             }
         }
     }

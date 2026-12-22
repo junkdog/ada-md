@@ -29,7 +29,7 @@ pub fn decode(text: &[u8]) -> Option<Vec<u8>> {
         }
     }
     // the padding may be left out, but not be wrong
-    if n == 1 || padding > 0 && n + padding != 4 {
+    if n == 1 || padding > 0 && (n == 0 || n + padding != 4) {
         return None;
     }
     if n > 1 {
@@ -60,7 +60,9 @@ mod tests {
         for (text, bytes) in cases {
             assert_eq!(decode(text.as_bytes()).as_deref(), Some(bytes), "{text:?}");
         }
-        for bad in ["Z", "Zg=", "Zg===", "Zg==Zg", "Zm9v=", "Zm 9*"] {
+        for bad in [
+            "Z", "Zg=", "Zg===", "Zg==Zg", "Zm9v=", "Zm9v====", "====", "Zm 9*",
+        ] {
             assert_eq!(decode(bad.as_bytes()), None, "{bad:?}");
         }
     }

@@ -36,7 +36,8 @@ fn row(line: &mut Line, offset: u64, bytes: &[u8], styles: &[Style]) {
     const TEXT: usize = 60;
     line.clear();
     let mut text = [b' '; TEXT + PER_LINE];
-    // eight digits: past 4 GiB the first are left out, as more would move the columns after them
+    // eight digits: past 4 GiB the first are left out, as more would move the columns after them (`rows` says
+    // them on a line of their own)
     for (i, digit) in text[..8].iter_mut().enumerate() {
         *digit = DIGITS[(offset >> (4 * (7 - i))) as usize & 15];
     }
@@ -69,8 +70,14 @@ fn row(line: &mut Line, offset: u64, bytes: &[u8], styles: &[Style]) {
 }
 
 /// All of `input`, its bytes styled by what kind they are.
-pub fn plain(mut input: impl BufRead, out: &mut impl Sink) -> io::Result<()> {
-    let (mut line, mut offset) = (Line::default(), 0);
+pub fn plain(input: impl BufRead, out: &mut impl Sink) -> io::Result<()> {
+    rows(input, 0, out)
+}
+
+/// The rows of `input`, whose first byte is at `offset`, and at each 4 GiB a line that says so, as the rows'
+/// offsets start again at 0. ada, which goes by the rows' places, reads no view that far.
+fn rows(mut input: impl BufRead, mut offset: u64, out: &mut impl Sink) -> io::Result<()> {
+    let mut line = Line::default();
     let mut bytes = [0; PER_LINE];
     loop {
         let mut n = 0;
@@ -86,6 +93,14 @@ pub fn plain(mut input: impl BufRead, out: &mut impl Sink) -> io::Result<()> {
         }
         if n == 0 {
             return Ok(());
+        }
+        if offset > 0 && offset.trailing_zeros() >= 32 {
+            line.clear();
+            line.add(
+                Style::Dim,
+                &format!("from {offset:#x}, {} GiB", offset >> 30),
+            );
+            out.line(&line)?;
         }
         row(&mut line, offset, &bytes[..n], &bytes.map(class)[..n]);
         out.line(&line)?;
@@ -119,4 +134,24 @@ pub fn styled(
         out.line(&line)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ansi::Ansi;
+
+    #[test]
+    fn offsets_past_4_gib_say_where_they_are() {
+        let mut out = Vec::new();
+        let start = (1 << 32) - 16;
+        rows(&[0; 40][..], start, &mut Ansi::new(&mut out, false)).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .map(|l| l.split("  ").next().unwrap())
+            .collect();
+        let said = "from 0x100000000, 4 GiB";
+        assert_eq!(lines, ["fffffff0", said, "00000000", "00000010"]);
+    }
 }

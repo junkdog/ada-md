@@ -17,6 +17,8 @@ pub enum In {
     /// A CWT, in a message or as claims.
     Token,
     Claims,
+    /// Not COSE's: the names of a certificate's extension, X.509's `GeneralNames`.
+    Names,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

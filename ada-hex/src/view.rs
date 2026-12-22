@@ -148,17 +148,22 @@ impl Geometry {
     }
 }
 
-/// `text` as a view may show it: control characters, and those that turn the direction of text, written as
-/// escapes.
+/// `text` as a view may show it: control characters, those that turn the direction of text, and those that
+/// don't show at all written as escapes. The joiners (U+200C, U+200D) stay, as Persian, Hindi and emoji are
+/// written with them.
 pub fn shown(text: &str) -> String {
-    let turns = |c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let turns = |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let hidden = |c| {
+        matches!(
+            c,
+            '\u{ad}' | '\u{200b}' | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
+        )
+    };
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
             '\n' | '\r' | '\t' => out.extend(c.escape_default()),
-            c if c.is_control() || turns(c) || matches!(c, '\u{2028}' | '\u{2029}') => {
-                out.extend(c.escape_unicode());
-            }
+            c if c.is_control() || turns(c) || hidden(c) => out.extend(c.escape_unicode()),
             c => out.push(c),
         }
     }
@@ -573,6 +578,11 @@ mod tests {
         assert_eq!(
             shown("a\tb\x1b[31m\u{202e}\u{9b}é\x1f"),
             "a\\tb\\u{1b}[31m\\u{202e}\\u{9b}é\\u{1f}"
+        );
+        // and those that don't show, but for a joiner
+        assert_eq!(
+            shown("\u{61c}a\u{ad}\u{200b}\u{2060}b\u{feff}\u{200d}"),
+            "\\u{61c}a\\u{ad}\\u{200b}\\u{2060}b\\u{feff}\u{200d}"
         );
     }
 }

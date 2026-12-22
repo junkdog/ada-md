@@ -214,7 +214,11 @@ fn decode<'a>(
         }
     }
     // before the PEM in it: an item may hold some as text, a CBOR map a bundle of certificates
-    if let Some(format) = told(input) {
+    let surely = match wanted {
+        Some(_) => told(input),
+        None => Format::sure(extension, input),
+    };
+    if let Some(format) = surely {
         return whole(input.into(), Some(format));
     }
     if let Some((bytes, parts)) = blocks(input) {
@@ -233,7 +237,8 @@ fn decode<'a>(
             }
         }
     }
-    // broken, or a sequence of items that aren't told from other bytes: what its name says, but for text
+    // broken, or a sequence of items that aren't told from other bytes: what its name says, or how it starts,
+    // but for text
     let format = wanted.or_else(|| Format::of_file(extension, input));
     whole(input.into(), format.filter(|_| !input.is_empty()))
 }

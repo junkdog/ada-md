@@ -256,6 +256,12 @@ fn written(bytes: &[u8]) {
         _ => return,
     };
     named(bytes, format);
+    // a file of the bytes themselves that is text isn't taken for items, nor is it one of these (ACT-018)
+    if Format::of_file(None, bytes) != Some(format) {
+        let is_text = std::str::from_utf8(bytes).is_ok();
+        assert!(is_text && !bytes.contains(&0), "{bytes:02x?}");
+        return;
+    }
     let view = view_of(bytes);
     let holds = match format {
         Format::Asn1 => Holds::Asn1,
