@@ -5,7 +5,8 @@
 //! ([`super::stream`]), its highlighting carried on from the batch before. Markdown prints each
 //! batch as a note of its own. A file waits for its next change on the live-reload watcher, so
 //! following costs nothing while nothing is written; one that's truncated or replaced is printed
-//! again from its start, as `tail -F` reopens it, with a note on stderr.
+//! again from its start, as `tail -F` reopens it, with a note on stderr. A binary input is refused, as a
+//! view of it can't be read on.
 
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -16,6 +17,7 @@ use std::time::Duration;
 use crate::app::{Msg, Watcher};
 use crate::doc::{Dialect, Embeds};
 use crate::filetype::FileType;
+use crate::hexview::{self, Told};
 use crate::highlight::{self, Highlighter, Kept, Lexer, SyntaxTheme};
 use crate::layout::{Layout, LayoutParams, LineNumbers};
 use crate::stdin::{Chunk, Chunks};
@@ -65,6 +67,8 @@ pub fn run(
         loop {
             let got = input.next()?;
             let ended = got == Got::Ended;
+            // a file's end so far, or the input's
+            let all = ended || got == Got::Paused && matches!(input, Input::File(_));
             match got {
                 Got::Bytes(bytes) => {
                     buf.extend_from_slice(&bytes);
@@ -83,6 +87,14 @@ pub fn run(
                 }
                 Got::Paused | Got::Ended => {}
             }
+            if out.typed.is_none() && is_bytes(path, &buf, all, forced) {
+                let why = "--print --follow prints text, not a binary file's view";
+                let name = match input {
+                    Input::Pipe(_) => "stdin".into(),
+                    Input::File(_) => path.to_string_lossy(),
+                };
+                return Err(io::Error::other(format!("{name}: {why}")));
+            }
             // whole lines, a take at a time; at the end, the last line too
             while let Some(end) = whole(&buf, ended) {
                 let rest = buf.split_off(end);
@@ -99,6 +111,15 @@ pub fn run(
         Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
         result => result,
     }
+}
+
+/// Whether the input, `read` its start or `all` of it so far, shows as a view alone, which is made of a whole
+/// input (ACT-027). PEM and the like, which are text as well, print as they are written.
+fn is_bytes(path: &Path, read: &[u8], all: bool, forced: Option<FileType>) -> bool {
+    let size = all.then_some(read.len() as u64);
+    !read.is_empty()
+        && hexview::tell_start(path, read, size, forced) == Told::View
+        && !hexview::is_written(path, read, forced)
 }
 
 /// Where the next batch of `buf` ends: after its last whole line in its first [`TAKE`] bytes, or
@@ -397,5 +418,25 @@ mod tests {
             assert_eq!(apart, whole, "{lang}");
         }
         assert_eq!(printed("Rust", &["\n", "x\n"]), printed("Rust", &["\nx\n"]));
+    }
+
+    /// ACT-027: a binary input is no text to follow.
+    #[test]
+    fn a_binary_input_is_refused() {
+        let refused = |name: &str, read: &[u8], all, forced| {
+            is_bytes(Path::new(name), read, all, FileType::named(forced))
+        };
+        // SEQUENCE { INTEGER 5, INTEGER 6 }, without a zero byte
+        let der = [0x30, 6, 2, 1, 5, 2, 1, 6];
+        assert!(refused("a.der", &der, true, "") && refused("-", b"\x7fELF\0", false, ""));
+        assert!(refused("a.log", b"words\n", true, "hex"));
+        assert!(!refused("a.bin", b"\x7fELF\0", true, "txt"));
+        assert!(!refused("a.log", b"words\n", true, "") && !refused("a.der", b"", true, ""));
+        // text, whether or not `ada-hex` is there to show what it holds
+        let pem = format!(
+            "-----BEGIN X-----\n{}\n-----END X-----\n",
+            crate::encoded::tests::DER
+        );
+        assert!(!refused("a.pem", pem.as_bytes(), true, ""));
     }
 }

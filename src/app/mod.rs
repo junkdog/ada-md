@@ -1777,6 +1777,8 @@ impl State {
             }
         };
         doc.set_change(change);
+        // an item's bytes may be others now, or gone (ACT-027)
+        self.landed_bytes = None;
         cmds.extend(self.show(doc, replaced, kept));
         cmds
     }
@@ -7319,6 +7321,71 @@ mod tests {
         assert!(shown.contains("OCTET STRING"), "{shown}");
         update(&mut state, Msg::Back);
         assert_eq!(state.scroll, from);
+    }
+
+    /// ACT-027: an item marked, then its file replaced by a shorter one.
+    #[test]
+    fn a_reload_takes_an_items_mark_away() {
+        let size = Size { w: 100, h: 30 };
+        let mut state = viewing(20, size);
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        update(&mut state, Msg::Follow);
+        let loaded = |of: &State, mtime| Msg::DocLoaded {
+            path: "cert.der".into(),
+            mtime: Some(mtime),
+            text: of.doc.as_ref().unwrap().text.clone(),
+            vault: crate::doc::Vault::None,
+            embeds: Default::default(),
+            doc: Computed(None),
+        };
+        let changed = |mtime| Msg::FileChanged {
+            path: "cert.der".into(),
+            mtime: Some(mtime),
+        };
+        // written again as it was, it stays
+        assert!(only_load(&update(&mut state, changed(2))).is_some());
+        let same = loaded(&state, 2);
+        update(&mut state, same);
+        assert!(state.landed_bytes.is_some());
+        assert!(only_load(&update(&mut state, changed(3))).is_some());
+        assert!(state.landed_bytes.is_some());
+        update(&mut state, loaded(&viewing(2, size), 3));
+        assert_eq!(state.landed_bytes, None);
+    }
+
+    /// ACT-027: `y` on an item, and on the byte it starts at, copies its bytes.
+    #[test]
+    fn a_views_item_is_copied_as_hex() {
+        let mut state = viewing(20, Size { w: 100, h: 30 });
+        let mut copied = |dir, times| {
+            for _ in 0..times {
+                update(&mut state, Msg::FocusLink { dir });
+            }
+            match &update(&mut state, Msg::Yank)[..] {
+                [Cmd::Osc52(text)] => (text.clone(), state.status.take().unwrap()),
+                cmds => panic!("{cmds:?}"),
+            }
+        };
+        let integer = ("02 01 05".to_owned(), "copied bytes 4–6 as hex".to_owned());
+        assert_eq!(copied(Dir::Next, 2), integer);
+        // over the rows' gaps and ends
+        let string = format!("04 82 00 14{}", " ff".repeat(20));
+        let status = "copied bytes 7–30 as hex".to_owned();
+        assert_eq!(copied(Dir::Next, 1), (string, status));
+        // the bytes that start the SEQUENCE and the INTEGER
+        assert_eq!(copied(Dir::Next, 2), integer);
+
+        // one longer than a copy may be is cut after a byte
+        let mut state = viewing(30_000, Size { w: 100, h: 30 });
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        let cmds = update(&mut state, Msg::Yank);
+        let [Cmd::Osc52(text)] = &cmds[..] else {
+            panic!("{cmds:?}");
+        };
+        let bytes = text.split(' ').count();
+        assert!(text.len() <= crate::select::MAX_COPY && text.split(' ').all(|b| b.len() == 2));
+        let status = format!("copied bytes 0–30010 as hex, cut to {bytes} bytes");
+        assert_eq!(state.status, Some(status));
     }
 
     #[test]

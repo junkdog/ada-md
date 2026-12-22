@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ada_hex::view::To;
+use ada_hex::view::{Bytes, To};
 
 use super::load::Discard;
 use super::{Cmd, Dir, Discarded, Document, Loaded, Prepared, ScrollAnchor, State, diffs};
@@ -1079,18 +1079,20 @@ pub(super) fn written_dest(doc: &Doc, link: LinkId) -> String {
             format!("footnote [{n}]")
         }
         LinkKind::Wiki { .. } => format!("[[{}]]", link_ref.dest),
-        // an item's bytes, as offsets, the last one's among them
         LinkKind::View => match doc.view.as_ref().and_then(|v| v.to(link)) {
-            Some(To::Bytes(bytes)) => {
-                let (start, last) = (bytes.start, bytes.ends()[1].saturating_sub(1));
-                match last > start {
-                    true => format!("bytes {start}–{last}"),
-                    false => format!("byte {start}"),
-                }
-            }
+            Some(To::Bytes(bytes)) => place_of(&bytes),
             Some(To::Line(_)) => "its item".to_owned(),
             None => String::new(),
         },
         _ => link_ref.dest.to_string(),
+    }
+}
+
+/// Where an item's bytes are, as offsets, the last one's among them.
+pub(super) fn place_of(bytes: &Bytes) -> String {
+    let (start, last) = (bytes.start, bytes.ends()[1].saturating_sub(1));
+    match last > start {
+        true => format!("bytes {start}–{last}"),
+        false => format!("byte {start}"),
     }
 }

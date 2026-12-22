@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdout, Command, Stdio};
 use std::{env, fs, iter, thread};
 
-use ada_hex::view::{self, Geometry, Line, Sink, Style, To, Writer};
+use ada_hex::view::{self, Bytes, Geometry, Line, Sink, Style, To, Writer};
 use ada_tlv::{Format, pem, whole_chars};
 
 use crate::doc::{BlockKind, CodeLink, Doc, ImageSize, LinkId, LinkKind, LinkRef, content_hash};
@@ -72,6 +72,49 @@ impl View {
     pub fn to(&self, link: LinkId) -> Option<To> {
         self.to.get(link as usize).copied()
     }
+}
+
+/// The item of the view `doc` that link `link` is on: the one whose bytes it leads to, or whose line, from the
+/// byte it starts at.
+pub fn item_of(doc: &Doc, link: LinkId) -> Option<Bytes> {
+    let view = doc.view.as_ref()?;
+    let bytes = |link| match view.to(link) {
+        Some(To::Bytes(bytes)) => Some(bytes),
+        _ => None,
+    };
+    let To::Line(line) = view.to(link)? else {
+        return bytes(link);
+    };
+    let first = doc.code_links.partition_point(|l| l.line < line);
+    let on_line = doc.code_links[first..].iter();
+    on_line
+        .take_while(|l| l.line == line)
+        .find_map(|l| bytes(l.link))
+}
+
+/// The bytes of `item` as the view `doc` shows them, two digits each and a blank between them; `None` when
+/// it doesn't show them all.
+pub fn hex_of(doc: &Doc, item: &Bytes) -> Option<String> {
+    let shown = doc.view.as_ref()?.bytes?;
+    let blocks = doc.code_blocks();
+    let text = &blocks.first()?.text;
+    let [_, end] = item.ends();
+    let mut hex = String::new();
+    for line in shown.line_of(item.start)..=shown.line_of(end.checked_sub(1)?) {
+        let [(from, to), _] = shown.columns(line, item.start..end)?;
+        let start = *doc.line_starts.get(line as usize)?;
+        let row = text.get(start as usize..)?.split('\n').next()?;
+        for byte in row
+            .get(from as usize..to as usize)?
+            .split_ascii_whitespace()
+        {
+            if !hex.is_empty() {
+                hex.push(' ');
+            }
+            hex.push_str(byte);
+        }
+    }
+    (!hex.is_empty()).then_some(hex)
 }
 
 /// Whether `text` is a view.
@@ -464,7 +507,7 @@ pub fn show(path: &Path, forced: Option<FileType>, lines: Option<usize>) -> Resu
         None => {
             let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
             let name = path.file_name().unwrap_or(path.as_os_str());
-            Ok(placeholder(&name.to_string_lossy(), Some(size)))
+            Ok(placeholder(&name.to_string_lossy(), Some(size), forced))
         }
     }
 }
@@ -491,7 +534,7 @@ pub fn show_stdin(
                 .map_err(|e| format!("stdin: {e}"))?;
             let whole = size <= LARGE;
             Ok(Shown {
-                text: placeholder(name, whole.then_some(size)),
+                text: placeholder(name, whole.then_some(size), forced),
                 whole,
             })
         }
@@ -534,8 +577,9 @@ enum Input<'a> {
     },
 }
 
-/// What shows of the binary file `name`, of `size` bytes, or of more than [`LARGE`], without `ada-hex`.
-fn placeholder(name: &str, size: Option<u64>) -> String {
+/// What shows of the file `name`, of `size` bytes, or of more than [`LARGE`], without `ada-hex`: a binary one,
+/// unless a view of it was `forced` by `-l`, which may be of a text (ACT-027).
+fn placeholder(name: &str, size: Option<u64>, forced: Option<FileType>) -> String {
     let size = match size {
         Some(1) => "1 byte".to_owned(),
         Some(size) => format!("{size} bytes"),
@@ -543,7 +587,11 @@ fn placeholder(name: &str, size: Option<u64>) -> String {
     };
     let mut title = Line::default();
     title.add(Style::Heading, &view::shown(name));
-    title.add(Style::Dim, &format!("  binary file, {size}"));
+    let what = match forced {
+        Some(_) => "",
+        None => "binary file, ",
+    };
+    title.add(Style::Dim, &format!("  {what}{size}"));
     let mut hint = Line::default();
     hint.add(Style::Plain, "ada-hex shows what it holds: ");
     hint.add(Style::Text, "cargo install ada-hex");
@@ -751,6 +799,8 @@ fn read_view(mut out: impl Read, read: &mut Vec<u8>, lines: Option<usize>) -> io
         }
         let long = read.len() > MAX_VIEW;
         if long || left == Some(0) {
+            // at the same line however the program's writes fall
+            read.truncate(MAX_VIEW);
             let end = memchr::memrchr(b'\n', read).map_or(0, |nl| nl + 1);
             read.truncate(end);
             if long {
@@ -992,8 +1042,11 @@ pub(crate) mod tests {
 
     #[test]
     fn without_the_program_a_view_says_what_shows_it() {
-        assert!(placeholder("stdin", None).contains("binary file, over 1 MB"));
-        let text = placeholder("a.bin", Some(1));
+        assert!(placeholder("stdin", None, None).contains("binary file, over 1 MB"));
+        // a view that `-l` asks for may be of a text (ACT-027)
+        let asked = placeholder("a.rs", Some(9), FileType::named("hex"));
+        assert!(asked.contains("9 bytes") && !asked.contains("binary"));
+        let text = placeholder("a.bin", Some(1), None);
         assert!(is_view(&text));
         let doc = doc(&text.into());
         assert_eq!(
@@ -1010,6 +1063,13 @@ pub(crate) mod tests {
         assert!(!read_view(text.as_bytes(), &mut read, None).unwrap());
         let read = String::from_utf8(read).unwrap();
         assert!(read.contains("… the rest isn't shown"));
+        // at the same one, however the program's writes fall (ACT-027)
+        for first in [1, MAX_VIEW - 9, MAX_VIEW + 1, text.len() - 1] {
+            let (a, b) = text.as_bytes().split_at(first);
+            let mut again = Vec::new();
+            assert!(!read_view(a.chain(b), &mut again, None).unwrap());
+            assert_eq!(again, read.as_bytes(), "{first}");
+        }
         // a preview's lines, and all of a short one
         let mut read = Vec::new();
         assert!(!read_view(text.as_bytes(), &mut read, Some(5)).unwrap());

@@ -4,11 +4,13 @@
 
 use std::path::Path;
 
-use super::{Action, Cmd, CopyOn, LinkState, ScrollAnchor, State};
+use super::{Action, Cmd, CopyOn, LinkState, ScrollAnchor, State, nav};
 use crate::config::LiveReload;
 use crate::doc::LinkKind;
 use crate::filetype::FileType;
+use crate::hexview;
 use crate::images::ImageCache;
+use crate::select::cut_copy;
 
 impl State {
     /// Watch the current document's file, and the notes it transcludes (OBS-007), when live
@@ -98,7 +100,8 @@ impl State {
     }
 
     /// `y`: the selection, which goes once copied when `copy_on` is `yank`; or else the focused
-    /// link's target, or else the first code block on screen.
+    /// link's target, a view's item as its bytes in hex (ACT-027), or else the first code block on
+    /// screen.
     pub(super) fn yank(&mut self) -> Vec<Cmd> {
         if let Some(cmds) = self.copy_selection() {
             if self.config.copy_on == CopyOn::Yank {
@@ -118,8 +121,21 @@ impl State {
                 return Vec::new();
             }
             if link_ref.kind == LinkKind::View {
-                self.status = Some("nothing to copy: select the text with the mouse".into());
-                return Vec::new();
+                let item = hexview::item_of(&doc.doc, link);
+                let hex = item.and_then(|item| Some((hexview::hex_of(&doc.doc, &item)?, item)));
+                let Some((hex, item)) = hex else {
+                    self.status = Some("nothing to copy: its bytes aren't shown".into());
+                    return Vec::new();
+                };
+                let (mut hex, cut) = cut_copy(hex);
+                let mut what = format!("copied {} as hex", nav::place_of(&item));
+                if cut {
+                    // after a whole byte
+                    hex.truncate(hex.rfind(' ').unwrap_or(hex.len()));
+                    what += &format!(", cut to {} bytes", hex.len().div_ceil(3));
+                }
+                self.status = Some(what);
+                return vec![Cmd::Osc52(hex)];
             }
             let text = match doc.links.get(link as usize) {
                 Some(LinkState::External(url)) => url.clone(),

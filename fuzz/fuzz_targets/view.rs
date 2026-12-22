@@ -25,6 +25,8 @@
 //!     and a broken block hides none of those around it
 //!   - a start of what ada takes, CBOR too, never says that it is text (`hexview::tell_start`), and lacks no more
 //!     of an item than there is (`cbor::lacks`)
+//!   - some of the input's bytes, searched as hex, are found over the gaps and ends of the view's rows, and copied
+//!     from it as they are (ACT-027)
 //!   - a view prints, and `ada-hex` alone writes the same text without its colors
 //!
 //! ```zsh
@@ -42,6 +44,7 @@ use ada::hexview;
 use ada::highlight::{SyntaxTheme, highlight};
 use ada::layout::{LayoutParams, LineNumbers, TableMode};
 use ada::print::{self, Options};
+use ada::search::{self, SearchMap};
 use ada::theme::Theme;
 use ada_hex::ansi::Ansi;
 use ada_hex::view::{self, To, Writer};
@@ -88,6 +91,13 @@ fn document(text: &str, theme: &SyntaxTheme) {
         if let Some(line) = lines.get(listed.line as usize) {
             assert!(line.get(listed.start as usize..).is_some());
         }
+    }
+    let map = SearchMap::build(&doc);
+    for m in map.find(&search::compile("00 0").unwrap()) {
+        // the line as shown, its tabs expanded
+        let line = map.unit_text(m.unit);
+        let found = line.get(m.start as usize..m.end as usize);
+        assert!(found.is_some_and(|f| f.starts_with("00")), "{line:?}");
     }
     if !hexview::is_view(text) {
         return;
@@ -182,6 +192,54 @@ fn tinted(lines: &[&str], shown: view::Geometry, item: &view::Bytes, from: u32) 
             back.any(|l| l.start == at && l.to == To::Line(from)),
             "{item:?} from line {from}"
         );
+    }
+}
+
+/// Some of `input`'s bytes, searched as hex in its view, are found in each row wherever they start there, one
+/// after the other, and are what `y` copies of an item of them (ACT-027).
+fn searched(input: &[u8]) {
+    let doc = hexview::doc(&view_as(input, Some(As::Hex)).into());
+    let shown = doc.view.as_ref().unwrap().bytes.unwrap();
+    let map = SearchMap::build(&doc);
+    let len = input.len();
+    for (at, n) in [(0, 2), (len / 3, 2 + len % 19), (len * 2 / 3, 3)] {
+        let bytes = &input[at..(at + n).min(len)];
+        if bytes.len() < 2 {
+            continue;
+        }
+        let digits: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let pattern = digits.join(" ");
+        let item = view::Bytes {
+            start: at as u64,
+            header: 0,
+            content: bytes.len() as u64,
+            trailer: 0,
+        };
+        assert_eq!(hexview::hex_of(&doc, &item).as_ref(), Some(&pattern));
+        let mut expected = Vec::new();
+        for row in 0..len.div_ceil(16) {
+            let mut i = 0;
+            while i < 16 {
+                let start = row * 16 + i;
+                if !input.get(start..).is_some_and(|b| b.starts_with(bytes)) {
+                    i += 1;
+                    continue;
+                }
+                let here = bytes.len().min(16 - i);
+                expected.push((
+                    shown.line + row as u32,
+                    shown.digits_at(i as u32),
+                    shown.digits_at((i + here - 1) as u32) + 2,
+                ));
+                i += here;
+            }
+        }
+        let found = map.find(&search::compile(&pattern).unwrap());
+        let found: Vec<_> = (found.iter())
+            .filter(|m| m.unit >= shown.line && (shown.digits..shown.text).contains(&m.start))
+            .map(|m| (m.unit, m.start, m.end))
+            .collect();
+        assert_eq!(found, expected, "{pattern}");
     }
 }
 
@@ -556,6 +614,7 @@ fuzz_target!(|data: &[u8]| {
     around.extend(data);
     written(&around);
     taken(data, None);
+    searched(data);
     THEME.with(|(theme, syntax)| {
         views(data, syntax);
         printed(&view_of(data), theme);

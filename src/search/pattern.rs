@@ -24,12 +24,18 @@ const SIZE_LIMIT: usize = 1 << 23;
 pub struct Regex {
     meta: meta::Regex,
     pattern: Box<str>,
+    hex: Option<Box<str>>,
 }
 
 impl Regex {
     /// The pattern, without its `\c` and `\C`.
     pub fn as_str(&self) -> &str {
         &self.pattern
+    }
+
+    /// The digits of the bytes the pattern writes, if it's bytes as hex (`hex_of`).
+    pub fn hex(&self) -> Option<&str> {
+        self.hex.as_deref()
     }
 
     /// Its matches in `text`, in order, none over another.
@@ -74,8 +80,24 @@ pub fn compile(pattern: &str) -> Result<Regex, String> {
     let written_out = without_map(&hir).and_then(|hir| build(&hir).ok());
     Ok(Regex {
         meta: written_out.map_or_else(|| build(&hir), Ok)?,
+        hex: hex_of(&clean),
         pattern: clean.into(),
     })
+}
+
+/// The digits, in lowercase, of the bytes `pattern` writes as hex, which a view finds over the gaps
+/// and the ends of its rows (ACT-027): two or more, with blanks or colons between them (`c0 a0`,
+/// `c0a0 02`, `c0:a0`), the last perhaps half typed. Without any, only from four bytes on, whole:
+/// shorter ones are words and numbers (`face`, `2026`).
+fn hex_of(pattern: &str) -> Option<Box<str>> {
+    let groups = || pattern.split([' ', ':']).filter(|group| !group.is_empty());
+    let last = groups().count().checked_sub(1)?;
+    let digits: String = groups().collect();
+    let whole = |(i, group): (usize, &str)| group.len() % 2 == 0 || i == last && last > 0;
+    let enough = digits.len() > if last > 0 { 2 } else { 7 };
+    let is_hex =
+        enough && digits.bytes().all(|b| b.is_ascii_hexdigit()) && groups().enumerate().all(whole);
+    is_hex.then(|| digits.to_ascii_lowercase().into())
 }
 
 fn build(hir: &Hir) -> Result<meta::Regex, String> {
@@ -321,6 +343,29 @@ mod tests {
             let found: Vec<_> = ours.find_iter(text).map(|m| m.range()).collect();
             let want: Vec<_> = theirs.find_iter(text).map(|m| m.range()).collect();
             assert_eq!(found, want, "{p}");
+        }
+    }
+
+    /// ACT-027: what is searched as bytes in a view.
+    #[test]
+    fn bytes_written_as_hex() {
+        let hex = |p: &str| compile(p).unwrap().hex().map(str::to_owned);
+        for (p, digits) in [
+            ("c0 a0", "c0a0"),
+            ("C0:A0", "c0a0"),
+            ("c0a0 02", "c0a002"),
+            // copied over a row's gap, and half typed
+            ("c0  a0 ", "c0a0"),
+            ("c0 a", "c0a"),
+            ("deadbeef", "deadbeef"),
+            (r"C0 a0\c", "c0a0"),
+        ] {
+            assert_eq!(hex(p).as_deref(), Some(digits), "{p}");
+        }
+        for p in [
+            "", " ", "c0", "c", "face", "facade", "deadbee", "c a0", "add 10", "c0.a0", "c0 g0",
+        ] {
+            assert_eq!(hex(p), None, "{p}");
         }
     }
 

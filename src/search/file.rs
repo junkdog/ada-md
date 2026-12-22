@@ -7,8 +7,13 @@
 //! Copied out whole, as a note's units are, an 80 MB log took 160 MB more on its first search.
 //!
 //! Held to the units of the same text in a note's block by `layout::tests`.
+//!
+//! In a view (ACT-006) a pattern of [bytes as hex](Regex::hex) is searched in the bytes its rows show, so
+//! it's found over the gap in a row's middle and over its end (ACT-027).
 
 use std::ops::Range;
+
+use ada_hex::view::Geometry;
 
 use super::splice::stays_in_line;
 use super::{MAX_MATCHES, Match, Regex, SearchMap, UnitKind};
@@ -27,6 +32,8 @@ pub(super) struct Lines {
     copied: String,
     /// Those lines, in order.
     copies: Vec<Copied>,
+    /// Where a view shows bytes, their characters after their digits.
+    rows: Option<Geometry>,
 }
 
 /// A line of [`Lines::copied`].
@@ -57,11 +64,14 @@ impl Lines {
         };
         // a text without lines starts one
         starts.truncate(lines);
+        let rows = doc.view.as_ref().and_then(|v| v.bytes);
         let mut of = Lines {
             text: code.text.clone(),
             starts,
             copied: String::new(),
             copies: Vec::new(),
+            // any text may say that it's a view
+            rows: rows.filter(|r| r.per_line > 0 && r.digits_at(r.per_line - 1) + 2 <= r.text),
         };
         of.copy_from(0);
         Some(of)
@@ -167,6 +177,102 @@ impl Lines {
         true
     }
 
+    /// [`Lines::find_lines`] in a view, of a pattern that writes the bytes `hex`: those among a row's
+    /// digits, and the text `re` matches beside them, in the tree, the offsets and the characters.
+    ///
+    /// Each row is searched from its start, so what is found in it doesn't depend on `lines`. Bytes that
+    /// go on in the next row match in the row they start in, as any match is clipped to its line.
+    fn find_bytes(
+        &self,
+        re: &Regex,
+        (rows, hex): (Geometry, &str),
+        lines: Range<UnitId>,
+        out: &mut Vec<Match>,
+    ) {
+        let end = lines.end.min(self.starts.len() as UnitId);
+        let at = |line: UnitId| {
+            (self.starts.get(line as usize)).map_or(self.text.len(), |&s| s as usize)
+        };
+        let from = at(lines.start);
+        let mut text = (re.find_iter(&self.text[from..at(end)]))
+            .map(|m| (from + m.start(), from + m.end()))
+            .peekable();
+        for line in lines.start..end {
+            if out.len() >= MAX_MATCHES {
+                break;
+            }
+            let (start, next) = (at(line), at(line + 1));
+            let mut push = |from: usize, to: usize| {
+                out.push(Match {
+                    unit: line,
+                    start: from as u32,
+                    end: to as u32,
+                });
+            };
+            // where its bytes' digits are
+            let digits = match line >= rows.line {
+                true => start + rows.digits as usize..start + rows.text as usize,
+                false => next..next,
+            };
+            while let Some((a, b)) = text.next_if(|m| m.0 < next.min(digits.start)) {
+                push(a - start, b - start);
+            }
+            if digits.start >= next {
+                continue;
+            }
+            let row = self.line(line).as_bytes();
+            let mut i = 0;
+            while i < rows.per_line {
+                let col = rows.digits_at(i) as usize;
+                let Some(shown) = row.get(col..) else {
+                    break;
+                };
+                let found = (shown.starts_with(&hex.as_bytes()[..2]))
+                    .then(|| self.bytes_from(&rows, hex, (line, i)))
+                    .flatten();
+                i += match found {
+                    Some(n) => {
+                        let last = 2 * (n as usize - 1);
+                        let len = (hex.len() - last).min(2);
+                        push(col, rows.digits_at(i + n - 1) as usize + len);
+                        n
+                    }
+                    None => 1,
+                };
+            }
+            while let Some((a, b)) = text.next_if(|m| m.0 < next) {
+                if a >= digits.end {
+                    push(a - start, b - start);
+                }
+            }
+        }
+        out.truncate(MAX_MATCHES);
+    }
+
+    /// How many of the bytes `hex` row `line` shows from its byte `i` on, if they are there and the others
+    /// at the start of the rows after it.
+    fn bytes_from(
+        &self,
+        rows: &Geometry,
+        hex: &str,
+        (mut line, mut i): (UnitId, u32),
+    ) -> Option<u32> {
+        let mut row = self.line(line).as_bytes();
+        let mut here = None;
+        for (n, byte) in hex.as_bytes().chunks(2).enumerate() {
+            if i == rows.per_line {
+                here.get_or_insert(n as u32);
+                (line, i) = (line + 1, 0);
+                row = self.line(line).as_bytes();
+            }
+            if !row.get(rows.digits_at(i) as usize..)?.starts_with(byte) {
+                return None;
+            }
+            i += 1;
+        }
+        Some(here.unwrap_or(hex.len().div_ceil(2) as u32))
+    }
+
     /// Every match of `re` in lines `lines`, put after `out`'s, [`MAX_MATCHES`] in all: a pattern
     /// that [stays in a line](stays_in_line), or one in a file whose text is what shows, matched
     /// in all its lines.
@@ -177,6 +283,11 @@ impl Lines {
         };
         if out.len() >= MAX_MATCHES || lines.is_empty() {
             return;
+        }
+        if let Some((rows, hex)) = self.rows.zip(re.hex())
+            && self.copies.is_empty()
+        {
+            return self.find_bytes(re, (rows, hex), lines, out);
         }
         let text: &str = &self.text;
         let text = text.strip_suffix('\n').unwrap_or(text);
@@ -283,6 +394,60 @@ mod tests {
     use super::super::compile;
     use super::*;
     use crate::doc::file::{Shared, append, code};
+
+    /// ACT-027: bytes are found wherever a view's rows show them, and in some of its lines as in all.
+    #[test]
+    fn a_views_bytes_are_found_over_its_gaps() {
+        // an OCTET STRING of 40 bytes, 0 to 39
+        let der: Vec<u8> = [4, 40].into_iter().chain(0..40).collect();
+        let view = crate::hexview::tests::view_of("a.der", &der);
+        let doc = crate::hexview::doc(&view.into());
+        let map = Lines::of(&doc).unwrap();
+        let first = doc.view.as_ref().unwrap().bytes.unwrap().line;
+        // each match's row and text
+        let found = |pattern: &str| {
+            let re = compile(pattern).unwrap();
+            let mut all = Vec::new();
+            assert!(map.find_from(&re, 0, &mut all));
+            let mut apart = Vec::new();
+            for line in 0..map.len() as UnitId {
+                map.find_lines(&re, line..line + 1, &mut apart);
+            }
+            assert_eq!(all, apart, "{pattern}");
+            let shown = all.iter().map(|m| {
+                let text = &map.line(m.unit)[m.start as usize..m.end as usize];
+                (i64::from(m.unit) - i64::from(first), text.to_owned())
+            });
+            shown.collect::<Vec<_>>()
+        };
+        let one = |row, text: &str| vec![(row, text.to_owned())];
+        assert_eq!(found("00 01"), one(0, "00 01"));
+        // over the gap, as it's typed too, however it's written
+        assert_eq!(found("05 06"), one(0, "05  06"));
+        assert_eq!(found("05 0"), one(0, "05  0"));
+        assert_eq!(found("05:06"), one(0, "05  06"));
+        // and in the tree, where the string's value is written without blanks
+        let value = (-3, "04050607".to_owned());
+        assert_eq!(found("04050607"), [value, (0, "04 05  06 07".to_owned())]);
+        // over a row's end, in the row it starts in, and over a whole row
+        assert_eq!(found("0c 0D 0e 0f"), one(0, "0c 0d"));
+        let long: Vec<String> = (13..31).map(|b| format!("{b:02x}")).collect();
+        assert_eq!(found(&long.join(" ")), one(0, "0d"));
+        // not past the last byte, nor where an offset or the characters come in between
+        for none in ["27 28", "0f 0d", "00 04 28", "20 21 23", "0d 2e"] {
+            assert_eq!(found(none), [], "{none}");
+        }
+        // the text beside the digits: an offset, which no bytes are
+        assert_eq!(found("00000010"), one(1, "00000010"));
+
+        // bytes over bytes: each row from its start
+        let view = crate::hexview::tests::view_of("a.bin", &[0; 40]);
+        let map = Lines::of(&crate::hexview::doc(&view.into())).unwrap();
+        let mut zeros = Vec::new();
+        assert!(map.find_from(&compile("00 00 00").unwrap(), 0, &mut zeros));
+        let rows = zeros.chunk_by(|a, b| a.unit == b.unit).map(<[Match]>::len);
+        assert_eq!(rows.collect::<Vec<_>>(), [6, 6, 2]);
+    }
 
     /// At [`MAX_MATCHES`] the first matches are kept, a copied line's among them, and a file that
     /// grows past it adds none.
