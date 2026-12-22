@@ -156,11 +156,12 @@ fn search_syntax(lang: &str) -> Option<Syntax> {
 /// The language of a whole file, by its name alone: the name itself (`Makefile`, `.zshrc`,
 /// `Cargo.lock`), then its extension; failing both, as bat, the name without a suffix bat
 /// ignores (`Makefile.in`, `x.pl.orig`: [`Lang::strip_ignored_suffix`], X-145). `None` when
-/// that says nothing, or says plain text.
+/// that says nothing, or says plain text. A `.conf` goes by its directories too
+/// ([`Lang::conf_by_path`]).
 pub fn file_language(path: &Path) -> Option<&'static str> {
     named_language(path).unwrap_or_else(|| {
         let name = path.file_name()?.to_str()?;
-        file_language(Path::new(Lang::strip_ignored_suffix(name)?))
+        file_language(&path.with_file_name(Lang::strip_ignored_suffix(name)?))
     })
 }
 
@@ -169,6 +170,15 @@ pub fn file_language(path: &Path) -> Option<&'static str> {
 /// already: [`Lang::from_file_name`]).
 pub(crate) fn named_language(path: &Path) -> Option<Option<&'static str>> {
     let name = path.file_name().and_then(|n| n.to_str());
+    // the set gives nginx every `.conf`, and a file named `conf` (HL-022)
+    if name.is_some_and(|n| n.eq_ignore_ascii_case("conf")) {
+        return None;
+    }
+    if name.is_some_and(Lang::is_conf) {
+        let lang = Lang::conf_by_path(&path.to_string_lossy()).map(Lang::label);
+        // a whole name of the set's first: `resolv.conf`
+        return Some(lang.or_else(|| name.and_then(names::by_extension).map(names::label)));
+    }
     if let Some(lang) = name.and_then(Lang::from_file_name) {
         return Some(Some(lang.label()));
     }
@@ -2773,8 +2783,9 @@ mod tests {
     /// `.a65`, `.x68`) the set has no syntax for (X-181, X-183); a Protocol Buffers text file
     /// with two extensions (`x.pb.txt`) is the text format's, where the set says plain text
     /// (X-199); a `.rest` file is HTTP's, IntelliJ's and VS Code's requests, where the set says
-    /// reStructuredText, which ada shows plain (X-200). A file's
-    /// name is read as bat reads it: the set's, then, where that names nothing, without a
+    /// reStructuredText, which ada shows plain (X-200); a `.conf` is nginx's by its name or
+    /// directories alone, where the set gives nginx every one, which bat's own mappings take back
+    /// (HL-022). A file's name is read as bat reads it: the set's, then, where that names nothing, without a
     /// suffix bat ignores (`x.py.in`, `x.pyx.in`, X-145).
     #[test]
     fn the_language_table_agrees_with_the_set() {
@@ -2799,6 +2810,8 @@ mod tests {
                 || full == Some("CMake") && file.and_then(Lang::configured_file).is_some()
                 || ours == Some(Lang::TextProto.name()) && file.is_some() && full != ours
                 || ours == Some(Lang::Http.name()) && file.is_some() && full != ours
+                || full == Some(Lang::Nginx.name())
+                    && file.is_some_and(|f| f.eq_ignore_ascii_case("conf") || Lang::is_conf(f))
         };
         let mut words = words();
         words.extend(["PowerShell", "powershell", "ps1", "PSM1", "psd1"].map(String::from));
@@ -3985,6 +3998,25 @@ mod tests {
         assert_eq!(past_mark(&spans.line(7)), alone("cpp"));
         let spans = highlight(1, "diff", &file("a.h"), &st);
         assert_eq!(past_mark(&spans.line(3)), alone("c"));
+    }
+
+    /// HL-022: a `.conf` in a diff is nginx's by its path, else plain.
+    #[test]
+    fn a_diffs_conf_goes_by_its_path() {
+        let st = SyntaxTheme::new(&Theme::builtin().syntax);
+        let line = "    listen 80 default_server;";
+        let alone = |lang: &str| highlight(1, lang, line, &st).line(0);
+        assert_ne!(alone("nginx"), alone("txt"));
+        for (path, lang) in [
+            ("nginx.conf", "nginx"),
+            ("nginx/a.conf", "nginx"),
+            ("nginx/a.conf.orig", "nginx"),
+            ("tmux.conf", "txt"),
+        ] {
+            let diff = format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1,2 @@\n {line}\n+{line}\n");
+            let spans = highlight(1, "diff", &diff, &st);
+            assert_eq!(past_mark(&spans.line(3)), alone(lang), "{path}");
+        }
     }
 
     /// X-180: a diff's `.S`, `.s` or `.asm` hunk is in the architecture its lines name, else the

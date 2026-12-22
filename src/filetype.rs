@@ -47,7 +47,24 @@ pub(crate) fn assembly_by_text(path: &Path, text: &str) -> Option<ada_parse::Lan
     Some(Lang::for_assembly(text.as_bytes(), dir.unwrap_or(name)))
 }
 
-/// Text files no syntax claims, shown plain rather than handed to the system's opener.
+/// The type of the `.conf` at `path` by its `text`, where neither its name nor its directories
+/// say (HL-022): a configuration format's its lines show ([`sniff::sniff_conf`]), else plain.
+/// `None` for any other name. As bat, a suffix it ignores comes off first (`x.conf.dpkg-dist`).
+pub(crate) fn conf_by_text(path: &Path, text: &str) -> Option<FileType> {
+    use ada_parse::Lang;
+    let mut name = path.file_name()?.to_str()?;
+    while !Lang::is_conf(name) {
+        name = Lang::strip_ignored_suffix(name)?;
+    }
+    if highlight::file_language(&path.with_file_name(name)).is_some() {
+        return None;
+    }
+    let lang = sniff::sniff_conf(text);
+    Some(FileType::Text { lang })
+}
+
+/// Text files no syntax claims, shown plain rather than handed to the system's opener. A `.conf`
+/// is asked by its text first ([`conf_by_text`]).
 const PLAIN: &[&str] = &["txt", "text", "log", "out", "conf", "cfg", "env", "list"];
 
 /// Mermaid files, by extension or as `-l` names them: drawn like a mermaid block (ADR-35).
@@ -193,8 +210,9 @@ impl FileType {
     }
 
     /// What a file holds, by its path and then its contents. Stdin and a file with no extension
-    /// are [sniffed](sniff::sniff); a file of an extension no syntax knows only by its first line.
-    /// What neither tells is plain text, kept line for line, but for a file with no extension:
+    /// are [sniffed](sniff::sniff); a `.conf` is asked which configuration format it has, where its
+    /// path doesn't say ([`sniff::sniff_conf`]), and a file of an extension no syntax knows goes only
+    /// by its first line. What none of these tells is plain text, kept line for line, but for a file with no extension:
     /// `README`, `TODO` and the like are read as markdown, as they always were. Colored stdin is
     /// asked, without its escapes, only what would drop its colors ([`sniff::sniff_colored`],
     /// PGR-014), and keeps them unless it reads surely as markdown
@@ -220,15 +238,14 @@ impl FileType {
                 lang: Some(lang.label()),
             };
         }
-        if let Some(t) = FileType::by_path(path) {
+        if let Some(t) = conf_by_text(path, text).or_else(|| FileType::by_path(path)) {
             return t;
         }
         let stdin = is_stdin(path);
         let guess = if stdin || path.extension().is_none() {
             sniff::sniff(text)
         } else {
-            let first = text.lines().next().unwrap_or_default();
-            highlight::first_line_language(first).map(|lang| FileType::Text { lang: Some(lang) })
+            sniff::by_first_line(text)
         };
         match guess {
             Some(t) => t,
@@ -756,6 +773,46 @@ mod tests {
         );
     }
 
+    /// HL-022: a `.conf` by its path where that says, else by its text, else plain.
+    #[test]
+    fn confs() {
+        let of = |path: &str, text: &str| Some(FileType::of(Path::new(path), text));
+        let plain = Some(FileType::Text { lang: None });
+        let nginx = lang("nginx");
+        let site = "server {\n  listen 80;\n  server_name a.b;\n}\n";
+        // the path's
+        assert_eq!(of("nginx.conf", ""), nginx);
+        assert_eq!(of("/etc/nginx/conf.d/a.conf", ""), nginx);
+        assert_eq!(of("/etc/nginx/conf.d/a.conf.bak", ""), nginx);
+        assert_eq!(
+            of("/etc/ssh/sshd_config.d/20-a.conf", ""),
+            lang("SSHD Config")
+        );
+        assert_eq!(of("/etc/resolv.conf", "# x\n"), lang("resolv"));
+        // the text's
+        assert_eq!(of("deploy/site.conf", site), nginx);
+        assert_eq!(of("deploy/site.conf.orig", site), nginx);
+        assert_eq!(of("a.conf", "[a]\nb = /c\n"), lang("INI"));
+        assert_eq!(of("a.conf", "<?xml version=\"1.0\"?>\n<a/>\n"), lang("XML"));
+        assert_eq!(
+            of("a.conf", "#!/hint/bash\nA=(b)\n"),
+            lang("Bourne Again Shell (bash)")
+        );
+        // neither: plain, never a note nor code by its lines' weight
+        let tmux = "# Prefix\n\n# don't use C-b\nset -g prefix C-a\n";
+        assert_eq!(of(".tmux.conf", tmux), plain);
+        assert_eq!(
+            of("a.conf", "# A title\n\nSome prose, a sentence.\n"),
+            plain
+        );
+        assert_eq!(of("a.conf", "A := b\nC := d\nall: x\n"), plain);
+        assert_eq!(by_path("a.conf"), plain);
+        assert_eq!(by_path("/etc/nginx/a.conf"), nginx);
+        assert!(FileType::opens_in_ada(Path::new("a.conf")));
+        // a file named `conf` is one of no extension
+        assert_eq!(by_path("conf"), None);
+    }
+
     #[test]
     fn stdin_and_extensionless_files_by_contents() {
         let of = |path: &str, text: &str| FileType::of(Path::new(path), text);
@@ -770,6 +827,14 @@ mod tests {
         // nothing stands out: stdin stays line for line, a README is still markdown
         assert_eq!(of("-", "Ada is a cat.\n"), FileType::Text { lang: None });
         assert_eq!(of("README", "Ada is a cat.\n"), FileType::Markdown);
+        // but help output saved to a file is text (HL-023), and an unknown extension's first
+        // line has to be borne out
+        let help = "Usage: foo [OPTIONS]\n\nOptions:\n  -h, --help  Print help\n";
+        assert_eq!(of("out", help), FileType::Text { lang: None });
+        assert_eq!(
+            of("x.unknown", "From the beginning, it was small.\n"),
+            FileType::Text { lang: None }
+        );
         // a diagram, its front matter not a note's
         let flow = "---\ntitle: Flow\n---\nflowchart LR\n  A --> B\n";
         assert_eq!(of("-", flow), FileType::MERMAID);

@@ -452,13 +452,13 @@ const SIGNALS: &[Signal] = &[
         &[(HASKELL, 3)],
     ),
     (r"\bwhere\s*$", &[(HASKELL, 2), (RUST, 1)]),
-    // Nix
+    // Nix; `lib.` not in a path nor before an extension (`src/lib.rs`, `lib.rs`, HL-023)
     (
         r"^\s*\{[\w\s,?@.]*\}:\s*$|^\s*\}:\s*$|^\s*\.\.\.\s*\}:",
         &[(NIX, 4)],
     ),
     (
-        r"\b(mkDerivation|mkShell|fetchFromGitHub|fetchurl|buildInputs|nativeBuildInputs|stdenv|callPackage|mkIf|mkOption|mkEnableOption|nixpkgs)\b|\b(lib|pkgs)\.\w",
+        r"\b(mkDerivation|mkShell|fetchFromGitHub|fetchurl|buildInputs|nativeBuildInputs|stdenv|callPackage|mkIf|mkOption|mkEnableOption|nixpkgs)\b|(^|[^\w/])(pkgs\.\w|lib\.\w{3})",
         &[(NIX, 3)],
     ),
     (r"^\s*inherit (\(.*\) )?[\w ]+;|\bwith [\w.]+;", &[(NIX, 3)]),
@@ -729,6 +729,26 @@ pub(super) fn best(lines: &[&str]) -> Option<&'static str> {
     (top >= MIN_SCORE)
         .then(|| scores.iter().find(|(_, s)| *s == top).map(|(l, _)| *l))
         .flatten()
+}
+
+/// Whether `lines` show nginx's directives enough, whatever else they show: a `.conf`'s, whose
+/// Lua blocks may outweigh them. By nginx's signals alone: compiling all of them takes most of
+/// what a short file's print does.
+pub(super) fn is_nginx(lines: &[&str]) -> bool {
+    const AT: usize = place(NGINX);
+    let signals = || (0..SIGNALS.len()).filter(|&i| WEIGHTS[i][AT] > 0);
+    let set = RegexSetBuilder::new(signals().map(|i| &REGEXES[i]))
+        .unicode(false)
+        .build()
+        .unwrap();
+    let mut counts = [0u32; SIGNALS.len()];
+    for line in lines {
+        for i in set.matches(cut(line).as_bytes()) {
+            counts[i] += 1;
+        }
+    }
+    let score = |(i, n): (usize, &u32)| u32::from(WEIGHTS[i][AT]) * (*n).min(CAP);
+    signals().zip(&counts).map(score).sum::<u32>() >= MIN_SCORE
 }
 
 /// Each candidate's total over `lines`, in [`ORDER`]; `hit` sees each signal that matched, by

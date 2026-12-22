@@ -288,11 +288,6 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("winbatch", "bat"),
 ];
 
-/// Whole file names a syntax of bat's set that none of these is claims, where their extension
-/// is one of these languages' (`resolv.conf`, nginx's `conf`): syntect finds a file's whole name
-/// before its extension.
-static OTHERS: &[&str] = &["resolv.conf"];
-
 /// The suffixes bat ignores at a file name's end (its `IgnoredSuffixes`, checked on bat 0.26.1
 /// file by file, X-145, and the same in 0.27.0): an editor's backup, apt's, dpkg's, ucf's and rpm's, and a build
 /// system's template (`.in`). bat names such a file by the rest ([`Lang::strip_ignored_suffix`]).
@@ -1166,15 +1161,20 @@ impl Lang {
     /// The language a file's name (not its path) gives, as ada reads one: the whole name
     /// (`Makefile`, `.zshrc`), a CMake template's, then its extension as a token; failing those,
     /// the name without a suffix bat ignores (`Config.cmake.in`, `Makefile.in`, `setup.py.orig`).
+    /// A `.conf` is nginx's only where its name says so ([`Lang::conf_by_path`]).
     pub fn from_file_name(name: &str) -> Option<Lang> {
+        if Lang::is_conf(name) {
+            return Lang::conf_by_path(name);
+        }
+        // the extension alone, which a fence's token gives nginx's
+        if name.eq_ignore_ascii_case("conf") {
+            return None;
+        }
         if let Some(l) = Lang::from_extension(name) {
             return Some(l);
         }
         if let Some(l) = Lang::header_template(name).or_else(|| Lang::configured_file(name)) {
             return Some(l);
-        }
-        if any_eq(OTHERS, name) {
-            return None;
         }
         // as `Path::extension`: after the last dot, but for a name that only starts with one
         if let Some((stem, ext)) = name.rsplit_once('.')
@@ -1204,6 +1204,43 @@ impl Lang {
             .iter()
             .find_map(|s| name.strip_suffix(s))
             .filter(|rest| !rest.is_empty())
+    }
+
+    /// Whether `name` is a `.conf`'s, an extension most programs' configuration has: it names no
+    /// language ([`Lang::conf_by_path`]).
+    #[doc(hidden)]
+    pub fn is_conf(name: &str) -> bool {
+        name.rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("conf"))
+    }
+
+    /// The language of the `.conf` at `path`, by its name and directories, as bat names one
+    /// (HL-022; its syntax set gives nginx every `.conf`, which bat's own mappings take back):
+    /// nginx's with `nginx` in its name, or under `nginx/`, or under `sites-available/` and
+    /// `sites-enabled/` where they aren't Apache's; OpenSSH's in `sshd_config.d/` and
+    /// `ssh_config.d/`. `None` for any other `.conf`, whose text may say, and for a file of
+    /// another name.
+    #[doc(hidden)]
+    pub fn conf_by_path(path: &str) -> Option<Lang> {
+        let mut parts = path.rsplit(['/', '\\']);
+        let name = parts.next().filter(|n| Lang::is_conf(n))?;
+        let dirs = parts.map(str::to_ascii_lowercase);
+        let mut sites = false;
+        // a program's drop-ins are in its own format, whatever they are named for
+        // (`tmpfiles.d/nginx.conf`)
+        let mut drop_in = false;
+        for (i, dir) in dirs.enumerate() {
+            match dir.as_str() {
+                "sshd_config.d" => return Some(Lang::SshdConfig),
+                "ssh_config.d" => return Some(Lang::SshConfig),
+                "nginx" => return Some(Lang::Nginx),
+                "apache" | "apache2" | "httpd" => return None,
+                "sites-available" | "sites-enabled" => sites = true,
+                d => drop_in |= i == 0 && d != "conf.d" && d.ends_with(".d"),
+            }
+        }
+        let named = !drop_in && name.to_ascii_lowercase().contains("nginx");
+        (named || sites).then_some(Lang::Nginx)
     }
 
     /// The language of a header (`.h`) whose text starts with `text`, one of C, C++, Objective-C
@@ -1924,13 +1961,6 @@ fn is_proto_line(line: &str) -> bool {
         .is_some_and(|s| s.chars().all(char::is_whitespace))
 }
 
-/// Whether `word` is one of `words`, ignoring ASCII case. Never inlined: inlined, the compiler
-/// unrolls the search over every word of the table into a compare of its own.
-#[inline(never)]
-fn any_eq(words: &[&str], word: &str) -> bool {
-    words.iter().any(|w| w.eq_ignore_ascii_case(word))
-}
-
 /// A byte `\b` counts as part of a word. Every non-ASCII byte is one, so that a boundary
 /// found here is one for Oniguruma too.
 fn is_word(b: u8) -> bool {
@@ -2241,6 +2271,46 @@ mod tests {
         assert_eq!(Lang::from_file_name("gitconfig.nix"), Some(Lang::Nix));
         assert_eq!(Lang::from_file_name(".gitconfigs"), None);
         assert_eq!(Lang::from_file_name(".gitconfig-"), None);
+    }
+
+    /// HL-022: a `.conf` is nginx's by its name or its directories, never by its extension.
+    #[test]
+    fn confs_by_their_path() {
+        let (nginx, sshd) = (Some(Lang::Nginx), Some(Lang::SshdConfig));
+        for (path, lang) in [
+            ("nginx.conf", nginx),
+            ("NGINX.CONF", nginx),
+            ("deploy/my_nginx.conf", nginx),
+            ("/etc/nginx/conf.d/app.conf", nginx),
+            ("docker/nginx/default.conf", nginx),
+            (r"C:\nginx\conf\app.conf", nginx),
+            ("/etc/nginx/sites-enabled/a.conf", nginx),
+            ("sites-available/a.conf", nginx),
+            ("/etc/apache2/sites-available/a.conf", None),
+            ("/etc/ssh/sshd_config.d/20-x.conf", sshd),
+            ("/etc/ssh/ssh_config.d/20-x.conf", Some(Lang::SshConfig)),
+            ("/etc/tmux.conf", None),
+            (".tmux.conf", None),
+            ("app.conf", None),
+            ("conf.d/app.conf", None),
+            ("conf.d/nginx.conf", nginx),
+            // another program's drop-in, named for the service it's about
+            ("/usr/lib/tmpfiles.d/nginx.conf", None),
+            // not a `.conf`
+            ("nginx/index.html", None),
+            ("nginx/conf", None),
+            ("", None),
+        ] {
+            assert_eq!(Lang::conf_by_path(path), lang, "{path}");
+        }
+        for name in ["app.conf", "resolv.conf", "conf", "CONF", ".conf"] {
+            assert_eq!(Lang::from_file_name(name), None, "{name}");
+        }
+        for name in ["nginx.conf", "nginx.conf.bak", "mime.types"] {
+            assert_eq!(Lang::from_file_name(name), nginx, "{name}");
+        }
+        // a fence's token and `-l conf` still say nginx, as bat's set does
+        assert_eq!(Lang::from_token("conf"), nginx);
     }
 
     /// A suffix bat ignores comes off where the name says nothing (X-145), as many times as

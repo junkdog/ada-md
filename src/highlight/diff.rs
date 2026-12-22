@@ -1281,6 +1281,11 @@ fn language(path: &str, c_family: Option<Lang>) -> Option<Lang> {
             alone => c_family.unwrap_or(alone),
         });
     }
+    // a `.conf` by its directories too (HL-022), plain where they don't say: its text isn't asked
+    let whole = Lang::strip_ignored_suffix(path).unwrap_or(path);
+    if let Some(lang) = Lang::conf_by_path(whole) {
+        return Some(lang);
+    }
     // ada-parse's naming alone: only a language it lexes is wanted, and bat's set's lists cost
     // a search a file (X-174: three fifths of Diff's corpus's time)
     Lang::from_file_name(name)

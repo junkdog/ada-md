@@ -1,12 +1,13 @@
-//! What a text holds when its name can't tell: piped stdin, or a file with no extension. Only
-//! the first few KB are looked at (ADR-30, FEAT-020). Sure signals come first, in a fixed
-//! order: HTML's doctype, a git patch, `git blame`'s lines (typed with the language of the file
-//! they blame, FEAT-026), a mermaid diagram, the first line as bat's syntax set reads it (a
-//! shebang, `<?php`, `<?xml`), JSON, front matter, the configuration formats whose every line
-//! has one shape (`conf`), YAML, `.env`, the key-value family and a log. Code and
-//! markdown are then told by the weight of their lines' signals (`signals`), the C family
-//! split as a `.h` is. Markdown's own signals and `.gitignore`'s globs are tried last. Text none
-//! of them claims is left to the caller.
+//! What a text holds when its name can't tell: piped stdin, a file with no extension, or a
+//! `.conf`. Only the first few KB are looked at (ADR-30, FEAT-020). Sure signals come first, in a
+//! fixed order (`by_form`): HTML's doctype, a git patch, `git blame`'s lines (typed with the
+//! language of the file they blame, FEAT-026), a mermaid diagram, the first line as bat's syntax
+//! set reads it (a shebang, `<?php`, `<?xml`) where the text bears it out, XML's doctype, JSON,
+//! front matter, the configuration formats whose every line has one shape (`conf`), YAML, `.env`
+//! and the key-value family: all a `.conf` is asked, but for nginx's directives (HL-022). Then a
+//! log. Code and markdown are then told by the weight of their lines' signals (`signals`), the C
+//! family split as a `.h` is. Markdown's own signals and `.gitignore`'s globs are tried last. Text
+//! none of them claims is left to the caller.
 
 mod conf;
 mod signals;
@@ -17,76 +18,42 @@ use std::sync::LazyLock;
 use ada_parse::Lang;
 use regex::Regex;
 
-use crate::filetype::FileType;
+use crate::filetype::{self, FileType};
 use crate::highlight::blame;
 use crate::{diagram, highlight};
 
 /// How much of the text is looked at.
 pub(crate) const SAMPLE: usize = 8 * 1024;
 
+/// A line's shape: a regex matched on its bytes with ASCII classes (`\w`, `\s`, `\d`, `\b`). A
+/// type's shapes are compiled once a run, which is most of what a sniff costs, and Unicode's
+/// classes take several times as long.
+struct Shape(regex::bytes::Regex);
+
+impl Shape {
+    fn new(re: &str) -> Shape {
+        let mut re = regex::bytes::RegexBuilder::new(re);
+        Shape(re.unicode(false).build().unwrap())
+    }
+
+    fn is_match(&self, line: &str) -> bool {
+        self.0.is_match(line.as_bytes())
+    }
+
+    /// Where the match ends.
+    fn end(&self, line: &str) -> Option<usize> {
+        self.0.find(line.as_bytes()).map(|m| m.end())
+    }
+}
+
 /// The type `text`'s contents show, or `None` when nothing stands out.
 pub fn sniff(text: &str) -> Option<FileType> {
-    // a byte-order mark is no part of the first line (X-179: a Git config's header after one
-    // was no header)
-    let sample = sample(text);
-    let sample = sample.strip_prefix('\u{feff}').unwrap_or(sample);
+    let sample = unmarked_sample(text);
     let lines: Vec<&str> = sample.lines().collect();
-    let first = lines.first().copied().unwrap_or_default();
     let code = |lang| Some(FileType::Text { lang: Some(lang) });
     let lang = |lang: Lang| code(lang.label());
-    // bat's first-line regexes take `<!doctype html>` for Svelte, a patch's `From <sha>` for a
-    // Dockerfile's `FROM`, and `git show` for a Git Log, which leaves its diff plain
-    if is_html(&lines) {
-        return code("HTML");
-    }
-    if is_git_patch(&lines, text) || is_unified_diff(&lines) || is_context_diff(&lines) {
-        return code("Diff");
-    }
-    // git's output that isn't a diff, a line for each line: blame's text in its file's
-    // language (FEAT-026)
-    if is_blame(&lines) {
-        let name = highlight::blame::name(blame_language(&lines));
-        return Some(FileType::Text { lang: Some(name) });
-    }
-    // `man`'s page, its title's `NAME(SECTION)` at both ends (X-188)
-    if ada_parse::is_man_page(sample) {
-        return lang(Lang::Manpage);
-    }
-    // before front matter: a diagram's `---` holds its config, not a note's
-    if diagram::is_diagram(sample) {
-        return code(diagram::LANG);
-    }
-    // bat's Diff takes any first line that starts `--- `, Lua's and SQL's comments too
-    let first_lang = highlight::first_line_language(first);
-    if let Some(l) = first_lang.filter(|&l| l != "Diff" || has_hunk(&lines)) {
-        return code(l);
-    }
-    if let Some(l) = shebang(first) {
-        return lang(l);
-    }
-    if first_content(&lines).is_some_and(|l| l.starts_with("#lang ")) {
-        return lang(Lang::Racket);
-    }
-    if is_json(sample) {
-        return code("JSON");
-    }
-    if has_front_matter(&lines) {
-        return Some(FileType::Markdown);
-    }
-    if let Some(l) = conf::sure(&lines) {
-        return lang(l);
-    }
-    if is_yaml(&lines) {
-        return code("YAML");
-    }
-    if conf::is_dotenv(&lines) {
-        return lang(Lang::DotEnv);
-    }
-    if is_toml(&lines) {
-        return lang(conf::key_values(&lines));
-    }
-    if conf::is_git_config_shaped(&lines) {
-        return lang(Lang::GitConfig);
+    if let Some(t) = by_form(text, sample, &lines) {
+        return Some(t);
     }
     // before markdown: a log line can hold a link, but no note has a timestamp on every line
     if is_log(&lines) {
@@ -111,9 +78,151 @@ pub fn sniff(text: &str) -> Option<FileType> {
     if is_markdown(&lines) {
         return Some(FileType::Markdown);
     }
-    conf::is_properties(&lines)
-        .then(|| lang(Lang::Properties))
+    if conf::is_properties(&lines) {
+        return lang(Lang::Properties);
+    }
+    // surely text, so that a file with no extension isn't read as the note its caller falls back
+    // to: help output, a Makefile's recipes
+    is_keyed(&lines).then_some(FileType::Text { lang: None })
+}
+
+/// The language of a `.conf` by its `text` (HL-022): what its form shows, nginx's by its
+/// directives, Java properties; `None`, plain, for any other. Never markdown, which its comments
+/// read as, nor code by its lines' weight, which most programs' own formats score in (ALSA's as
+/// a Makefile).
+pub fn sniff_conf(text: &str) -> Option<&'static str> {
+    let sample = unmarked_sample(text);
+    let lines: Vec<&str> = sample.lines().collect();
+    match by_form(text, sample, &lines) {
+        Some(FileType::Text { lang }) => lang,
+        Some(_) => None,
+        None if signals::is_nginx(&lines) => Some(Lang::Nginx.label()),
+        None => conf::is_properties(&lines).then(|| Lang::Properties.label()),
+    }
+}
+
+/// The type of a file whose extension no syntax knows, by its `text`'s first line alone.
+pub fn by_first_line(text: &str) -> Option<FileType> {
+    let lines: Vec<&str> = unmarked_sample(text).lines().collect();
+    first_line(&lines).map(|lang| FileType::Text { lang: Some(lang) })
+}
+
+/// The type the sure signals show: a first line, or a format every line of which has its shape.
+fn by_form(text: &str, sample: &str, lines: &[&str]) -> Option<FileType> {
+    let code = |lang| Some(FileType::Text { lang: Some(lang) });
+    let lang = |lang: Lang| code(lang.label());
+    // bat's first-line regexes take `<!doctype html>` for Svelte, a patch's `From <sha>` for a
+    // Dockerfile's `FROM`, and `git show` for a Git Log, which leaves its diff plain
+    if is_html(lines) {
+        return code("HTML");
+    }
+    if is_git_patch(lines, text) || is_unified_diff(lines) || is_context_diff(lines) {
+        return code("Diff");
+    }
+    // git's output that isn't a diff, a line for each line: blame's text in its file's
+    // language (FEAT-026)
+    if is_blame(lines) {
+        let name = highlight::blame::name(blame_language(lines));
+        return Some(FileType::Text { lang: Some(name) });
+    }
+    // `man`'s page, its title's `NAME(SECTION)` at both ends (X-188)
+    if ada_parse::is_man_page(sample) {
+        return lang(Lang::Manpage);
+    }
+    // before front matter: a diagram's `---` holds its config, not a note's
+    if diagram::is_diagram(sample) {
+        return code(diagram::LANG);
+    }
+    if let Some(l) = first_line(lines) {
+        return code(l);
+    }
+    if first_content(lines).is_some_and(|l| l.starts_with("#lang ")) {
+        return lang(Lang::Racket);
+    }
+    if is_doctyped(sample) {
+        return lang(Lang::Xml);
+    }
+    if is_json(sample) {
+        return code("JSON");
+    }
+    if has_front_matter(lines) {
+        return Some(FileType::Markdown);
+    }
+    if let Some(l) = conf::sure(lines) {
+        return lang(l);
+    }
+    if is_yaml(lines) {
+        return code("YAML");
+    }
+    if conf::is_dotenv(lines) {
+        return lang(Lang::DotEnv);
+    }
+    if is_toml(lines) {
+        return lang(conf::key_values(lines));
+    }
+    conf::is_git_config_shaped(lines)
+        .then(|| lang(Lang::GitConfig))
         .flatten()
+}
+
+/// The language the first line names, as bat's set reads it, or by an interpreter or a zsh
+/// completion's tag the set doesn't know. Where the set's regex takes prose too, the text has to
+/// bear it out (HL-023): Diff's takes any line that starts `--- `, Lua's and SQL's comments;
+/// Dockerfile's any that starts "From" or "Arg"; Textile's any with the word.
+fn first_line(lines: &[&str]) -> Option<&'static str> {
+    let first = lines.first().copied().unwrap_or_default();
+    let borne_out = |l: &&str| match *l {
+        "Diff" => has_hunk(lines),
+        "Dockerfile" => is_dockerfile(lines),
+        "Textile" => first.contains("-*-"),
+        _ => true,
+    };
+    let named = highlight::first_line_language(first).filter(borne_out);
+    named.or_else(|| shebang(first).map(Lang::label))
+}
+
+/// Whether a text whose first line starts with `FROM` or `ARG`, in any case, is a Dockerfile:
+/// an upper-case one with another instruction below it, or an image alone on its line, with
+/// nothing below or an instruction in any case. Not prose ("From the beginning, …"), mail's
+/// `From ` line nor SQL's `FROM users u`.
+fn is_dockerfile(lines: &[&str]) -> bool {
+    static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?i:FROM)\s+(--\S+\s+)*\S+(\s+(?i:AS)\s+\S+)?\s*(#.*)?$").unwrap()
+    });
+    static INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^\s*(?i:FROM|RUN|COPY|ADD|ENV|ARG|LABEL|USER|SHELL|ENTRYPOINT|WORKDIR|EXPOSE|CMD|HEALTHCHECK|ONBUILD|STOPSIGNAL|MAINTAINER|VOLUME)\s+\S",
+        )
+        .unwrap()
+    });
+    let Some((first, rest)) = lines.split_first() else {
+        return false;
+    };
+    let upper = |l: &str| {
+        let word = l.split_whitespace().next().unwrap_or_default();
+        !word.bytes().any(|b| b.is_ascii_lowercase())
+    };
+    let mut rest = (rest.iter()).filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
+    if IMAGE.is_match(first) {
+        let mut rest = rest.peekable();
+        return rest.peek().is_none() || rest.any(|l| INSTRUCTION.is_match(l));
+    }
+    upper(first) && rest.any(|l| INSTRUCTION.is_match(l) && upper(l))
+}
+
+/// XML by its doctype, first but for comments, where no `<?xml` comes before it: D-Bus' configs,
+/// an svg. HTML's is [`is_html`]'s and the line signals'.
+fn is_doctyped(sample: &str) -> bool {
+    let mut rest = sample.trim_start();
+    while let Some(comment) = rest.strip_prefix("<!--") {
+        let Some((_, after)) = comment.split_once("-->") else {
+            return false;
+        };
+        rest = after.trim_start();
+    }
+    rest.strip_prefix("<!DOCTYPE ")
+        .and_then(|r| r.split([' ', '>', '\n']).next())
+        .is_some_and(|root| !root.eq_ignore_ascii_case("html"))
 }
 
 /// [`sniff`]'s answer for text in its own colors, without its escapes, where it is read: such
@@ -122,8 +231,7 @@ pub fn sniff(text: &str) -> Option<FileType> {
 /// when none holds: any other type, which colored text never reads. `ls`', `grep`'s and `git
 /// log --graph`'s colors skip the other sniffers' regexes, ~9 ms of a 12 ms print (PGR-014).
 pub fn sniff_colored(text: &str) -> Option<FileType> {
-    let sample = sample(text);
-    let sample = sample.strip_prefix('\u{feff}').unwrap_or(sample);
+    let sample = unmarked_sample(text);
     let lines: Vec<&str> = sample.lines().collect();
     let read = is_git_patch(&lines, text)
         || is_unified_diff(&lines)
@@ -133,8 +241,15 @@ pub fn sniff_colored(text: &str) -> Option<FileType> {
     read.then(|| sniff(text)).flatten()
 }
 
-/// The language a shebang's interpreter names, for those bat's first lines don't know.
+/// The language a shebang's interpreter names, for those bat's first lines don't know; bash's for
+/// the tag a zsh function's file starts with for `compinit` (`#compdef git`, `#autoload`).
 fn shebang(first: &str) -> Option<Lang> {
+    if matches!(
+        first.split_whitespace().next(),
+        Some("#compdef" | "#autoload")
+    ) {
+        return Some(Lang::Bash);
+    }
     let line = first.strip_prefix("#!")?;
     let mut words = line.split_whitespace();
     let mut prog = words.next()?.rsplit('/').next()?;
@@ -212,7 +327,8 @@ fn has_hunk(lines: &[&str]) -> bool {
 /// Literate Haskell: `\begin{code}`, or bird tracks (`> `) holding Haskell.
 fn is_literate_haskell(lines: &[&str]) -> bool {
     static HASKELL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^> ?(module [A-Z]|import [A-Z]|import qualified|data |newtype |instance |[a-z_][\w']*\s+::\s)").unwrap()
+        // the names capitalized: a note may quote a line that starts "data shows"
+        Regex::new(r"^> ?(module [A-Z]|import [A-Z]|import qualified|data [A-Z(]|newtype [A-Z]|instance [A-Z(]|[a-z_][\w']*\s+::\s)").unwrap()
     });
     lines.iter().any(|l| l.starts_with(r"\begin{code}"))
         || lines.iter().filter(|l| l.starts_with('>')).count() >= 2
@@ -230,6 +346,13 @@ fn sample(text: &str) -> &str {
     }
     let head = &text[..end];
     head.rfind('\n').map_or(head, |nl| &head[..nl])
+}
+
+/// [`sample`] without a byte-order mark, which is no part of the first line (X-179: a Git
+/// config's header after one was no header).
+fn unmarked_sample(text: &str) -> &str {
+    let sample = sample(text);
+    sample.strip_prefix('\u{feff}').unwrap_or(sample)
 }
 
 fn first_content<'a>(lines: &[&'a str]) -> Option<&'a str> {
@@ -250,8 +373,8 @@ fn is_html(lines: &[&str]) -> bool {
 /// The first commit's diff may be past the sample, after a long message or a `--stat=200`
 /// (PGR-002): `text` is looked on in, as far as the next commit's header.
 fn is_git_patch(lines: &[&str], text: &str) -> bool {
-    static HEADER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(commit|From) [0-9a-f]{7,64}\b").unwrap());
+    static HEADER: LazyLock<Shape> =
+        LazyLock::new(|| Shape::new(r"^(commit|From) [0-9a-f]{7,64}\b"));
     let diff = |l: &str| {
         ["diff --git ", "diff --cc ", "diff --combined "]
             .iter()
@@ -327,14 +450,18 @@ fn blame_language(lines: &[&str]) -> Option<Lang> {
     };
     // `Some(None)` for a name that says plain text, markdown, or a language of no lexer's
     let by_name = |path: &str| -> Option<Option<Lang>> {
-        let name = Path::new(path).file_name()?.to_str()?;
-        if let Some(l) = crate::filetype::header_by_text(name, &text) {
+        let path = Path::new(path);
+        let name = path.file_name()?.to_str()?;
+        if let Some(l) = filetype::header_by_text(name, &text) {
             return Some(Some(l));
         }
-        match highlight::named_language(Path::new(name)) {
+        if let Some(FileType::Text { lang }) = filetype::conf_by_text(path, &text) {
+            return Some(lang.and_then(own));
+        }
+        match highlight::named_language(path) {
             Some(Some(label)) => Some(own(label)),
             Some(None) => Some(None),
-            None => highlight::file_language(Path::new(name)).map(own),
+            None => highlight::file_language(path).map(own),
         }
     };
     // the first of the paths shown most
@@ -387,7 +514,9 @@ fn is_commit_messages(lines: &[&str]) -> bool {
 }
 
 /// Whether `s` starts a JSON object or array, and holds only JSON values as far as it goes: a
-/// document, or JSON lines. It may stop anywhere, the sample being cut.
+/// document, or JSON lines. It may stop anywhere, the sample being cut. Comments (`//`, `/* */`)
+/// and a comma after the last value are taken too, as JSON with comments has them
+/// (`tsconfig.json`, VS Code's settings).
 fn is_json(s: &str) -> bool {
     #[derive(Clone, Copy, PartialEq)]
     enum Want {
@@ -395,7 +524,6 @@ fn is_json(s: &str) -> bool {
         Top,
         Value,
         ValueOrClose,
-        Key,
         KeyOrClose,
         Colon,
         /// A comma or the closer, after a value.
@@ -404,6 +532,8 @@ fn is_json(s: &str) -> bool {
     let b = s.as_bytes();
     let mut closers = Vec::new();
     let mut want = Want::Top;
+    // whether anything but comments was read
+    let mut any = false;
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
@@ -411,6 +541,19 @@ fn is_json(s: &str) -> bool {
             i += 1;
             continue;
         }
+        let comment = match b[i..] {
+            [b'/', b'/', ..] => Some("\n"),
+            [b'/', b'*', ..] => Some("*/"),
+            _ => None,
+        };
+        if let Some(end) = comment {
+            match s[i + 2..].find(end) {
+                Some(n) => i += 2 + n + end.len(),
+                None => break,
+            }
+            continue;
+        }
+        any = true;
         let close = closers.last() == Some(&c);
         match want {
             Want::Top | Want::Value | Want::ValueOrClose if c == b'{' => {
@@ -431,13 +574,13 @@ fn is_json(s: &str) -> bool {
             }
             Want::Next if c == b',' => {
                 want = if closers.last() == Some(&b'}') {
-                    Want::Key
+                    Want::KeyOrClose
                 } else {
-                    Want::Value
+                    Want::ValueOrClose
                 };
             }
             Want::Colon if c == b':' => want = Want::Value,
-            Want::Key | Want::KeyOrClose if c == b'"' => {
+            Want::KeyOrClose if c == b'"' => {
                 match string_end(b, i) {
                     Str::End(end) => i = end,
                     Str::Cut => return true,
@@ -491,7 +634,7 @@ fn is_json(s: &str) -> bool {
         i += 1;
     }
     // something past the opening bracket
-    want != Want::Top || closers.is_empty() && !s.trim().is_empty()
+    want != Want::Top || closers.is_empty() && any
 }
 
 /// How a JSON string goes on.
@@ -537,8 +680,8 @@ fn mostly(lines: &[&str], shaped: impl Fn(&str) -> bool) -> bool {
     yes * 10 >= total * 9
 }
 
-static YAML_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^(- +)*("[^"]*"|'[^']*'|[\w./$@-]+)\s*:(\s|$)"#).unwrap());
+static YAML_KEY: LazyLock<Shape> =
+    LazyLock::new(|| Shape::new(r#"^(- +)*("[^"]*"|'[^']*'|[\w./$@\x80-\xff-]+)\s*:(\s|$)"#));
 
 /// Front matter, `---` or `+++` fenced, then something that isn't more YAML: a note.
 fn has_front_matter(lines: &[&str]) -> bool {
@@ -566,20 +709,80 @@ fn is_yaml(lines: &[&str]) -> bool {
     if lines.first().is_some_and(|l| first_start(l.trim_end())) {
         return true;
     }
-    // a mapping: a list alone is markdown's as much as YAML's
-    mostly(lines, |l| {
-        YAML_KEY.is_match(l) || l.starts_with("- ") || doc_start(l.trim_end()) || l == "..."
-    }) && top_lines(lines)
-        .next()
-        .is_some_and(|l| YAML_KEY.is_match(l))
+    // no YAML is indented by tabs (a Makefile's recipes are), nor starts indented (`free -h`)
+    if lines.iter().any(|l| l.starts_with('\t'))
+        || (lines.iter())
+            .find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            .is_none_or(|l| l.starts_with(' '))
+    {
+        return false;
+    }
+    // the first line with content from `i` on, and whether a blank one is before it
+    let next = |i: usize| {
+        let mut rest = lines[i..].iter().copied();
+        let l = rest.find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
+        (l, lines.get(i).is_some_and(|l| l.trim().is_empty()))
+    };
+    let (mut first, mut yes, mut total) = (true, 0, 0);
+    for (i, l) in lines.iter().enumerate() {
+        if top_lines(&[l]).next().is_none() {
+            continue;
+        }
+        let value = YAML_KEY.end(l).map(|end| l[end..].trim());
+        let shaped = match value {
+            Some("") => {
+                let (below, blank) = next(i + 1);
+                let list = below.is_some_and(|b| b.starts_with("- ") || b.starts_with("* "));
+                if blank && list && l.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    // a note's "Features:" over its list
+                    return false;
+                }
+                below.is_none_or(|b| !b.starts_with(' ') || is_yaml_nested(b.trim()))
+            }
+            // a mapping in a mapping's plain value is no YAML: `ip addr`'s `1: lo: <LOOPBACK>`
+            Some(v) => {
+                v.starts_with(['"', '\'', '{', '[', '|', '>', '&', '*', '!', '#'])
+                    || !v.split(" #").next().unwrap_or(v).contains(": ")
+            }
+            None => l.starts_with("- ") || doc_start(l.trim_end()) || *l == "...",
+        };
+        if std::mem::take(&mut first) {
+            // a mapping: a list alone is markdown's as much as YAML's; and no help text's
+            let usage = l.get(..6).is_some_and(|k| k.eq_ignore_ascii_case("usage:"));
+            if value.is_none() || !shaped || usage {
+                return false;
+            }
+        }
+        yes += usize::from(shaped);
+        total += 1;
+    }
+    total > 0 && yes * 10 >= total * 9
+}
+
+/// Lines that start with a key and a colon, one at least with lines indented under it, which
+/// [`is_yaml`] refuses.
+fn is_keyed(lines: &[&str]) -> bool {
+    mostly(lines, |l| YAML_KEY.is_match(l)) && lines.iter().any(|l| l.starts_with([' ', '\t']))
+}
+
+/// Whether `l`, the first line under a key without a value, is YAML's, not a help text's
+/// (`-h, --help  Print help` under `Options:`): a key, a list's item, or a value a sign opens.
+fn is_yaml_nested(l: &str) -> bool {
+    l == "-"
+        || l.starts_with("- ")
+        || l.contains(": ")
+        || l.ends_with(':')
+        || l.starts_with(['"', '\'', '{', '[', '|', '>', '&', '*', '!', '?', '<'])
 }
 
 /// TOML, or an INI or `.env` file, which highlight as TOML well enough.
 fn is_toml(lines: &[&str]) -> bool {
-    static TABLE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"^\[\[?\s*[\w."' -]+\s*\]\]?\s*(#.*)?$"#).unwrap());
-    static KEY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^("[^"]*"|'[^']*'|[\w.-]+)(\s*\.\s*("[^"]*"|[\w-]+))*\s*=\s*\S"#).unwrap()
+    static TABLE: LazyLock<Shape> =
+        LazyLock::new(|| Shape::new(r#"^\[\[?\s*[\w."'\x80-\xff -]+\s*\]\]?\s*(#.*)?$"#));
+    static KEY: LazyLock<Shape> = LazyLock::new(|| {
+        Shape::new(
+            r#"^("[^"]*"|'[^']*'|[\w.\x80-\xff-]+)(\s*\.\s*("[^"]*"|[\w\x80-\xff-]+))*\s*=\s*\S"#,
+        )
     });
     // the closing lines of a multi-line array, table or string
     let closer = |l: &str| matches!(l.trim_end(), "]" | "}" | "\"\"\"" | "'''");
@@ -626,9 +829,7 @@ fn is_markdown(lines: &[&str]) -> bool {
 /// [`markdown_sure`]'s signs. Colored text that reads as markdown renders only then (PGR-018):
 /// `git log --graph --oneline`'s `* ` lines are a list too, and keep their colors.
 pub(crate) fn surely_markdown(text: &str) -> bool {
-    let sample = sample(text);
-    let sample = sample.strip_prefix('\u{feff}').unwrap_or(sample);
-    let lines: Vec<&str> = sample.lines().collect();
+    let lines: Vec<&str> = unmarked_sample(text).lines().collect();
     surely(&lines)
 }
 
@@ -638,7 +839,8 @@ fn surely(lines: &[&str]) -> bool {
 }
 
 /// Markdown's sure signs: a fence, a table, a link, a heading with blank lines around it, not a
-/// sentence, a setext underline.
+/// sentence, a setext underline. A level-1 heading is what a lone `# comment` in a configuration
+/// file or code reads as, so it needs a second sign ([`is_under_a_title`], HL-023).
 fn markdown_sure(lines: &[&str]) -> bool {
     static FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ {0,3}(```|~~~)").unwrap());
     static TABLE: LazyLock<Regex> =
@@ -648,16 +850,61 @@ fn markdown_sure(lines: &[&str]) -> bool {
     static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#{1,6}\s+\S").unwrap());
     static SETEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^={3,}\s*$").unwrap());
     let blank = |i: usize| lines.get(i).is_none_or(|l| l.trim().is_empty());
-    lines.iter().enumerate().any(|(i, l)| {
+    let mut title = false;
+    let sure = lines.iter().enumerate().any(|(i, l)| {
+        let heading = HEADING.is_match(l)
+            && blank(i + 1)
+            && (i == 0 || blank(i - 1))
+            && !l.trim_end().ends_with(['.', ',', ';', ':']);
+        title |= heading;
         FENCE.is_match(l)
             || TABLE.is_match(l)
             || LINK.is_match(l)
-            || HEADING.is_match(l)
-                && blank(i + 1)
-                && (i == 0 || blank(i - 1))
-                && !l.trim_end().ends_with(['.', ',', ';', ':'])
+            || heading && l.starts_with("##")
             || SETEXT.is_match(l) && i > 0 && !blank(i - 1)
-    })
+    });
+    sure || title && is_under_a_title(lines)
+}
+
+/// Whether the lines under a `# title` are a note's: a deeper heading, a list's item, a quote, a
+/// line of prose, or no line at all but the title's.
+fn is_under_a_title(lines: &[&str]) -> bool {
+    // not a `*` before a lower-case word: `limits.conf`'s `* soft nofile 1024`
+    static SIGN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(#{2,6} \S|> \S|([-+]|\d{1,3}[.)]) +\S|\* +[A-Z`*\[])").unwrap()
+    });
+    let content = lines.iter().filter(|l| !l.trim().is_empty()).count();
+    content == 1 || lines.iter().any(|l| SIGN.is_match(l) || is_prose(l))
+}
+
+/// Whether `line` is a sentence, or the first line of one: words at the margin, most of letters
+/// alone; the first capitalized and four at least, or two that end as a sentence does; or
+/// eight, whatever the first. In a script that puts no spaces between words, a few of its letters.
+fn is_prose(line: &str) -> bool {
+    if !line.starts_with(|c: char| c.is_alphabetic() || c == '*' || c == '`') {
+        return false;
+    }
+    if line.chars().filter(|&c| c > '\u{2e7f}').count() >= 4 {
+        return true;
+    }
+    let first = line.trim_start_matches(['*', '`']);
+    let capital = first.starts_with(|c: char| c.is_uppercase());
+    let least = match line.trim_end().chars().next_back() {
+        Some('.' | '!' | '?') => 2,
+        Some(':') => 3,
+        _ => 4,
+    };
+    let (mut words, mut plain) = (0, 0);
+    for w in line.split_whitespace() {
+        let w = w.trim_matches(|c: char| c.is_ascii_punctuation());
+        words += 1;
+        plain += usize::from(
+            !w.is_empty()
+                && w.chars()
+                    .all(|c| c.is_alphabetic() || matches!(c, '\'' | '’' | '-')),
+        );
+    }
+    (capital && words >= least || words >= 8) && plain * 4 >= words * 3
 }
 
 #[cfg(test)]
@@ -1130,6 +1377,137 @@ mod tests {
                 "irc nicks aren't jsx",
                 "<Meuuh> intf: added --vout\n<Sam> ok\n<Meuuh> thanks\n",
                 None,
+            ),
+        ];
+        let wrong: Vec<_> = cases
+            .iter()
+            .filter(|(_, text, want)| sniff(text) != *want)
+            .map(|(name, text, want)| format!("{name}: {:?}, not {want:?}", sniff(text)))
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// HL-023: what the sniffer took for something else on stdin, each beside what it is.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn not_what_it_starts_like() {
+        let md = Some(FileType::Markdown);
+        let docker = lang("Dockerfile");
+        let yaml = lang("YAML");
+        let json = lang("JSON");
+        let bash = lang("Bourne Again Shell (bash)");
+        let cases: &[(&str, &str, Option<FileType>)] = &[
+            // a lone `# comment` between blank lines is a heading only with a second sign
+            (
+                "limits.conf",
+                "# See limits.conf(5)\n\n* soft nofile 1024\n",
+                None,
+            ),
+            (
+                "services",
+                "# Network services\n\ntcpmux            1/tcp\ntcpmux            1/udp\n",
+                None,
+            ),
+            (
+                "tmux.conf",
+                "# Prefix\n\nset -g prefix C-a\nunbind C-b\n\n# Panes\n\nbind | split-window -h\n",
+                None,
+            ),
+            ("a title alone", "# Notes\n", md),
+            ("a title and a list", "# Notes\n\n- kibble\n", md),
+            ("a title and a quote", "# RFC 7519\n\n> a standard\n", md),
+            ("a title and a heading", "# Notes\n\n## Food\n", md),
+            ("a title and a sentence", "# Ada\n\nA viewer.\n", md),
+            (
+                "a title and a long lower-case line",
+                "# num\n\n`num` is a crate to convert between integer types\n",
+                md,
+            ),
+            ("a title and Chinese", "# 笔记\n\n这是一个终端查看器\n", md),
+            // prose, mail and SQL that start as a Dockerfile's first line does
+            (
+                "From the beginning",
+                "From the beginning, it was small.\n\n## Usage\n\nRun it.\n",
+                md,
+            ),
+            ("arg", "Arg parsing is hard.\nUse a crate.\n", None),
+            (
+                "mbox",
+                "From alice@example.com Mon Sep 17 00:00:00 2001\nFrom: Alice <a@b.c>\nSubject: Lunch\n\nHi\n",
+                None,
+            ),
+            ("sql's from", "FROM users u JOIN x\nWHERE id = 1\n", None),
+            ("from alone", "FROM rust:1.95\n", docker),
+            (
+                "from and run",
+                "FROM rust:1.95 AS b\n\nRUN cargo build\n",
+                docker,
+            ),
+            (
+                "arg, then from",
+                "ARG VERSION=1\nFROM --platform=linux/amd64 rust:$VERSION\n",
+                docker,
+            ),
+            ("lower-case", "from alpine\nrun apk add x\n", docker),
+            ("textile", "The textile industry is old.\nIt is.\n", None),
+            // paths that name `lib.rs`
+            (
+                "git ls-files",
+                "src/lib.rs\nsrc/main.rs\na/src/lib.rs\n",
+                None,
+            ),
+            ("tree", ".\n├── lib.rs\n└── a\n    └── lib.rs\n", None),
+            (
+                "nix",
+                "{ pkgs, lib, ... }:\n{\n  x = lib.mkForce [ pkgs.git ];\n}\n",
+                lang("Nix"),
+            ),
+            // keys that aren't YAML's
+            ("a note's list", "Features:\n\n- fast\n- small\n", md),
+            ("yaml's list", "features:\n\n- fast\n- small\n", yaml),
+            ("yaml's capitals", "Resources:\n  A:\n    Type: B\n", yaml),
+            (
+                "help output",
+                "Usage: foo [OPTIONS]\n\nOptions:\n  -h, --help  Print help\n",
+                plain(),
+            ),
+            (
+                "free -h",
+                "        total   used\nMem:     31Gi   10Gi\nSwap:     8Gi     0B\n",
+                plain(),
+            ),
+            (
+                "ip addr",
+                "1: lo: <LOOPBACK,UP> mtu 65536\n    link/loopback 00:00\n2: eth0: <UP> mtu 1500\n    link/ether 00:01\n",
+                plain(),
+            ),
+            ("a rule of make's", "all: a.o\n\tgcc -o a a.o\n", plain()),
+            // JSON with comments, and with a comma after the last value
+            (
+                "tsconfig",
+                "// base\n{\n  /* strict */\n  \"a\": true, // yes\n  \"b\": [1, 2,],\n}\n",
+                json,
+            ),
+            ("comments alone", "// a\n/* b */\n", None),
+            ("a comment cut", "{\"a\": 1 /* unfinish", json),
+            // zsh's completions
+            ("compdef", "#compdef git\n\n_arguments -s\n", bash),
+            ("autoload", "#autoload\n\nlocal x\n", bash),
+            // a note that quotes a line starting "data "
+            (
+                "a quote",
+                "# Notes\n\nThe paper says:\n\n> We found that the\n> data shows a trend\n> instance of failure\n",
+                md,
+            ),
+            (
+                "bird tracks",
+                "Some text.\n\n> data Tree = Leaf\n> instance Show Tree\n",
+                lang("Literate Haskell"),
+            ),
+            (
+                "d-bus",
+                "<!-- a policy -->\n\n<!DOCTYPE busconfig PUBLIC\n \"x\">\n<busconfig>\n</busconfig>\n",
+                lang("XML"),
             ),
         ];
         let wrong: Vec<_> = cases

@@ -9,7 +9,14 @@ use std::sync::LazyLock;
 use ada_parse::{Lang, strs};
 use regex::Regex;
 
-fn re(s: &str) -> Regex {
+use super::Shape;
+
+fn re(s: &str) -> Shape {
+    Shape::new(s)
+}
+
+/// A regex whose groups are read.
+fn groups(s: &str) -> Regex {
     Regex::new(s).unwrap()
 }
 
@@ -29,28 +36,28 @@ fn most(lines: &[&str], shaped: impl Fn(&str) -> bool) -> bool {
 
 /// A configuration format whose lines show it surely.
 pub(super) fn sure(lines: &[&str]) -> Option<Lang> {
-    static KNOWN_HOST: LazyLock<Regex> = LazyLock::new(|| {
+    static KNOWN_HOST: LazyLock<Shape> = LazyLock::new(|| {
         re(
             r"^(@(cert-authority|revoked) )?\S+\s+(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-\S+@openssh\.com|ssh-\S+-cert-v01@openssh\.com)\s+AAAA",
         )
     });
-    static PKG_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    static PKG_FIELD: LazyLock<Shape> = LazyLock::new(|| {
         re(
             r"^(Name|Description|Version|URL|Requires|Requires\.private|Conflicts|Libs|Libs\.private|Cflags):",
         )
     });
-    static PKG_VAR: LazyLock<Regex> = LazyLock::new(|| re(r"^[\w.]+\s*=.*$"));
-    static FSTAB: LazyLock<Regex> = LazyLock::new(|| {
+    static PKG_VAR: LazyLock<Shape> = LazyLock::new(|| re(r"^[\w.]+\s*=.*$"));
+    static FSTAB: LazyLock<Shape> = LazyLock::new(|| {
         re(
             r"^(UUID=|LABEL=|PARTUUID=|PARTLABEL=|/dev/|tmpfs|proc|sysfs|none|devpts|efivarfs|\S+:/|//)\S*\s+(/\S*|none|swap)\s+[\w.,]+\s+\S+(\s+\d+(\s+\d+)?)?$",
         )
     });
-    static ATTRS: LazyLock<Regex> = LazyLock::new(|| {
+    static ATTRS: LazyLock<Shape> = LazyLock::new(|| {
         re(
             r"^(\S+|\[attr\]\S+)(\s+[-!]?(text|binary|eol|diff|merge|filter|crlf|whitespace|working-tree-encoding|linguist-[\w-]+|export-ignore|export-subst|lockable|ident|delta|encoding)(=\S+)?)+$",
         )
     });
-    static MAILMAP: LazyLock<Regex> =
+    static MAILMAP: LazyLock<Shape> =
         LazyLock::new(|| re(r"^([^<#]*\S\s+)?<[^<>\s]*>(\s+[^<#]*\S)?(\s+<[^<>\s]*>)?\s*(#.*)?$"));
     let content_count = content(lines).count();
     if content_count == 0 {
@@ -84,13 +91,13 @@ pub(super) fn sure(lines: &[&str]) -> Option<Lang> {
 
 /// A crontab: schedules and variables, or only the commented header `crontab -e` writes.
 fn is_crontab(lines: &[&str]) -> bool {
-    static SCHEDULE: LazyLock<Regex> = LazyLock::new(|| {
+    static SCHEDULE: LazyLock<Shape> = LazyLock::new(|| {
         let field = r"([\d*/,-]+|[A-Za-z]{3}([,-][A-Za-z]{3})*)";
         re(&format!(
             r"^(@(reboot|yearly|annually|monthly|weekly|daily|midnight|hourly)|{field}(\s+{field}){{4}})\s+\S"
         ))
     });
-    static VAR: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z_]\w*\s*=\s*\S"));
+    static VAR: LazyLock<Shape> = LazyLock::new(|| re(r"^[A-Za-z_]\w*\s*=\s*\S"));
     content(lines).any(|l| SCHEDULE.is_match(l))
         && most(lines, |l| SCHEDULE.is_match(l) || VAR.is_match(l))
         || crontab_template(lines)
@@ -98,7 +105,7 @@ fn is_crontab(lines: &[&str]) -> bool {
 
 /// The header of a crontab's comments: `# m h  dom mon dow   command`.
 fn crontab_template(lines: &[&str]) -> bool {
-    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    static HEADER: LazyLock<Shape> = LazyLock::new(|| {
         re(r"^#\s*(m|min(ute)?)\s+(h|hour)\s+(dom|day)\s+(mon|month)\s+(dow|weekday)")
     });
     lines.iter().any(|l| HEADER.is_match(l))
@@ -273,7 +280,7 @@ fn ssh(lines: &[&str]) -> Option<Lang> {
 
 /// `.env`: `NAME=value` lines, no spaces around `=`, names in upper case.
 pub(super) fn is_dotenv(lines: &[&str]) -> bool {
-    static ASSIGN: LazyLock<Regex> =
+    static ASSIGN: LazyLock<Shape> =
         LazyLock::new(|| re(r"^(export\s+)?[A-Za-z_][A-Za-z0-9_]*=(\S|$)"));
     let upper = |l: &str| {
         let name = l.trim_start_matches("export").trim_start();
@@ -291,10 +298,10 @@ pub(super) fn key_values(lines: &[&str]) -> Lang {
     if is_git_config(lines) {
         return Lang::GitConfig;
     }
-    static SECTION: LazyLock<Regex> = LazyLock::new(|| re(r"^\[[^\]]+\]\s*([#;].*)?$"));
+    static SECTION: LazyLock<Shape> = LazyLock::new(|| re(r"^\[[^\]]+\]\s*([#;].*)?$"));
     static PAIR: LazyLock<Regex> =
-        LazyLock::new(|| re(r"^([^=:\s]+(\s*\.\s*[^=:\s]+)*)\s*[=:]\s*(.*)$"));
-    static TOML_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+        LazyLock::new(|| groups(r"^([^=:\s]+(\s*\.\s*[^=:\s]+)*)\s*[=:]\s*(.*)$"));
+    static TOML_VALUE: LazyLock<Shape> = LazyLock::new(|| {
         re(r#"^("|'|\[|\{|[+-]?(\d|inf\b|nan\b)|true\b|false\b|\d{4}-\d{2}-\d{2})"#)
     });
     let semicolon = lines.iter().any(|l| l.trim_start().starts_with(';'));
@@ -321,7 +328,7 @@ pub(super) fn key_values(lines: &[&str]) -> Lang {
 
 /// A Git config section's header: `[name]`, `[name "sub"]` or `[name.sub]`.
 static GIT_HEADER: LazyLock<Regex> =
-    LazyLock::new(|| re(r#"^\[([A-Za-z0-9-]+)(\.[A-Za-z0-9.-]+|\s+"([^"\\]|\\.)*")?\]"#));
+    LazyLock::new(|| groups(r#"^\[([A-Za-z0-9-]+)(\.[A-Za-z0-9.-]+|\s+"([^"\\]|\\.)*")?\]"#));
 
 /// A Git config file whose lines TOML's shape refuses, so that [`key_values`] never sees it:
 /// headers with `:`, `/`, `@` or `~` in their subsections (`[includeIf "gitdir:~/work/"]`,
@@ -330,7 +337,7 @@ static GIT_HEADER: LazyLock<Regex> =
 /// headers ([`is_git_config`]), and nine in ten lines git's: a header, a key, a `;` comment, or
 /// a line a `\` continues.
 pub(super) fn is_git_config_shaped(lines: &[&str]) -> bool {
-    static KEY: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z][A-Za-z0-9-]*\s*(=.*)?$"));
+    static KEY: LazyLock<Shape> = LazyLock::new(|| re(r"^[A-Za-z][A-Za-z0-9-]*\s*(=.*)?$"));
     let (mut yes, mut total, mut continued) = (0, 0, false);
     for l in content(lines) {
         let shaped = continued || l.starts_with(';') || GIT_HEADER.is_match(l) || KEY.is_match(l);
@@ -378,7 +385,8 @@ fn is_git_config(lines: &[&str]) -> bool {
         "difftool",
         "mergetool",
     ];
-    static KEY: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z][A-Za-z0-9-]*\s*(=\s*(.*))?$"));
+    static KEY: LazyLock<Regex> =
+        LazyLock::new(|| groups(r"^[A-Za-z][A-Za-z0-9-]*\s*(=\s*(.*))?$"));
     // git's sections the headers name, each once, and whether one has a quoted subsection
     let (mut names, mut quoted) = (Vec::new(), false);
     let mut continued = false;
@@ -415,7 +423,7 @@ fn is_git_config(lines: &[&str]) -> bool {
 /// Java properties the TOML shape misses: `key=value` lines whose keys hold what a TOML key
 /// can't (`/`, `@`, `\:`), at least two of them.
 pub(super) fn is_properties(lines: &[&str]) -> bool {
-    static PROPERTY: LazyLock<Regex> = LazyLock::new(|| re(r"^[^\s=#!]([^\s=]|\\ )*\s*=(\S|\s*$)"));
+    static PROPERTY: LazyLock<Shape> = LazyLock::new(|| re(r"^[^\s=#!]([^\s=]|\\ )*\s*=(\S|\s*$)"));
     content(lines).count() >= 2 && most(lines, |l| PROPERTY.is_match(l) || l.starts_with('!'))
 }
 
