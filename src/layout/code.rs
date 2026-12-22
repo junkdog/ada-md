@@ -15,8 +15,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::file;
 use super::wrap::{cut, text_width};
-use super::{Builder, CodeInfo, RowKind, push_span};
-use crate::doc::{CodeBlock, InlineStyle, LineRange, code_lines};
+use super::{Builder, CodeInfo, RowKind};
+use crate::doc::{CodeBlock, LineRange, code_lines};
 use crate::highlight;
 use crate::theme::StyleKey;
 
@@ -81,7 +81,7 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
                     let range = from..from + chunk.len() as u32;
                     b.search_seg(unit, range, col..col + text_width(chunk) as u16);
                 }
-                b.text(chunk, StyleKey::CodeText);
+                b.code(chunk, text_width(chunk) as u16);
                 b.fill(avail, StyleKey::CodeBlock);
                 let kind = RowKind::Code {
                     block,
@@ -101,8 +101,7 @@ pub(super) fn layout(b: &mut Builder<'_>, code: &CodeBlock, src: LineRange) {
                 b.search_seg(unit, 0..line.len() as u32, col..col + inner);
             }
             // The whole line, in a span `inner` columns wide that paint slices.
-            let look = (StyleKey::CodeText, InlineStyle::NONE, None);
-            push_span(&mut b.out, b.row_start, &mut b.col, &line, inner, look);
+            b.code(&line, inner);
             b.fill(avail, StyleKey::CodeBlock);
             let kind = RowKind::Code {
                 block,

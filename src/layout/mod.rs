@@ -2284,6 +2284,25 @@ impl Builder<'_> {
         );
     }
 
+    /// `text`, a line of code's or a piece of it, in a span `width` columns wide. Its [`NBSP`]s
+    /// stay, for paint to show as spaces: the highlighting's runs count their two bytes (LAY-025).
+    fn code(&mut self, text: &str, width: u16) {
+        if text.is_empty() {
+            return;
+        }
+        let start = self.out.text.len() as u32;
+        self.out.text.push_str(text);
+        let end = self.out.text.len() as u32;
+        push_range(
+            &mut self.out,
+            self.row_start,
+            &mut self.col,
+            start..end,
+            width,
+            (StyleKey::CodeText, InlineStyle::NONE, None),
+        );
+    }
+
     /// Pad the row with blanks up to `width` columns past the prefixes: [`Builder::blanks`].
     fn fill(&mut self, width: u16, key: StyleKey) {
         let target = self.prefix_width.saturating_add(width);

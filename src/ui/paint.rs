@@ -13,6 +13,7 @@ use crate::app::LinkState;
 use crate::doc::{CodeId, InlineStyle};
 use crate::highlight::{self, Highlights, Rule, Run, Unpacked, Words};
 pub use crate::layout::file::Cut;
+use crate::layout::wrap::NBSP;
 use crate::layout::{Layout, ReadRow, RowKind, Span};
 use crate::theme::{StyleKey, Theme};
 
@@ -424,8 +425,45 @@ struct LineHl<'a> {
 }
 
 /// Emit `piece`, which starts at byte `from` of its line, with the line's syntax runs on top, and
-/// its changed words' background on those.
+/// its changed words' background on those. Its [`NBSP`]s show as spaces, written as they're
+/// emitted: a space is a byte shorter, and the runs count the line's own bytes (LAY-025).
 fn overlay(
+    piece: Cut,
+    from: u32,
+    hl: LineHl<'_>,
+    base: Style,
+    theme: &Theme,
+    emit: &mut impl Emit,
+) {
+    // 0xa0 ends NBSP's encoding (and others')
+    if memchr::memchr(0xa0, piece.text.as_bytes()).is_some() {
+        let mut emit = |text: &str, style| emit.text(text, style);
+        overlay_spaced(piece, from, hl, base, theme, &mut emit);
+    } else {
+        overlay_runs(piece, from, hl, base, theme, emit);
+    }
+}
+
+/// [`overlay`] of a piece that may hold an [`NBSP`]. Out of line, and one copy for every [`Emit`]:
+/// few rows do.
+#[inline(never)]
+fn overlay_spaced(
+    piece: Cut,
+    from: u32,
+    hl: LineHl<'_>,
+    base: Style,
+    theme: &Theme,
+    emit: &mut dyn FnMut(&str, Style),
+) {
+    let mut spaced = |text: &str, style: Style| match text.contains(NBSP) {
+        true => emit(&text.replace(NBSP, " "), style),
+        false => emit(text, style),
+    };
+    overlay_runs(piece, from, hl, base, theme, &mut spaced);
+}
+
+/// [`overlay`], the text as it is.
+fn overlay_runs(
     piece: Cut,
     from: u32,
     hl: LineHl<'_>,

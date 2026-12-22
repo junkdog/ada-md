@@ -543,7 +543,8 @@ pub(crate) fn check_search_segs(l: &Layout, map: &crate::search::SearchMap, what
         let expected = expected.replace(super::wrap::NBSP, " ");
         let width = unicode_width::UnicodeWidthStr::width(expected.as_str());
         // Columns as layout counts them: string widths, which treat emoji sequences as one.
-        let text = l.row_text(r as usize);
+        // Code keeps its NBSPs, which paint shows as spaces (LAY-025).
+        let text = l.row_text(r as usize).replace(super::wrap::NBSP, " ");
         let col = |i: usize| unicode_width::UnicodeWidthStr::width(&text[..i]);
         let mut bounds = (0..=text.len()).filter(|&i| text.is_char_boundary(i));
         let start = usize::from(seg.col);

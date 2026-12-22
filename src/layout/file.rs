@@ -8,8 +8,8 @@
 //! What a row draws around its text (the margin, the columns left of the code, the mark of a
 //! wrapped line, the blanks out to the edge) and the stretch of its line a search finds are the same
 //! for every row but for the text, and are made with it (LAY-016). A row of a line whose characters
-//! aren't all shown as they are (tabs, control characters, NBSPs) is written out as shown when it's
-//! read.
+//! aren't all shown as they are (tabs, control characters) is written out as shown when it's read.
+//! An NBSP stays one, which paint shows as a space: the highlighting counts its two bytes (LAY-025).
 //!
 //! Kept a row at a time, an 80 MB log's rows took 25.5 MiB, and every tabbed line a copy.
 
@@ -19,7 +19,7 @@ use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
 use super::code::{Columns, TAB_STOP, expand_tabs, expand_tabs_in, needs_expanding};
-use super::wrap::{NBSP, text_width};
+use super::wrap::text_width;
 use super::{Builder, Layout, NO_LINK, Row, RowKind, SearchSeg, Span, push_spaced, seek};
 use crate::doc::{CodeBlock, CodeId, CodeLink, InlineStyle, LineRange, LinkId, UnitId};
 use crate::text::Text;
@@ -602,8 +602,7 @@ impl FileRows {
                 out.push(' ');
                 (at, col) = (at + 1, col + 1);
             } else {
-                // an NBSP counts the two bytes a search has it in
-                out.push(if c == NBSP { ' ' } else { c });
+                out.push(c);
                 (at, col) = (at + c.len_utf8(), col + c.width().unwrap_or(0));
             }
         }
@@ -814,7 +813,7 @@ fn step_by_chars(
         if used + cols > room && shown > 0 {
             return row(i, shown, used, as_written, None);
         }
-        as_written &= !c.is_control() && c != NBSP;
+        as_written &= !c.is_control();
         (i, shown, used) = (i + c.len_utf8(), shown + bytes, used + cols);
     }
 }

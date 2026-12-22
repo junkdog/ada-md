@@ -2049,6 +2049,45 @@ mod tests {
         }
     }
 
+    /// LAY-025: a no-break space shows as a space, and the colors after it stay on their
+    /// characters, as with any other character of two bytes in its place: in code, a diff's
+    /// changed words and line ends, and text in its own colors, wrapped or not.
+    #[test]
+    fn colors_keep_their_place_after_a_no_break_space() {
+        let theme = Theme::builtin();
+        let code = "let a = \"x\u{a0}y\"; let b = \"z\u{a0}\u{a0}w\"; // c\u{a0}d\n";
+        let diff = "--- a/m.rs\n+++ b/m.rs\n@@ -1,2 +1,2 @@\n-let x = \"a\u{a0}b\";\r\n\
+                    -let y = \"a\u{a0}b\" + 1;\n+let x = \"a\u{a0}b\";\n+let y = \"a\u{a0}b\" + 2;\n";
+        let colored = "a\u{a0}b \x1b[31mred\u{a0}one\x1b[0m and \x1b[1;32mgreen\x1b[0m\n";
+        type Read = fn(&str) -> Doc;
+        let docs: [(&str, Read); 4] = [
+            (code, |s| crate::doc::file::code(s, Some("Rust"))),
+            (code, |s| crate::doc::parse(&format!("```rust\n{s}```\n"))),
+            (diff, |s| crate::doc::file::code(s, Some("Diff"))),
+            (colored, crate::doc::file::colored),
+        ];
+        for (text, doc) in docs {
+            for (code_wrap, width) in [(true, 80), (true, 24), (false, 80), (false, 24)] {
+                let params = LayoutParams {
+                    width,
+                    max_width: None,
+                    table_mode: Default::default(),
+                    code_wrap,
+                    code_labels: false,
+                    bare: false,
+                    line_numbers: Default::default(),
+                    glyphs_gen: 0,
+                    properties: Default::default(),
+                    images: None,
+                };
+                let shown = |s: &str| render(&doc(s), &theme, params, Options::default());
+                let out = shown(text);
+                let expected = shown(&text.replace('\u{a0}', "é")).replace('é', " ");
+                assert_eq!(out, expected, "{text:?}, wrap {code_wrap}, {width} wide");
+            }
+        }
+    }
+
     /// `md` printed 40 columns wide with `opts`, a line each.
     fn marked(md: &str, opts: Options) -> Vec<String> {
         let params = LayoutParams {
