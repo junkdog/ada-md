@@ -11,7 +11,7 @@ use ada_tlv::pem::Broken;
 use ada_tlv::{Error, Format, Item, What, Why};
 
 use crate::Part;
-use crate::cose::{self, In, Kind};
+use crate::cose::{self, Does, In, Kind};
 use crate::view::{self, Bytes, Line, Sink, Style, To};
 use crate::{hex, names};
 
@@ -74,12 +74,14 @@ const ABOVE: u32 = 3;
 /// Those between it and the bytes: a blank one and a heading.
 const BETWEEN: u32 = 2;
 
-/// Write the view of `bytes`, whose `parts` are items of `format`, under `title`.
+/// Write the view of `bytes`, whose `parts` are items of `format`, under `title`; `of` is what the items are
+/// asked for as.
 pub fn show(
     title: &Line,
     bytes: &[u8],
     parts: &[Part],
     format: Format,
+    of: In,
     out: &mut impl Sink,
 ) -> io::Result<()> {
     let mut tree = Tree {
@@ -116,7 +118,7 @@ pub fn show(
         tree.row_of.resize(tree.items.len(), 0);
         let mut next = from;
         while next < tree.items.len() {
-            next = tree.walk(next, level, In::Nothing, None, false);
+            next = tree.walk(next, level, of, None, of == In::Token);
         }
         let items = tree.items[from..].iter().zip(&tree.row_of[from..]);
         starts.extend(items.map(|(item, row)| (item.start, ABOVE + row)));
@@ -162,10 +164,48 @@ fn integer(item: &Item) -> Option<i64> {
     }
 }
 
+/// A number's whole seconds, an integer's or a float's, as dates are written.
+fn seconds(item: &Item) -> Option<i64> {
+    match item.what {
+        What::Cbor(Head::Float(f)) if f.abs() < 1e15 => Some(f.floor() as i64),
+        _ => integer(item),
+    }
+}
+
 impl Tree<'_> {
     /// Whether item `i` is there, one level under `parent`: reading may have stopped before it.
     fn is_child(&self, i: usize, parent: usize) -> bool {
         (self.items.get(i)).is_some_and(|item| item.depth == self.items[parent].depth + 1)
+    }
+
+    /// The item after `i` and all it holds, in as many steps as the number of items has bits.
+    fn after(&self, i: usize) -> usize {
+        let Some(item) = self.items.get(i) else {
+            return i;
+        };
+        let end = item.end();
+        i + 1 + self.items[i + 1..].partition_point(|item| item.start < end)
+    }
+
+    /// The keys and values of the map at `map`, the first 32: enough to tell what it is.
+    fn entries(&self, map: usize) -> impl Iterator<Item = (&Item, &Item)> {
+        let mut key = map + 1;
+        let next = move || {
+            let value = self.after(key);
+            if !self.is_child(key, map) || !self.is_child(value, map) {
+                return None;
+            }
+            let pair = (&self.items[key], &self.items[value]);
+            key = self.after(value);
+            Some(pair)
+        };
+        std::iter::from_fn(next).take(32)
+    }
+
+    /// The value of the integer label `label` in the map at `map`.
+    fn value(&self, map: usize, label: i64) -> Option<&Item> {
+        let mut entries = self.entries(map);
+        entries.find_map(|(key, value)| (integer(key) == Some(label)).then_some(value))
     }
 
     /// Whether item `i` is the value of a certificate's `subjectAltName` or `issuerAltName`: a string after the
@@ -226,11 +266,17 @@ impl Tree<'_> {
             (What::Asn1(tag), In::Names) if tag.universal() == Some(universal::SEQUENCE) => of,
             (What::Asn1(_), _) if self.is_names(i) => In::Names,
             (What::Asn1(_), _) => In::Nothing,
-            (What::Cbor(Head::Array(_)), In::Nothing) => match self.untagged(i) {
-                Some(kind) => In::Message(kind),
-                None => In::Nothing,
-            },
-            (What::Cbor(Head::Map(_)), In::Nothing) => self.key(i),
+            (What::Cbor(Head::Array(_)), In::Nothing | In::Payload | In::Token | In::Claims) => {
+                self.untagged(i).map_or(In::Nothing, In::Message)
+            }
+            (What::Cbor(Head::Array(_)), In::OneOrMore(kind)) => {
+                let first = self.items.get(i + 1).map(|item| item.what);
+                match first {
+                    Some(What::Cbor(Head::Array(_))) => In::Several(kind),
+                    _ => In::Message(kind),
+                }
+            }
+            (What::Cbor(Head::Map(_)), In::Nothing | In::Payload) => self.map(i, of),
             (What::Cbor(Head::Map(_)), In::Token) => In::Claims,
             (What::Cbor(Head::Tag(61)), _) => {
                 return self.children(i, next, level, |_| (None, In::Token), true);
@@ -252,6 +298,10 @@ impl Tree<'_> {
             }
             (What::Cbor(Head::Array(_)), In::Several(kind)) => {
                 self.children(i, next, level, |_| (None, In::Message(kind)), token)
+            }
+            // the further primes of an RSA key, a map each
+            (What::Cbor(Head::Array(_)), In::Key(_)) => {
+                self.children(i, next, level, |_| (None, of), token)
             }
             (What::Cbor(Head::Array(_)), _) => {
                 self.children(i, next, level, |_| (None, In::Nothing), token)
@@ -294,48 +344,121 @@ impl Tree<'_> {
             let name = label.and_then(|l| cose::label(of, l));
             self.row(value, Some(key), level, of, name);
             let inside = label.map_or(In::Nothing, |l| cose::value(of, l));
-            next = self.inside(value, level, inside, token);
+            next = self.inside(value, level, inside, token || inside == In::Token);
         }
         next
     }
 
     /// The kind of COSE message an array without a tag is: one whose first items are a protected header and an
-    /// unprotected one.
+    /// unprotected one, and the others of the types that one kind has there. Where two have the same, the
+    /// algorithm tells; where it doesn't, three items are `COSE_Encrypt0`, which shares them with a signature.
     fn untagged(&self, i: usize) -> Option<Kind> {
-        let array = &self.items[i];
-        let kind = match array.children {
-            3 => Kind::Encrypt0,
-            4 => Kind::Untagged,
-            _ => return None,
+        let What::Cbor(Head::Array(n)) = self.items[i].what else {
+            return None;
         };
-        let map = |item: &Item| matches!(item.what, What::Cbor(Head::Map(_)));
-        let mut inside = self.items[i + 1..].iter();
-        let protected = inside.next()?;
-        let bytes = matches!(protected.what, What::Cbor(Head::Bytes(Some(_))));
-        let empty = protected.len == 0;
-        if !bytes || !(empty || protected.children == 1 && inside.next().is_some_and(map)) {
+        // as many as it says, that a cut one isn't taken for a shorter kind
+        let n = n.unwrap_or(self.items[i].children.into());
+        if !(3..=5).contains(&n) {
             return None;
         }
-        let unprotected = inside.find(|item| item.depth <= protected.depth)?;
-        (unprotected.depth == protected.depth && map(unprotected)).then_some(kind)
+        let (does, content) = self.headers(i)?;
+        // `None` past the end of a cut one, which any type fits
+        let head = |at: usize| match self.items.get(at)?.what {
+            What::Cbor(head) if self.is_child(at, i) => Some(head),
+            _ => None,
+        };
+        // null when it is elsewhere
+        const NULL: Head = Head::Simple(22);
+        if !matches!(head(content), None | Some(Head::Bytes(_) | NULL)) {
+            return None;
+        }
+        let last = self.after(content);
+        match (n, head(last), does) {
+            (3, _, Some(Does::Sign)) => Some(Kind::Signature),
+            (3, _, None | Some(Does::Encrypt)) => Some(Kind::Encrypt0),
+            (4, Some(Head::Array(_)), _) => {
+                // a signer's algorithm signs, a recipient's is of a key
+                let first = last + 1;
+                let (of_first, _) = (self.is_child(first, last)).then(|| self.headers(first))??;
+                match (of_first, does) {
+                    (Some(Does::Sign), _) => Some(Kind::Sign),
+                    (_, Some(Does::Encrypt)) => Some(Kind::Encrypt),
+                    _ => None,
+                }
+            }
+            (4, None, Some(Does::Encrypt)) => Some(Kind::Encrypt),
+            (4, None | Some(Head::Bytes(_)), does) => match does {
+                Some(Does::Sign) => Some(Kind::Sign1),
+                Some(Does::Mac) => Some(Kind::Mac0),
+                Some(Does::Encrypt) => None,
+                None => Some(Kind::Untagged),
+            },
+            (5, None | Some(Head::Bytes(_)), None | Some(Does::Mac)) => {
+                let recipients = head(self.after(last));
+                matches!(recipients, None | Some(Head::Array(_))).then_some(Kind::Mac)
+            }
+            _ => None,
+        }
     }
 
-    /// What a map is that nothing says it of: a COSE key has a type, and a parameter of that type.
-    fn key(&self, i: usize) -> In {
-        let depth = self.items[i].depth;
-        // enough for any key of a few parameters, and no more, as maps nest
-        let inside = self.items[i + 1..].iter().take(64);
-        let direct: Vec<&Item> = inside
-            .take_while(|item| item.depth > depth)
-            .filter(|item| item.depth == depth + 1)
-            .collect();
-        let (pairs, _) = direct.as_chunks::<2>();
-        let of = |label| {
-            let mut pairs = pairs.iter();
-            pairs.find(|[key, _]| integer(key) == Some(label))
+    /// What the algorithm in the headers of a COSE message does, if they say one that is known, and the item
+    /// after them; `None` when the array at `i` doesn't start with a protected header and an unprotected one.
+    fn headers(&self, i: usize) -> Option<(Option<Does>, usize)> {
+        let is_map = |i: usize| {
+            let item = self.items.get(i);
+            item.is_some_and(|item| matches!(item.what, What::Cbor(Head::Map(_))))
         };
-        match (of(1).and_then(|[_, kty]| integer(kty)), of(-1)) {
-            (Some(kty @ 1..=7), Some(_)) => In::Key(kty as u64),
+        let protected = i + 1;
+        let is_array = matches!(self.items[i].what, What::Cbor(Head::Array(_)));
+        if !is_array || !self.is_child(protected, i) {
+            return None;
+        }
+        let item = &self.items[protected];
+        let What::Cbor(Head::Bytes(Some(_))) = item.what else {
+            return None;
+        };
+        let map = match &self.bytes[item.content()] {
+            // no parameters, or a map of none
+            [] | [0xa0] => None,
+            _ if item.children == 1 && is_map(protected + 1) => Some(protected + 1),
+            _ => return None,
+        };
+        let unprotected = self.after(protected);
+        if !self.is_child(unprotected, i) || !is_map(unprotected) {
+            return None;
+        }
+        let mut maps = map.into_iter().chain([unprotected]);
+        let algorithm = maps.find_map(|map| self.value(map, 1));
+        let does = algorithm.and_then(integer).and_then(cose::does);
+        Some((does, self.after(unprotected)))
+    }
+
+    /// What a map is that nothing says it of, or that a message has as its payload: a COSE key has a type, and a
+    /// parameter of that type; a CWT's claims have the types of those with their labels, and a date.
+    fn map(&self, i: usize, of: In) -> In {
+        if let Some(kty @ 1..=7) = self.value(i, 1).and_then(integer)
+            && self.value(i, -1).is_some()
+        {
+            return In::Key(kty as u64);
+        }
+        let (mut claims, mut is_dated) = (0, false);
+        for (key, value) in self.entries(i) {
+            let (Some(label), What::Cbor(head)) = (integer(key), value.what) else {
+                continue;
+            };
+            match cose::is_claim(label, head) {
+                Some(true) => claims += 1,
+                Some(false) => return In::Nothing,
+                None => {}
+            }
+            // a number that is a time of the years 2001 to 2286, as few others are
+            is_dated |= cose::is_date(In::Claims, label)
+                && seconds(value).is_some_and(|s| (1_000_000_000..10_000_000_000).contains(&s));
+        }
+        // a message's payload is claims more often than not; elsewhere, a name and a time are any record's
+        match of {
+            In::Payload if is_dated || claims >= 2 => In::Claims,
+            _ if is_dated && claims >= 3 => In::Claims,
             _ => In::Nothing,
         }
     }
@@ -437,19 +560,29 @@ impl Tree<'_> {
             }
             What::Cbor(_) => cbor(line, item, bytes),
         }
-        let value = label.zip(integer(item));
-        let said = value.and_then(|(label, value)| {
-            let name = cose::value_name(node.of, label, value).map(str::to_owned);
-            name.or_else(|| cose::is_date(node.of, label).then(|| date(value))?)
+        let said = label.and_then(|label| match cose::is_date(node.of, label) {
+            true => date(seconds(item)?),
+            false => cose::value_name(node.of, label, integer(item)?).map(str::to_owned),
         });
-        // the value of tag 1
-        let parent = node.item.checked_sub(1).map(|i| &self.items[i]);
-        let epoch =
-            parent.is_some_and(|p| p.what == What::Cbor(Head::Tag(1)) && p.depth < item.depth);
-        let said = said.or_else(|| match item.what {
-            _ if !epoch => None,
-            What::Cbor(Head::Float(f)) if f.abs() < 1e15 => date(f.floor() as i64),
-            _ => date(integer(item)?),
+        let before = node.item.checked_sub(1).map(|i| &self.items[i]);
+        let tag = match before.filter(|b| b.depth < item.depth).map(|b| b.what) {
+            Some(What::Cbor(Head::Tag(tag))) => Some(tag),
+            _ => None,
+        };
+        let said = said.or_else(|| match (tag?, item.what) {
+            (1, _) => date(seconds(item)?),
+            (100, _) => {
+                let mut day = date(integer(item)?.checked_mul(86_400)?)?;
+                day.truncate("1970-01-01".len());
+                Some(day)
+            }
+            (111, What::Cbor(Head::Bytes(Some(_)))) => {
+                let value = &bytes[item.content()];
+                let oid = asn1::oid(value)?;
+                let name = names::oid(value).map(|name| format!("  {name}"));
+                Some(oid + &name.unwrap_or_default())
+            }
+            _ => None,
         });
         if let Some(said) = said {
             line.add(Style::Name, &format!("  {said}"));

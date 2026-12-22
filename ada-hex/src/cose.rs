@@ -1,5 +1,8 @@
-//! COSE's names (RFC 9052, RFC 9053, RFC 8392; IANA's COSE and CWT registries as of 2026-12-21): what a message's
-//! parts are, and what a map's integer labels and some of their values stand for.
+//! COSE's names (RFC 9052, RFC 9053, RFC 8392; IANA's COSE and CWT registries as of 2026-12-22, without their
+//! temporary entries): what a message's parts are, and what a map's integer labels and some of their values stand
+//! for.
+
+use ada_tlv::cbor::Head;
 
 /// What an item is a part of, which says what its children are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10,13 +13,19 @@ pub enum In {
     Message(Kind),
     /// Several of the kind: signatures, recipients.
     Several(Kind),
+    /// One of the kind, or an array of them: a header's countersignatures.
+    OneOrMore(Kind),
     /// The byte string of the protected header, or its map, or the unprotected one.
     Headers,
-    /// A key of a type.
+    /// What a message signs or authenticates, claims if it looks like them.
+    Payload,
+    /// A key of a type, or the array of an RSA key's further primes.
     Key(u64),
     /// A CWT, in a message or as claims.
     Token,
     Claims,
+    /// The claim `cnf`: how the token's holder shows that it is theirs.
+    Confirmation,
     /// Not COSE's: the names of a certificate's extension, X.509's `GeneralNames`.
     Names,
 }
@@ -31,8 +40,26 @@ pub enum Kind {
     Recipient,
     Mac,
     Mac0,
-    /// `COSE_Sign1` or `COSE_Mac0`: an array of four without the tag that would tell.
+    /// `COSE_Sign1` or `COSE_Mac0`: an array of four without the tag or the algorithm that would tell.
     Untagged,
+}
+
+/// What an algorithm of a message does with its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    Sign,
+    Mac,
+    Encrypt,
+}
+
+/// What the algorithm `value` does; `None` for a recipient's, which are of keys, and for hashes.
+pub fn does(value: i64) -> Option<Does> {
+    Some(match value {
+        -65535 | -268..=-265 | -260..=-257 | -53..=-46 | -39..=-35 | -19 | -9..=-7 => Does::Sign,
+        4..=7 | 14 | 15 | 25 | 26 => Does::Mac,
+        -65534..=-65529 | 1..=3 | 10..=13 | 24 | 30..=33 => Does::Encrypt,
+        _ => return None,
+    })
 }
 
 /// The kind of message a tag says.
@@ -41,6 +68,8 @@ pub fn message(tag: u64) -> Option<Kind> {
         16 => Kind::Encrypt0,
         17 => Kind::Mac0,
         18 => Kind::Sign1,
+        // a countersignature is a signature by itself (RFC 9338)
+        19 => Kind::Signature,
         96 => Kind::Encrypt,
         97 => Kind::Mac,
         98 => Kind::Sign,
@@ -50,7 +79,7 @@ pub fn message(tag: u64) -> Option<Kind> {
 
 /// The name of part `i` of a message, and what the part is.
 pub fn part(kind: Kind, i: u32, token: bool) -> Option<(&'static str, In)> {
-    let content = if token { In::Claims } else { In::Nothing };
+    let content = if token { In::Claims } else { In::Payload };
     let last = match kind {
         Kind::Sign => [
             Some(("payload", content)),
@@ -104,12 +133,41 @@ pub fn label(of: In, label: i64) -> Option<&'static str> {
         (In::Headers, 33) => "x5chain",
         (In::Headers, 34) => "x5t",
         (In::Headers, 35) => "x5u",
+        (In::Headers, 256) => "CUPHNonce",
+        (In::Headers, 257) => "CUPHOwnerPubKey",
         (In::Headers, 258) => "payload-hash-alg",
         (In::Headers, 259) => "preimage-content-type",
         (In::Headers, 260) => "payload-location",
+        (In::Headers, 261) => "x5ts",
+        (In::Headers, 262) => "srCms",
+        (In::Headers, 263) => "sigPl",
+        (In::Headers, 264) => "srAts",
+        (In::Headers, 265) => "adoTst",
+        (In::Headers, 266) => "sigPId",
+        (In::Headers, 267) => "sigD",
+        (In::Headers, 268) => "uHeaders",
+        (In::Headers, 269) => "3161-ttc",
+        (In::Headers, 270) => "3161-ctt",
         (In::Headers, 394) => "receipts",
         (In::Headers, 395) => "vds",
         (In::Headers, 396) => "vdp",
+        // the header algorithm parameters: each label is of one parameter, whatever the algorithm
+        (In::Headers, -1) => "ephemeral key",
+        (In::Headers, -2) => "static key",
+        (In::Headers, -3) => "static key id",
+        (In::Headers, -20) => "salt",
+        (In::Headers, -21) => "PartyU identity",
+        (In::Headers, -22) => "PartyU nonce",
+        (In::Headers, -23) => "PartyU other",
+        (In::Headers, -24) => "PartyV identity",
+        (In::Headers, -25) => "PartyV nonce",
+        (In::Headers, -26) => "PartyV other",
+        (In::Headers, -27) => "x5t-sender",
+        (In::Headers, -28) => "x5u-sender",
+        (In::Headers, -29) => "x5chain-sender",
+        (In::Headers, -30) => "c5c-sender",
+        (In::Headers, -31) => "c5t-sender",
+        (In::Headers, -32) => "c5u-sender",
         (In::Key(_), 1) => "kty",
         (In::Key(_), 2) => "kid",
         (In::Key(_), 3) => "alg",
@@ -127,9 +185,30 @@ pub fn label(of: In, label: i64) -> Option<&'static str> {
         (In::Key(3), -6) => "dP",
         (In::Key(3), -7) => "dQ",
         (In::Key(3), -8) => "qInv",
+        (In::Key(3), -9) => "other",
+        (In::Key(3), -10) => "r_i",
+        (In::Key(3), -11) => "d_i",
+        (In::Key(3), -12) => "t_i",
         (In::Key(4), -1) => "k",
         (In::Key(5 | 7), -1) => "pub",
+        (In::Key(6), -1) => "N",
+        (In::Key(6), -2) => "q",
+        (In::Key(6), -3) => "t-values",
+        (In::Key(6), -4) => "matrix 1",
+        (In::Key(6), -5) => "permutation 1",
+        (In::Key(6), -6) => "matrix 2",
         (In::Key(7), -2) => "priv",
+        (In::Confirmation, 1) => "COSE_Key",
+        (In::Confirmation, 2) => "Encrypted_COSE_Key",
+        (In::Confirmation, 3) => "kid",
+        (In::Confirmation, 4) => "osc",
+        (In::Confirmation, 5) => "ckt",
+        (In::Confirmation, 323) => "jkt",
+        (In::Claims, -261) => "globalplatform_component",
+        (In::Claims, -260) => "hcert",
+        (In::Claims, -259) => "EUPHNonce",
+        (In::Claims, -258) => "EATMAROEPrefix",
+        (In::Claims, -257) => "EAT-FDO",
         (In::Claims, 1) => "iss",
         (In::Claims, 2) => "sub",
         (In::Claims, 3) => "aud",
@@ -143,6 +222,7 @@ pub fn label(of: In, label: i64) -> Option<&'static str> {
         (In::Claims, 38) => "ace_profile",
         (In::Claims, 39) => "cnonce",
         (In::Claims, 40) => "exi",
+        (In::Claims, 169) => "identity-data",
         (In::Claims, 256) => "UEID",
         (In::Claims, 257) => "SUEIDs",
         (In::Claims, 258) => "Hardware OEM ID",
@@ -163,12 +243,41 @@ pub fn label(of: In, label: i64) -> Option<&'static str> {
         (In::Claims, 273) => "Measurements",
         (In::Claims, 274) => "Software Measurement Results",
         (In::Claims, 275) => "Intended Use",
+        (In::Claims, 282) => "geohash",
+        (In::Claims, 299) => "cmw",
+        (In::Claims, 300) => "wmver",
+        (In::Claims, 301) => "wmvnd",
+        (In::Claims, 302) => "wmpatlen",
+        (In::Claims, 303) => "wmsegduration",
+        (In::Claims, 304) => "wmpattern",
+        (In::Claims, 305) => "wmid",
+        (In::Claims, 306) => "wmopid",
+        (In::Claims, 307) => "wmkeyver",
+        (In::Claims, 308) => "catreplay",
+        (In::Claims, 309) => "catpor",
+        (In::Claims, 310) => "catv",
+        (In::Claims, 311) => "catnip",
+        (In::Claims, 312) => "catu",
+        (In::Claims, 313) => "catm",
+        (In::Claims, 314) => "catalpn",
+        (In::Claims, 315) => "cath",
+        (In::Claims, 316) => "catgeoiso3166",
+        (In::Claims, 317) => "catgeocoord",
+        (In::Claims, 318) => "catgeoalt",
+        (In::Claims, 319) => "cattpk",
+        (In::Claims, 320) => "catifdata",
+        (In::Claims, 321) => "catdpop",
+        (In::Claims, 322) => "catif",
+        (In::Claims, 323) => "catr",
         (In::Claims, 2394) => "psa-client-id",
         (In::Claims, 2395) => "psa-security-lifecycle",
         (In::Claims, 2396) => "psa-implementation-id",
         (In::Claims, 2398) => "psa-certification-reference",
         (In::Claims, 2399) => "psa-software-components",
         (In::Claims, 2400) => "psa-verification-service-indicator",
+        (In::Claims, 65533) => "status_list",
+        (In::Claims, 65534) => "ttl",
+        (In::Claims, 65535) => "status",
         _ => return None,
     })
 }
@@ -176,8 +285,30 @@ pub fn label(of: In, label: i64) -> Option<&'static str> {
 /// What the value of the integer label `label`, in a map that is `of`, is.
 pub fn value(of: In, label: i64) -> In {
     match (of, label) {
-        (In::Headers, 15) => In::Claims,
+        (In::Headers, 7 | 11) => In::OneOrMore(Kind::Signature),
+        (In::Headers, 13) => In::Token,
+        (In::Headers, 14 | 15) => In::Claims,
+        (In::Claims, 8) => In::Confirmation,
+        (In::Key(3), -9) => In::Key(3),
         _ => In::Nothing,
+    }
+}
+
+/// Whether `value` under the integer label `label` may be the claim with that label, by its type; `None` for a
+/// label that no claim is known by.
+pub fn is_claim(label: i64, value: Head) -> Option<bool> {
+    use Head::{Array, Bytes, Float, Map, Text, Uint};
+    match (label, value) {
+        (1 | 2, Text(_))
+        | (3, Text(_) | Array(_))
+        | (4..=6, Uint(_) | Float(_))
+        | (7, Bytes(_))
+        | (8, Map(_))
+        | (9, Bytes(_) | Text(_))
+        | (10, Bytes(_) | Array(_)) => Some(true),
+        // no claim has a label from -256 to 0, which other maps do (SenML's)
+        (-256..=10, _) => Some(false),
+        _ => self::label(In::Claims, label).map(|_| true),
     }
 }
 
@@ -243,6 +374,10 @@ fn algorithm(value: i64) -> Option<&'static str> {
         -267 => "ESB384",
         -266 => "ESB320",
         -265 => "ESB256",
+        -264 => "KT256",
+        -263 => "KT128",
+        -262 => "TurboSHAKE256",
+        -261 => "TurboSHAKE128",
         -260 => "WalnutDSA",
         -259 => "RS512",
         -258 => "RS384",

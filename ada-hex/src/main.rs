@@ -17,7 +17,8 @@ Shows what a binary file holds: ASN.1 (DER, PEM) and CBOR (COSE) as a tree of it
 every file's bytes as hex, colored by what they are. Reads stdin when FILE is `-` or omitted.
 
 options:
-  -f, --format NAME  read FILE as asn1, cbor or hex (hex alone), not as what it looks like
+  -f, --format NAME  read FILE as asn1, cbor, cwt (a CWT or its claims) or hex (hex alone), not
+                     as what it looks like
       --name NAME    what the view's title calls stdin
       --color WHEN   auto (a terminal), always or never
       --view         write the view as ada reads it
@@ -67,7 +68,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
             "-f" | "--format" => {
                 let name = value()?;
                 let format = As::named(&name);
-                out.format = Some(format.ok_or(format!("no format `{name}`: asn1, cbor or hex"))?);
+                let named = format.ok_or(format!("no format `{name}`: asn1, cbor, cwt or hex"))?;
+                out.format = Some(named);
             }
             "--name" => out.name = Some(value()?),
             "--color" => {

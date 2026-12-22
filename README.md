@@ -373,9 +373,9 @@ Binary files show as hex, with a second binary, `ada-hex`, installed (`cargo ins
 Certificates, requests, CRLs, keys, PKCS#7 and PKCS#12 (ASN.1, as DER or PEM) and CBOR with COSE show as a
 tree of their items first: `Enter` on an item marks its bytes, a byte that starts an item leads back to it,
 and `o` lists the tree. ASN.1's object identifiers show their names, 6,200 of them, or the organization a
-number belongs to (their sources and licenses: `ada-hex/NOTICE`). `-l hex`, `-l asn1` and `-l cbor` ask
-for a view of any file, the last two of the bytes that a text of hex or base64 writes, cut ones too; `-l txt`
-asks for the text. `ada-hex cert.pem` prints the same alone.
+number belongs to (their sources and licenses: `ada-hex/NOTICE`). `-l hex`, `-l asn1`, `-l cbor` and `-l cwt`
+(CBOR as a web token or its claims) ask for a view of any file, all but the first of the bytes that a text of
+hex or base64 writes, cut ones too; `-l txt` asks for the text. `ada-hex cert.pem` prints the same alone.
 
 They are told by what they hold, on stdin too, so a certificate or CBOR as base64 or hex, and nothing else,
 shows as its tree. So does PEM after other text, as `openssl x509 -text` and `openssl s_client` write it, in a

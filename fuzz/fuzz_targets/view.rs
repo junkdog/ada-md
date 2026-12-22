@@ -1,5 +1,6 @@
 //! `ada-hex`'s views (ACT-006): `ada-tlv`'s decoders, which read bytes no one vouches for, the view written of
-//! them, and ada's reading of it. For any input, as ASN.1, as CBOR, as what it's told to be and as hex alone:
+//! them, and ada's reading of it. For any input, as ASN.1, as CBOR, as a CWT, as what it's told to be and as hex
+//! alone:
 //!   - the items nest and are in order, inside the input and inside what holds them, at most 64 deep, and
 //!     without an error they are all of it
 //!   - the view has no control character but its own, and a line of hex for each 16 bytes
@@ -104,7 +105,7 @@ fn document(text: &str, theme: &SyntaxTheme) {
 }
 
 fn views(input: &[u8], theme: &SyntaxTheme) {
-    for wanted in ["asn1", "cbor", "hex", ""].map(As::named) {
+    for wanted in ["asn1", "cbor", "cwt", "hex", ""].map(As::named) {
         let mut out = Vec::new();
         show("in\x1bput.der", input, wanted, &mut Writer::new(&mut out)).unwrap();
         // a row of an item takes its indent, cut values and names; one of bytes, sixteen of them linked

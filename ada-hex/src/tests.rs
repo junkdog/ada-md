@@ -102,17 +102,23 @@ fn an_untagged_message_a_key_and_claims() {
         let rows = rows.lines().map(|l| l[16..].to_owned());
         rows.collect::<Vec<_>>()
     };
-    // without the tag, and its unprotected header empty
-    let untagged = tree("8443a10126a0f640");
-    assert_eq!(untagged[1], "  protected: bytes  3 bytes");
-    assert_eq!(
-        untagged[4..],
-        [
-            "  unprotected: map  0 pairs",
-            "  payload: null",
-            "  signature or tag: h''"
-        ]
-    );
+    // without the tag, and its unprotected header empty: ES256, HMAC 256/256 and no algorithm
+    for (message, last) in [
+        ("8443a10126a0f640", "  signature: h''"),
+        ("8443a10105a0f640", "  tag: h''"),
+        ("8440a0f640", "  signature or tag: h''"),
+        ("8441a0a0f640", "  signature or tag: h''"),
+    ] {
+        let untagged = tree(message);
+        assert!(
+            untagged[1].starts_with("  protected: "),
+            "{message} {untagged:#?}"
+        );
+        assert_eq!(
+            untagged[untagged.len() - 3..],
+            ["  unprotected: map  0 pairs", "  payload: null", last]
+        );
+    }
     // {1: 2, 3: -7, -1: 1, -2: h'0102'}
     let key = tree("a401020326200121420102");
     let shown = [
@@ -481,7 +487,206 @@ fn a_bignum_and_an_address_are_no_arrays() {
         rows("c243820102"),
         ["tag 2  unsigned bignum", "  h'820102'"]
     );
-    assert_eq!(rows("d8344483010203"), ["tag 52", "  h'83010203'"]);
+    assert_eq!(
+        rows("d8344483010203"),
+        ["tag 52  IPv4 address", "  h'83010203'"]
+    );
+    // an identifier's bytes are none either: 111(h'883701')
+    assert_eq!(
+        rows("d86f43883701"),
+        ["tag 111  object identifier", "  h'883701'  2.999.1"]
+    );
+}
+
+/// The rows of CBOR in hex, and whether each of `shown` is among them, in this order.
+fn cbor_rows(hex: &str, wanted: &str, shown: &[&str]) -> Vec<String> {
+    let rows = rows(hex, As::named(wanted)).split_off(1);
+    let mut left = rows.iter().map(|row| row.trim_start());
+    for line in shown {
+        assert!(left.any(|row| row == *line), "{hex}: {line} in {rows:#?}");
+    }
+    rows
+}
+
+#[test]
+fn a_signature_is_no_ciphertext() {
+    // ACT-021: 19([h'{1: -7}', {}, h'0102'])
+    assert_eq!(
+        cbor_rows("d38343a10126a0420102", "cbor", &[]),
+        [
+            "tag 19  COSE_Countersignature",
+            "  array  3 items",
+            "    protected: bytes  3 bytes",
+            "      map  1 pair",
+            "        alg (1): -7  ES256",
+            "    unprotected: map  0 pairs",
+            "    signature: h'0102'",
+        ]
+    );
+    let shown: [(&str, &[&str]); 9] = [
+        // without a tag: by itself, and one that is encrypted
+        ("8343a10126a0420102", &["signature: h'0102'"]),
+        ("8343a10101a0420102", &["ciphertext: h'0102'"]),
+        // COSE_Sign, COSE_Encrypt with a recipient of a shared key, and COSE_Mac
+        (
+            "8440a0420102818343a10126a0420304",
+            &[
+                "payload: h'0102'",
+                "signatures: array  1 item",
+                "signature: h'0304'",
+            ],
+        ),
+        (
+            "8443a10101a0420102818340a20125044231314103",
+            &[
+                "ciphertext: h'0102'",
+                "recipients: array  1 item",
+                "alg (1): -6  direct",
+                "ciphertext: h'03'",
+            ],
+        ),
+        (
+            "8543a10105a0420102420304818340a1012540",
+            &[
+                "payload: h'0102'",
+                "tag: h'0304'",
+                "recipients: array  1 item",
+            ],
+        ),
+        // a header's countersignature, and two of them
+        (
+            "8443a10126a1078340a04105f64102",
+            &[
+                "counter signature (7): array  3 items",
+                "signature: h'05'",
+                "payload: null",
+                "signature: h'02'",
+            ],
+        ),
+        (
+            "8443a10126a10b828340a041058340a04106f64102",
+            &[
+                "Countersignature version 2 (11): array  2 items",
+                "signature: h'05'",
+                "signature: h'06'",
+                "signature: h'02'",
+            ],
+        ),
+        // cut before its signature, and before its recipients
+        ("8443a10126a043010203", &["payload: h'010203'"]),
+        ("8443a10101a043010203", &["ciphertext: h'010203'"]),
+    ];
+    for (hex, shown) in shown {
+        cbor_rows(hex, "cbor", shown);
+    }
+    // what fits no kind has no names: a number where the ciphertext is, a text for a signature, a list of
+    // what aren't messages, and a signature by an algorithm that encrypts
+    for hex in [
+        "8340a005",
+        "8440a0f66161",
+        "8440a0f68101",
+        "8443a10101a0f64101",
+    ] {
+        let rows = cbor_rows(hex, "cbor", &[]);
+        assert!(rows.iter().all(|row| !row.contains(": h'")), "{rows:#?}");
+        assert!(!rows[1].contains("protected"), "{rows:#?}");
+    }
+}
+
+#[test]
+fn claims_have_names_without_tag_61() {
+    let exp = "exp (4): 1363896240  2013-03-21T20:04:00Z";
+    // {1: "a", 4: 1363896240}, and with 1363896240.5
+    let claims = "a2016161041a514b67b0";
+    let shown: [(&str, String, &[&str]); 5] = [
+        // a COSE_Sign1's payload, with its tag and without
+        (
+            "cbor",
+            format!("d28440a04a{claims}40"),
+            &["iss (1): \"a\"", exp],
+        ),
+        (
+            "cbor",
+            format!("8440a04a{claims}40"),
+            &["iss (1): \"a\"", exp],
+        ),
+        (
+            "cbor",
+            "d28440a04ea201616104fb41d452d9ec20000040".into(),
+            &["exp (4): 1363896240.5  2013-03-21T20:04:00Z"],
+        ),
+        // a header's kccs, always claims, whose cnf holds a key
+        (
+            "cbor",
+            "8440a10ea108a101a301022001214101f640".into(),
+            &[
+                "kccs (14): map  1 pair",
+                "cnf (8): map  1 pair",
+                "COSE_Key (1): map  3 pairs",
+                "kty (1): 2  EC2",
+            ],
+        ),
+        // RFC 8392's appendix A.1, by itself
+        (
+            "cbor",
+            "a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c\
+             696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b71"
+                .into(),
+            &[
+                "iss (1): \"coap://as.example.com\"",
+                "exp (4): 1444064944  2015-10-05T17:09:04Z",
+                "cti (7): h'0b71'",
+            ],
+        ),
+    ];
+    for (wanted, hex, shown) in shown {
+        cbor_rows(&hex, wanted, shown);
+    }
+    // a header's kcwt, whose claims need no more than their place
+    cbor_rows("8440a10d8440a043a1010240f640", "cbor", &["iss (1): 2"]);
+    // a name and a time are any record's, and so are SenML's labels, unless they are said to be claims
+    for hex in [claims, "a400616e016156036173061a514b67b0"] {
+        let rows = cbor_rows(hex, "cbor", &[]);
+        assert!(!rows.iter().any(|row| row.contains(" (")), "{rows:#?}");
+    }
+    cbor_rows(claims, "cwt", &["iss (1): \"a\"", exp]);
+    cbor_rows("8440a043a1010240", "cwt", &["iss (1): 2"]);
+    // a payload with a claim's label and another type
+    let rows = cbor_rows("d28440a049a20102041a514b67b040", "cbor", &[]);
+    assert!(!rows.iter().any(|row| row.contains("exp")), "{rows:#?}");
+}
+
+#[test]
+fn keys_and_tags_by_name() {
+    // a recipient's ephemeral key
+    cbor_rows(
+        "8443a10101a0f6818344a1013818a120a301022001214201024103",
+        "cbor",
+        &[
+            "alg (1): -25  ECDH-ES + HKDF-256",
+            "ephemeral key (-1): map  3 pairs",
+            "kty (1): 2  EC2",
+        ],
+    );
+    // an RSA key with a third prime
+    cbor_rows(
+        "a30103204201022881a129420305",
+        "cbor",
+        &[
+            "n (-1): h'0102'",
+            "other (-9): array  1 item",
+            "r_i (-10): h'0305'",
+        ],
+    );
+    // 100(19716) and 111(h'550403')
+    assert_eq!(
+        cbor_rows("d864194d04", "cbor", &[]),
+        ["tag 100  days since 1970", "  19716  2023-12-25"]
+    );
+    assert_eq!(
+        cbor_rows("d86f43550403", "cbor", &[])[1],
+        "  h'550403'  2.5.4.3  commonName"
+    );
 }
 
 #[test]
@@ -561,7 +766,7 @@ fn any_input_has_a_view_whose_links_lead_somewhere() {
     let pem =
         b"-----BEGIN X-----\nMAMCAQU=\n-----END X-----\n-----BEGIN Y-----\nU1NI\n-----END Y-----\n";
     for (name, whole) in [("a.der", NAME), ("a.cbor", &hex[..]), ("a.pem", pem)] {
-        for wanted in ["asn1", "cbor", "hex", ""].map(As::named) {
+        for wanted in ["asn1", "cbor", "cwt", "hex", ""].map(As::named) {
             check(name, whole, wanted);
             for _ in 0..3000 {
                 let mut input = whole.to_vec();

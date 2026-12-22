@@ -60,6 +60,7 @@ const VIEWS: &[(&str, FileType)] = &[
     ("pem", FileType::ASN1),
     ("cbor", FileType::CBOR),
     ("cose", FileType::CBOR),
+    ("cwt", FileType::CWT),
     ("hex", FileType::HEX),
 ];
 
@@ -99,12 +100,13 @@ impl FileType {
         lang: Some(crate::hexview::LANG),
     };
 
-    /// What `-l asn1`, `-l cbor` and `-l hex` ask for: the file as a [`FileType::VIEW`] of that
-    /// format, or of its bytes alone.
+    /// What `-l asn1`, `-l cbor`, `-l cwt` and `-l hex` ask for: the file as a [`FileType::VIEW`]
+    /// of that format, or of its bytes alone.
     const ASN1: FileType = FileType::Text {
         lang: Some("ASN.1"),
     };
     const CBOR: FileType = FileType::Text { lang: Some("CBOR") };
+    const CWT: FileType = FileType::Text { lang: Some("CWT") };
     const HEX: FileType = FileType::Text { lang: Some("Hex") };
 
     /// The format of the view `-l` asks for with this type, by `ada-hex`'s name of it; none for a
@@ -113,6 +115,7 @@ impl FileType {
         match self {
             FileType::ASN1 => Some("asn1"),
             FileType::CBOR => Some("cbor"),
+            FileType::CWT => Some("cwt"),
             FileType::HEX => Some("hex"),
             _ => None,
         }

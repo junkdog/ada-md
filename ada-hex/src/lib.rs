@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::io::{self, BufRead, Read};
 
 use ada_tlv::{Format, base64, pem, without_bom};
+use cose::In;
 use view::{Line, Sink, Style};
 
 /// The most bytes shown as a tree: past it an input is hex alone, a row at a time. A view takes about twenty
@@ -25,6 +26,8 @@ pub const TREE_MAX: usize = 1 << 20;
 pub enum As {
     /// Items of the format: the input's, or those of the bytes it writes as hex, base64 or PEM.
     Format(Format),
+    /// CBOR that is a CWT, or a CWT's claims.
+    Cwt,
     /// Hex alone, the bytes as they are.
     Hex,
 }
@@ -34,6 +37,7 @@ impl As {
         match name.to_ascii_lowercase().as_str() {
             "asn1" | "asn.1" | "der" | "ber" | "pem" => Some(As::Format(Format::Asn1)),
             "cbor" | "cose" => Some(As::Format(Format::Cbor)),
+            "cwt" => Some(As::Cwt),
             "hex" => Some(As::Hex),
             _ => None,
         }
@@ -105,7 +109,13 @@ pub fn show(
         &format!("  {what}{}", tree::bytes(bytes.len() as u64)),
     );
     match format {
-        Some(format) => tree::show(&title, &bytes, &parts, format, out),
+        Some(format) => {
+            let of = match wanted {
+                Some(As::Cwt) => In::Token,
+                _ => In::Nothing,
+            };
+            tree::show(&title, &bytes, &parts, format, of, out)
+        }
         None => {
             out.begin(Some(hex::geometry(2)))?;
             out.line(&title)?;
@@ -183,6 +193,7 @@ fn decode<'a>(
     let wanted = match wanted {
         Some(As::Hex) => return whole(input.into(), None),
         Some(As::Format(format)) => Some(format),
+        Some(As::Cwt) => Some(Format::Cbor),
         None => None,
     };
     let told = |bytes: &[u8]| match wanted {

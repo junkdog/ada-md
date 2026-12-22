@@ -602,6 +602,7 @@ pub(crate) mod tests {
         assert!(takes("a.rs", b"fn main() {}\n", named("hex")));
         assert!(!takes("a.bin", b"\0", named("txt")));
         assert_eq!(named("cbor").and_then(FileType::view_format), Some("cbor"));
+        assert_eq!(named("cwt").and_then(FileType::view_format), Some("cwt"));
         assert_eq!(named("der").and_then(FileType::view_format), Some("asn1"));
         assert_eq!(FileType::DIFF.view_format(), None);
     }

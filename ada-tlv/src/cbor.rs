@@ -23,9 +23,9 @@ pub enum Head {
 pub const ENCODED: u64 = 24;
 
 /// Whether a byte string under `tag` is a value itself, which holds no item (IANA's CBOR tags): a bignum, a
-/// UUID, a MAC or an IP address, a typed array of numbers (RFC 8746).
+/// UUID, a MAC or an IP address, a typed array of numbers (RFC 8746), an object identifier (RFC 9090).
 fn is_value(tag: u64) -> bool {
-    matches!(tag, 2 | 3 | 37 | 48 | 52 | 54 | 64..=87 | 260 | 261)
+    matches!(tag, 2 | 3 | 37 | 48 | 52 | 54 | 64..=87 | 110..=112 | 260 | 261)
 }
 
 /// The items of `input`, one after another to its end (a CBOR sequence, RFC 8742).
