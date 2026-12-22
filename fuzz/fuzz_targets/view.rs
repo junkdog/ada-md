@@ -403,6 +403,18 @@ fn written(bytes: &[u8]) {
         && has(u8::is_ascii_lowercase);
     if told {
         in_a_line(&text, Form::Base64);
+        // with a name stuck to it (ACT-014), which may be read with it by a rare chance. Of CBOR only what has a
+        // map counts then, so DER is asked for
+        if format == Format::Asn1 {
+            for name in ["key_", "my-key-"] {
+                let line = format!("body=\"{name}{text}\"");
+                let (from, found) = (6 + name.len(), encoded::find(&line));
+                assert!(
+                    found.iter().any(|f| f.range.end == from + text.len()),
+                    "{found:?} in {line:?}"
+                );
+            }
+        }
         let texts = [text.clone(), in_lines(&text, 64), in_lines(&text, 76)];
         for (form, text) in texts.iter().enumerate() {
             reads(text, Form::Base64);

@@ -15,7 +15,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use ada_tlv::{Format, base64, cbor, hex, pem, without_bom};
+use ada_tlv::cbor::Head;
+use ada_tlv::{Format, What, base64, cbor, hex, pem, without_bom};
 use memchr::memmem;
 
 use crate::json;
@@ -26,6 +27,12 @@ const MIN_BASE64: usize = 16;
 /// The fewest letters in a line of base64 that goes on after a written `\n`: shorter ones are values, a line
 /// each. Encoders write 60, 64 or 76.
 const MIN_LINE: usize = 32;
+
+/// The most places in a word that a value is tried from, a name before it: each reads the rest of the word.
+const MAX_JOINS: usize = 8;
+
+/// The fewest bytes of base64 after a name that are text when it isn't all ASCII.
+const MIN_NAMED_TEXT: usize = 16;
 
 /// The fewest bytes of hex.
 const MIN_HEX: usize = 8;
@@ -135,6 +142,28 @@ impl Decoded {
             form: self.form,
             holds: self.holds,
             len: self.bytes.len(),
+        }
+    }
+
+    /// Whether what it holds shows that a part of a word is a value. The last word of a name may be CBOR by
+    /// chance, `epoxy_glBeginConditionalRenderNV`, or a few rare characters, `XKB_KEY_XF86Numeric9`.
+    fn is_sure(&self) -> bool {
+        // but for what a byte string holds, which is as often chance; a COSE message has one beside it
+        let has_map = |bytes| {
+            let mut read = 0;
+            cbor::read(bytes).items.iter().any(|item| {
+                let within = item.start < read;
+                if !within && matches!(item.what, What::Cbor(Head::Bytes(_))) {
+                    read = item.end();
+                }
+                !within && matches!(item.what, What::Cbor(Head::Map(_)))
+            })
+        };
+        match self.holds {
+            Holds::Cbor => has_map(&self.bytes),
+            Holds::Text => self.bytes.len() >= MIN_NAMED_TEXT || self.bytes.is_ascii(),
+            Holds::Asn1 | Holds::Pem | Holds::Json => true,
+            Holds::Bytes => false,
         }
     }
 
@@ -432,36 +461,78 @@ fn runs(text: &str, of: impl Fn(u8) -> bool) -> impl Iterator<Item = Range<usize
     })
 }
 
-/// The words of `text`: hex digits beside a letter, a digit or a `_` are a part of one.
+/// Whether `c` is a word's, which hex digits beside it are a part of. ASCII's alone: `“`, `→` and `—` are no
+/// letters, and Chinese and Japanese have no blanks between words.
+pub(crate) fn is_word(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// The words of `text`.
 pub(crate) fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
-    runs(text, |c| {
-        c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii()
-    })
+    runs(text, is_word)
 }
 
 fn is_url_letter(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')
 }
 
-/// The tokens in `text`. One of five parts is encrypted, its payload not to be read.
+/// Where in `range` of `b` a value may start that a name is stuck to, `key_` or `my-key-`: after its `-` and
+/// `_`, up to the first byte that no name has. What is looked for starts with neither.
+fn joins(b: &[u8], range: Range<usize>) -> impl Iterator<Item = usize> {
+    let is_join = |c: u8| matches!(c, b'-' | b'_');
+    let name = range.start..range.end.min(b.len());
+    name.take_while(|&i| is_url_letter(b[i]))
+        .filter(move |&i| is_join(b[i]) && b.get(i + 1).is_some_and(|&c| !is_join(c)))
+        .map(|i| i + 1)
+}
+
+/// The tokens in `text`, whatever a dot, a `-` or a `_` joins to them: `jwt.…`, `key_…`, `….`. One of five
+/// parts is encrypted, its payload not to be read.
 fn tokens(text: &str) -> Vec<Found> {
-    let dotted = runs(text, |c| is_url_letter(c) || c == b'.');
-    dotted
-        .filter_map(|run| {
-            // a sentence's end, or a token without a signature: a dot is its own then
-            let read = |run: Range<usize>| Some(token(&text[run.clone()])?.found(run));
-            read(run.clone()).or_else(|| {
-                let less = text[run.clone()].strip_suffix('.')?.len();
-                read(run.start..run.start + less)
-            })
-        })
-        .collect()
+    let b = text.as_bytes();
+    let mut found = Vec::new();
+    for run in runs(text, |c| is_url_letter(c) || c == b'.') {
+        let part = |at: usize| at + memchr::memchr(b'.', &b[at..run.end]).unwrap_or(run.end - at);
+        let mut at = run.start;
+        while at < run.end {
+            let header = at..part(at);
+            at = header.end + 1;
+            // most words have no dot
+            if at >= run.end {
+                break;
+            }
+            let mut starts = std::iter::once(header.start)
+                .chain(joins(b, header.clone()))
+                .filter(|&start| begins_token(&text[start..header.end]))
+                .take(MAX_JOINS)
+                .peekable();
+            if starts.peek().is_none() {
+                continue;
+            }
+            let payload = part(at);
+            if payload == run.end {
+                break;
+            }
+            // one without a signature ends with a dot
+            let end = part(payload + 1);
+            let token = starts.find_map(|start| Some(token(&text[start..end])?.found(start..end)));
+            if let Some(token) = token {
+                found.push(token);
+                at = end + 1;
+            }
+        }
+    }
+    found
+}
+
+/// Whether `text` starts as a token's header does: `{"`, or a brace and a blank.
+fn begins_token(text: &str) -> bool {
+    text.starts_with("ey") || text.starts_with("ew")
 }
 
 /// The header and the payload of `text`, a token.
 fn token(text: &str) -> Option<Decoded> {
-    // `{"` or a brace and a blank
-    if !text.starts_with("ey") && !text.starts_with("ew") {
+    if !begins_token(text) {
         return None;
     }
     let mut parts = text.split('.');
@@ -698,12 +769,12 @@ fn hex_bytes(text: &str) -> Option<Decoded> {
 /// The base64 in `text`.
 fn base64s(text: &str) -> Vec<Found> {
     let b = text.as_bytes();
-    let read = |range: Range<usize>| {
-        let part = &text[range.clone()];
+    let decoded = |range: Range<usize>| {
+        let part = &text[range];
         // hex that is a part of a word is neither: read again by itself, it would be hex
-        let decoded = base64_text(part).filter(|_| hex_bytes(part).is_none())?;
-        Some(decoded.found(range))
+        base64_text(part).filter(|_| hex_bytes(part).is_none())
     };
+    let read = |range: Range<usize>| Some(decoded(range.clone())?.found(range));
     let mut found = Vec::new();
     let (mut at, mut wrapped) = (0, 0);
     while let Some(line) = Line::next(b, at) {
@@ -740,24 +811,40 @@ fn base64s(text: &str) -> Vec<Found> {
             .iter()
             .take_while(|c| matches!(c, b'+' | b'-'))
             .count();
+        let named = |range: Range<usize>| {
+            // most names are in one case
+            if !has_both_cases(&b[range.clone()]) {
+                return None;
+            }
+            joins(b, range.start..range.end.min(end))
+                .take(MAX_JOINS)
+                .take_while(|from| from + MIN_BASE64 <= range.end)
+                .find_map(|from| {
+                    let decoded = decoded(from..range.end).filter(Decoded::is_sure)?;
+                    Some(decoded.found(from..range.end))
+                })
+        };
         let all = read(start..padded)
             .or_else(|| read(start..end).filter(|_| padded > end))
-            .or_else(|| read(start + signs..padded).filter(|_| signs > 0));
+            .or_else(|| read(start + signs..padded).filter(|_| signs > 0))
+            .or_else(|| named(start + signs..padded))
+            .or_else(|| named(start + signs..end).filter(|_| padded > end));
         if let Some(all) = all {
             push(all);
             continue;
         }
         // a part of a path: one as long as the line is all of it, read above
+        let part = |range: Range<usize>| read(range.clone()).or_else(|| named(range));
         let (mut from, mut i) = (start, start);
         while let Some((c, next)) = letter(b, i).filter(|_| i < end) {
             if c == b'/' {
-                read(from..i).into_iter().for_each(&mut push);
+                part(from..i).into_iter().for_each(&mut push);
                 from = next;
             }
             i = next;
         }
         if from > start {
-            read(from..padded).into_iter().for_each(&mut push);
+            part(from..padded).into_iter().for_each(&mut push);
         }
     }
     found
@@ -852,12 +939,15 @@ fn base64_text(text: &str) -> Option<Decoded> {
     }
     let text = &*unescaped(text);
     // a number or a name in one case decodes to a tag or to rare characters now and then
-    let has = |of: fn(&u8) -> bool| text.as_bytes().iter().any(of);
-    if text.len() < MIN_BASE64 || !has(u8::is_ascii_uppercase) || !has(u8::is_ascii_lowercase) {
+    if text.len() < MIN_BASE64 || !has_both_cases(text.as_bytes()) {
         return None;
     }
     let bytes = base64::decode(text.as_bytes())?;
     Some(Decoded::new(Form::Base64, bytes)).filter(|d| d.holds != Holds::Bytes)
+}
+
+fn has_both_cases(text: &[u8]) -> bool {
+    text.iter().any(u8::is_ascii_uppercase) && text.iter().any(u8::is_ascii_lowercase)
 }
 
 #[cfg(test)]
@@ -1240,6 +1330,99 @@ pub(crate) mod tests {
         assert_eq!(found(&encrypted), [(Form::Base64, Holds::Json, header)]);
     }
 
+    /// ACT-014: a token with something stuck to it is found whole, and without that.
+    #[test]
+    fn a_token_with_something_stuck_to_it() {
+        let bare = &JWT[..=JWT.rfind('.').unwrap()];
+        for token in [JWT, bare] {
+            for (before, after) in [
+                ("", "..."),
+                ("", "…"),
+                ("jwt.", ""),
+                ("key_", ""),
+                ("base64-", " "),
+                ("__Host-my_key-", ""),
+                // a word that begins as a header does, before one
+                ("eyes-ewe_", ""),
+                ("x.y.eyJ.", "."),
+                ("“", "”"),
+                ("令牌", "。"),
+            ] {
+                let line = format!("got {before}{token}{after}");
+                assert_eq!(found(&line), [(Form::Jwt, Holds::Json, token)], "{line}");
+            }
+        }
+        // Express's signed cookie, and one after another
+        let cookie = format!("s%3A{JWT}.c2lnbmF0dXJl%2Bxyz");
+        assert_eq!(found(&cookie), [(Form::Jwt, Holds::Json, JWT)]);
+        let two = format!("{JWT}.{JWT}");
+        assert_eq!(found(&two), [(Form::Jwt, Holds::Json, JWT); 2]);
+    }
+
+    /// ACT-014: base64 after a name is found, and a name's last word isn't taken for any.
+    #[test]
+    fn base64_after_a_name() {
+        // {"a": [1, 2], "b": h'ff…'}, and `examples/encoded/sign1.cose`, whose map is in a tagged array
+        let cbor = "omFhggECYWJI//////////8=";
+        let cose = "0oRDoQEmoQRCMTFUVGhpcyBpcyB0aGUgY29udGVudC5YQI6zPkyjHRxGWrBarDTMayPVj+9cCDEG\
+            xNJaka7wsBF+Kvmikaoy4Uq4NNxW7SoiNERUfgHxHTsJFuWkw0XKyzY=";
+        let text = "c29tZSB3b3JkcywgZW5jb2RlZA==";
+        for (value, holds) in [
+            (DER, Holds::Asn1),
+            (cbor, Holds::Cbor),
+            (cose, Holds::Cbor),
+            ("eyJhIjoxLCJiIjpbMSwyXX0=", Holds::Json),
+            ("eyJhIjoxLCJiIjpbMSwyXX0", Holds::Json),
+            (text, Holds::Text),
+            ("c29tZSB3b3JkcyBv", Holds::Text),
+        ] {
+            for name in ["key_", "base64-", "my-long_key-", "--token-", "a__"] {
+                for (before, after) in [("", ""), ("GET /v1/items/", ""), ("x=\"", "\", done")] {
+                    // its own slashes are the path's there
+                    if before.contains('/') && value.contains('/') {
+                        continue;
+                    }
+                    let line = format!("{before}{name}{value}{after}");
+                    let one = (Form::Base64, holds, value);
+                    assert_eq!(found(&line), [one], "{line}");
+                }
+            }
+        }
+        let bare = text.trim_end_matches('=');
+        let line = format!("/v1/key-{bare}/next");
+        assert_eq!(found(&line), [(Form::Base64, Holds::Text, bare)]);
+        // after a diff's mark
+        let line = format!("+key_{cose}");
+        assert_eq!(found(&line), [(Form::Base64, Holds::Cbor, cose)]);
+        for none in [
+            // CBOR and text by chance, the last CBOR with a map in a byte string
+            "epoxy_glBeginConditionalRenderNV",
+            "XKB_KEY_XF86Numeric9 XR_LIST_STRUCT_XrExtent2Df",
+            "toolu_01Ch2jh4iDLmGxMwm2hjrAkM",
+        ] {
+            assert_eq!(found(none), [], "{none}");
+        }
+    }
+
+    /// ACT-014: only ASCII's letters and digits join hex to a word.
+    #[test]
+    fn hex_beside_other_scripts() {
+        let digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        for (before, after) in [
+            ("“", "”"),
+            ("→", "…"),
+            ("—", "—"),
+            ("校验和", "。"),
+            ("値は", "です"),
+            ("\u{a0}", "\u{a0}"),
+        ] {
+            for hex in [digest.to_owned(), apart(digest, 2, ":")] {
+                let line = format!("{before}{hex}{after}");
+                assert_eq!(found(&line), [(Form::Hex, Holds::Bytes, &*hex)], "{line}");
+            }
+        }
+    }
+
     #[test]
     fn a_block_of_pem() {
         let block = |end: &str| {
@@ -1391,6 +1574,10 @@ pub(crate) mod tests {
             "-----BEGIN X----------END X",
             "eyJ.",
             "eyJhbGciOiJub25lIn0.",
+            "-eyJhbGciOiJub25lIn0",
+            "-eyJhbGciOiJub25lIn0.eyJ.",
+            "key_",
+            "Key-c29tZSB3b3Jkcywg",
             "de ",
             "de:ad ",
             "de  ",
@@ -1429,6 +1616,9 @@ pub(crate) mod tests {
             ("A", "+/"),
             ("9f", " 9f"),
             ("eyJ", "."),
+            ("-eyJ", "."),
+            ("Ab", "-"),
+            ("Ab", "-Ab"),
             ("A", "\\n"),
             ("A", "\\nA"),
             ("A", "%2F"),

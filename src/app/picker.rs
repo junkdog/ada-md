@@ -193,27 +193,40 @@ fn either(hashes: impl Iterator<Item = What>, encoded: Vec<encoded::Found>) -> V
 
 /// The words of `text` that may be commits' hashes. A word of digits alone, or of letters alone, is
 /// a number or a word unless it's a whole hash or follows `commit `, and one that a `-` or a `#`
-/// joins to another is a part of an id or a color.
+/// joins to another is a part of an id or a color. But `v1.2-3-g9d552f3` is `git describe`'s, and ends
+/// with a hash.
 fn hashes(text: &str) -> impl Iterator<Item = What> + '_ {
     let b = text.as_bytes();
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii();
-    encoded::words(text).filter_map(move |range| {
+    encoded::words(text).filter_map(move |mut range| {
+        let described = b[range.start] == b'g' && is_after_count(&b[..range.start]);
+        range.start += usize::from(described);
         let hash = text.get(range.clone()).filter(|w| git::is_hash(w))?;
         let (before, after) = (&b[..range.start], &b[range.end..]);
         let joined = match (before, after) {
             ([.., b'#'], _) => true,
-            ([.., c, b'-'], _) if word(*c) => true,
-            (_, [b'-', c, ..]) if word(*c) => true,
+            ([.., c, b'-'], _) if encoded::is_word(*c) => true,
+            (_, [b'-', c, ..]) if encoded::is_word(*c) => true,
             _ => false,
         };
         let digits = hash.bytes().filter(u8::is_ascii_digit).count();
         let mixed = (1..hash.len()).contains(&digits);
         let named = hash.len() == 40 || before.ends_with(b"commit ");
-        (!joined && (mixed || named)).then(|| What::Commit {
+        (described || !joined && (mixed || named)).then(|| What::Commit {
             hash: hash.to_owned(),
             range,
         })
     })
+}
+
+/// Whether `before` ends with the commits since a tag, as `git describe` counts them: `v1.2-3-`.
+fn is_after_count(before: &[u8]) -> bool {
+    let Some(count) = before.strip_suffix(b"-") else {
+        return false;
+    };
+    // no history has more, and a long number is read once
+    let digits = count.iter().rev().take(10);
+    let digits = digits.take_while(|c| c.is_ascii_digit()).count();
+    digits > 0 && matches!(count[..count.len() - digits], [.., c, b'-'] if c != b'-')
 }
 
 /// What can be done with what was picked.
@@ -1690,7 +1703,22 @@ mod tests {
                 "9d552f 0123456789abcdef0123456789abcdef012345678 9D552F3",
                 vec![],
             ),
-            ("x9d552f3 9d552f3_ 0x9d552f3 é9d552f3", vec![]),
+            ("x9d552f3 9d552f3_ 0x9d552f3", vec![]),
+            // beside a mark or a script that isn't ASCII, which has no blanks between words (ACT-014)
+            (
+                "“9d552f3” 6bf8f4f… →28a0133—abc1234",
+                vec!["9d552f3", "6bf8f4f", "28a0133", "abc1234"],
+            ),
+            ("提交9d552f3修复", vec!["9d552f3"]),
+            // `git describe`'s names (ACT-014)
+            (
+                "v1.2-3-g9d552f3 v1.2-rc1-0-g6bf8f4f-dirty ada-1.4.0-12-g1234567.tar.gz",
+                vec!["9d552f3", "6bf8f4f", "1234567"],
+            ),
+            (
+                "g9d552f3 -g9d552f3 3-g9d552f3 v1-x3-g9d552f3 v1-3-9d552f3",
+                vec![],
+            ),
             // an id, a color, a file's name
             (
                 "550e8400-e29b-41d4-a716-44665544000a #9d552f3a a-9d552f3.rs",
