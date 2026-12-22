@@ -4,7 +4,7 @@ use ada_tlv::base64;
 
 use crate::ansi::Ansi;
 use crate::view::{self, To, Writer};
-use crate::{As, show};
+use crate::{As, Input, show};
 
 fn plain(name: &str, input: &[u8], wanted: Option<As>) -> String {
     let mut out = Vec::new();
@@ -63,7 +63,7 @@ fn a_cose_message_in_hex_text() {
     assert_eq!(
         plain("sign1.txt", SIGN1.as_bytes(), None),
         "\
-sign1.txt  CBOR  98 bytes
+sign1.txt  CBOR in hex  98 bytes
 
 offset  length  item
      0  1+97    tag 18  COSE_Sign1
@@ -177,7 +177,7 @@ Bytes
         "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1BTUNBUVU9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K";
     let text = plain("tls.crt", twice.as_bytes(), None);
     assert!(
-        text.starts_with("tls.crt  ASN.1 in PEM  5 bytes\n"),
+        text.starts_with("tls.crt  ASN.1 in PEM in base64  5 bytes\n"),
         "{text}"
     );
     // asked for as it is
@@ -292,6 +292,44 @@ fn a_byte_order_mark_hides_nothing() {
     }
 }
 
+/// The view `text` as its bytes themselves have it, whose title doesn't say how they were written.
+fn unwritten(text: &str) -> String {
+    let (title, rest) = text.split_once('\n').unwrap();
+    let title = title.replace(" in hex", "").replace(" in base64", "");
+    format!("{title}\n{rest}")
+}
+
+/// ACT-028: what Windows' tools write.
+#[test]
+fn utf_16_hides_nothing() {
+    let block = "-----BEGIN X-----\r\nMAMCAQU=\r\n-----END X-----\r\n";
+    let utf16 = |text: &str, unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        let marked = format!("\u{feff}{text}");
+        marked.encode_utf16().flat_map(unit).collect()
+    };
+    for text in [block, "MAMCAQU=", "3003020105"] {
+        for unit in [u16::to_le_bytes, u16::to_be_bytes] {
+            let view = plain("a", &utf16(text, unit), None);
+            assert_eq!(view, plain("a", text.as_bytes(), None));
+            assert!(view.contains("INTEGER  5"), "{view}");
+        }
+    }
+    // any other text, and one that hex is asked of, are bytes
+    let words = utf16("some words", u16::to_le_bytes);
+    for (bytes, wanted) in [
+        (&words, None),
+        (&utf16(block, u16::to_le_bytes), Some(As::Hex)),
+    ] {
+        let view = plain("a", bytes, wanted);
+        let start = format!("a  {} bytes\n\n00000000  ff fe ", bytes.len());
+        assert!(view.starts_with(&start), "{view}");
+    }
+    // one of as many characters as a text of a byte each may have
+    let long = format!("{}{block}", "x\n".repeat(crate::TREE_MAX / 2 - block.len()));
+    let view = plain("a", &utf16(&long, u16::to_le_bytes), None);
+    assert!(view.starts_with("a  ASN.1 in PEM  5 bytes\n"));
+}
+
 #[test]
 fn a_named_format_reads_what_a_text_writes() {
     let title = |text: &str| text.lines().next().unwrap().to_owned();
@@ -302,15 +340,18 @@ fn a_named_format_reads_what_a_text_writes() {
     assert_eq!(plain("a", SIGN1.to_uppercase().as_bytes(), cbor), told);
     // {1: 2, 3: 4} in base64
     let map = plain("a", b"\xa2\x01\x02\x03\x04", cbor);
-    assert_eq!(plain("a", b"ogECAwQ=\n", cbor), map);
+    let written = plain("a", b"ogECAwQ=\n", cbor);
+    assert_eq!(title(&written), "a  CBOR in base64  5 bytes");
+    assert_eq!(unwritten(&written), map);
     // cut, it says so of the bytes, not of their digits
     let cut = plain("a", &SIGN1.as_bytes()[..60], cbor);
-    assert_eq!(title(&cut), "a  CBOR  30 bytes");
+    assert_eq!(title(&cut), "a  CBOR in hex  30 bytes");
     assert!(cut.contains("tag 18  COSE_Sign1"), "{cut}");
     assert!(cut.contains("✗ "), "{cut}");
     let whole = plain("a", NAME, As::named("asn1"));
     let digits: String = NAME.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(plain("a", digits.as_bytes(), As::named("asn1")), whole);
+    let written = plain("a", digits.as_bytes(), As::named("asn1"));
+    assert_eq!(unwritten(&written), whole);
     // between two bytes and inside one, whose digits would do as base64
     for text in [
         "300e310c300a0603550403",
@@ -320,7 +361,8 @@ fn a_named_format_reads_what_a_text_writes() {
         "MA4xDDAKBgNVBAM",
     ] {
         let cut = plain("a", text.as_bytes(), As::named("asn1"));
-        assert_eq!(cut, plain("a", &NAME[..11], As::named("asn1")), "{text}");
+        let itself = plain("a", &NAME[..11], As::named("asn1"));
+        assert_eq!(unwritten(&cut), itself, "{text}");
         assert!(cut.contains("commonName"), "{cut}");
         assert!(cut.contains("✗ "), "{cut}");
     }
@@ -421,6 +463,30 @@ fn values_are_shown_as_they_are() {
     assert_eq!(one(0x1b, &[0xff, 1]), "GeneralString  ff01");
     // a quote, a backslash and an `n`, and a line end
     assert_eq!(one(0x0c, b"a\"  b\\n\n"), r#"UTF8String  "a\"  b\\n\n""#);
+}
+
+/// ACT-028: a form or a value that breaks the rules says so.
+#[test]
+fn what_breaks_the_rules_is_marked() {
+    for (der, shown) in [
+        (
+            &[0x10, 3, 2, 1, 5][..],
+            "SEQUENCE  3 bytes  020105  ✗ not constructed",
+        ),
+        (&[0x22, 3, 2, 1, 5], "INTEGER  1 item  ✗ constructed"),
+        (
+            b"\x18\x0f20260231120000Z",
+            "GeneralizedTime  \"20260231120000Z\"  ✗ no valid value",
+        ),
+        (&[2, 0], "INTEGER  ✗ no valid value"),
+        (b"\x1f\x1f\x0a2026-12-22", "DATE  \"2026-12-22\""),
+        (b"\x1f\x23\x04/ISO", "OID-IRI  \"/ISO\""),
+    ] {
+        assert_eq!(values(der)[0], shown, "{der:02x?}");
+    }
+    // one that is cut may have been right
+    let cut = values(&[0x30, 5, 2, 3, 0]);
+    assert_eq!(cut[..2], ["SEQUENCE  1 item", "INTEGER  0"]);
 }
 
 #[test]
@@ -696,6 +762,33 @@ fn a_long_file_is_hex_alone() {
     let text = plain("long.der", &long, None);
     assert!(text.starts_with("long.der  hex alone, over 1 MB\n\n00000000  30 84 00 50"));
     assert_eq!(text.lines().count(), 2 + long.len().div_ceil(16));
+    // ACT-028: its size, where that is known, and where it starts
+    let title = |size, skipped, wanted| {
+        let of = Input {
+            name: "long",
+            skipped,
+            size,
+        };
+        let mut out = Vec::new();
+        show(of, &long[..], wanted, &mut Ansi::new(&mut out, false)).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().take(3).collect();
+        (lines[0].to_owned(), lines[2][..8].to_owned())
+    };
+    let shown = |title: &str, offset: &str| (title.to_owned(), offset.to_owned());
+    let (size, hex) = (Some(long.len() as u64), Some(As::Hex));
+    assert_eq!(
+        title(size, 0, None),
+        shown("long  5,242,886 bytes, hex alone over 1 MB", "00000000")
+    );
+    assert_eq!(
+        title(size, 0x1005, hex),
+        shown("long  5,242,886 bytes, from offset 0x1005", "00001005")
+    );
+    assert_eq!(title(None, 0, hex), shown("long  over 1 MB", "00000000"));
+    // one that says less than there is, as `/proc`'s files do
+    let unsaid = "long  hex alone, over 1 MB";
+    assert_eq!(title(Some(0), 0, None), shown(unsaid, "00000000"));
 }
 
 #[test]

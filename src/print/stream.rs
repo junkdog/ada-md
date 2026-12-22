@@ -20,6 +20,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
+use ada_tlv::utf16::Decoder;
+
 use crate::app;
 use crate::doc::{self, BlockKind};
 use crate::filetype::{self, FileType};
@@ -120,7 +122,9 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
     };
     // a piped image is shown whole, as an image
     let image = stdin && forced.is_none() && filetype::image_ext(&first).is_some();
-    if !full || image || crate::hexview::is_view_of(&first) || !first.contains(&b'\n') {
+    // nor does text in UTF-16 stream, which the whole print reads as UTF-8 (ACT-028)
+    let as_is = image || crate::hexview::is_view_of(&first) || Decoder::of(&first).is_some();
+    if !full || as_is || !first.contains(&b'\n') {
         return whole(first);
     }
     // and what isn't text, or is asked for so, as a view (ACT-006), told as the whole print tells it (ACT-025)

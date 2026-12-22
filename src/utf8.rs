@@ -57,6 +57,12 @@ pub fn lossy(bytes: Vec<u8>) -> String {
     string(bytes).unwrap_or_else(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// `bytes`, all of an input, in UTF-8 when they are text in UTF-16 with its mark, as Windows' tools write it
+/// (ACT-028); any others as they are.
+pub fn from_utf16(bytes: Vec<u8>) -> Vec<u8> {
+    ada_tlv::utf16::decode(&bytes).map_or(bytes, String::into_bytes)
+}
+
 /// What's wrong with a pair of neighboring bytes, a bit for each way. A pair is wrong in a way when
 /// the entries of all three tables, for the first byte's high and low four bits and the second's
 /// high four, have its bit.

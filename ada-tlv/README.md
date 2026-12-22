@@ -23,4 +23,4 @@ for item in &tree.items {
   aren't tried: a bignum's, a UUID's or an address's, by CBOR's tag, and a part of a CBOR string in parts.
 - **Bounded:** 64 levels, time in the input's length, no allocation by a length the input only claims.
 
-`pem`, `base64` and `hex` read the texts such bytes are kept as.
+`pem`, `base64` and `hex` read the texts such bytes are kept as, and `utf16` the text of Windows' tools.

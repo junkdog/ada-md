@@ -1,8 +1,8 @@
 //! `ada-hex`'s views (ACT-006): `ada-tlv`'s decoders, which read bytes no one vouches for, the view written of
 //! them, and ada's reading of it. For any input, as ASN.1, as CBOR, as a CWT, as what it's told to be and as hex
 //! alone:
-//!   - the items nest and are in order, inside the input and inside what holds them, at most 64 deep, and
-//!     without an error they are all of it
+//!   - the items nest and are in order, inside the input and inside what holds them, after those before them
+//!     there and as many as it says, at most 64 deep, and without an error they are all of it
 //!   - the view has no control character but its own, and a line of hex for each 16 bytes
 //!   - its links are on their line's text, to an item's bytes that are there, and from an item's first byte to
 //!     the item's line
@@ -19,6 +19,8 @@
 //!     one's digits link back to the item
 //!   - the input, and a `SEQUENCE` around it, written as hex, base64 and PEM (`written`) are found in a line,
 //!     read back as they were, open as a view when they are all of a file, and show as the bytes themselves do
+//!     but for the title, which says how they were written
+//!   - so are they as a literal of Python's; and a text shows the same in UTF-16, when it shows as items (ACT-028)
 //!   - with their format named, bytes written as hex or base64 show as they do themselves, cut ones too
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
 //!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
@@ -49,30 +51,41 @@ use ada::theme::Theme;
 use ada_hex::ansi::Ansi;
 use ada_hex::view::{self, To, Writer};
 use ada_hex::{As, show};
-use ada_tlv::{Format, MAX_DEPTH, base64, cbor, hex, pem};
+use ada_tlv::{Format, Item, MAX_DEPTH, base64, cbor, hex, pem, utf16};
 use libfuzzer_sys::fuzz_target;
 
 fn tree(input: &[u8], format: Format) {
     let tree = format.read(input);
-    let mut open = Vec::new();
+    // the items around the next one: where one in each may start, and how many it holds so far
+    let mut open: Vec<(&Item, usize, u32)> = Vec::new();
     let mut top = 0;
+    let counted = |&(item, _, held): &(&Item, usize, u32)| {
+        // one that reading stopped at may be no item
+        let is_broken = tree.error.is_some() && item.children == held + 1;
+        assert!(item.children == held || is_broken, "{item:?} holds {held}");
+    };
     for item in &tree.items {
         assert!(item.depth < MAX_DEPTH);
         assert!(usize::from(item.depth) <= open.len(), "{item:?}");
-        open.truncate(item.depth.into());
+        open.drain(usize::from(item.depth)..)
+            .for_each(|open| counted(&open));
         let content = item.content();
         assert!(item.start < content.start && content.end <= item.end());
-        assert!(item.end() <= input.len(), "{item:?}");
-        let within: std::ops::Range<usize> = open.last().cloned().unwrap_or(top..input.len());
+        let (next, end) = match open.last_mut() {
+            Some((parent, next, held)) => {
+                *held += 1;
+                (next, parent.content().end)
+            }
+            None => (&mut top, input.len()),
+        };
         assert!(
-            within.start <= item.start && item.end() <= within.end,
-            "{item:?} in {within:?}"
+            *next <= item.start && item.end() <= end,
+            "{item:?} in {next}..{end}"
         );
-        if item.depth == 0 {
-            top = item.end();
-        }
-        open.push(content);
+        *next = item.end();
+        open.push((item, content.start, 0));
     }
+    open.iter().for_each(counted);
     assert!(tree.error.is_some() || top == input.len());
 }
 
@@ -254,6 +267,14 @@ fn view_as(input: &[u8], wanted: Option<As>) -> String {
     String::from_utf8(out).unwrap()
 }
 
+/// `view` as that of the bytes themselves, whose title doesn't say how they were written (ACT-028).
+fn unwritten(view: String) -> String {
+    let title = view::header(&view).unwrap().len;
+    let end = title + view[title..].find('\n').unwrap();
+    // its fields too: the runs count the title's bytes
+    format!("{}{}", &view[..title], &view[end..])
+}
+
 /// `bytes` written as hex and base64 show as they do themselves when their format is named, whole and cut
 /// (ACT-017).
 fn named(bytes: &[u8], format: Format) {
@@ -265,6 +286,7 @@ fn named(bytes: &[u8], format: Format) {
         let digits: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let letters = Some(to_base64(bytes)).filter(|t| hex::decode(t.as_bytes()).is_none());
         let wanted = Some(As::Format(format));
+        let view_as = |bytes: &[u8], wanted| unwritten(view_as(bytes, wanted));
         let view = view_as(bytes, wanted);
         for text in [Some(&digits), letters.as_ref()].into_iter().flatten() {
             // the text itself may be an item, by a rare chance
@@ -323,7 +345,7 @@ fn written(bytes: &[u8]) {
         assert!(is_text && !bytes.contains(&0), "{bytes:02x?}");
         return;
     }
-    let view = view_of(bytes);
+    let view = unwritten(view_of(bytes));
     let holds = match format {
         Format::Asn1 => Holds::Asn1,
         // fewer are as often a digest
@@ -354,7 +376,9 @@ fn written(bytes: &[u8]) {
         if Format::detect(text.as_bytes()).is_none() {
             assert_eq!(encoded::is_items(text), !digest, "{text:?}");
             if bytes.len() % forms == form {
-                assert!(view_of(text.as_bytes()) == view, "{text:?}");
+                let shown = view_of(text.as_bytes());
+                assert!(unwritten(shown.clone()) == view, "{text:?}");
+                assert!(view_of(&to_utf16(text)) == shown, "{text:?}");
             }
         }
     };
@@ -376,6 +400,17 @@ fn written(bytes: &[u8]) {
             format!("{escape}{}", digits.join(escape)),
         ] {
             reads(&text, Form::Hex);
+            in_a_line(&text, Form::Hex);
+        }
+    }
+    // as Python prints them, in a JSON string too (ACT-028)
+    for backslash in ["\\", "\\\\"] {
+        let text = python(bytes, backslash);
+        if text.contains("\\x") {
+            // read as one of a JSON string only when it is none of its own
+            if backslash.len() == 1 || python(bytes, "\\") != text {
+                reads(&text, Form::Hex);
+            }
             in_a_line(&text, Form::Hex);
         }
     }
@@ -560,11 +595,37 @@ fn printed(text: &str, theme: &Theme) {
     }
 }
 
-/// `text` in base64 of UTF-16 with a byte order mark (ACT-015) reads as the text its UTF-8 does.
+/// `bytes` as Python prints them, each backslash written `backslash`.
+fn python(bytes: &[u8], backslash: &str) -> String {
+    let shown: String = (bytes.iter())
+        .map(|b| match b {
+            b'\\' => backslash.repeat(2),
+            b'\'' => format!("{backslash}'"),
+            // JSON's own
+            b'"' if backslash.len() == 2 => "\\\"".to_owned(),
+            b'\n' => format!("{backslash}n"),
+            b' '..=b'~' => char::from(*b).to_string(),
+            _ => format!("{backslash}x{b:02x}"),
+        })
+        .collect();
+    format!("b'{shown}'")
+}
+
+/// `text` as Windows' tools write it, a mark first.
+fn to_utf16(text: &str) -> Vec<u8> {
+    let marked = format!("\u{feff}{text}");
+    marked.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// `text` in base64 of UTF-16 with a byte order mark (ACT-015) reads as the text its UTF-8 does, and so does a
+/// file of it, but for one that is told as none (ACT-028).
 fn in_utf16(text: &str) {
     // a mark in the text is one of its own; what holds an item, or hex, is no text
-    let marked = format!("\u{feff}{text}");
-    let bytes: Vec<u8> = marked.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let bytes = to_utf16(text);
+    match utf16::decode(&bytes) {
+        Some(read) => assert_eq!(read, text),
+        None => assert!(text.contains(['\0', '\u{fffe}', '\u{ffff}']), "{text:?}"),
+    }
     let [plain, wide] = [text.as_bytes(), &bytes].map(to_base64);
     let [plain, wide] = [&plain, &wide].map(|text| encoded::decode(text));
     let (Some(plain), Some(wide)) = (plain, wide) else {

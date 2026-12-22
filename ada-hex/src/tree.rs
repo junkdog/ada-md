@@ -67,6 +67,8 @@ struct Tree<'a> {
     items: Vec<Item>,
     rows: Vec<Row>,
     row_of: Vec<u32>,
+    /// Where the parts end that an item is cut at.
+    cuts: Vec<usize>,
 }
 
 /// The lines above the tree: the title, a blank one, and the columns' names.
@@ -122,9 +124,13 @@ pub fn show(
         }
         let items = tree.items[from..].iter().zip(&tree.row_of[from..]);
         starts.extend(items.map(|(item, row)| (item.start, ABOVE + row)));
+        let is_cut = |e: &Error| matches!(e.why, Why::Cut | Why::Past(_));
+        if read.error.as_ref().is_some_and(is_cut) {
+            tree.cuts.push(part.end);
+        }
         // that the bytes of a broken block end early is said by what broke it
-        let cut = |why| broken.is_some() && matches!(why, Why::Cut | Why::Past(_));
-        if let Some(Error { at, why }) = read.error.filter(|e| !cut(e.why)) {
+        let said = |e: &Error| broken.is_none() || !is_cut(e);
+        if let Some(Error { at, why }) = read.error.filter(said) {
             let at = at + part.start;
             tree.rows.push(Row::Error(Error { at, why }));
         }
@@ -555,8 +561,14 @@ impl Tree<'_> {
         }
         match item.what {
             What::Asn1(tag) => {
-                let is_name = node.of == In::Names;
-                asn1(line, tag, item, &bytes[item.content()], is_name);
+                let (value, is_name) = (&bytes[item.content()], node.of == In::Names);
+                asn1(line, tag, item, value, is_name);
+                // of a value that is cut there is no telling
+                let whole = tag.constructed || !self.cuts.contains(&item.end());
+                if let Some(why) = asn1::broken(tag, value).filter(|_| whole) {
+                    let apart = if line.text.ends_with(' ') { "" } else { "  " };
+                    line.add(Style::Error, &format!("{apart}✗ {why}"));
+                }
             }
             What::Cbor(_) => cbor(line, item, bytes),
         }
@@ -632,7 +644,7 @@ fn value_style(what: What) -> Style {
             Some(INTEGER | ENUMERATED) => Style::Number,
             Some(BOOLEAN) => Style::Constant,
             Some(OBJECT_IDENTIFIER | RELATIVE_OID) => Style::Name,
-            Some(OBJECT_DESCRIPTOR | UTF8_STRING | TIME | NUMERIC_STRING..=BMP_STRING) => {
+            Some(OBJECT_DESCRIPTOR | UTF8_STRING | TIME | NUMERIC_STRING..=RELATIVE_OID_IRI) => {
                 Style::Text
             }
             _ => Style::Plain,
@@ -748,8 +760,17 @@ fn asn1(line: &mut Line, tag: Tag, item: &Item, value: &[u8], is_name: bool) {
         },
         // the last four may change their alphabet by escapes, which hardly any does (Kerberos' names are ASCII)
         Some(
-            UTF8_STRING | NUMERIC_STRING | PRINTABLE_STRING | IA5_STRING | VISIBLE_STRING | TIME
-            | OBJECT_DESCRIPTOR | GRAPHIC_STRING | VIDEOTEX_STRING | GENERAL_STRING,
+            UTF8_STRING
+            | NUMERIC_STRING
+            | PRINTABLE_STRING
+            | IA5_STRING
+            | VISIBLE_STRING
+            | TIME
+            | DATE..=RELATIVE_OID_IRI
+            | OBJECT_DESCRIPTOR
+            | GRAPHIC_STRING
+            | VIDEOTEX_STRING
+            | GENERAL_STRING,
         ) => text(line, utf8()),
         // read as Latin-1, as most that is written in it is
         Some(T61_STRING) => text(line, Some(value.iter().copied().map(char::from).collect())),

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+use ada_tlv::utf16::Decoder;
+
 use crate::app::{Msg, Watcher};
 use crate::doc::{Dialect, Embeds};
 use crate::filetype::FileType;
@@ -63,6 +65,8 @@ pub fn run(
     };
     let mut out = Printer::new(how);
     let mut buf: Vec<u8> = Vec::new();
+    // of text in UTF-16, which prints as its UTF-8 does (ACT-028)
+    let mut utf16: Option<Decoder> = None;
     let result: io::Result<()> = (|| {
         loop {
             let got = input.next()?;
@@ -71,7 +75,10 @@ pub fn run(
             let all = ended || got == Got::Paused && matches!(input, Input::File(_));
             match got {
                 Got::Bytes(bytes) => {
-                    buf.extend_from_slice(&bytes);
+                    match &mut utf16 {
+                        Some(decoder) => read_utf16(decoder, &bytes, &mut buf),
+                        None => buf.extend_from_slice(&bytes),
+                    }
                     if buf.len() < TAKE {
                         continue;
                     }
@@ -82,10 +89,19 @@ pub fn run(
                         path.display()
                     );
                     buf.clear();
+                    utf16 = None;
                     out = Printer::new(how);
                     continue;
                 }
                 Got::Paused | Got::Ended => {}
+            }
+            if out.typed.is_none()
+                && utf16.is_none()
+                && let Some(mut decoder) = Decoder::of(&buf)
+            {
+                let read = std::mem::take(&mut buf);
+                read_utf16(&mut decoder, &read, &mut buf);
+                utf16 = Some(decoder);
             }
             if out.typed.is_none() && is_bytes(path, &buf, all, forced) {
                 let why = "--print --follow prints text, not a binary file's view";
@@ -111,6 +127,13 @@ pub fn run(
         Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
         result => result,
     }
+}
+
+/// Add the text of `bytes`, the next that `decoder` reads, to `buf`.
+fn read_utf16(decoder: &mut Decoder, bytes: &[u8], buf: &mut Vec<u8>) {
+    let mut text = String::new();
+    decoder.decode(bytes, &mut text);
+    buf.extend_from_slice(text.as_bytes());
 }
 
 /// Whether the input, `read` its start or `all` of it so far, shows as a view alone, which is made of a whole

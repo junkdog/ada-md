@@ -14,6 +14,7 @@ pub mod base64;
 pub mod cbor;
 pub mod hex;
 pub mod pem;
+pub mod utf16;
 
 /// How deep items are read: an item deeper than this is an error.
 pub const MAX_DEPTH: u16 = 64;
@@ -452,7 +453,27 @@ mod tests {
 
     #[test]
     fn nothing_panics_and_items_nest_in_order() {
-        // a small xorshift: every short input, then longer ones of tags and lengths
+        const LIKELY: [u8; 20] = [
+            0x30, 0x04, 0x02, 0x01, 0x80, 0x00, 0x81, 0x82, 0xa0, 0x06, 0x9f, 0xff, 0x5f, 0x41,
+            0xbf, 0xd8, 0x18, 0x43, 0x1f, 0x03,
+        ];
+        let read = |input: &[u8]| {
+            for format in [Format::Asn1, Format::Cbor] {
+                check(input, &format.read(input));
+            }
+        };
+        // every input of up to two bytes, and of three and four that are tags and lengths
+        read(&[]);
+        for a in 0..=0xff {
+            read(&[a]);
+            (0..=0xff).for_each(|b| read(&[a, b]));
+        }
+        for n in 0..LIKELY.len().pow(4) {
+            let four = [0, 1, 2, 3].map(|i| LIKELY[n / LIKELY.len().pow(i) % LIKELY.len()]);
+            read(&four[..3]);
+            read(&four);
+        }
+        // a small xorshift: longer ones
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = || {
             seed ^= seed << 13;
@@ -460,10 +481,6 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        const LIKELY: [u8; 20] = [
-            0x30, 0x04, 0x02, 0x01, 0x80, 0x00, 0x81, 0x82, 0xa0, 0x06, 0x9f, 0xff, 0x5f, 0x41,
-            0xbf, 0xd8, 0x18, 0x43, 0x1f, 0x03,
-        ];
         for _ in 0..200_000 {
             let len = (next() % 40) as usize;
             let input: Vec<u8> = (0..len)
@@ -472,28 +489,55 @@ mod tests {
                     r => LIKELY[(r >> 8) as usize % LIKELY.len()],
                 })
                 .collect();
-            for format in [Format::Asn1, Format::Cbor] {
-                check(&input, &format.read(&input));
-            }
+            read(&input);
         }
     }
 
-    /// What holds for the tree of any input.
+    /// What holds for the tree of any input: an item is inside what holds it, after its header and the items
+    /// before it there, and what holds items says how many.
     fn check(input: &[u8], tree: &Tree) {
-        let mut open: Vec<Range<usize>> = Vec::new();
-        for item in &tree.items {
-            assert!(item.end() <= input.len(), "{item:?} of {input:02x?}");
-            assert!(
-                usize::from(item.depth) <= open.len(),
-                "{item:?} of {input:02x?}"
-            );
-            open.truncate(item.depth.into());
-            if let Some(parent) = open.last() {
-                let inside = parent.start <= item.start && item.end() <= parent.end;
-                assert!(inside, "{item:?} in {parent:?} of {input:02x?}, {tree:?}");
-            }
-            open.push(item.content());
+        /// An item that others may be in.
+        struct Open<'a> {
+            item: &'a Item,
+            /// Where the next one in it may start.
+            next: usize,
+            held: u32,
         }
+        let counted = |open: &Open| {
+            let says = open.item.children;
+            // one that reading stopped at may be no item
+            let is_broken = tree.error.is_some() && says == open.held + 1;
+            assert!(
+                says == open.held || is_broken,
+                "{:?} holds {} of {input:02x?}, {tree:?}",
+                open.item,
+                open.held
+            );
+        };
+        let (mut open, mut top) = (Vec::<Open>::new(), 0);
+        for item in &tree.items {
+            let depth = usize::from(item.depth);
+            assert!(depth <= open.len(), "{item:?} of {input:02x?}");
+            open.drain(depth..).for_each(|open| counted(&open));
+            let (next, end) = match open.last_mut() {
+                Some(parent) => {
+                    parent.held += 1;
+                    (&mut parent.next, parent.item.content().end)
+                }
+                None => (&mut top, input.len()),
+            };
+            assert!(
+                *next <= item.start && item.end() <= end,
+                "{item:?} in {next}..{end} of {input:02x?}, {tree:?}"
+            );
+            *next = item.end();
+            open.push(Open {
+                item,
+                next: item.content().start,
+                held: 0,
+            });
+        }
+        open.iter().for_each(counted);
         if tree.error.is_none() {
             let top = tree.items.iter().filter(|i| i.depth == 0);
             let read: usize = top.map(|i| i.end() - i.start).sum();

@@ -21,7 +21,7 @@ use super::{
 };
 use crate::links::{self, LocalTarget, Resolved, Resolver};
 use crate::text::Text;
-use crate::utf8;
+use crate::{hexview, utf8};
 
 /// The most notes deep an embed is transcluded: a note embedding one that embeds another, and so
 /// on. Deeper, an embed is its link. A note is never transcluded inside itself, however deep.
@@ -125,7 +125,7 @@ pub fn gather(path: &Path, text: &str, resolver: &dyn Resolver) -> Embeds {
     Embeds(notes.into())
 }
 
-/// A note's text, if it has at most `left` bytes.
+/// A note's text, if it is one and has at most `left` bytes.
 fn read(path: &Path, left: u64) -> Option<Text> {
     let file = fs::File::open(path).ok()?;
     let size = file.metadata().map_or(0, |m| m.len());
@@ -134,7 +134,8 @@ fn read(path: &Path, left: u64) -> Option<Text> {
     if bytes.len() as u64 > left {
         return None;
     }
-    Some(utf8::lossy(bytes).into())
+    let bytes = utf8::from_utf16(bytes);
+    (!hexview::is_no_note(&bytes)).then(|| utf8::lossy(bytes).into())
 }
 
 /// The notes `text` may embed, found by a scan of its text rather than a parse: every wiki embed

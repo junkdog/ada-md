@@ -19,10 +19,11 @@ use ada::piped::PipedImage;
 use ada::print::stream::Start;
 use ada::record::{self, Recorder, ReplayOptions};
 use ada::source::Source;
-use ada::stdin::{Chunk, Chunks};
+use ada::stdin::{Chunk, Chunks, Utf16};
 use ada::text::Text;
 use ada::theme::Theme;
 use ada::{completions, config, print, search, theme};
+use ada_tlv::utf16::Decoder;
 
 // libc named before std's libm, so a call to a function both export binds to libc's copy and
 // `--as-needed` drops libm: ld.so neither maps it nor runs its IFUNC resolvers (~0.3–0.5 MiB of every
@@ -320,11 +321,18 @@ fn read_stdin_from(
         warning: None,
     };
     // the bytes that tell a binary file, which more of them don't change
-    (&mut stdin)
-        .take(filetype::BINARY_SAMPLE.saturating_sub(bytes.len()) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(err)?;
+    let sample = |stdin: &mut dyn Read, bytes: &mut Vec<u8>| {
+        let left = filetype::BINARY_SAMPLE.saturating_sub(bytes.len());
+        stdin.take(left as u64).read_to_end(bytes).map_err(err)
+    };
+    sample(&mut stdin, &mut bytes)?;
     let as_view = forced.is_some_and(|t| t.view_format().is_some());
+    // text in UTF-16, read on as UTF-8 (ACT-028)
+    if !as_view && let Some(decoder) = Decoder::of(&bytes) {
+        let read = io::Cursor::new(std::mem::take(&mut bytes));
+        stdin = Box::new(Utf16::new(read.chain(stdin), decoder));
+        sample(&mut stdin, &mut bytes)?;
+    }
     if as_view || forced.is_none() && filetype::is_binary(&bytes) {
         return view(bytes, stdin).map(shown);
     }
@@ -401,21 +409,30 @@ fn read_stdin_start(
     screen: Option<usize>,
 ) -> Result<(Piped, Option<StdinRest>), String> {
     let err = |e: io::Error| format!("stdin: {e}");
-    let mut stdin = Chunks::spawn(ada::stdin::input());
-    let (mut bytes, mut lines, mut ended) = (Vec::new(), 0, false);
-    while bytes.len() <= START && screen.is_none_or(|rows| lines < rows) {
-        let wait = (!bytes.is_empty() && screen.is_none()).then_some(PAUSE);
-        match stdin.next(wait).map_err(err)? {
-            Chunk::Bytes(chunk) => {
-                lines += memchr::memchr_iter(b'\n', &chunk).count();
-                bytes.extend_from_slice(&chunk);
-            }
-            Chunk::Paused => break,
-            Chunk::Ended => {
-                ended = true;
-                break;
+    // what came by the first pause, and whether that is all
+    let start = |stdin: &mut Chunks| {
+        let (mut bytes, mut lines) = (Vec::new(), 0);
+        while bytes.len() <= START && screen.is_none_or(|rows| lines < rows) {
+            let wait = (!bytes.is_empty() && screen.is_none()).then_some(PAUSE);
+            match stdin.next(wait).map_err(err)? {
+                Chunk::Bytes(chunk) => {
+                    lines += memchr::memchr_iter(b'\n', &chunk).count();
+                    bytes.extend_from_slice(&chunk);
+                }
+                Chunk::Paused => break,
+                Chunk::Ended => return Ok((bytes, true)),
             }
         }
+        Ok::<_, String>((bytes, false))
+    };
+    let mut stdin = Chunks::spawn(ada::stdin::input());
+    let (mut bytes, mut ended) = start(&mut stdin)?;
+    let as_view = forced.is_some_and(|t| t.view_format().is_some());
+    // text in UTF-16, read on as UTF-8 (ACT-028)
+    if !as_view && let Some(decoder) = Decoder::of(&bytes) {
+        let read = io::Cursor::new(bytes).chain(stdin);
+        stdin = Chunks::spawn(Box::new(Utf16::new(read, decoder)));
+        (bytes, ended) = start(&mut stdin)?;
     }
     let image = forced.is_none() && filetype::image_ext(&bytes).is_some();
     let most = match () {
@@ -697,7 +714,7 @@ fn small_file(path: &Path, forced: Option<FileType>) -> Option<Text> {
     if !meta.is_file() || meta.len() > FIT_BYTES {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
+    let bytes = ada::utf8::from_utf16(fs::read(path).ok()?);
     let image = FileType::by_path(path) == Some(FileType::Image);
     let view = || hexview::takes(path, &bytes, forced) || hexview::takes_text(path, &bytes, forced);
     match !image && view() {
@@ -720,7 +737,7 @@ fn color_only(path: &Path, forced: Option<FileType>, theme: &Theme) -> Result<()
     } else {
         fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?
     };
-    let text = utf8(bytes);
+    let text = utf8(ada::utf8::from_utf16(bytes));
     let filetype = forced.unwrap_or_else(|| FileType::of(path, &text));
     // text in its own colors (`-l ansi`) is what it shows, a line for each line
     if filetype == FileType::ANSI {

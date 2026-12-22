@@ -50,6 +50,12 @@ pub mod universal {
     pub const UNIVERSAL_STRING: u32 = 28;
     pub const CHARACTER_STRING: u32 = 29;
     pub const BMP_STRING: u32 = 30;
+    pub const DATE: u32 = 31;
+    pub const TIME_OF_DAY: u32 = 32;
+    pub const DATE_TIME: u32 = 33;
+    pub const DURATION: u32 = 34;
+    pub const OID_IRI: u32 = 35;
+    pub const RELATIVE_OID_IRI: u32 = 36;
 }
 use universal::*;
 
@@ -61,7 +67,7 @@ impl Tag {
 
     /// A universal type's name in ASN.1.
     pub fn name(self) -> Option<&'static str> {
-        const NAMES: [&str; 31] = [
+        const NAMES: [&str; 37] = [
             "",
             "BOOLEAN",
             "INTEGER",
@@ -93,6 +99,12 @@ impl Tag {
             "UniversalString",
             "CHARACTER STRING",
             "BMPString",
+            "DATE",
+            "TIME-OF-DAY",
+            "DATE-TIME",
+            "DURATION",
+            "OID-IRI",
+            "RELATIVE-OID-IRI",
         ];
         let name = NAMES.get(self.universal()? as usize)?;
         (!name.is_empty()).then_some(name)
@@ -201,19 +213,24 @@ pub(crate) fn header(input: &[u8], at: usize) -> Result<Header, Error> {
     let content = match length {
         0..=0x7f => Some(u64::from(length)),
         0x80 if tag.constructed => None,
-        0x81..=0x88 => {
-            let mut n = 0;
+        // BER may write it in more bytes than it needs, zeros first (X.690 §8.1.3.5)
+        0x81..=0xfe => {
+            let mut n = 0_u64;
             for _ in 0..length & 0x7f {
-                n = n << 8 | u64::from(byte()?);
+                let b = byte()?;
+                if n > u64::MAX >> 8 {
+                    return Err(error(Why::Invalid));
+                }
+                n = n << 8 | u64::from(b);
             }
             Some(n)
         }
         _ => return Err(error(Why::Invalid)),
     };
-    // at most 1 + 5 bytes of tag, and 1 + 8 of length
+    // at most 1 + 5 bytes of tag, and 1 + 126 of length
     let len = (next - at) as u8;
     let of_length = match length {
-        0x81..=0x88 => 1 + (length & 0x7f),
+        0x81..=0xfe => 1 + (length & 0x7f),
         _ => 1,
     };
     Ok(Header {
@@ -353,13 +370,15 @@ impl Reader<'_> {
 }
 
 /// The types that are read inside an item in a string, but not as all of it.
-const RARE: [u32; 6] = [
+const RARE: [u32; 7] = [
     OBJECT_DESCRIPTOR,
     REAL,
     TIME,
     VIDEOTEX_STRING,
     GRAPHIC_STRING,
     GENERAL_STRING,
+    // and those after it, whose tags start with the same byte
+    DATE,
 ];
 
 /// Whether a constructed `tag` holds items of any type.
@@ -416,7 +435,8 @@ fn plausible(tag: Tag, bytes: &[u8]) -> bool {
         RELATIVE_OID => relative_oid(bytes).is_some(),
         UTF8_STRING => std::str::from_utf8(bytes).is_ok(),
         NUMERIC_STRING | PRINTABLE_STRING | IA5_STRING | VISIBLE_STRING => ascii(),
-        TIME => !bytes.is_empty() && ascii(),
+        TIME | DATE..=DURATION => !bytes.is_empty() && ascii(),
+        OID_IRI | RELATIVE_OID_IRI => !bytes.is_empty() && std::str::from_utf8(bytes).is_ok(),
         // any alphabet, by escapes and shifts, or UTF-8, as Windows writes Kerberos' names
         OBJECT_DESCRIPTOR | VIDEOTEX_STRING | GRAPHIC_STRING | GENERAL_STRING => {
             let control = |b: u8| b.is_ascii_control();
@@ -430,6 +450,39 @@ fn plausible(tag: Tag, bytes: &[u8]) -> bool {
         UNIVERSAL_STRING => bytes.len().is_multiple_of(4),
         _ => false,
     }
+}
+
+/// What breaks BER's rules in an item of a universal type, `tag`, whose content is `bytes`: a form that the type
+/// doesn't have, or a value that is none of its. Not all that may: any printable characters pass in a
+/// `PrintableString`, as many certificates have a `*` or an `@` in one.
+pub fn broken(tag: Tag, bytes: &[u8]) -> Option<&'static str> {
+    // a type there is
+    tag.name()?;
+    if tag.constructed {
+        return (!holds_items(tag) && !in_parts(tag)).then_some("constructed");
+    }
+    let is_value = match tag.number {
+        SEQUENCE | SET | EXTERNAL | EMBEDDED_PDV | CHARACTER_STRING => {
+            return Some("not constructed");
+        }
+        // control characters too
+        IA5_STRING => bytes.is_ascii(),
+        NUMERIC_STRING | PRINTABLE_STRING | VISIBLE_STRING => {
+            bytes.iter().all(|b| matches!(b, b' '..=b'~'))
+        }
+        // any alphabet, by escapes
+        OBJECT_DESCRIPTOR | VIDEOTEX_STRING | GRAPHIC_STRING | GENERAL_STRING => true,
+        // arcs of any size
+        OBJECT_IDENTIFIER | RELATIVE_OID => {
+            let ends = |b: &u8| b & 0x80 == 0;
+            let mut arcs = bytes.split_inclusive(ends);
+            bytes.last().is_some_and(ends) && arcs.all(|arc| arc[0] != 0x80)
+        }
+        // a fraction of more digits than `time` reads
+        GENERALIZED_TIME if bytes.len() > 40 => true,
+        _ => plausible(tag, bytes),
+    };
+    (!is_value).then_some("no valid value")
 }
 
 /// Whether `bytes` may be a `REAL`'s value (X.690 §8.5).
@@ -521,11 +574,14 @@ pub fn time(bytes: &[u8], general: bool) -> Option<String> {
         let n = date.get(2 * i..2 * i + 2)?;
         (least <= n && n <= most).then_some(n)
     };
-    let (month, day, hour) = (
-        two(0, "12", "01")?,
-        two(1, "31", "01")?,
-        two(2, "23", "00")?,
-    );
+    let month = two(0, "12", "01")?;
+    let last = match month {
+        "02" if is_leap(year.parse().ok()?) => "29",
+        "02" => "28",
+        "04" | "06" | "09" | "11" => "30",
+        _ => "31",
+    };
+    let (day, hour) = (two(1, last, "01")?, two(2, "23", "00")?);
     // the seconds may be left out, and in a GeneralizedTime the minutes
     let (minute, second) = match date.len() {
         10 => (two(3, "59", "00")?, two(4, "60", "00")?),
@@ -561,6 +617,10 @@ pub fn time(bytes: &[u8], general: bool) -> Option<String> {
         _ => return None,
     };
     Some(format!("{year}-{month}-{day}T{hour}:{written}{zone}"))
+}
+
+fn is_leap(year: u32) -> bool {
+    year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400)
 }
 
 /// The decimal `fraction` of `unit` seconds, an hour's or a minute's: `30:00` of `5` and an hour, `30` of a
@@ -654,7 +714,7 @@ mod tests {
     #[test]
     fn a_leaf_of_any_type_hides_nothing() {
         // ACT-019: a SEQUENCE of a leaf of each type
-        let leaves: [(u8, &[u8]); 13] = [
+        let leaves: [(u8, &[u8]); 16] = [
             (7, b"text"),
             (9, b""),
             (9, b"\x40"),
@@ -668,10 +728,17 @@ mod tests {
             (0x1b, "Å".as_bytes()),
             (0x41, &[1, 2]),
             (0x5f, &[]),
+            (31, b"2026-12-22"),
+            (34, b"P1DT2H"),
+            (35, "/ISO/Registre/é".as_bytes()),
         ];
         for (tag, value) in leaves {
-            // tag 31 is written in one byte more
-            let tag: &[u8] = if tag == 0x5f { &[0x5f, 31] } else { &[tag] };
+            // tags from 31 on are written in one byte more
+            let tag: &[u8] = match tag {
+                0x5f => &[0x5f, 31],
+                31..=36 => &[0x1f, tag],
+                _ => &[tag],
+            };
             let leaf = [tag, &[value.len() as u8], value].concat();
             let sequence = [&[0x30, leaf.len() as u8][..], &leaf].concat();
             assert_eq!(held(&sequence), 2, "{sequence:02x?}");
@@ -768,6 +835,17 @@ mod tests {
         // no end mark, and one that ends nothing
         assert_eq!(shape(&[0x30, 0x80, 5, 0]).1.unwrap().why, Why::Cut);
         assert_eq!(shape(&[0, 0]).1.unwrap().why, Why::Stray);
+        // in more bytes than it takes, zeros first, and one that takes nine
+        let long = |length: &[u8]| {
+            let item = [&[4, 0x80 | length.len() as u8], length, b"ab"].concat();
+            shape(&item)
+        };
+        let (items, error) = long(&[0, 0, 0, 0, 0, 0, 0, 0, 2]);
+        assert_eq!((&*items[0], error), ("0:0+11+2 OCTET STRING", None));
+        let most = [&[0; 125][..], &[2]].concat();
+        assert_eq!(long(&most).0, ["0:0+128+2 OCTET STRING"]);
+        assert_eq!(long(&[1; 9]).1.unwrap().why, Why::Invalid);
+        assert_eq!(shape(&[4, 0xff, 0]).1.unwrap().why, Why::Invalid);
         // a length of all there is, and no more
         let huge = [4, 0x88, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
         assert!(matches!(shape(&huge).1.unwrap().why, Why::Past(_)));
@@ -792,6 +870,53 @@ mod tests {
             assert_eq!(oid(bad), None, "{bad:?}");
         }
         assert_eq!(relative_oid(&[3, 0x81, 0]).unwrap(), "3.128");
+    }
+
+    /// ACT-028: what breaks the rules is told.
+    #[test]
+    fn what_breaks_the_rules() {
+        let of = |item: &[u8]| {
+            let tree = read(item);
+            let What::Asn1(tag) = tree.items[0].what else {
+                panic!("{item:02x?}");
+            };
+            broken(tag, &item[tree.items[0].content()])
+        };
+        // the last a CHARACTER STRING
+        for item in [&[0x10, 3, 2, 1, 5][..], &[0x11, 0], &[0x1d, 0]] {
+            assert_eq!(of(item), Some("not constructed"), "{item:02x?}");
+        }
+        assert_eq!(of(&[0x22, 3, 2, 1, 5]), Some("constructed"));
+        for item in [
+            &[1, 2, 0, 0][..],
+            &[2, 0],
+            &[2, 2, 0, 1],
+            &[3, 0],
+            &[3, 2, 8, 0],
+            &[5, 1, 0],
+            &[6, 1, 0x80],
+            &[0x0c, 1, 0xff],
+            &[0x12, 1, 0xff],
+            &[0x16, 1, 0x80],
+            &[0x1e, 1, 0],
+            b"\x17\x0d260231120000Z",
+            &[0x1f, 31, 0],
+        ] {
+            assert_eq!(of(item), Some("no valid value"), "{item:02x?}");
+        }
+        for item in [
+            &[0x30, 0][..],
+            &[0x24, 3, 4, 1, 5],
+            &[2, 2, 0, 0x80],
+            // `*.a` as names have it, a NUL in an IA5String, another class, and no type
+            b"\x13\x03*.a",
+            &[0x16, 1, 0],
+            &[0x82, 0],
+            &[0x0f, 1, 0],
+            b"\x1f\x1f\x0a2026-12-22",
+        ] {
+            assert_eq!(of(item), None, "{item:02x?}");
+        }
     }
 
     #[test]
@@ -832,6 +957,8 @@ mod tests {
         for bad in [
             "",
             "261321231200Z",
+            "260229120000Z",
+            "260431120000Z",
             "26122123120Z",
             "é",
             "261221231200",
@@ -839,7 +966,16 @@ mod tests {
         ] {
             assert_eq!(utc(bad), None, "{bad:?}");
         }
-        for bad in ["", "202", "20261221231200.Z", "20261221231200Zé"] {
+        assert_eq!(utc("240229120000Z").unwrap(), "2024-02-29T12:00:00Z");
+        assert_eq!(general("2000022912Z").unwrap(), "2000-02-29T12:00:00Z");
+        for bad in [
+            "",
+            "202",
+            "20261221231200.Z",
+            "20261221231200Zé",
+            "20260231120000Z",
+            "2100022912Z",
+        ] {
             assert_eq!(general(bad), None, "{bad:?}");
         }
     }

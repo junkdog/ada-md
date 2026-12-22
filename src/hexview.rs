@@ -12,6 +12,7 @@ use std::process::{ChildStderr, ChildStdout, Command, Stdio};
 use std::{env, fs, iter, thread};
 
 use ada_hex::view::{self, Bytes, Geometry, Line, Sink, Style, To, Writer};
+use ada_tlv::utf16::Decoder;
 use ada_tlv::{Format, pem, whole_chars};
 
 use crate::doc::{BlockKind, CodeLink, Doc, ImageSize, LinkId, LinkKind, LinkRef, content_hash};
@@ -203,17 +204,30 @@ impl Styles {
 }
 
 /// Whether the file `path`, all of whose bytes are `bytes`, shows as a view: one that `-l` asks one
-/// of, or one that isn't text or is DER in PEM, unless `-l` names a type. What is written in a text
-/// is [`takes_text`]'s, and a file read in part [`tell_start`]'s.
+/// of, or one that isn't text or is DER in PEM, unless `-l` names a type; one named as a note only when it can
+/// be none. What is written in a text is [`takes_text`]'s, and a file read in part [`tell_start`]'s.
 pub fn takes(path: &Path, bytes: &[u8], forced: Option<FileType>) -> bool {
     if let Some(forced) = forced {
         return forced.view_format().is_some();
+    }
+    if is_note(path) {
+        return is_no_note(bytes);
     }
     let format = match bytes.len() <= TELLS {
         true => Format::of_file(extension(path), bytes),
         false => Format::of_start(extension(path), &bytes[..TELLS], Some(bytes.len() as u64)),
     };
     format.is_some() || starts_view(bytes)
+}
+
+fn is_note(path: &Path) -> bool {
+    FileType::by_path(path) == Some(FileType::Markdown)
+}
+
+/// Whether `bytes`, all of a file named as a note, are none (ACT-028): binary, and no UTF-8 either. A NUL alone may
+/// have got into a note, which shows all the same (the user, 2026-12-22).
+pub fn is_no_note(bytes: &[u8]) -> bool {
+    filetype::is_binary(bytes) && !utf8::valid(bytes)
 }
 
 /// Whether the first bytes of a file say that it shows as a view, whatever comes after `start`.
@@ -278,7 +292,8 @@ pub fn is_written(path: &Path, bytes: &[u8], forced: Option<FileType>) -> bool {
 
 /// Whether the file `path`, all of whose bytes are `text`, shows as a view for what is written in it
 /// (ACT-010): DER, CBOR or PEM in base64 or hex and nothing else, or PEM after other text
-/// (`is_around_pem`). Not when `-l` names a type, and not without the program, as the text shows as it is.
+/// (`is_around_pem`). Not a note, not when `-l` names a type, and not without the program, as the text shows as
+/// it is.
 pub fn takes_text(path: &Path, text: &[u8], forced: Option<FileType>) -> bool {
     forced.is_none() && holds_items(path, text) && program().is_some()
 }
@@ -325,7 +340,7 @@ pub fn tell(read: &[u8], ended: bool, forced: Option<FileType>) -> Told {
 
 /// [`takes_text`], whether or not the program is there.
 fn holds_items(path: &Path, text: &[u8]) -> bool {
-    if text.len() > MAX_TEXT {
+    if text.len() > MAX_TEXT || is_note(path) {
         return false;
     }
     let items = encoded::may_be_items(text);
@@ -397,7 +412,8 @@ fn is_log_around(text: &str) -> bool {
     sniff::sniff(&around) == Some(log)
 }
 
-/// Whether the file `path` is a large one that shows as a view, told before it's read whole.
+/// Whether the file `path`, which isn't named as a note, is a large one that shows as a view, told before it's
+/// read whole.
 pub fn takes_large(path: &Path, forced: Option<FileType>) -> bool {
     if forced.is_some_and(|t| t.view_format().is_some()) {
         return true;
@@ -411,7 +427,8 @@ pub fn takes_large(path: &Path, forced: Option<FileType>) -> bool {
     };
     forced.is_none()
         && fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= LARGE)
-        && sample().is_ok_and(|sample| filetype::is_binary(&sample))
+        // text in UTF-16 is read whole, and told as its UTF-8 is
+        && sample().is_ok_and(|start| filetype::is_binary(&start) && Decoder::of(&start).is_none())
 }
 
 /// The first [`programs`].
@@ -805,7 +822,10 @@ fn read_view(mut out: impl Read, read: &mut Vec<u8>, lines: Option<usize>) -> io
             read.truncate(end);
             if long {
                 let mut more = Line::default();
-                more.add(Style::Dim, "… the rest isn't shown");
+                more.add(
+                    Style::Dim,
+                    "… the rest isn't shown: ada-hex --skip starts further on",
+                );
                 Writer::new(read).line(&more)?;
             }
             return Ok(false);

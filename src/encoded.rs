@@ -49,7 +49,8 @@ const MIN_HEX_TEXT: usize = 12;
 pub enum Form {
     /// In either alphabet.
     Base64,
-    /// Digits in one word, or bytes apart: `de ad`, `dead beef`, `de:ad`, `de-ad`, `0xde, 0xad`, `\xde\xad`.
+    /// Digits in one word, or bytes apart: `de ad`, `dead beef`, `de:ad`, `de-ad`, `0xde, 0xad`, `\xde\xad`; or
+    /// those of a literal that aren't printable: `b'0\x11'`.
     Hex,
     /// A block of DER, as it is or as a JSON string has it, its lines' ends and some letters escaped.
     Pem,
@@ -265,6 +266,11 @@ pub fn decode(text: &str) -> Option<Decoded> {
     let text = text.trim_ascii();
     pem_block(text)
         .or_else(|| token(text))
+        .or_else(|| {
+            literal(text, 0)
+                .filter(|(_, end)| *end == text.len())
+                .map(|(d, _)| d)
+        })
         .or_else(|| hex_bytes(text))
         .or_else(|| base64_text(text))
 }
@@ -395,8 +401,11 @@ pub fn find(text: &str) -> Vec<Found> {
     // `/8AAAAAAAAAAAAAAA/`
     let (texts, items): (Vec<_>, Vec<_>) =
         (base64s(text).into_iter()).partition(|found| found.holds == Holds::Text);
-    let mut found: Vec<Found> = pem_blocks(text).collect();
-    for more in [tokens(text), items, hexes(text), texts] {
+    // and a literal that is one itself hides what is in it, which its view has, but any other doesn't
+    let (mut found, literals): (Vec<_>, Vec<_>) = (literals(text).into_iter())
+        .partition(|found| matches!(found.holds, Holds::Asn1 | Holds::Cbor | Holds::Json));
+    let blocks = pem_blocks(text).collect();
+    for more in [blocks, tokens(text), items, literals, hexes(text), texts] {
         found = merge(found, more);
     }
     found
@@ -691,6 +700,92 @@ fn token(text: &str) -> Option<Decoded> {
         holds: Holds::Json,
         bytes: format!("{header}\n{}", object(payload)?).into_bytes(),
     })
+}
+
+/// The literals of bytes in `text`.
+fn literals(text: &str) -> Vec<Found> {
+    let b = text.as_bytes();
+    let (mut found, mut from) = (Vec::new(), 0);
+    // each is read to the next quote like its own, where another may start
+    for quote in memchr::memchr2_iter(b'\'', b'"', b) {
+        let Some(at) = quote.checked_sub(1).filter(|&at| at >= from) else {
+            continue;
+        };
+        // `rb'…'` has no escapes
+        let is_start = b[at] == b'b' && (at == 0 || !is_word(b[at - 1]) && b[at - 1] != b'\\');
+        if is_start && let Some((decoded, end)) = literal(text, at) {
+            found.push(decoded.found(at..end));
+            from = end;
+        }
+    }
+    found
+}
+
+/// The bytes of the literal at `at` of `text`, as Python prints them and Rust writes them, and where it ends:
+/// `b'0\x11\x02'`, whose printable ones are themselves. One without any `\x` is a text to read as it is.
+fn literal(text: &str, at: usize) -> Option<(Decoded, usize)> {
+    let b = text.as_bytes();
+    let (b'b', quote @ (b'\'' | b'"')) = (*b.get(at)?, *b.get(at + 1)?) else {
+        return None;
+    };
+    // in a JSON string each backslash is two
+    let (bytes, end) = [false, true]
+        .into_iter()
+        .find_map(|in_json| literal_bytes(b, at + 2, quote, in_json))?;
+    (bytes.len() >= MIN_HEX).then(|| (Decoded::new(Form::Hex, bytes), end))
+}
+
+/// The bytes written from `at` of `b` to the next `quote`, with a `\x` among them, and past that quote.
+fn literal_bytes(b: &[u8], mut at: usize, quote: u8, in_json: bool) -> Option<(Vec<u8>, usize)> {
+    let (mut bytes, mut has_hex) = (Vec::new(), false);
+    loop {
+        let c = *b.get(at)?;
+        at += 1;
+        match c {
+            _ if c == quote => return has_hex.then_some((bytes, at)),
+            b'\\' if in_json && b.get(at) == Some(&b'"') => {
+                bytes.push(b'"');
+                at += 1;
+                continue;
+            }
+            b'\\' => {}
+            // the JSON string's end
+            b'"' if in_json => return None,
+            b' '..=b'~' => {
+                bytes.push(c);
+                continue;
+            }
+            _ => return None,
+        }
+        // past a backslash of JSON's
+        let next = |at: &mut usize| {
+            let is_one = !in_json || b.get(*at) == Some(&b'\\');
+            *at += usize::from(in_json);
+            is_one.then_some(())
+        };
+        next(&mut at)?;
+        let c = *b.get(at)?;
+        at += 1;
+        bytes.push(match c {
+            b'x' => {
+                let digit = |i: usize| char::from(*b.get(i)?).to_digit(16);
+                let byte = digit(at)? << 4 | digit(at + 1)?;
+                at += 2;
+                has_hex = true;
+                byte as u8
+            }
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'0' => 0,
+            b'\\' => {
+                next(&mut at)?;
+                b'\\'
+            }
+            b'\'' | b'"' => c,
+            _ => return None,
+        });
+    }
 }
 
 /// The hex in `text`: words of digits, and rows of bytes.
@@ -1440,6 +1535,76 @@ pub(crate) mod tests {
         }
     }
 
+    /// `bytes` as Python prints them, each backslash written `backslash`.
+    fn python(bytes: &[u8], backslash: &str) -> String {
+        let shown: String = (bytes.iter())
+            .map(|b| match b {
+                b'\\' => backslash.repeat(2),
+                b'\'' => format!("{backslash}'"),
+                b'\n' => format!("{backslash}n"),
+                b' '..=b'~' => char::from(*b).to_string(),
+                _ => format!("{backslash}x{b:02x}"),
+            })
+            .collect();
+        format!("b'{shown}'")
+    }
+
+    /// ACT-028: a literal of bytes is one value, its printable ones as they are.
+    #[test]
+    fn a_literal_of_bytes() {
+        use Holds::{Asn1, Bytes, Json, Text};
+        // SEQUENCE { INTEGER 5, UTF8String "it's\n\\" }
+        let der = b"0\x0c\x02\x01\x05\x0c\x07it's\n\\!";
+        for backslash in ["\\", "\\\\"] {
+            let literal = python(der, backslash);
+            for line in [
+                format!("INFO got {literal} from 10.0.0.1"),
+                format!("data={literal},"),
+                literal.clone(),
+            ] {
+                assert_eq!(found(&line), [(Form::Hex, Asn1, &*literal)], "{line}");
+            }
+            assert_eq!(decode(&literal).unwrap().bytes, der);
+        }
+        // Python's other quotes, in which a `'` is itself, and Rust's `\0`
+        let other = r#"b"0\x0c\x02\x01\x05\x0c\x07it's\n\\!""#;
+        assert_eq!(decode(other).unwrap().bytes, der);
+        assert_eq!(decode(r"b'\0\x01abcdef'").unwrap().bytes, b"\0\x01abcdef");
+        for (literal, holds) in [
+            (r#"b'{"a": "\xc3\xa9"}'"#, Json),
+            (r"b'caf\xc3\xa9 au lait'", Text),
+            (r"b'\x00\x01\x02 abc \xff'", Bytes),
+        ] {
+            assert_eq!(found(literal), [(Form::Hex, holds, literal)]);
+        }
+        // a `"` in one that a JSON string has
+        let in_json = r#"{"body": "b'\\x00\\x01 \"abc\" \\xff'"}"#;
+        let [(Form::Hex, Bytes, literal)] = found(in_json)[..] else {
+            panic!("{:?}", found(in_json));
+        };
+        assert_eq!(decode(literal).unwrap().bytes, b"\0\x01 \"abc\" \xff");
+        // what it holds is found when it is no item itself, and in its view when it is
+        for (inside, form, holds) in [(DER, Form::Base64, Asn1), (JWT, Form::Jwt, Json)] {
+            let around = format!(r"b'\x00\x01 {inside} \xff'");
+            assert_eq!(found(&around), [(form, holds, inside)]);
+            let json = format!(r#"b'{{"\xc3\xa9": "{inside}"}}'"#);
+            assert_eq!(found(&json), [(Form::Hex, Json, &*json)]);
+        }
+        for none in [
+            // text, no end, a raw one, a word's end, another escape, and too short
+            "b'some words, and more'",
+            r"b'\x00\x01 abcdef and on",
+            r"rb'\x00\x01 abcdef'",
+            r"tab'\x00\x01 abcdef'",
+            r"b'\x00\q01 abcdef'",
+            r"b'\x00\x0g abcdef'",
+            r"b'\x00\x01 a'",
+            "b'\\x00\\x01 é abcdef'",
+        ] {
+            assert_eq!(found(none), [], "{none}");
+        }
+    }
+
     #[test]
     fn a_token_is_its_header_and_payload() {
         for line in [
@@ -1838,6 +2003,11 @@ pub(crate) mod tests {
             "\\x",
             "\\xde",
             "\\\\xde",
+            "b'",
+            "b'\\x00",
+            "b\"\\x00' ",
+            "b'\\\\x00\\\"",
+            "b'\\x00abcdefgh' ",
             "0x",
             "/",
             "+",
@@ -1873,6 +2043,8 @@ pub(crate) mod tests {
             ("A", "\\nA"),
             ("A", "%2F"),
             ("%2B", "\\/"),
+            ("b'", "\\x00"),
+            ("b\"b'", "\\\\x00"),
         ] {
             let half = |part: &str| part.repeat(size / 2 / part.len());
             for text in [half(long) + &half(part), half(part) + &half(long)] {

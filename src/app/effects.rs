@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ada_tlv::utf16::{self, Decoder};
+
 use super::load;
 use super::{Cmd, Computed, Msg};
 use crate::config;
@@ -22,7 +24,7 @@ use crate::highlight::{self, Request};
 use crate::images::{self, mtime_of};
 use crate::links::{BuiltinResolver, LocalTarget, Resolver};
 use crate::source::{Derived, Source};
-use crate::stdin::{Chunk, Chunks};
+use crate::stdin::{Chunk, Chunks, Utf16};
 use crate::text::{Tail, Text};
 use crate::utf8;
 
@@ -670,7 +672,8 @@ fn file_id(path: &Path) -> Option<FileId> {
 /// most but for a line longer than that: `Appended`. When more is left, `FileChanged` is posted
 /// to `tx` for it, behind what's queued. A file shorter than `from` was truncated or replaced:
 /// `Appended` from `u64::MAX`, which no document's text is, reads it again whole, as `tail -F`
-/// reads it; [`Effects::run`] tells a replaced one as long or longer by its inode.
+/// reads it; [`Effects::run`] tells a replaced one as long or longer by its inode. So does one in UTF-16,
+/// whose text is as long as none of its bytes.
 pub(crate) fn read_on(path: &Path, from: u64, tx: Option<&Sender<Msg>>) -> Msg {
     let appended = |from, more: String| Msg::Appended {
         path: Source::File(path.to_owned()),
@@ -683,7 +686,11 @@ pub(crate) fn read_on(path: &Path, from: u64, tx: Option<&Sender<Msg>>) -> Msg {
     let read = (|| {
         let mut file = fs::File::open(path)?;
         let len = file.metadata()?.len();
-        if len < from {
+        let mut start = Vec::new();
+        (&mut file)
+            .take(utf16::SAMPLE as u64)
+            .read_to_end(&mut start)?;
+        if len < from || Decoder::of(&start).is_some() {
             return Ok(None);
         }
         io::Seek::seek(&mut file, io::SeekFrom::Start(from))?;
@@ -822,7 +829,9 @@ pub fn load_doc(
             ..
         } => {
             let embeds = match path.file().map(|f| (f, FileType::by_path(f))) {
-                Some((file, Some(FileType::Markdown))) => embed::gather(file, &text, resolver),
+                Some((file, Some(FileType::Markdown))) if !hexview::is_view(&text) => {
+                    embed::gather(file, &text, resolver)
+                }
                 _ => Default::default(),
             };
             Msg::DocLoaded {
@@ -923,7 +932,7 @@ pub fn load_doc_head(
         (Some(FileType::Image), _) => fs::metadata(&path).map(|_| (Vec::new(), false)),
         (_, None) => read_whole(&path).map(|bytes| {
             let takes = |f: fn(&Path, &[u8], _) -> bool| f(&path, &bytes, forced);
-            let takes = of_text && (takes(hexview::takes) || takes(hexview::takes_text));
+            let takes = takes(hexview::takes) || takes(hexview::takes_text);
             (bytes, takes)
         }),
         (_, Some(head)) => read_start(&path, head, forced),
@@ -987,7 +996,7 @@ fn read_capped_at(input: impl Read, bytes: &mut Vec<u8>, cap: u64) -> io::Result
 }
 
 /// A whole file, refused at once by its size when that is over [`MAX_DOC_BYTES`]; a file whose
-/// size tells nothing, as a pipe's, is refused once it reads past it.
+/// size tells nothing, as a pipe's, is refused once it reads past it. Text in UTF-16 comes in UTF-8.
 fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
     let file = fs::File::open(path)?;
     let size = file.metadata().map_or(0, |m| m.len());
@@ -996,16 +1005,30 @@ fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
     }
     let mut bytes = Vec::with_capacity(size as usize);
     read_capped(file, &mut bytes)?;
+    let bytes = utf8::from_utf16(bytes);
+    // three bytes for two of Chinese
+    if bytes.len() as u64 > MAX_DOC_BYTES {
+        return Err(too_large());
+    }
     Ok(bytes)
 }
 
 /// The first `head.bytes` of a file, at most [`MAX_DOC_BYTES`], for [`cut_to_head`] to cut, or as many as tell
-/// whether it shows as a view, and whether it does ([`hexview::takes_start`]).
+/// whether it shows as a view, and whether it does ([`hexview::takes_start`]). Text in UTF-16 comes in UTF-8.
 fn read_start(path: &Path, head: Head, forced: Option<FileType>) -> io::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
     let mut file = fs::File::open(path)?;
     let most = (head.bytes as u64).min(MAX_DOC_BYTES);
     (&mut file).take(most).read_to_end(&mut bytes)?;
+    if let Some(decoder) = Decoder::of(&bytes) {
+        let mut text = Utf16::new(io::Cursor::new(bytes).chain(file), decoder);
+        let mut bytes = Vec::new();
+        (&mut text).take(most).read_to_end(&mut bytes)?;
+        // how long the rest of it is there is no telling
+        let size = Some(bytes.len() as u64).filter(|&read| read < most);
+        let takes = hexview::takes_start(path, &mut bytes, &mut text, size, forced)?;
+        return Ok((bytes, takes));
+    }
     let read = bytes.len() as u64;
     let size = match read < most {
         true => Some(read),
@@ -1425,6 +1448,85 @@ mod tests {
         let note = dir.join("a.md");
         fs::write(&note, "one\ntwo\n\n[x]: y\n").unwrap();
         assert_eq!(text(&note, head(1, 1)), "one\ntwo\n\n[x]: y\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// ACT-028: text in UTF-16 with its mark is text, whole, in a preview and as an origin; without one it's
+    /// binary, and asked for as hex it's bytes.
+    #[test]
+    fn text_in_utf_16_loads_as_utf_8() {
+        let dir = std::env::temp_dir().join(format!("ada-utf16-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let utf16 = |text: &str| -> Vec<u8> {
+            let units = text.encode_utf16();
+            units.flat_map(u16::to_le_bytes).collect()
+        };
+        let load = |path: &Path, head, forced| match load_doc_head(
+            path.to_owned().into(),
+            None,
+            head,
+            forced,
+        )
+        .msg
+        {
+            Msg::DocLoaded { text, .. } => text.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let words = "one é 🦀\ntwo\n".repeat(200);
+        for name in ["a.log", "a.md", "a.csv", "a"] {
+            let path = dir.join(name);
+            fs::write(&path, utf16(&format!("\u{feff}{words}"))).unwrap();
+            assert_eq!(load(&path, None, None), words, "{name}");
+        }
+        let log = dir.join("a.log");
+        let head = |lines, bytes| Some(Head { lines, bytes });
+        assert_eq!(load(&log, head(2, 1000), None), "one é 🦀\ntwo\n");
+        // inside a character of its UTF-8
+        assert_eq!(load(&log, head(9, 9), None), "one é ");
+        assert!(hexview::is_view(&load(&log, None, FileType::named("hex"))));
+        // followed, it's read again whole
+        let Msg::Appended { from, .. } = read_on(&log, words.len() as u64, None) else {
+            panic!("no `Appended`");
+        };
+        assert_eq!(from, u64::MAX);
+        fs::write(&log, utf16(&words)).unwrap();
+        for head in [None, head(2, 1000)] {
+            assert!(hexview::is_view(&load(&log, head, None)));
+        }
+        // a large one isn't told as binary by its first bytes
+        fs::write(&log, utf16(&format!("\u{feff}{}", words.repeat(400)))).unwrap();
+        assert!(fs::metadata(&log).unwrap().len() > 1 << 20);
+        assert!(!hexview::takes_large(&log, None));
+        assert_eq!(load(&log, None, None).len(), words.len() * 400);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// ACT-028: a binary file named as a note shows as one, and a note with a NUL in it as a note.
+    #[test]
+    fn a_binary_file_named_as_a_note_is_a_view() {
+        let dir = std::env::temp_dir().join(format!("ada-no-note-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("a.md");
+        let host = dir.join("host.md");
+        fs::write(&host, "![[a]]\n").unwrap();
+        for (bytes, is_view) in [(&b"\x7fELF\0\xff\xfe"[..], true), (b"# a\0 note\n", false)] {
+            fs::write(&note, bytes).unwrap();
+            let head = Head {
+                lines: 9,
+                bytes: 100,
+            };
+            for head in [None, Some(head)] {
+                let load = load_doc_head(note.clone().into(), None, head, None);
+                let Msg::DocLoaded { text, .. } = load.msg else {
+                    panic!("{load:?}");
+                };
+                assert_eq!(hexview::is_view(&text), is_view, "{text:?}");
+            }
+            // which another transcludes, or doesn't
+            let text = fs::read_to_string(&host).unwrap();
+            let embeds = embed::gather(&host, &text, &BuiltinResolver);
+            assert_eq!(embeds.is_empty(), is_view);
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -226,7 +226,7 @@ selected, `a` opens it for the JSON in the selection, one written over several l
 
 Encoded data goes the same way. Base64 is found when it holds text (UTF-16 too, as `powershell -enc`
 takes it), JSON, ASN.1 or CBOR, hex from 8 bytes on, in one word or apart (`30 82`, `3082 010a`,
-`30:82`, `30-82`, `0x30, 0x82`, `\x30\x82`), and a PEM block over all its lines, those of a program's
+`30:82`, `30-82`, `0x30, 0x82`, `\x30\x82`, Python's `b'0\x82'`), and a PEM block over all its lines, those of a program's
 strings (`"…\n"`) too. Base64 and PEM in a JSON string are read over the `\n` written between
 their lines, and base64 and JWTs after a name, `key_…` or `base64-…`. Base64 over several lines of a
 file is found by selecting it, the key over it (`ca: |`) included or not. Text and JSON show decoded, a
@@ -379,7 +379,11 @@ item leads back to it, and `o` lists the tree. A search for bytes (`c0 a0`, `c0:
 or the organization a number belongs to (their sources and licenses: `ada-hex/NOTICE`). `-l hex`, `-l asn1`,
 `-l cbor` and `-l cwt` (CBOR as a web token or its claims) ask for a view of any file, all but the first of
 the bytes that a text of hex or base64 writes, cut ones too; `-l txt` asks for the text. `ada-hex cert.pem`
-prints the same alone.
+prints the same alone, and `-s` and `-n` pick a part of a file: ada shows the first 8 MB or so of a large one,
+`ada-hex --view -s 0x800000 big.bin | ada` what comes after.
+
+Text in UTF-16 with a byte order mark, as Windows' tools write it, opens as the text it is. A binary file named
+`.md` shows as hex too, but a note with a stray NUL in it as a note.
 
 They are told by what they hold, on stdin too, so a certificate or CBOR as base64 or hex, and nothing else,
 shows as its tree. So does PEM after other text, as `openssl x509 -text` and `openssl s_client` write it, in a

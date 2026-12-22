@@ -22,6 +22,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
+use ada_tlv::utf16::Decoder;
+
 /// A pipe named on the command line (`ada <(cmd)`, a FIFO), read in stdin's place.
 static PIPE: OnceLock<File> = OnceLock::new();
 
@@ -133,6 +135,51 @@ impl Read for Chunks {
         }
         let n = buf.len().min(self.left.len() - self.at);
         buf[..n].copy_from_slice(&self.left[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// A reader's text, UTF-16, in UTF-8 (ACT-028).
+pub struct Utf16<R> {
+    inner: R,
+    decoder: Decoder,
+    /// The text of the last read, and how much of it was taken.
+    text: String,
+    at: usize,
+    ended: bool,
+}
+
+impl<R: Read> Utf16<R> {
+    /// The text of `inner`, which `decoder` was told by the start of.
+    pub fn new(inner: R, decoder: Decoder) -> Self {
+        Self {
+            inner,
+            decoder,
+            text: String::new(),
+            at: 0,
+            ended: false,
+        }
+    }
+}
+
+impl<R: Read> Read for Utf16<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // a read may be half a character
+        while self.at == self.text.len() && !self.ended {
+            let mut read = [0; 16 << 10];
+            let n = self.inner.read(&mut read)?;
+            self.text.clear();
+            self.at = 0;
+            self.decoder.decode(&read[..n], &mut self.text);
+            if n == 0 {
+                self.ended = true;
+                self.decoder.end(&mut self.text);
+            }
+        }
+        let left = &self.text.as_bytes()[self.at..];
+        let n = buf.len().min(left.len());
+        buf[..n].copy_from_slice(&left[..n]);
         self.at += n;
         Ok(n)
     }
@@ -462,6 +509,31 @@ mod tests {
     fn characters_past_ascii_stay_whole() {
         assert_eq!(strip("\x1b[é\x1bü\x1b]ö\x07x"), "éüx");
         assert_eq!(strip("\x1b[31mgrün\x1b[m"), "grün");
+    }
+
+    /// ACT-028: UTF-16 read a byte at a time, longer than one read, and cut inside a character.
+    #[test]
+    fn utf_16_is_read_as_utf_8() {
+        struct Slow<R>(R);
+        impl<R: Read> Read for Slow<R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.0.read(&mut buf[..1])
+            }
+        }
+        let text = "one é 🦀\r\n".repeat(3000);
+        let marked = format!("\u{feff}{text}");
+        let mut bytes: Vec<u8> = marked.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes.push(b'x');
+        let read = |input: &mut dyn Read| {
+            let mut out = String::new();
+            Utf16::new(input, Decoder::of(&bytes).unwrap())
+                .read_to_string(&mut out)
+                .unwrap();
+            out
+        };
+        let expected = text + "\u{fffd}";
+        assert_eq!(read(&mut &bytes[..]), expected);
+        assert_eq!(read(&mut Slow(&bytes[..])), expected);
     }
 
     #[test]
