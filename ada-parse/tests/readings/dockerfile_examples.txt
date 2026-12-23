@@ -182,3 +182,29 @@
 ## block 13
    1 | 
    2 | 
+
+## block 14
+   1 |     env a=b \
+   2 |     && c
+   3 | WORKDIR /x
+       "WORKDIR " keyword.control.dockerfile
+   4 | RUN a "b
+       "RUN " keyword.control.dockerfile
+       "\"" string.quoted.double.dockerfile punctuation.definition.string.begin.dockerfile
+       "b" string.quoted.double.dockerfile
+   5 | MAINTAINER John O'Brien
+       "MAINTAINER " keyword.control.dockerfile
+       "'" string.quoted.single.dockerfile punctuation.definition.string.begin.dockerfile
+       "Brien" string.quoted.single.dockerfile
+   6 | COPY --link --from=c d e
+       "COPY" keyword.control.dockerfile
+       "c" variable.stage-name
+
+## block 15
+   1 | FROM --platform=$BUILDPLATFORM golang:1.22 AS build
+       "FROM" keyword.control.dockerfile
+       "1.22" entity.name.enum.tag-digest
+       "AS" keyword.control.dockerfile
+       "build" variable.stage-name
+   2 |   from x
+       "from" keyword.control.dockerfile

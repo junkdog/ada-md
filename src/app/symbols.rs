@@ -672,6 +672,11 @@ mod tests {
                 (1, "fn", "f"),
             ])
         );
+        // a union as a struct, its word a name elsewhere (X-219)
+        assert_eq!(
+            names("rs", "pub union U { a: u8 }\nfn union() { a.union(b) }\n"),
+            own(&[(1, "union", "U"), (2, "field", "a"), (1, "fn", "union")])
+        );
     }
 
     #[test]

@@ -136,7 +136,7 @@
        "mut" storage.modifier.rust
        "::" meta.path.rust punctuation.accessor.rust
        "<" punctuation.definition.generic.begin.rust
-       "_" keyword.operator.rust
+       "'_" storage.modifier.lifetime.rust
        ">" punctuation.definition.generic.end.rust
        ")" meta.function.parameters.rust punctuation.section.parameters.end.rust
        "->" punctuation.separator.rust
@@ -147,7 +147,9 @@
        "(" meta.group.rust punctuation.section.group.begin.rust
        "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
        "{:>8}" string.quoted.double.rust constant.other.placeholder.rust
-       " {:10} " string.quoted.double.rust
+       " " string.quoted.double.rust
+       "{:10}" string.quoted.double.rust constant.other.placeholder.rust
+       " " string.quoted.double.rust
        "{0:.2}" string.quoted.double.rust constant.other.placeholder.rust
        " " string.quoted.double.rust
        "{name:?}" string.quoted.double.rust constant.other.placeholder.rust
@@ -412,6 +414,7 @@
   28 |     a: impl Iterator<Item = u8>,
        "a" variable.parameter.rust
        ":" punctuation.separator.rust
+       "impl" storage.type.impl.rust
        "Iterator" support.type.rust
        "<" punctuation.definition.generic.begin.rust
        "u8" storage.type.rust
@@ -421,6 +424,7 @@
        "->" punctuation.separator.rust
        "Box" support.type.rust
        "<" punctuation.definition.generic.begin.rust
+       "dyn" storage.modifier.rust
        "Fn" support.type.rust
        "(" punctuation.section.group.begin.rust
        ")" punctuation.section.group.end.rust
@@ -432,4 +436,188 @@
        "where" keyword.other.rust
        ":" punctuation.separator.rust
        "{" punctuation.section.block.begin.rust
+       "}" meta.block.rust punctuation.section.block.end.rust
+  30 | pub async fn h(k: &dyn for<'a> Fn(&'a u8) -> u8) -> impl Fn(u8) -> u8 + '_ {
+       "pub" storage.modifier.rust
+       "async" storage.modifier.rust
+       "fn" storage.type.function.rust
+       "h" entity.name.function.rust
+       "(" punctuation.section.parameters.begin.rust
+       "k" variable.parameter.rust
+       ":" punctuation.separator.rust
+       "&" keyword.operator.rust
+       "dyn" storage.modifier.rust
+       "for" keyword.other.rust
+       "<" punctuation.definition.generic.begin.rust
+       "'a" storage.modifier.lifetime.rust
+       ">" punctuation.definition.generic.end.rust
+       "Fn" support.type.rust
+       "(" punctuation.section.group.begin.rust
+       "&" keyword.operator.rust
+       "'a" storage.modifier.lifetime.rust
+       "u8" storage.type.rust
+       ")" punctuation.section.group.end.rust
+       "->" punctuation.separator.generic.rust
+       "u8" storage.type.rust
+       ")" meta.function.parameters.rust punctuation.section.parameters.end.rust
+       "->" punctuation.separator.rust
+       "impl" storage.type.impl.rust
+       "Fn" support.type.rust
+       "(" punctuation.section.group.begin.rust
+       "u8" storage.type.rust
+       ")" punctuation.section.group.end.rust
+       "->" punctuation.separator.generic.rust
+       "u8" storage.type.rust
+       "+" keyword.operator.arithmetic.rust
+       "'_" storage.modifier.lifetime.rust
+       "{" punctuation.section.block.begin.rust
+  31 |     let a = b.await?; spawn(async move { c.0.1.max(1.max(2)) }); rng.gen(); &raw const a;
+       "let" storage.type.rust
+       "=" keyword.operator.assignment.rust
+       "." punctuation.accessor.dot.rust
+       "await" keyword.control.rust
+       "?" keyword.operator.rust
+       ";" punctuation.terminator.rust
+       "spawn" support.function.rust
+       "(" punctuation.section.group.begin.rust
+       "async" storage.modifier.rust
+       "move" storage.modifier.rust
+       "{" punctuation.section.block.begin.rust
+       "." punctuation.accessor.dot.rust
+       "0" constant.numeric.integer.decimal.rust
+       "." punctuation.accessor.dot.rust
+       "1" constant.numeric.integer.decimal.rust
+       "." punctuation.accessor.dot.rust
+       "max" support.function.rust
+       "(" punctuation.section.group.begin.rust
+       "1" constant.numeric.integer.decimal.rust
+       "." punctuation.accessor.dot.rust
+       "max" support.function.rust
+       "(" punctuation.section.group.begin.rust
+       "2" constant.numeric.integer.decimal.rust
+       "))" meta.group.rust punctuation.section.group.end.rust
+       "}" meta.block.rust punctuation.section.block.end.rust
+       ")" meta.group.rust punctuation.section.group.end.rust
+       ";" punctuation.terminator.rust
+       "." punctuation.accessor.dot.rust
+       "gen" support.function.rust
+       "(" punctuation.section.group.begin.rust
+       ")" meta.group.rust punctuation.section.group.end.rust
+       ";" punctuation.terminator.rust
+       "&" keyword.operator.bitwise.rust
+       "raw" storage.modifier.rust
+       "const" storage.type.rust
+       ";" punctuation.terminator.rust
+  32 |     assert_eq!(a, "{b}", "{c:#010x} {:>w$.p$}", d); assert!(a<b, "{}", c);
+       "assert_eq!" support.macro.rust
+       "(" meta.group.rust punctuation.section.group.begin.rust
+       "," punctuation.separator.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
+       "{b}" string.quoted.double.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.end.rust
+       "," punctuation.separator.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
+       "{c:#010x}" string.quoted.double.rust constant.other.placeholder.rust
+       " " string.quoted.double.rust
+       "{:>w$.p$}" string.quoted.double.rust constant.other.placeholder.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.end.rust
+       "," punctuation.separator.rust
+       ")" meta.group.rust punctuation.section.group.end.rust
+       ";" punctuation.terminator.rust
+       "assert!" support.macro.rust
+       "(" meta.group.rust punctuation.section.group.begin.rust
+       "<" punctuation.definition.generic.begin.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
+       "{}" string.quoted.double.rust constant.other.placeholder.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.end.rust
+       "," punctuation.separator.rust
+       ")" meta.group.rust punctuation.section.group.end.rust
+       ";" punctuation.terminator.rust
+  33 |     log::info!(target: "{a}", b = "{b}", "{c:x?}", d); anyhow::bail!("{a:<30}");
+       "::" meta.path.rust punctuation.accessor.rust
+       "info!" support.macro.rust
+       "(" meta.group.rust punctuation.section.group.begin.rust
+       ":" punctuation.separator.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
+       "{a}" string.quoted.double.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.end.rust
+       "," punctuation.separator.rust
+       "=" keyword.operator.assignment.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
+       "{b}" string.quoted.double.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.end.rust
+       "," punctuation.separator.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
+       "{c:x?}" string.quoted.double.rust constant.other.placeholder.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.end.rust
+       "," punctuation.separator.rust
+       ")" meta.group.rust punctuation.section.group.end.rust
+       ";" punctuation.terminator.rust
+       "::" meta.path.rust punctuation.accessor.rust
+       "bail!" support.macro.rust
+       "(" meta.group.rust punctuation.section.group.begin.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
+       "{a:<30}" string.quoted.double.rust constant.other.placeholder.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.end.rust
+       ")" meta.group.rust punctuation.section.group.end.rust
+       ";" punctuation.terminator.rust
+  34 |     let w: Words<4096, { text_len(&W) }, true> = proc(pure);
+       "let" storage.type.rust
+       ":" punctuation.separator.rust
+       "<" punctuation.definition.generic.begin.rust
+       "4096" constant.numeric.integer.decimal.rust
+       "{" punctuation.section.block.begin.rust
+       "text_len" support.function.rust
+       "(" punctuation.section.group.begin.rust
+       "&" keyword.operator.bitwise.rust
+       ")" meta.group.rust punctuation.section.group.end.rust
+       "}" meta.block.rust punctuation.section.block.end.rust
+       ">" punctuation.definition.generic.end.rust
+       "=" keyword.operator.assignment.rust
+       "proc" support.function.rust
+       "(" punctuation.section.group.begin.rust
+       ")" meta.group.rust punctuation.section.group.end.rust
+       ";" punctuation.terminator.rust
+  35 | }
+       "}" meta.block.rust punctuation.section.block.end.rust
+  36 | pub union U { a: u8, b: unsafe extern "C" fn(u8) -> u8 }
+       "pub" storage.modifier.rust
+       "union" storage.type.union.rust
+       "U" entity.name.union.rust
+       "{" punctuation.section.block.begin.rust
+       "a" variable.other.member.rust
+       ":" punctuation.separator.type.rust
+       "u8" storage.type.rust
+       "b" variable.other.member.rust
+       ":" punctuation.separator.type.rust
+       "unsafe" storage.modifier.rust
+       "extern" keyword.other.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
+       "C" string.quoted.double.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.end.rust
+       "fn" storage.type.function.rust
+       "(" meta.group.rust punctuation.section.group.begin.rust
+       "u8" storage.type.rust
+       ")" punctuation.section.group.end.rust
+       "->" punctuation.separator.generic.rust
+       "u8" storage.type.rust
+       "}" meta.block.rust punctuation.section.block.end.rust
+  37 | unsafe extern "C" { safe fn abs(x: i32) -> i32; }
+       "unsafe" storage.modifier.rust
+       "extern" keyword.other.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.begin.rust
+       "C" string.quoted.double.rust
+       "\"" string.quoted.double.rust punctuation.definition.string.end.rust
+       "{" punctuation.section.block.begin.rust
+       "safe" storage.modifier.rust
+       "fn" storage.type.function.rust
+       "abs" entity.name.function.rust
+       "(" punctuation.section.parameters.begin.rust
+       "x" variable.parameter.rust
+       ":" punctuation.separator.rust
+       "i32" storage.type.rust
+       ")" meta.function.parameters.rust punctuation.section.parameters.end.rust
+       "->" punctuation.separator.rust
+       "i32" storage.type.rust
+       ";" punctuation.terminator.rust
        "}" meta.block.rust punctuation.section.block.end.rust

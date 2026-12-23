@@ -18,7 +18,7 @@ use crate::words::{Words, text_len};
 use crate::{Out, State};
 
 /// The leaves: a token's scopes.
-const LEAF_LIST: [&str; 107] = [
+const LEAF_LIST: [&str; 108] = [
     "",
     // comments: a line's text and its mark; a block's text, begin, end; a documentation
     // block's; a shebang's text and its mark
@@ -43,7 +43,7 @@ const LEAF_LIST: [&str; 107] = [
     "keyword.control.switch.swift",
     "keyword.control.transfer.swift",
     "keyword.control.loop.swift",
-    "kewyord.control.catch.swift",
+    "keyword.control.catch.swift",
     "keyword.other.operator.swift",
     "keyword.other.declaration-modifier.swift",
     "keyword.other.access-level-modifier.swift",
@@ -141,6 +141,8 @@ const LEAF_LIST: [&str; 107] = [
     "entity.type.associatedtype.swift",
     "entity.type.associatedtype.swift support.type.swift",
     "entity.type.associatedtype.swift keyword.other.statement.swift",
+    // a float, which bat's grammar leaves plain or cuts in two integers (X-220)
+    "constant.numeric.float.swift",
 ];
 
 const LINE_COMMENT: u16 = 1;
@@ -228,6 +230,7 @@ const FIELD_ACCESS: u16 = 81;
 const INIT: u16 = 82;
 /// A type's name: three a keyword, in [`type_kind`]'s order: plain, the standard library's, `Type`.
 const TYPE_NAME: u16 = 83;
+const FLOAT: u16 = 107;
 
 /// The kinds of a regex literal's tokens, from here: [`regex::KINDS`] of them.
 const RE_KINDS: u16 = 128;
@@ -376,9 +379,13 @@ const W_OPTIONAL: u16 = 7 << 8;
 const W_TYPE: u16 = 8 << 8;
 /// `init`, `deinit`, `subscript`: a declaration's in a type's body.
 const W_INIT: u16 = 9 << 8;
+/// `async`, `some`, …: a keyword by what stands around it, else a name ([`is_contextual`]).
+const W_CONTEXT: u16 = 10 << 8;
+/// `macro`: a declaration's where a name and `(` or `<` follow.
+const W_MACRO: u16 = 11 << 8;
 
-/// The words bat's grammar names, each with what its first pattern in `main`'s order makes
-/// of it.
+/// The words bat's grammar names and those it lacks, each with what its first pattern in `main`'s order makes
+/// of it (ada's own reading for the latter).
 const WORD_LIST: &[(&[u8], u16)] = &[
     // literal
     (b"nil", NIL),
@@ -401,9 +408,22 @@ const WORD_LIST: &[(&[u8], u16)] = &[
     (b"protocol", W_TYPE | STORAGE),
     (b"extension", W_TYPE | STORAGE),
     (b"typealias", W_TYPE | STORAGE),
-    // plain in bat's grammar, which has neither
+    // bat's grammar has none of these, down to `await` (X-220). `actor` is a keyword where a
+    // type's name follows it ([`Scan::type_name`])
     (b"actor", W_TYPE),
-    (b"associatedtype", W_TYPE),
+    (b"associatedtype", W_TYPE | STORAGE),
+    (b"macro", W_MACRO | STORAGE),
+    (b"async", W_CONTEXT | K_DECLARATION),
+    (b"reasync", W_CONTEXT | K_DECLARATION),
+    (b"some", W_CONTEXT | K_OTHER),
+    (b"any", W_CONTEXT | K_OTHER),
+    (b"indirect", W_CONTEXT | K_MODIFIER),
+    (b"nonisolated", W_CONTEXT | K_MODIFIER),
+    (b"isolated", W_CONTEXT | K_MODIFIER),
+    (b"borrowing", W_CONTEXT | K_MODIFIER),
+    (b"consuming", W_CONTEXT | K_MODIFIER),
+    (b"sending", W_CONTEXT | K_MODIFIER),
+    (b"await", W_CONTEXT | K_STATEMENT),
     // keyword: branch-statement-keyword
     (b"if", K_IF),
     (b"else", K_IF),
@@ -421,7 +441,7 @@ const WORD_LIST: &[(&[u8], u16)] = &[
     (b"repeat", K_LOOP),
     (b"for", K_LOOP),
     (b"in", K_LOOP),
-    // catch-statement-keyword (bat's scope, spelled so)
+    // catch-statement-keyword (bat's scope is misspelt, so plain in every theme)
     (b"catch", K_CATCH),
     (b"do", K_CATCH),
     // operator-declaration-modifier
@@ -961,6 +981,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         while let Some(ne) = declared_name(b, s) {
             let w = WORDS.value(&b[s..ne], &INFO);
             let kind = match w & 0xff {
+                _ if w & 0xff00 == W_CONTEXT => FIELD,
                 0 if w != W_OPTIONAL && &b[s..ne] != b"_" => FIELD,
                 K_OTHER => FIELD_OTHER,
                 K_OPERATOR => FIELD_OPERATOR,
@@ -990,6 +1011,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             return e;
         }
         let (kind, holds) = type_kind(&b[p..e]);
+        // `actor A`, not `actor in`, `actor is`, `actor.run()`
+        if &b[p..e] == b"actor"
+            && declared_name(b, s)
+                .is_some_and(|ne| matches!(WORDS.value(&b[s..ne], &INFO) & 0xff, 0 | SUPPORT_TYPE))
+        {
+            self.put(p, e, STORAGE);
+        }
         // `extension [Key: Value] {`: a body, and no name
         if b.get(s) == Some(&b'[') && &b[p..e] == b"extension" {
             self.typed = true;
@@ -1051,6 +1079,27 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 let own = self.top() == F_TYPE && !(p > 0 && b[p - 1] == b'.');
                 self.put(p, e, if own { INIT } else { kind });
                 e
+            }
+            W_CONTEXT => {
+                if !is_contextual(b, p, e) {
+                    return e;
+                }
+                // `nonisolated(unsafe)`, as `private(set)`
+                let e = if b[e..].starts_with(b"(unsafe)") {
+                    e + 8
+                } else {
+                    e
+                };
+                self.put(p, e, kind);
+                e
+            }
+            W_MACRO => {
+                let Some((s, ne)) = func_name(b, e).filter(|_| p == 0 || b[p - 1] != b'.') else {
+                    return e;
+                };
+                self.put(p, e, kind);
+                self.put(s, ne, FUNCTION_NAME);
+                ne
             }
             W_ACCESS => {
                 let e = if b[e..].starts_with(b"(set)") {
@@ -1144,7 +1193,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
 
     /// A function's head from `p` (a line's start where `fresh`): bat's declaration context,
     /// which takes only `<` (the generic clause), `(` (the parameters), `->` (the result) and
-    /// `{` (the body), every other byte plain. Comments are comments (bat's read as code). A
+    /// `{` (the body), beside the effects and `where` (X-220), every other byte plain. Comments
+    /// are comments (bat's read as code). A
     /// line that starts with no word or byte that goes on with a head (`throws`, `where`, `->`,
     /// `{` …) ends it: a protocol's requirement has no body (bat's stays open until a later
     /// `{ … }`, its words plain). Where the code goes on from.
@@ -1194,7 +1244,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     return self.body(p);
                 }
                 _ if WORD[usize::from(c)] || c >= 0x80 && is_word_starting(b, p) => {
-                    p = word_end(b, p);
+                    let e = word_end(b, p);
+                    self.head_word(p, e);
+                    p = e;
                 }
                 _ => p += char_len(c),
             }
@@ -1202,9 +1254,27 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         n
     }
 
+    /// A word `p..e` in a function's head or result: its effects (`async`, `throws`, …) and
+    /// `where` keywords, and in a result `some` and `any`.
+    #[inline(always)]
+    fn head_word(&mut self, p: usize, e: usize) {
+        let b = self.b;
+        let w = WORDS.value(&b[p..e], &INFO);
+        let keyword = match w & 0xff {
+            K_DECLARATION => matches!(b[p], b'a' | b'r' | b't'),
+            K_SWITCH => b[p] == b'w',
+            K_OTHER => w & 0xff00 == W_CONTEXT && is_contextual(b, p, e),
+            _ => false,
+        };
+        if keyword {
+            self.put(p, e, w & 0xff);
+        }
+    }
+
     /// A function's result from `p` (a line's start where `fresh`), after its `->`: bat's
-    /// result context, which takes only types (`Int`…, `Array<`, `Dictionary<`), to the body's
-    /// `{`; a line ends it as it ends a head ([`Scan::head`]).
+    /// result context, which takes only types (`Int`…, `Array<`, `Dictionary<`), beside
+    /// [`Scan::head_word`]'s, to the body's `{`; a line ends it as it ends a head
+    /// ([`Scan::head`]).
     #[inline(never)]
     fn result(&mut self, mut p: usize, mut fresh: bool) -> usize {
         let b = self.b;
@@ -1244,6 +1314,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     _ => {
                         if w & 0xff == SUPPORT_TYPE {
                             self.put(p, e, SUPPORT_TYPE);
+                        } else if w != 0 {
+                            self.head_word(p, e);
                         }
                         e
                     }
@@ -1301,18 +1373,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
     }
 
-    /// A number at `p`: bat's integer forms, else its float's, which colors nothing; a word
-    /// that is neither is plain.
+    /// A number at `p`: an integer or a float; a word that is neither is plain.
     #[inline(always)]
     fn number(&mut self, p: usize) -> usize {
-        let b = self.b;
-        let e = word_end(b, p);
-        let kind = int_kind(&b[p..e]);
+        let (e, kind) = numeral(self.b, p);
         if kind != 0 {
             self.put_hot(p, e, kind);
-            return e;
         }
-        float_end(b, p).unwrap_or(e)
+        e
     }
 
     /// An operator's run at `p` (to a comment's start), classed as bat's grammar classes it:
@@ -1333,10 +1401,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             e += 1;
         }
-        // bat's integer with its sign, `\B\-[0-9]…\b`, is a literal before it is an operator
+        // a number with its sign, bat's `\B\-[0-9]…\b`, is a literal before it is an operator
         if e == p + 1 && b[p] == b'-' && e < n && b[e].is_ascii_digit() && !is_word_before(b, p) {
-            let q = word_end(b, e);
-            let kind = int_kind(&b[e..q]);
+            let (q, kind) = numeral(b, e);
             if kind != 0 {
                 self.put(p, q, kind);
                 return q;
@@ -1381,7 +1448,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
     }
 
-    /// `#` at `p`: a raw string's `#"`, a shebang at the line's start, else plain.
+    /// `#` at `p`: a raw string's `#"`, a shebang at the line's start, a directive or a built-in
+    /// macro by its name ([`hash_kind`]), else plain.
     #[inline(always)]
     fn hash(&mut self, p: usize) -> usize {
         let b = self.b;
@@ -1399,6 +1467,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.put(0, 2, SHEBANG_MARK);
             self.put(2, b.len(), SHEBANG);
             return b.len();
+        }
+        if b.get(p + 1).is_some_and(u8::is_ascii_lowercase) {
+            let e = word_end(b, p + 1);
+            let kind = hash_kind(&b[p + 1..e]);
+            if kind != 0 {
+                self.put(p, e, kind);
+                return e;
+            }
         }
         p + 1
     }
@@ -1654,6 +1730,59 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
         self.put(t, n, text);
         n
+    }
+}
+
+/// Whether the word `p..e` ([`W_CONTEXT`]) is a keyword where it stands (X-220): never a member
+/// (`queue.async {`, `.any`), a label (`async: true`) or what `=` sets.
+#[inline(never)]
+fn is_contextual(b: &[u8], p: usize, e: usize) -> bool {
+    if p > 0 && b[p - 1] == b'.' {
+        return false;
+    }
+    let s = skip_spaces(b, e);
+    let Some(&c) = b.get(s) else {
+        // the line's last: an effect, a modifier or `await`, its operand below
+        return !matches!(&b[p..e], b"some" | b"any" | b"indirect");
+    };
+    let blank = s > e;
+    let word = if blank && is_word_starting(b, s) {
+        &b[s..word_end(b, s)]
+    } else {
+        b""
+    };
+    match &b[p..e] {
+        b"async" | b"reasync" => {
+            !word.is_empty() || c == b'{' || c == b'-' && b.get(s + 1) == Some(&b'>')
+        }
+        b"await" => blank && !matches!(c, b'=' | b':' | b',' | b')' | b'?' | b'}'),
+        // a type: `some View`, `any (P & Q)`, `any ~Copyable`, `any foo.P`
+        b"some" | b"any" => {
+            blank
+                && (matches!(c, b'A'..=b'Z' | b'(' | b'~')
+                    || !word.is_empty() && b.get(s + word.len()) == Some(&b'.'))
+        }
+        b"indirect" => matches!(word, b"enum" | b"case"),
+        b"nonisolated" => !word.is_empty() || b[e] == b'(',
+        // before a parameter's type or a method's `func`
+        _ => {
+            blank && matches!(c, b'(' | b'[' | b'@')
+                || !word.is_empty() && !matches!(word, b"in" | b"is" | b"as" | b"else" | b"where")
+        }
+    }
+}
+
+/// What the word after a `#` makes of the two: a directive's keyword, a built-in macro's, or 0
+/// (a macro of the code's own, plain).
+fn hash_kind(w: &[u8]) -> u16 {
+    match w {
+        b"if" | b"elseif" | b"else" | b"endif" => K_IF,
+        b"available" | b"unavailable" | b"selector" | b"keyPath" | b"warning" | b"error"
+        | b"sourceLocation" => K_OTHER,
+        b"file" | b"fileID" | b"filePath" | b"line" | b"column" | b"function" | b"dsohandle" => {
+            LITERAL
+        }
+        _ => 0,
     }
 }
 
@@ -1940,38 +2069,68 @@ fn int_kind(w: &[u8]) -> u16 {
     }
 }
 
-/// bat's float, `\b[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?\b`, at `p`: where it
-/// ends, a word's end there.
+/// The number at `p`: where it ends and its kind, 0 for a word that is none. A digit after a
+/// member's `.` is a tuple's field, never a float (`t.0.1`); after a range's it may be one.
 #[inline(always)]
+fn numeral(b: &[u8], p: usize) -> (usize, u16) {
+    let e = word_end(b, p);
+    let kind = int_kind(&b[p..e]);
+    // an integer, unless a fraction follows it: `1...5` and `1.max(2)` have none
+    if kind != 0
+        && !(b.get(e) == Some(&b'.')
+            && b.get(e + 1).is_some_and(u8::is_ascii_hexdigit)
+            && (p == 0 || b[p - 1] != b'.' || p > 1 && b[p - 2] == b'.'))
+    {
+        return (e, kind);
+    }
+    match float_end(b, p) {
+        Some(q) => (q, FLOAT),
+        None => (e, kind),
+    }
+}
+
+/// Swift's float at `p`: where it ends, a word's end there; `None` where no fraction or exponent
+/// makes it one.
+///
+/// `[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?`, or in hexadecimal
+/// `0x[h][h_]*(\.[h][h_]*)?[pP][+-]?[0-9][0-9_]*`.
 fn float_end(b: &[u8], p: usize) -> Option<usize> {
-    let digits = |mut q: usize| {
-        if !b.get(q).is_some_and(u8::is_ascii_digit) {
+    let digits = |mut q: usize, hex: bool| {
+        let digit = |c: u8| {
+            if hex {
+                c.is_ascii_hexdigit()
+            } else {
+                c.is_ascii_digit()
+            }
+        };
+        if !b.get(q).is_some_and(|&c| digit(c)) {
             return None;
         }
-        while q < b.len() && (b[q].is_ascii_digit() || b[q] == b'_') {
+        while q < b.len() && (digit(b[q]) || b[q] == b'_') {
             q += 1;
         }
         Some(q)
     };
-    let ends = |q: usize| !is_word(b, q);
-    let mut q = digits(p)?;
+    let hex = b.get(p..p + 2) == Some(b"0x");
+    let whole = digits(if hex { p + 2 } else { p }, hex)?;
+    let mut q = whole;
     if b.get(q) == Some(&b'.')
-        && let Some(r) = digits(q + 1)
+        && let Some(r) = digits(q + 1, hex)
     {
         q = r;
     }
-    if matches!(b.get(q), Some(b'e' | b'E')) {
-        let mut r = q + 1;
-        if matches!(b.get(r), Some(b'+' | b'-')) {
-            r += 1;
-        }
-        if let Some(r) = digits(r)
-            && ends(r)
-        {
-            return Some(r);
-        }
+    let fraction = q > whole;
+    let exponent = match b.get(q) {
+        Some(b'e' | b'E') if !hex => true,
+        Some(b'p' | b'P') => hex,
+        _ => false,
+    };
+    if exponent {
+        let sign = matches!(b.get(q + 1), Some(b'+' | b'-'));
+        let r = digits(q + 1 + usize::from(sign), false)?;
+        return (!is_word(b, r)).then_some(r);
     }
-    ends(q).then_some(q)
+    (fraction && !hex && !is_word(b, q)).then_some(q)
 }
 
 /// The named operator a whole run is, in `operator`'s order, or 0.
@@ -2081,8 +2240,8 @@ mod tests {
             .filter(|(_, s)| s == "punctuation.definition.code-block.end.swift")
             .collect();
         assert_eq!(ends.len(), 1, "{got:#?}");
-        // `throws` and `async` are plain in a head, as in bat's
-        lacks(&l, "throws");
+        // a head's effects are keywords (X-220; bat's are plain)
+        has(&l, "throws", "keyword.declaration.swift");
     }
 
     #[test]
@@ -2174,7 +2333,7 @@ mod tests {
         has(&l, "-2", "constant.numeric.integer.decimal.swift");
         has(&l, "0x1F", "constant.numeric.integer.hexadecimal.swift");
         has(&l, "0b101", "constant.numeric.integer.binary.swift");
-        lacks(&l, "1e5");
+        has(&l, "1e5", "constant.numeric.float.swift");
         has(&l, ".", "keyword.operator.custom.postfix.unary.swift");
         has(&l, "!.", "keyword.operator.custom.postfix.unary.swift");
         has(&l, "?", "keyword.operator.ternary.swift");
@@ -2198,6 +2357,97 @@ mod tests {
             got.iter().filter(|(_, s)| s == BEGIN).count(),
             2,
             "{got:#?}"
+        );
+    }
+
+    /// Floats whole (X-220), in decimal and hexadecimal, signed or not; a range's ends, a
+    /// tuple's fields and an integer's member are not.
+    #[test]
+    fn floats() {
+        const FLOAT: &str = "constant.numeric.float.swift";
+        for f in [
+            "3.14",
+            "1e10",
+            "1_000.5e-3",
+            "0x1p-2",
+            "0xFF.8p3",
+            "-2.5",
+            "0.0",
+        ] {
+            has(&[&format!("let a = {f}")], f, FLOAT);
+        }
+        has(&["0.0..<1.5"], "1.5", FLOAT);
+        has(&["5.0.rounded()"], "5.0", FLOAT);
+        for l in ["1...5", "t.0.1", "1.max(2)", "0x1F.foo", "0xA.b", "1.5px"] {
+            let got = of(&[l]);
+            assert!(!got.iter().any(|(_, s)| s == FLOAT), "{l}: {got:#?}");
+        }
+    }
+
+    /// Concurrency's and types' keywords (X-220), those that are names elsewhere by their
+    /// place, the directives and built-in macros.
+    #[test]
+    fn contextual_keywords() {
+        const EFFECT: &str = "keyword.declaration.swift";
+        const MODIFIER: &str = "keyword.other.declaration-modifier.swift";
+        const OTHER: &str = "keyword.other.swift";
+        const BRANCH: &str = "keyword.control.if.swift";
+        const NAME: &str = "entity.type.function.swift";
+        for (line, word, scope) in [
+            ("func f() async throws -> T {", "async", EFFECT),
+            ("func f() async throws -> T {", "throws", EFFECT),
+            (
+                "func f<T>() -> some P where T: Q {",
+                "where",
+                "keyword.control.switch.swift",
+            ),
+            ("func f() -> some View {", "some", OTHER),
+            ("func f(a: any P) {", "any", OTHER),
+            ("var a: (any P)?", "any", OTHER),
+            ("async let a = b()", "async", EFFECT),
+            ("let f: () async -> Void", "async", EFFECT),
+            ("let a = try await b()", "await", "keyword.statement.swift"),
+            ("do { } catch { }", "do", "keyword.control.catch.swift"),
+            ("actor A {", "actor", "storage.type.swift"),
+            ("associatedtype A", "associatedtype", "storage.type.swift"),
+            ("macro m<T>(_ a: T) = #n", "macro", "storage.type.swift"),
+            ("macro m<T>(_ a: T) = #n", "m", NAME),
+            ("indirect enum E {", "indirect", MODIFIER),
+            ("nonisolated func f() {", "nonisolated", MODIFIER),
+            (
+                "nonisolated(unsafe) var a = 1",
+                "nonisolated(unsafe)",
+                MODIFIER,
+            ),
+            ("func f(a: borrowing T) {", "borrowing", MODIFIER),
+            ("consuming func f() {", "consuming", MODIFIER),
+            ("#elseif os(iOS)", "#elseif", BRANCH),
+            ("#endif", "#endif", BRANCH),
+            ("if #available(iOS 13, *) {", "#available", OTHER),
+            ("a(#selector(b))", "#selector", OTHER),
+            ("a(#line)", "#line", "keyword.other.literal.swift"),
+        ] {
+            has(&[line], word, scope);
+        }
+        for (line, word) in [
+            ("queue.async { }", "async"),
+            ("f(async: 1, any: 2)", "async"),
+            ("f(async: 1, any: 2)", "any"),
+            ("{ any in any.x }", "any"),
+            ("case .some(let x):", "some"),
+            ("actor.run()", "actor"),
+            ("{ actor in 1 }", "actor"),
+            ("macro.x(1)", "macro"),
+            ("indirect.a", "indirect"),
+            ("#Preview { }", "#Preview"),
+        ] {
+            lacks(&[line], word);
+        }
+        // still a field's name
+        has(
+            &["var async = 1"],
+            "async",
+            "variable.other.member.declaration.swift",
         );
     }
 
@@ -2410,7 +2660,6 @@ mod tests {
             "inSub",
             "inFunc",
             "one",
-            "actor",
         ] {
             lacks(&l, n);
         }
@@ -2502,6 +2751,12 @@ mod tests {
             "class A.",
             "struct A { ",
             "if let ",
+            "any ",
+            "async ",
+            "macro a",
+            "macro < ",
+            "1.1e",
+            "#if",
         ] {
             let l = unit.repeat(20_000);
             let t = std::time::Instant::now();

@@ -75,6 +75,7 @@
        "Int" support.type.swift
        ">" punctuation.array.end.swift
        ")" punctuation.definition.function-arguments.end.swift
+       "throws" keyword.declaration.swift
        "->" keyword.operator.function-result.swift
        "Bool" support.type.swift
        "{" punctuation.definition.code-block.begin.swift
@@ -127,6 +128,7 @@
        "+" keyword.operator.arithmetic.swift
        "0o17" constant.numeric.integer.octal.swift
        "+" keyword.operator.arithmetic.swift
+       "1e5" constant.numeric.float.swift
        "+" keyword.operator.arithmetic.swift
        "1_000" constant.numeric.integer.decimal.swift
        "%" keyword.operator.remainder.swift
@@ -181,9 +183,9 @@
        "while" keyword.control.loop.swift
        "false" keyword.constant.boolean.swift
   26 | do { try g() } catch { throw e }
-       "do" kewyord.control.catch.swift
+       "do" keyword.control.catch.swift
        "try" keyword.statement.swift
-       "catch" kewyord.control.catch.swift
+       "catch" keyword.control.catch.swift
        "throw" keyword.statement.swift
   27 | if let v = w as? Int, w is String { defer { } }
        "if" keyword.control.if.swift
@@ -271,7 +273,7 @@
        "super" keyword.other.statement.swift
        "." keyword.operator.custom.postfix.unary.swift
   37 | #if DEBUG
-       "if" keyword.control.if.swift
+       "#if" keyword.control.if.swift
   38 | let d = __FILE__ + __LINE__
        "let" storage.type.swift
        "d" variable.other.member.declaration.swift
@@ -280,6 +282,7 @@
        "+" keyword.operator.arithmetic.swift
        "__LINE__" keyword.other.literal.swift
   39 | #endif
+       "#endif" keyword.control.if.swift
   40 | /* block */ let w = 2 // trailing
        "/*" comment.block.swift punctuation.definition.comment.block.begin.swift
        " block " comment.block.swift
@@ -290,3 +293,71 @@
        "2" constant.numeric.integer.decimal.swift
        "//" comment.line.double-slash.swift punctuation.definition.comment.line.double-slash.swift
        " trailing" comment.line.double-slash.swift
+  41 | public actor A { nonisolated(unsafe) var a = 3.14; associatedtype B }
+       "public" keyword.other.access-level-modifier.swift
+       "actor" storage.type.swift
+       "A" entity.type.actor.swift
+       "nonisolated(unsafe)" keyword.other.declaration-modifier.swift
+       "var" storage.type.swift
+       "a" variable.other.member.declaration.swift
+       "=" keyword.operator.assignment.swift
+       "3.14" constant.numeric.float.swift
+       "associatedtype" storage.type.swift
+       "B" entity.type.associatedtype.swift
+  42 | func f(_ x: some View, y: borrowing T) async throws -> any P where T: Q {
+       "func" storage.type.function.swift
+       "f" entity.type.function.swift
+       "(" punctuation.definition.function-arguments.begin.swift
+       "some" keyword.other.swift
+       "borrowing" keyword.other.declaration-modifier.swift
+       ")" punctuation.definition.function-arguments.end.swift
+       "async" keyword.declaration.swift
+       "throws" keyword.declaration.swift
+       "->" keyword.operator.function-result.swift
+       "any" keyword.other.swift
+       "where" keyword.control.switch.swift
+       "{" punctuation.definition.code-block.begin.swift
+  43 |     async let z = try await g(0x1p-2, t.0.1, 1...5, -2.5e-3)
+       "async" keyword.declaration.swift
+       "let" storage.type.swift
+       "=" keyword.operator.assignment.swift
+       "try" keyword.statement.swift
+       "await" keyword.statement.swift
+       "0x1p-2" constant.numeric.float.swift
+       "." keyword.operator.custom.postfix.unary.swift
+       "0" constant.numeric.integer.decimal.swift
+       "." keyword.operator.custom.postfix.unary.swift
+       "1" constant.numeric.integer.decimal.swift
+       "1" constant.numeric.integer.decimal.swift
+       "..." keyword.operator.range.swift
+       "5" constant.numeric.integer.decimal.swift
+       "-2.5e-3" constant.numeric.float.swift
+  44 |     queue.async { any in any.x }
+       "." keyword.operator.custom.postfix.unary.swift
+       "in" keyword.control.loop.swift
+       "." keyword.operator.custom.postfix.unary.swift
+  45 | }
+       "}" punctuation.definition.code-block.end.swift
+  46 | public macro m<T>(_ v: T) = #externalMacro(module: "M", type: "S")
+       "public" keyword.other.access-level-modifier.swift
+       "macro" storage.type.swift
+       "m" entity.type.function.swift
+       "<" keyword.operator.comparative.swift
+       ">" keyword.operator.comparative.swift
+       "=" keyword.operator.assignment.swift
+       "\"M\"" string.quoted.double.swift
+       "\"S\"" string.quoted.double.swift
+  47 | indirect enum F { case a }
+       "indirect" keyword.other.declaration-modifier.swift
+       "enum" storage.type.swift
+       "F" entity.type.enum.swift
+       "case" keyword.control.switch.swift
+  48 | #elseif os(iOS)
+       "#elseif" keyword.control.if.swift
+  49 | if #available(iOS 13.0, *) { h(#selector(i), #line) }
+       "if" keyword.control.if.swift
+       "#available" keyword.other.swift
+       "13.0" constant.numeric.float.swift
+       "*" keyword.operator.arithmetic.swift
+       "#selector" keyword.other.swift
+       "#line" keyword.other.literal.swift

@@ -21,6 +21,11 @@
 //! kept. Names past ASCII are approximated: every byte past ASCII is a letter, neither upper-
 //! nor lowercase.
 //!
+//! Where bat's grammar leaves Rust plain or marks valid code illegal, the reading is ada's own
+//! (X-206, X-219): the words that are keywords by their place ([`Scan::contextual`]), a type's
+//! bounds and function types, and `std::fmt`'s placeholders in every formatting macro's string
+//! ([`Scan::format_macro`]).
+//!
 //! The state between lines is the frames open above the top level, up to [`State`]'s levels,
 //! the previous token, an open raw string's `#`s, whether an attribute is open and whether a SQL
 //! marker waits for its string.
@@ -75,7 +80,7 @@ const REGEX: u8 = 0x80;
 const _: () = assert!(SQL_LAST < REGEX);
 
 /// The leaves: a token's scopes. A kind is a leaf, plus [`NLEAVES`] in an attribute.
-const LEAF_LIST: [&str; 107] = [
+const LEAF_LIST: [&str; 109] = [
     "",
     "comment.line.double-slash.rust",
     "comment.line.double-slash.rust punctuation.definition.comment.rust",
@@ -183,6 +188,8 @@ const LEAF_LIST: [&str; 107] = [
     "constant.numeric.integer.binary.rust",
     "constant.numeric.float.rust",
     "invalid.illegal.rust",
+    "storage.type.union.rust",
+    "entity.name.union.rust",
 ];
 
 // The leaves by name, in the order of `LEAVES`.
@@ -288,6 +295,8 @@ const OCTAL: u16 = 103;
 const BINARY: u16 = 104;
 const FLOAT: u16 = 105;
 const INVALID: u16 = 106;
+const UNION: u16 = 107;
+const UNION_NAME: u16 = 108;
 
 crate::strs!(static LEAVES = LEAF_LIST);
 const NLEAVES: u16 = LEAF_LIST.len() as u16;
@@ -602,82 +611,100 @@ fn char_body(b: &[u8], p: usize, unicode: bool) -> Option<(usize, bool)> {
     }
 }
 
-/// bat's format placeholder at `p`, a `{`: where it ends.
+/// A format string's placeholder at `p`, a `{`, as `std::fmt` reads one (X-219): where it ends.
 ///
-/// `\{ (\d+|name)? (: (.?[<>^])? [+-]? \#? 0? (\d\$?)? (\.(\d\$?|\*)?)? (\?|name)? )? \}`:
-/// a width or a precision of one digit only.
+/// `{ argument? (: spec)? blanks }`, the argument a number or a name.
 fn placeholder(b: &[u8], p: usize) -> Option<usize> {
-    let mut i = p + 1;
-    if b.get(i).is_some_and(u8::is_ascii_digit) {
-        i += b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
-    } else if let Some(e) = ident_end(b, i) {
-        i = e;
+    let mut i = argument_end(b, p + 1).unwrap_or(p + 1);
+    if b.get(i) == Some(&b':') {
+        i = spec_end(b, i + 1);
     }
-    match b.get(i) {
-        Some(b'}') => Some(i + 1),
-        Some(b':') => spec(b, i + 1),
-        _ => None,
+    i = skip_spaces(b, i);
+    (b.get(i) == Some(&b'}')).then_some(i + 1)
+}
+
+/// A placeholder's argument at `i`, a number or a name: where it ends.
+fn argument_end(b: &[u8], i: usize) -> Option<usize> {
+    let digits = b[i.min(b.len())..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    if digits > 0 {
+        return Some(i + digits);
+    }
+    ident_end(b, i)
+}
+
+/// A width or a precision at `i`, a number or an argument and its `$`: where it ends, `i` for
+/// none (a name without a `$` is the spec's type).
+fn count_end(b: &[u8], i: usize) -> usize {
+    match argument_end(b, i) {
+        Some(e) if b.get(e) == Some(&b'$') => e + 1,
+        Some(e) if b[i].is_ascii_digit() => e,
+        _ => i,
     }
 }
 
-/// A placeholder's spec at `i`, after its `:`, and its `}`: where they end. Each optional part
-/// is tried as the regex tries it, greedy first.
-fn spec(b: &[u8], i: usize) -> Option<usize> {
+/// A placeholder's spec at `i`, after its `:`: where it ends.
+///
+/// `(fill? [<^>])? [+-]? #? 0? width? (. precision)? type?`, the precision `*` too, the type
+/// `?`, `x?`, `X?` or a name.
+fn spec_end(b: &[u8], mut i: usize) -> usize {
     let at = |j: usize| b.get(j).copied();
     let align = |c: Option<u8>| matches!(c, Some(b'<' | b'>' | b'^'));
-    let mut fills = [None; 3];
-    if let Some(c) = at(i) {
-        let n = char_len(c);
-        if align(at(i + n)) {
-            fills[0] = Some(i + n + 1);
-        }
+    match at(i) {
+        // `{:}<br>`: a `}` is the placeholder's end, never a fill
+        Some(c) if c != b'}' && align(at(i + char_len(c))) => i += char_len(c) + 1,
+        c if align(c) => i += 1,
+        _ => {}
     }
-    if align(at(i)) {
-        fills[1] = Some(i + 1);
+    if matches!(at(i), Some(b'+' | b'-')) {
+        i += 1;
     }
-    fills[2] = Some(i);
-    for j in fills.into_iter().flatten() {
-        let mut j = j;
-        if matches!(at(j), Some(b'+' | b'-')) {
-            j += 1;
-        }
-        if at(j) == Some(b'#') {
-            j += 1;
-        }
-        let zeros = [(at(j) == Some(b'0')).then_some(j + 1), Some(j)];
-        for z in zeros.into_iter().flatten() {
-            let digit = at(z).is_some_and(|c| c.is_ascii_digit());
-            let widths = [
-                (digit && at(z + 1) == Some(b'$')).then_some(z + 2),
-                digit.then_some(z + 1),
-                Some(z),
-            ];
-            for w in widths.into_iter().flatten() {
-                let dot = at(w) == Some(b'.');
-                let digit = dot && at(w + 1).is_some_and(|c| c.is_ascii_digit());
-                let precisions = [
-                    (digit && at(w + 2) == Some(b'$')).then_some(w + 3),
-                    digit.then_some(w + 2),
-                    (dot && at(w + 1) == Some(b'*')).then_some(w + 2),
-                    dot.then_some(w + 1),
-                    Some(w),
-                ];
-                for r in precisions.into_iter().flatten() {
-                    let types = [
-                        (at(r) == Some(b'?')).then_some(r + 1),
-                        ident_end(b, r),
-                        Some(r),
-                    ];
-                    for t in types.into_iter().flatten() {
-                        if at(t) == Some(b'}') {
-                            return Some(t + 1);
-                        }
-                    }
-                }
-            }
-        }
+    if at(i) == Some(b'#') {
+        i += 1;
     }
-    None
+    // `0$` is a width, the first argument's
+    if at(i) == Some(b'0') && at(i + 1) != Some(b'$') {
+        i += 1;
+    }
+    i = count_end(b, i);
+    if at(i) == Some(b'.') {
+        i = if at(i + 1) == Some(b'*') {
+            i + 2
+        } else {
+            count_end(b, i + 1)
+        };
+    }
+    match at(i) {
+        Some(b'?') => i + 1,
+        Some(b'x' | b'X') if at(i + 1) == Some(b'?') => i + 2,
+        _ => ident_end(b, i).unwrap_or(i),
+    }
+}
+
+/// A lifetime's name at `p`, after its `'`: an identifier or `_`, where it ends.
+#[inline(always)]
+fn lifetime_end(b: &[u8], p: usize) -> Option<usize> {
+    // `_` before a word byte is an identifier's start
+    ident_end(b, p).or_else(|| (b.get(p) == Some(&b'_')).then_some(p + 1))
+}
+
+/// Whether a string a format macro may take starts at `p`: `"`, `r"`, `r#"`.
+fn opens_string(b: &[u8], p: usize) -> bool {
+    match b[p] {
+        b'"' => true,
+        b'r' => {
+            let h = b[p + 1..].iter().take_while(|&&c| c == b'#').count();
+            b.get(p + 1 + h) == Some(&b'"')
+        }
+        _ => false,
+    }
+}
+
+/// Whether the last byte before `p` on its line that isn't a blank is a `,`.
+fn after_comma(b: &[u8], p: usize) -> bool {
+    b[..p].iter().rev().find(|&&c| !is_space(c)) == Some(&b',')
 }
 
 /// `\s+for\s+` at `j`, the last `\s+` matching the line's `\n`.
@@ -826,7 +853,14 @@ const F_NEST_CURLY: u8 = 42;
 const F_MATCH_OP: u8 = 43;
 const F_MACRO_BODY: u8 = 44;
 const F_MACRO_TERM: u8 = 45;
-const _: () = assert!(F_MACRO_TERM < ATTRIBUTE);
+// a format macro's arguments before its format string (X-219), code as a group's: `assert!(`'s
+// one, `assert_eq!(`'s two, then [`F_GROUP`]
+const F_FMT_1: u8 = 46;
+const F_FMT_2: u8 = 47;
+/// `log`'s and `tracing`'s: any arguments (`target: "x"`, `%id`, `n = 1`) before the first that
+/// is a string.
+const F_LOG: u8 = 48;
+const _: () = assert!(F_LOG < ATTRIBUTE);
 /// A matcher's frame's closer, by its id less [`F_MATCHER`].
 const CLOSERS: [u8; 7] = *b")]}))]}";
 const _: () = assert!(F_NEST_CURLY - F_MATCHER == 6 && F_MATCHER_GROUP - F_MATCHER == 3);
@@ -883,8 +917,10 @@ const G_SUPPORT: u8 = 3;
 const G_ASKED: u8 = 4;
 /// A call SQL's may be ([`sql_call`]).
 const G_SQL: u8 = 5;
+/// A word that is a keyword by what follows it, else a name ([`Scan::contextual`]).
+const G_CONTEXT: u8 = 7;
 
-const N: usize = 139;
+const N: usize = 138;
 
 /// Every word the scan tells apart: its group, its leaf, and the previous-token byte it leaves.
 /// The item words first, so that their ids are small.
@@ -904,15 +940,15 @@ const LIST: [(&[u8], u8, u16, u8); N] = [
     (b"r", G_ASKED, 0, P_VALUE),
     (b"self", G_ASKED, 0, P_VALUE),
     (b"super", G_ASKED, 0, P_VALUE),
-    (b"format", G_ASKED, 0, P_VALUE),
-    (b"print", G_ASKED, 0, P_VALUE),
-    (b"println", G_ASKED, 0, P_VALUE),
-    (b"eprint", G_ASKED, 0, P_VALUE),
-    (b"eprintln", G_ASKED, 0, P_VALUE),
-    (b"write", G_ASKED, 0, P_VALUE),
-    (b"writeln", G_ASKED, 0, P_VALUE),
+    (b"async", G_CONTEXT, MODIFIER, P_OP),
+    (b"await", G_CONTEXT, CONTROL, P_VALUE),
+    (b"auto", G_CONTEXT, MODIFIER, P_OP),
+    (b"dyn", G_CONTEXT, MODIFIER, P_OP),
+    (b"gen", G_CONTEXT, MODIFIER, P_OP),
+    (b"raw", G_CONTEXT, MODIFIER, P_OP),
+    (b"safe", G_CONTEXT, MODIFIER, P_OP),
+    (b"union", G_CONTEXT, UNION, P_DEF_NAME),
     (b"as", G_KEYWORD, OPERATOR, P_COLON),
-    (b"alignof", G_KEYWORD, INVALID, P_OP),
     (b"abstract", G_KEYWORD, INVALID, P_OP),
     (b"break", G_KEYWORD, CONTROL, P_OP),
     (b"box", G_KEYWORD, OPERATOR, P_OP),
@@ -933,15 +969,11 @@ const LIST: [(&[u8], u8, u16, u8); N] = [
     (b"mut", G_KEYWORD, MODIFIER, 0xfe),
     (b"move", G_KEYWORD, MODIFIER, P_OP),
     (b"match", G_KEYWORD, CONTROL, P_OP),
-    (b"macro", G_KEYWORD, INVALID, P_OP),
-    (b"offsetof", G_KEYWORD, INVALID, P_OP),
+    (b"macro", G_KEYWORD, STORAGE, P_MACRO),
     (b"override", G_KEYWORD, INVALID, P_OP),
     (b"priv", G_KEYWORD, INVALID, P_OP),
-    (b"proc", G_KEYWORD, INVALID, P_OP),
-    (b"pure", G_KEYWORD, INVALID, P_OP),
     (b"ref", G_KEYWORD, MODIFIER, 0xfe),
     (b"static", G_KEYWORD, STORAGE, P_KEEP),
-    (b"sizeof", G_KEYWORD, INVALID, P_OP),
     (b"true", G_KEYWORD, LANGUAGE, P_VALUE),
     (b"typeof", G_KEYWORD, INVALID, P_OP),
     (b"use", G_KEYWORD, KEYWORD, P_OP),
@@ -950,7 +982,7 @@ const LIST: [(&[u8], u8, u16, u8); N] = [
     (b"virtual", G_KEYWORD, INVALID, P_OP),
     (b"where", G_KEYWORD, KEYWORD, P_OP),
     (b"while", G_KEYWORD, CONTROL, P_OP),
-    (b"yield", G_KEYWORD, INVALID, P_OP),
+    (b"yield", G_KEYWORD, CONTROL, P_SEP),
     (b"bool", G_PRIMITIVE, STORAGE, P_VALUE),
     (b"char", G_PRIMITIVE, STORAGE, P_VALUE),
     (b"f32", G_PRIMITIVE, STORAGE, P_VALUE),
@@ -984,6 +1016,9 @@ const LIST: [(&[u8], u8, u16, u8); N] = [
     (b"Fn", G_SUPPORT, SUPPORT_TYPE, P_VALUE),
     (b"FnMut", G_SUPPORT, SUPPORT_TYPE, P_VALUE),
     (b"FnOnce", G_SUPPORT, SUPPORT_TYPE, P_VALUE),
+    (b"AsyncFn", G_SUPPORT, SUPPORT_TYPE, P_VALUE),
+    (b"AsyncFnMut", G_SUPPORT, SUPPORT_TYPE, P_VALUE),
+    (b"AsyncFnOnce", G_SUPPORT, SUPPORT_TYPE, P_VALUE),
     (b"From", G_SUPPORT, SUPPORT_TYPE, P_VALUE),
     (b"Into", G_SUPPORT, SUPPORT_TYPE, P_VALUE),
     (b"Iterator", G_SUPPORT, SUPPORT_TYPE, P_VALUE),
@@ -1042,17 +1077,26 @@ const W_IMPL: u8 = id_of(b"impl");
 const W_MACRO_RULES: u8 = id_of(b"macro_rules");
 const W_SELF: u8 = id_of(b"self");
 const W_SUPER: u8 = id_of(b"super");
-const W_FORMAT: u8 = id_of(b"format");
-const W_EPRINTLN: u8 = id_of(b"eprintln");
-const W_WRITE: u8 = id_of(b"write");
-const W_WRITELN: u8 = id_of(b"writeln");
+const W_ASYNC: u8 = id_of(b"async");
+const W_AWAIT: u8 = id_of(b"await");
+const W_AUTO: u8 = id_of(b"auto");
+const W_DYN: u8 = id_of(b"dyn");
+const W_GEN: u8 = id_of(b"gen");
+const W_RAW: u8 = id_of(b"raw");
+const W_SAFE: u8 = id_of(b"safe");
+const W_UNION: u8 = id_of(b"union");
+const W_UNSAFE: u8 = id_of(b"unsafe");
+const W_EXTERN: u8 = id_of(b"extern");
+/// `Fn`, `FnMut`, `FnOnce` and the three `AsyncFn`s, in a row.
+const W_CALLABLE: u8 = id_of(b"Fn");
+const W_CALLABLE_LAST: u8 = id_of(b"AsyncFnOnce");
 const W_FOR: u8 = id_of(b"for");
 const W_REF: u8 = id_of(b"ref");
 const W_MUT: u8 = id_of(b"mut");
 const W_CONST: u8 = id_of(b"const");
 const W_AS: u8 = id_of(b"as");
 const W_WHERE: u8 = id_of(b"where");
-const _: () = assert!(W_FORMAT + 4 == W_EPRINTLN && W_WRITE + 1 == W_WRITELN);
+const _: () = assert!(W_CALLABLE + 5 == W_CALLABLE_LAST);
 
 const fn id_of(w: &[u8]) -> u8 {
     let mut i = 0;
@@ -1093,6 +1137,47 @@ static INFO: [(u8, u16, u8); N + 1] = {
     }
     t
 };
+
+/// The macros that take a format string (X-219), each with the frame its arguments open in. Read
+/// only at a `name!`, so that a variable's `error` or `info` costs nothing.
+static MACRO_LIST: [(&[u8], u8); 26] = [
+    (b"format", F_GROUP),
+    (b"format_args", F_GROUP),
+    (b"print", F_GROUP),
+    (b"println", F_GROUP),
+    (b"eprint", F_GROUP),
+    (b"eprintln", F_GROUP),
+    (b"panic", F_GROUP),
+    (b"unreachable", F_GROUP),
+    (b"todo", F_GROUP),
+    (b"unimplemented", F_GROUP),
+    (b"anyhow", F_GROUP),
+    (b"bail", F_GROUP),
+    (b"write", F_WRITE),
+    (b"writeln", F_WRITE),
+    (b"assert", F_FMT_1),
+    (b"debug_assert", F_FMT_1),
+    (b"ensure", F_FMT_1),
+    (b"assert_eq", F_FMT_2),
+    (b"assert_ne", F_FMT_2),
+    (b"debug_assert_eq", F_FMT_2),
+    (b"debug_assert_ne", F_FMT_2),
+    (b"error", F_LOG),
+    (b"warn", F_LOG),
+    (b"info", F_LOG),
+    (b"debug", F_LOG),
+    (b"trace", F_LOG),
+];
+const MACRO_NAMES: [&[u8]; 26] = {
+    let mut w: [&[u8]; 26] = [b""; 26];
+    let mut i = 0;
+    while i < 26 {
+        w[i] = MACRO_LIST[i].0;
+        i += 1;
+    }
+    w
+};
+static MACROS: Words<64, 26, { text_len(&MACRO_NAMES) }> = Words::new(&MACRO_NAMES);
 
 // --- bytes ----------------------------------------------------------------------------------
 
@@ -2018,6 +2103,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 _ => Some(if is_word(c) { word_end(b, p) } else { p + 1 }),
             },
             F_PSQL..=F_PSQL_LAST => self.sql_frame(p, c, top),
+            // most of its tokens are a group's
+            F_FMT_1 | F_FMT_2 | F_LOG => match c {
+                b')' | b',' | b';' | b'}' | b'"' | b'r' => self.format_turn(p, c, top),
+                _ => None,
+            },
             F_MACRO_BLOCK..=F_MACRO_TERM => Some(self.macro_turn(p, c, top)),
             _ => None,
         }
@@ -2096,6 +2186,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let b = self.b;
         let next = b.get(p + 1).copied();
         let comment = c == b'/' && matches!(next, Some(b'/' | b'*'));
+        // a const argument's block (`Words<4096, { N + 1 }, true>`) where an argument starts;
+        // after a value a `{` ends the generic (`if a<b {`)
+        if c == b'{' && self.prev == P_OP {
+            return Some(self.open_curly(p, top));
+        }
         if !IN_TYPE[usize::from(c)]
             || (c == b'-' && next != Some(b'>'))
             || (c == b';' && top != F_GENERIC_ARRAY)
@@ -2122,7 +2217,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.pop_code();
                 Some(self.tok(p, p + 1, GROUP_END))
             }
-            b';' => Some(self.tok(p, p + 1, SEPARATOR)),
+            b';' => {
+                self.prev = P_OP;
+                Some(self.tok(p, p + 1, SEPARATOR))
+            }
             b'[' => {
                 self.push_code(F_GENERIC_ARRAY);
                 Some(self.tok(p, p + 1, GROUP_BEGIN))
@@ -2210,7 +2308,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 self.tok(p, p + n, MODIFIER)
             }
-            b'\'' => match ident_end(b, p + 1) {
+            b'\'' => match lifetime_end(b, p + 1) {
                 Some(e) if b.get(e) != Some(&b'\'') => self.tok(p, e, LIFETIME),
                 // a const generic's character (`foo::<'x'>`): its brackets aren't the type's
                 _ => match self.character(p, p, true) {
@@ -2248,9 +2346,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             b'$' => return None,
             b'/' if matches!(next, Some(b'/' | b'*')) => return None,
-            // plain in a parameter's type, as bat's
-            b'-' if next == Some(b'>') && !ret && self.top() == F_PARAM_TYPE => p + 2,
-            b'-' if next == Some(b'>') && !ret => self.tok(p, p + 2, SEPARATOR),
+            // `fn(…)`'s and `Fn(…)`'s, as in a generic (X-206; bat's is plain in a parameter's)
+            b'-' if next == Some(b'>') => self.tok(p, p + 2, SEPARATOR_GENERIC),
             _ if ret => return self.end_type(p),
             b':' => self.tok(p, p + 1, SEPARATOR),
             _ => p + 1,
@@ -2471,8 +2568,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// A name `p..e` in a type (`top` the type frame, `F_RET_TYPE` for a return type's), with
-    /// `generic` a generic argument's: `ref`/`mut`/`const`, `fn(`, a path's segment, a name
-    /// before `<`, a primitive, `_`; in a generic a `support.type` word and `as`; else plain.
+    /// `generic` a generic argument's: `ref`/`mut`/`const`, `impl`, `dyn`, `for<`, `unsafe`,
+    /// `extern`, `fn(`, a path's segment, a name before `<`, a primitive, `_`, `Fn` and its
+    /// kin; in a generic any `support.type` word and `as`; else plain.
     #[inline(never)]
     fn type_name(&mut self, p: usize, e: usize, generic: bool, top: u8) -> usize {
         let b = self.b;
@@ -2492,6 +2590,16 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.prev = P_OP;
                 return self.tok(e, e + 1, META_GROUP_BEGIN);
             }
+            // before a bound or a function's type (X-206); `dyn::X` is a path
+            W_IMPL | W_DYN | W_UNSAFE | W_EXTERN if matches!(next, None | Some(b' ' | b'\t')) => {
+                let leaf = match id {
+                    W_IMPL => IMPL,
+                    W_EXTERN => KEYWORD,
+                    _ => MODIFIER,
+                };
+                return self.tok(p, e, leaf);
+            }
+            W_FOR if matches!(next, Some(b'<' | b' ')) => return self.tok(p, e, KEYWORD),
             _ => {}
         }
         let ident = is_ident(w);
@@ -2520,13 +2628,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if e - p == 1 && b[p] == b'_' {
             return self.tok(p, e, OPERATOR);
         }
-        if generic {
-            if group == G_SUPPORT {
-                return self.tok(p, e, SUPPORT_TYPE);
-            }
-            if id == W_AS {
-                return self.tok(p, e, OPERATOR);
-            }
+        if (generic && group == G_SUPPORT) || (W_CALLABLE..=W_CALLABLE_LAST).contains(&id) {
+            return self.tok(p, e, SUPPORT_TYPE);
+        }
+        if generic && id == W_AS {
+            return self.tok(p, e, OPERATOR);
         }
         e
     }
@@ -2543,13 +2649,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             _ => {}
         }
         if next == b'!' {
-            // a format macro's frames as its bare name's, else a macro's call
-            if id != 0
-                && INFO[usize::from(id)].0 == G_ASKED
-                && let Some(q) = self.asked(p, e, id, next)
-            {
-                return q;
-            }
             return self.macro_name(p, e, id, bits);
         }
         if id != 0 && INFO[usize::from(id)].0 == G_SQL && next == b'(' {
@@ -2632,9 +2731,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 return self.tok(p, e, leaf);
             }
-            if group == G_ASKED
-                && let Some(q) = self.asked(p, e, id, next)
-            {
+            let q = match group {
+                G_ASKED => self.asked(p, e, id, next),
+                G_CONTEXT => self.contextual(p, e, id, next),
+                _ => None,
+            };
+            if let Some(q) = q {
                 return q;
             }
         }
@@ -2741,9 +2843,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 W_IMPL => {
                     if prev == P_COLON {
-                        // `impl Trait` in a type: plain, as bat's
+                        // `impl Trait` in a type: the keyword, no head (X-206)
                         self.prev = P_OP;
-                        return e;
+                        return self.tok(p, e, IMPL);
                     }
                     self.push_code(F_IMPL);
                 }
@@ -2794,23 +2896,128 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 None
             }
-            W_FORMAT..=W_EPRINTLN | W_WRITE | W_WRITELN if next == b'!' => {
-                let s = skip_spaces(b, e + 1);
-                if b.get(s) != Some(&b'(') {
-                    return None;
+            _ => None,
+        }
+    }
+
+    /// A format macro's `(` at `s`: its arguments opened in their `frame` ([`MACRO_LIST`]).
+    #[inline(always)]
+    fn format_macro(&mut self, s: usize, frame: u8) -> usize {
+        self.push_code(frame);
+        self.prev = match frame {
+            F_GROUP | F_LOG => P_FMT,
+            F_WRITE => P_OP,
+            _ => P_OPEN,
+        };
+        self.tok(s, s + 1, META_GROUP_BEGIN)
+    }
+
+    /// A format macro's arguments before its format string at `p` ([`F_FMT_1`], [`F_FMT_2`],
+    /// [`F_LOG`]): their own `,` and `)`, the string found; else `None`, the token a group's.
+    #[inline(never)]
+    fn format_turn(&mut self, p: usize, c: u8, top: u8) -> Option<usize> {
+        let b = self.b;
+        match c {
+            b')' => {
+                self.pop_code();
+                self.prev = P_VALUE;
+                Some(self.tok(p, p + 1, META_GROUP_END))
+            }
+            b',' => {
+                self.prev = P_FMT;
+                match top {
+                    F_FMT_1 => self.set_top(F_GROUP),
+                    F_FMT_2 => {
+                        self.set_top(F_FMT_1);
+                        self.prev = P_SEP;
+                    }
+                    _ => {}
                 }
-                self.tok(p, e + 1, SUPPORT_MACRO);
-                if id >= W_WRITE {
-                    self.push_code(F_WRITE);
-                    self.prev = P_OP;
-                } else {
-                    self.push_code(F_GROUP);
+                Some(self.tok(p, p + 1, SEPARATOR))
+            }
+            // no argument holds these outside its brackets: the `)` was a generic's no `>` closed
+            // (`assert!(a<b);`)
+            b';' | b'}' => {
+                self.pop_code();
+                Some(p)
+            }
+            b'"' | b'r' if top != F_FMT_2 && opens_string(b, p) => {
+                // the `,` before it such a generic's too (`assert!(a<b, "…")`)
+                let taken = self.prev == P_OP && after_comma(b, p);
+                if self.prev == P_FMT || taken {
+                    self.set_top(F_GROUP);
                     self.prev = P_FMT;
                 }
-                Some(self.tok(s, s + 1, META_GROUP_BEGIN))
+                None
             }
             _ => None,
         }
+    }
+
+    /// A word that is a keyword by its place, at `p..e` before `next` (X-219): `None` where it is
+    /// a name as any (a function's, a field's, `rng.gen()`, `let raw = …`).
+    #[inline(never)]
+    fn contextual(&mut self, p: usize, e: usize, id: u8, next: u8) -> Option<usize> {
+        let b = self.b;
+        let (_, leaf, after) = INFO[usize::from(id)];
+        let dotted = p > 0 && b[p - 1] == b'.' && (p < 2 || b[p - 2] != b'.');
+        if id == W_AWAIT {
+            return dotted.then(|| {
+                self.prev = after;
+                self.tok(p, e, leaf)
+            });
+        }
+        let prev = self.prev;
+        if dotted
+            || matches!(prev, P_FN | P_STRUCT | P_ENUM | P_TRAIT)
+            || matches!(prev, P_TYPE | P_MOD | P_MACRO)
+            || !matches!(next, 0 | b' ' | b'\t' | b'{' | b'|')
+        {
+            return None;
+        }
+        let s = skip_spaces(b, e);
+        let c = b.get(s).copied().unwrap_or(0);
+        let word = if ident_starts(b, s) {
+            &b[s..name_end(b, s)]
+        } else {
+            b""
+        };
+        let keyword = match id {
+            W_ASYNC => matches!(c, 0 | b'{' | b'|' | b'$') || !word.is_empty(),
+            W_DYN => matches!(c, 0 | b'\'' | b'(' | b'?' | b'$' | b':') || !word.is_empty(),
+            W_AUTO => word == b"trait",
+            W_SAFE => matches!(word, b"fn" | b"static" | b"extern"),
+            W_RAW => p > 0 && b[p - 1] == b'&' && matches!(word, b"const" | b"mut"),
+            // `gen {` where an expression starts, not after `if` or `match`
+            W_GEN => {
+                matches!(word, b"fn" | b"move")
+                    || (c == b'{'
+                        && (matches!(prev, P_START | P_SEP | P_OPEN)
+                            || b[..p].trim_ascii_end().ends_with(b"async")))
+            }
+            W_UNION => return self.union_head(p, e, s),
+            _ => false,
+        };
+        keyword.then(|| {
+            self.prev = after;
+            self.tok(p, e, leaf)
+        })
+    }
+
+    /// `union` at `p..e` and the word at `s`: an item's head where a name and then its generics,
+    /// its body or the line's end follow, read as a struct's.
+    fn union_head(&mut self, p: usize, e: usize, s: usize) -> Option<usize> {
+        let b = self.b;
+        let variable = b.get(s) == Some(&b'$');
+        let m = ident_end(b, s + usize::from(variable))?;
+        let t = skip_spaces(b, m);
+        if s == e || !(matches!(b.get(t), None | Some(b'{' | b'<')) || has(b, t, b"where")) {
+            return None;
+        }
+        self.tok(p, e, UNION);
+        self.push_code(F_STRUCT_HEAD);
+        self.prev = P_DEF_NAME;
+        Some(self.tok(s, m, if variable { VARIABLE } else { UNION_NAME }))
     }
 
     /// `name!` at `p..e`: a macro's call where a bracket follows.
@@ -2826,7 +3033,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 if id != 0 && INFO[usize::from(id)].0 == G_SQL {
                     self.sql_name(p, e);
                 }
-                self.tok(p, e + 1, SUPPORT_MACRO)
+                self.tok(p, e + 1, SUPPORT_MACRO);
+                match MACROS.get(&b[p..e]) {
+                    0 => e + 1,
+                    m => self.format_macro(s, MACRO_LIST[usize::from(m) - 1].1),
+                }
             }
             Some(b'(' | b'[' | b'{') if lower(b[p], bits) => self.tok(p, e + 1, SUPPORT_MACRO),
             _ => self.plain_name(p, e, bits),
@@ -2962,7 +3173,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     fn less(&mut self, p: usize) -> usize {
         let b = self.b;
         let generic = (p > 0 && NAME[usize::from(b[p - 1])])
-            || matches!(self.prev, P_SEP | P_PATH | P_COLON | P_FN_NAME | P_DEF_NAME);
+            || matches!(
+                self.prev,
+                P_SEP | P_PATH | P_COLON | P_FN_NAME | P_DEF_NAME | P_FMT
+            );
         if generic {
             return self.open_generic(p);
         }
@@ -3061,7 +3275,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// operator, `move`, `&`, `[`, a keyword that takes an expression: no left operand there),
     /// else an operator.
     fn pipe(&mut self, p: usize) -> usize {
-        if matches!(self.prev, P_OP | P_SEP | P_OPEN | P_COLON | P_PARAMS_END) {
+        if matches!(
+            self.prev,
+            P_OP | P_SEP | P_OPEN | P_COLON | P_PARAMS_END | P_FMT
+        ) {
             return self.open_closure(p);
         }
         self.prev = P_OP;
@@ -3162,6 +3379,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         // a decimal's digits to a byte that is no number's: the integer alone
         let r = digits_end(b, p, |c| c.is_ascii_digit());
         match b.get(r) {
+            // a tuple's field (`t.0.1`), not a float; `0..1.5` keeps its
+            Some(b'.') if p > 0 && b[p - 1] == b'.' && (p < 2 || b[p - 2] != b'.') => {
+                return self.tok(p, r, DECIMAL);
+            }
             Some(&c) if c == b'.' || is_word(c) => {}
             _ => return self.tok(p, r, DECIMAL),
         }
@@ -3180,7 +3401,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// A `'` at `p`: a label, a lifetime, a character, or an operator.
     fn quote(&mut self, p: usize) -> usize {
         let b = self.b;
-        if let Some(e) = ident_end(b, p + 1) {
+        if let Some(e) = lifetime_end(b, p + 1) {
             let s = skip_spaces(b, e);
             if b.get(s) == Some(&b':') && b.get(s + 1) != Some(&b':') {
                 self.tok(p, e, LABEL);
@@ -3282,8 +3503,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     }
                     return Some(end);
                 }
-                if b.get(r + 1) != Some(&b'.') {
-                    return Some(self.tok(p, r + 1, FLOAT));
+                match b.get(r + 1) {
+                    Some(b'.') => {}
+                    // an integer's method (`1.max(2)`)
+                    Some(&c) if is_word(c) => return Some(self.tok(p, r, DECIMAL)),
+                    _ => return Some(self.tok(p, r + 1, FLOAT)),
                 }
             }
             if suffix(r, b"f32") || suffix(r, b"f64") {
@@ -4768,6 +4992,201 @@ mod tests {
                 of(&[line])
             );
         }
+    }
+
+    /// Words that are keywords by their place (X-219): `async`, `.await`, `union`, `auto trait`,
+    /// `safe`, `gen`, `&raw const`; each a plain name elsewhere, and none marked invalid.
+    #[test]
+    fn contextual_keywords() {
+        const MODIFIER: &str = "storage.modifier.rust";
+        const CONTROL: &str = "keyword.control.rust";
+        for (line, word, scope) in [
+            ("pub async fn f() {}", "async", MODIFIER),
+            ("let a = async move { 1 };", "async", MODIFIER),
+            ("spawn(async {", "async", MODIFIER),
+            ("let a = b().await?;", "await", CONTROL),
+            ("    .await;", "await", CONTROL),
+            ("pub unsafe auto trait Send {}", "auto", MODIFIER),
+            ("pub safe fn abs(x: i32) -> i32;", "safe", MODIFIER),
+            ("let a = &raw const b;", "raw", MODIFIER),
+            ("let a = gen { yield 1; };", "gen", MODIFIER),
+            ("let a = gen { yield 1; };", "yield", CONTROL),
+            ("let a: &dyn Any = b;", "dyn", MODIFIER),
+            ("pub macro m($x:expr) {}", "macro", "storage.type.rust"),
+            ("pub macro m($x:expr) {}", "m", "entity.name.macro.rust"),
+            (
+                "pub union U<T> { a: T }",
+                "union",
+                "storage.type.union.rust",
+            ),
+            ("pub union U<T> { a: T }", "U", "entity.name.union.rust"),
+            ("pub union U<T> { a: T }", "a", "variable.other.member.rust"),
+        ] {
+            has(&[line], word, scope);
+        }
+        // an `async` closure's `|` opens its parameters
+        has(&["f(async |x| x)"], "x", "variable.parameter.rust");
+        for line in [
+            "let (await, async, union, auto) = (gen, raw, safe, dyn);",
+            "if gen { }",
+            "let raw = 1; raw.a; let proc = pure;",
+            "let u = a.union; sizeof == alignof",
+        ] {
+            let got = of(&[line]);
+            assert!(
+                !got.iter().any(|(t, s)| {
+                    s.contains("invalid")
+                        || t != "let" && t != "if" && t.starts_with(|c: char| c.is_alphabetic())
+                }),
+                "{line}: {got:#?}"
+            );
+        }
+        has(&["rng.gen()"], "gen", "support.function.rust");
+        has(
+            &["fn union(a: u8) {}"],
+            "union",
+            "entity.name.function.rust",
+        );
+        has(&["a.union(&b)"], "union", "support.function.rust");
+    }
+
+    /// `impl`, `dyn`, `for<…>`, `unsafe extern` and `Fn(…) -> T` in a type read as inside a
+    /// generic (X-206), in a parameter, a field, a result and a `where`.
+    #[test]
+    fn bounds_and_function_types() {
+        let types = [
+            "fn f(g: impl Fn(u8) -> bool) {}",
+            "fn f(g: Box<impl Fn(u8) -> bool>) {}",
+            "fn f() -> impl Fn(u8) -> bool {}",
+            "struct S { g: impl Fn(u8) -> bool }",
+        ];
+        for line in types {
+            has(&[line], "impl", "storage.type.impl.rust");
+            has(&[line], "Fn", "support.type.rust");
+            has(&[line], "->", "punctuation.separator.generic.rust");
+            has(&[line], "bool", "storage.type.rust");
+            // no impl's head opened
+            assert!(
+                !of(&[line])
+                    .iter()
+                    .any(|(_, s)| s.contains("entity.name.impl"))
+            );
+        }
+        has(
+            &["fn f<G>(g: G) where for<'a> G: FnMut(&'a T) -> u8 {}"],
+            "FnMut",
+            "support.type.rust",
+        );
+        let l = ["fn f(g: &dyn for<'a> Fn(&'a u8), h: unsafe extern \"C\" fn()) {}"];
+        has(&l, "dyn", "storage.modifier.rust");
+        has(&l, "for", "keyword.other.rust");
+        has(&l, "unsafe", "storage.modifier.rust");
+        has(&l, "extern", "keyword.other.rust");
+        has(&l, "h", "variable.parameter.rust");
+    }
+
+    /// A `{…}` argument keeps its generic open (X-206), whose `>` is no comparison; after a
+    /// value a `{` ends what was read as one.
+    #[test]
+    fn const_arguments() {
+        for line in [
+            "static W: Words<4096, N, { text_len(&W) }, true> = 1;",
+            "f::<{ A > B }>(x)",
+            "impl T<[u8; { N }]> for U {}",
+        ] {
+            has(&[line], ">", "punctuation.definition.generic.end.rust");
+        }
+        let l = ["if a<b { c > d }"];
+        has(&l, ">", "keyword.operator.comparison.rust");
+    }
+
+    /// Placeholders as `std::fmt` has them, in every formatting macro's format string alone
+    /// (X-219).
+    #[test]
+    fn placeholders() {
+        const PLACE: &str = "string.quoted.double.rust constant.other.placeholder.rust";
+        for p in [
+            "{}",
+            "{0}",
+            "{x}",
+            "{:?}",
+            "{:#?}",
+            "{:x?}",
+            "{:<30}",
+            "{:#010x}",
+            "{:>width$}",
+            "{:.prec$}",
+            "{0:>1$.2$}",
+            "{:-^+08.3e}",
+            "{:.*}",
+            "{:0$}",
+            "{x:}",
+            "{x }",
+        ] {
+            let line = format!("println!(\"a {p} b\")");
+            has(&[&line], p, PLACE);
+        }
+        for p in ["{x.y}", "{:<<<}", "{a b}", "{"] {
+            let line = format!("println!(\"a {p} b\")");
+            let got = of(&[&line]);
+            assert!(!got.iter().any(|(_, s)| s == PLACE), "{line}: {got:#?}");
+        }
+        // a `}` is no fill
+        has(&["println!(\"{:}<br>\")"], "{:}", PLACE);
+        // the placeholders each call has: its format string's
+        for (line, want) in [
+            ("panic!(\"{a}\")", &["{a}"][..]),
+            ("std::unreachable!(\"{a}\", \"{b}\")", &["{a}"]),
+            ("assert!(f(a, \"{b}\"), \"{c}\", \"{d}\")", &["{c}"]),
+            ("assert!(a<b, \"{c}\")", &["{c}"]),
+            ("assert_eq!(a, \"{b}\", \"{c}\")", &["{c}"]),
+            ("debug_assert_ne!(f::<A, B>(), \"{b}\")", &[]),
+            (
+                "info!(target: \"{a}\", b = \"{b}\", %c, \"{d}\", \"{e}\")",
+                &["{d}"],
+            ),
+            ("log::warn!(\"{a}\")", &["{a}"]),
+            ("ensure!(a, B::C); bail!(\"{d}\")", &["{d}"]),
+            ("assert!(a<b); f(c, \"{d}\")", &[]),
+            ("let error = 1; f(error, \"{a}\"); vec![\"{b}\"]", &[]),
+        ] {
+            let got = of(&[line]);
+            let got: Vec<&str> = got
+                .iter()
+                .filter(|(_, s)| s == PLACE)
+                .map(|(t, _)| t.as_str())
+                .collect();
+            assert_eq!(got, want, "{line}");
+        }
+        // over lines, a comment between
+        has(
+            &["error!(", "    a = 1, // b", "    \"{c}\","],
+            "{c}",
+            PLACE,
+        );
+    }
+
+    /// `'_` a lifetime (X-219), `'_'` a character; an integer before a method, a tuple's fields.
+    #[test]
+    fn lifetimes_and_integers() {
+        const LIFETIME: &str = "storage.modifier.lifetime.rust";
+        for line in [
+            "fn f(a: B<'_>) {}",
+            "impl A for B<'_> {}",
+            "let a: B<'_> = c;",
+            "impl A for &'_ B {}",
+        ] {
+            has(&[line], "'_", LIFETIME);
+        }
+        has(&["let a = '_';"], "_", "string.quoted.single.rust");
+        const INT: &str = "constant.numeric.integer.decimal.rust";
+        const FLOAT: &str = "constant.numeric.float.rust";
+        has(&["1.max(2)"], "1", INT);
+        has(&["1.max(2)"], "max", "support.function.rust");
+        has(&["t.0.1"], "0", INT);
+        has(&["t.0.1"], "1", INT);
+        has(&["0..1.5"], "1.5", FLOAT);
+        has(&["let a = 1.;"], "1.", FLOAT);
     }
 
     /// A `|` after a value stays an operator: after a name, a closer, `?`, a generic's `>`, and

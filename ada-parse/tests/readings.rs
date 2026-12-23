@@ -330,6 +330,14 @@ fn rust() {
         "fn g<T>(\n",
         "    a: impl Iterator<Item = u8>,\n",
         ") -> Box<dyn Fn() -> u8 + Send> where T: Default {}\n",
+        "pub async fn h(k: &dyn for<'a> Fn(&'a u8) -> u8) -> impl Fn(u8) -> u8 + '_ {\n",
+        "    let a = b.await?; spawn(async move { c.0.1.max(1.max(2)) }); rng.gen(); &raw const a;\n",
+        "    assert_eq!(a, \"{b}\", \"{c:#010x} {:>w$.p$}\", d); assert!(a<b, \"{}\", c);\n",
+        "    log::info!(target: \"{a}\", b = \"{b}\", \"{c:x?}\", d); anyhow::bail!(\"{a:<30}\");\n",
+        "    let w: Words<4096, { text_len(&W) }, true> = proc(pure);\n",
+        "}\n",
+        "pub union U { a: u8, b: unsafe extern \"C\" fn(u8) -> u8 }\n",
+        "unsafe extern \"C\" { safe fn abs(x: i32) -> i32; }\n",
     );
     readings("rust", Lang::Rust, text);
 }
@@ -3343,6 +3351,15 @@ fn swift() {
         "let d = __FILE__ + __LINE__\n",
         "#endif\n",
         "/* block */ let w = 2 // trailing\n",
+        "public actor A { nonisolated(unsafe) var a = 3.14; associatedtype B }\n",
+        "func f(_ x: some View, y: borrowing T) async throws -> any P where T: Q {\n",
+        "    async let z = try await g(0x1p-2, t.0.1, 1...5, -2.5e-3)\n",
+        "    queue.async { any in any.x }\n",
+        "}\n",
+        "public macro m<T>(_ v: T) = #externalMacro(module: \"M\", type: \"S\")\n",
+        "indirect enum F { case a }\n",
+        "#elseif os(iOS)\n",
+        "if #available(iOS 13.0, *) { h(#selector(i), #line) }\n",
     );
     readings("swift", Lang::Swift, text);
 }
@@ -3838,6 +3855,8 @@ fn dockerfile_examples() {
         "FROM x\nShell [\"a\"]\nvolume /x\nUSER\nlabel\texpose 1\nENTRYPOINT\nMAINTAINERS x\nWORKDIR\tx\n",
         "",
         "\n\n",
+        "    env a=b \\\n    && c\nWORKDIR /x\nRUN a \"b\nMAINTAINER John O'Brien\nCOPY --link --from=c d e\n",
+        "FROM --platform=$BUILDPLATFORM golang:1.22 AS build\n  from x\n",
     ];
     readings_of("dockerfile_examples", Lang::Dockerfile, &blocks);
 }

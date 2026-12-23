@@ -3,8 +3,13 @@
 //! bytes: a comment, an instruction (its arguments then run to a line's end that isn't
 //! continued by `\`, blanks after it or not, and an instruction alone on its line ends with it,
 //! as Docker reads them: X-116), `FROM`, or text bat marks `invalid`. A string left open at a line's end
-//! turns the next line `invalid`, as bat's does. bat's `Dockerfile (with bash)`, which colors
-//! `RUN` as shell, is a syntax of its own that no file name selects, and stays on syntect.
+//! ends with its instruction (X-221; bat's turns the next line `invalid`). bat's `Dockerfile
+//! (with bash)`, which colors `RUN` as shell, is a syntax of its own that no file name selects,
+//! and stays on syntect.
+//!
+//! A text needs no `FROM` (X-221): an instruction in capitals opens the instructions too, so a
+//! diff's hunk and a fence of a few lines are colored (bat's grammar reads only comments, `ARG`
+//! and `FROM` before the first `FROM`).
 //!
 //! **Here-documents** (BuildKit's, Dockerfile 1.4; X-105, ada's own: bat has none and reads
 //! their bodies as instructions or `invalid`): `<<EOF`, `<<-EOF` (tabs before the closer) and a
@@ -97,18 +102,16 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
 /// The context open at the scan's place: the top of bat's stack.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ctx {
-    /// `main`, before the first `FROM`: comments, `ARG` and `FROM` only.
+    /// `main`, before the first `FROM` or instruction ([`opens_body`]): a line that is neither
+    /// is plain, as the rest of a `RUN` a diff's hunk starts in.
     Main,
-    /// `body`, which each `FROM` pushes and nothing pops.
+    /// `body`, which the first `FROM` or instruction opens and nothing closes.
     Body,
     /// `args`: an instruction's arguments, to a line's end that isn't continued.
     Args,
     /// A string in the arguments, `"` or `'`.
     Double,
     Single,
-    /// `invalid`, where a string left open at a line's end set it: the next line that starts
-    /// with something other than an ASCII capital is `invalid`.
-    Invalid,
 }
 
 // The state's word: the open context in bits 0–3, an instruction's here-document class in 4–5
@@ -173,7 +176,6 @@ fn line_on<K: Sink>(b: &[u8], state: &mut State, out: &mut To<'_, '_, K>) {
         2 => Ctx::Args,
         3 => Ctx::Double,
         4 => Ctx::Single,
-        5 => Ctx::Invalid,
         _ => Ctx::Main,
     };
     let mut inst = word >> INST_SHIFT & 3;
@@ -182,10 +184,10 @@ fn line_on<K: Sink>(b: &[u8], state: &mut State, out: &mut To<'_, '_, K>) {
     // patterns can match
     let p = match ctx {
         Ctx::Main | Ctx::Body => {
-            if comment(b, out) {
+            if b.is_empty() || comment(b, out) {
                 return save(state, ctx, inst);
             }
-            if ctx == Ctx::Body
+            if (ctx == Ctx::Body || opens_body(b))
                 && let Some((e, i)) = directive(b, out)
             {
                 ctx = Ctx::Args;
@@ -197,12 +199,10 @@ fn line_on<K: Sink>(b: &[u8], state: &mut State, out: &mut To<'_, '_, K>) {
                 }
                 e
             } else {
-                if ctx == Ctx::Main && arg(b) {
-                    out.push(0, 4.min(b.len()), KEYWORD);
+                if from(b, out) {
+                    ctx = Ctx::Body;
                 } else if ctx == Ctx::Body && invalid(b) {
                     out.push(0, b.len(), INVALID);
-                } else if from(b, out) {
-                    ctx = Ctx::Body;
                 }
                 return save(state, ctx, inst);
             }
@@ -219,13 +219,6 @@ fn line_on<K: Sink>(b: &[u8], state: &mut State, out: &mut To<'_, '_, K>) {
             return save(state, ctx, inst);
         }
         Ctx::Args | Ctx::Double | Ctx::Single => 0,
-        Ctx::Invalid => {
-            if invalid(b) {
-                out.push(0, b.len(), INVALID);
-                ctx = Ctx::Body;
-            }
-            return save(state, ctx, inst);
-        }
     };
     // the line's openers queue their labels in the state, [`HD_TEXT`]'s way
     let ctx = args(b, p, ctx, inst, state, out);
@@ -491,9 +484,9 @@ fn args<K: Sink>(
         };
         let k = crate::prim::find_in(b, p, b.len(), [b'\\', quote]);
         let Some(k) = (k < b.len()).then_some(k) else {
-            // `\n` sets `invalid`
+            // the instruction ends with its line, and the string with it (X-221)
             out.push(p, b.len(), DOUBLE + single);
-            return Ctx::Invalid;
+            return Ctx::Body;
         };
         out.push(p, k, DOUBLE + single);
         if b[k] == quote {
@@ -530,7 +523,6 @@ fn save(state: &mut State, ctx: Ctx, inst: u64) {
         Ctx::Args => 2,
         Ctx::Double => 3,
         Ctx::Single => 4,
-        Ctx::Invalid => 5,
     };
     state.set_word(inst << INST_SHIFT | ctx);
 }
@@ -700,8 +692,8 @@ fn directive<K: Sink>(b: &[u8], out: &mut To<'_, '_, K>) -> Option<(usize, u64)>
     }
 }
 
-/// `^\s*((?i:(onbuild)\s+)?(?i:copy))(?:\s+--from=(\S+))?\s`: caps 1 the keyword, 2 `onbuild`,
-/// 3 the stage.
+/// `^\s*((?i:(onbuild)\s+)?(?i:copy))(?:(?:\s+--\S+)*?\s+--from=(\S+))?\s`: caps 1 the keyword,
+/// 2 `onbuild`, 3 the stage, after other flags too (`--link`, X-221; bat's right after `COPY`).
 fn copy<K: Sink>(b: &[u8], out: &mut To<'_, '_, K>) -> Option<usize> {
     let q = spaces(b, 0);
     let (kw_end, onbuild) = match word_at(b, q, b"onbuild") {
@@ -726,9 +718,12 @@ fn copy<K: Sink>(b: &[u8], out: &mut To<'_, '_, K>) -> Option<usize> {
             out.push(q, kw_end, KEYWORD);
         }
     };
-    let s = spaces(b, kw_end);
+    let mut s = spaces(b, kw_end);
+    while s > kw_end && b[s..].starts_with(b"--") && !b[s..].starts_with(b"--from=") {
+        s = spaces(b, word_end(b, s));
+    }
     if s > kw_end && b.get(s..s + 7) == Some(b"--from=") {
-        let e = s + 7 + b[s + 7..].iter().take_while(|&&c| !is_space(c)).count();
+        let e = word_end(b, s + 7);
         if e > s + 7 && space_at(b, e) {
             keyword(out);
             out.push(s + 7, e, STAGE);
@@ -741,22 +736,27 @@ fn copy<K: Sink>(b: &[u8], out: &mut To<'_, '_, K>) -> Option<usize> {
     })
 }
 
-/// `^(?i:(from))\s+[^\s:@]+(?:[:@](\S+))?(?:\s+(?i:(as))\s+(\S+))?`: caps 1 `from`, 2 the tag
-/// or digest, 3 `as`, 4 the stage.
+/// `^\s*(?i:(from))(?:\s+--\S+)*\s+[^\s:@]+(?:[:@](\S+))?(?:\s+(?i:(as))\s+(\S+))?`: caps 1 `from`,
+/// 2 the tag or digest, 3 `as`, 4 the stage; its flags (`--platform=…`) and blanks before it are
+/// Docker's reading (X-221), not bat's.
 fn from<K: Sink>(b: &[u8], out: &mut To<'_, '_, K>) -> bool {
-    if !word_at(b, 0, b"from") {
+    let q = spaces(b, 0);
+    if !word_at(b, q, b"from") {
         return false;
     }
-    let image = spaces(b, 4);
+    let mut image = spaces(b, q + 4);
+    while image > q + 4 && b[image..].starts_with(b"--") {
+        image = spaces(b, word_end(b, image));
+    }
     let e = image
         + b[image..]
             .iter()
             .take_while(|&&c| !is_space(c) && c != b':' && c != b'@')
             .count();
-    if image == 4 || e == image {
+    if image == q + 4 || e == image {
         return false;
     }
-    out.push(0, 4, KEYWORD);
+    out.push(q, q + 4, KEYWORD);
     let mut end = e;
     if b.get(e).is_some_and(|&c| c == b':' || c == b'@') {
         let t = e + 1 + b[e + 1..].iter().take_while(|&&c| !is_space(c)).count();
@@ -782,9 +782,19 @@ fn invalid(b: &[u8]) -> bool {
     b.first().is_some_and(|c| !c.is_ascii_uppercase())
 }
 
-/// `^(?i:arg)\s`
-fn arg(b: &[u8]) -> bool {
-    word_at(b, 0, b"arg") && space_at(b, 3)
+/// Whether an instruction may start the text at this line, no `FROM` above it: in capitals, since
+/// a hunk may start in a `RUN`'s shell (`env A=b \`), or `ARG` in any case, which a file's first
+/// `FROM` may follow.
+fn opens_body(b: &[u8]) -> bool {
+    let q = spaces(b, 0);
+    b.get(q..q + 2)
+        .is_some_and(|w| w.iter().all(u8::is_ascii_uppercase))
+        || word_at(b, 0, b"arg")
+}
+
+/// Where the word at `at` ends, at a blank or the line's end.
+fn word_end(b: &[u8], at: usize) -> usize {
+    at + b[at..].iter().take_while(|&&c| !is_space(c)).count()
 }
 
 /// The length of the character at `i`, a valid UTF-8 line's.
@@ -898,6 +908,80 @@ mod tests {
         // a `\` with text after it is an escape, the arguments ending with the line
         let got = leaves(&["FROM x", "RUN a \\ b", "COPY a b"]);
         assert!(has(&got[2], "COPY", KW), "{got:?}");
+    }
+
+    /// A hunk or a fence without a `FROM` (X-221): an instruction in capitals opens the
+    /// instructions; the shell a hunk starts in stays plain, never an instruction or `invalid`.
+    #[test]
+    fn instructions_need_no_from() {
+        const KW: &str = "keyword.control.dockerfile";
+        let got = leaves(&[
+            "    env A=b \\",
+            "    && run \"x\"",
+            "",
+            "WORKDIR /x",
+            "RUN a \\",
+            "  && b",
+            "COPY c d",
+            "oops",
+        ]);
+        assert!(got[..3].iter().all(Vec::is_empty), "{got:?}");
+        assert!(has(&got[3], "WORKDIR ", KW), "{got:?}");
+        assert!(has(&got[4], "RUN ", KW), "{got:?}");
+        assert!(got[5].is_empty(), "{got:?}");
+        assert!(has(&got[6], "COPY", KW), "{got:?}");
+        assert!(has(&got[7], "oops", "invalid"), "{got:?}");
+        // prose, and an `ARG` before the `FROM` that uses it, in any case
+        let got = leaves(&["Run the image", "arg V=\"1\"", "from x:$V as b", "run y"]);
+        assert!(got[0].is_empty(), "{got:?}");
+        assert!(has(&got[1], "arg ", KW), "{got:?}");
+        assert!(
+            has(&got[1], "1", "string.quoted.double.dockerfile"),
+            "{got:?}"
+        );
+        assert!(has(&got[2], "from", KW), "{got:?}");
+        assert!(has(&got[2], "b", "variable.stage-name"), "{got:?}");
+        assert!(has(&got[3], "run ", KW), "{got:?}");
+    }
+
+    /// A quote its instruction leaves open ends with it, as Docker ends an instruction with its
+    /// line (X-221); over a `\` it goes on.
+    #[test]
+    fn an_open_quote_ends_with_its_instruction() {
+        const KW: &str = "keyword.control.dockerfile";
+        let got = leaves(&[
+            "FROM x",
+            "MAINTAINER John O'Brien",
+            "RUN echo \"a",
+            "RUN echo \"b \\",
+            "  c\" d",
+            "USER me",
+        ]);
+        for i in [1, 2, 3, 5] {
+            assert!(got[i].iter().any(|(_, s)| s == KW), "line {i}: {got:?}");
+        }
+        assert!(
+            has(&got[4], "  c", "string.quoted.double.dockerfile"),
+            "{got:?}"
+        );
+    }
+
+    /// `FROM`'s flags aren't its image, and `COPY`'s stage is found past other flags (X-221).
+    #[test]
+    fn flags_before_an_image_and_a_stage() {
+        let got = leaves(&[
+            "FROM --platform=$BUILDPLATFORM golang:1.22 AS build",
+            "COPY --link --chown=a:b --from=build /x /y",
+            "COPY --link a b",
+        ]);
+        assert!(
+            has(&got[0], "1.22", "entity.name.enum.tag-digest"),
+            "{got:?}"
+        );
+        assert!(has(&got[0], "AS", "keyword.control.dockerfile"), "{got:?}");
+        assert!(has(&got[0], "build", "variable.stage-name"), "{got:?}");
+        assert!(has(&got[1], "build", "variable.stage-name"), "{got:?}");
+        assert_eq!(got[2].len(), 1, "{got:?}");
     }
 
     /// Bodies of text (`COPY`'s, `ADD`'s, a `RUN` command's stdin) in the openers' order, a
