@@ -88,7 +88,9 @@ pub fn draw(g: &Gantt, avail: usize, lines: Lines) -> Option<Drawn> {
     let header = row..row + 2;
     let axis = row + 1;
     let bottom = axis + g.rows.len();
-    canvas.grow(bottom + 1);
+    if !canvas.grow(bottom + 1) {
+        return None;
+    }
     canvas.hline(
         axis,
         left,

@@ -6,7 +6,7 @@
 
 use unicode_width::UnicodeWidthChar;
 
-use super::Text;
+use super::{MAX_CELLS, Text};
 use crate::doc::InlineStyle;
 use crate::theme::StyleKey;
 
@@ -135,6 +135,7 @@ pub struct Found {
 pub struct Canvas {
     width: usize,
     cells: Vec<Cell>,
+    over: bool,
     lines: Lines,
     /// Where labels went, for search; text written over later may have replaced some.
     pub found: Vec<Found>,
@@ -147,6 +148,7 @@ impl Canvas {
         Self {
             width: width.max(1),
             cells: Vec::new(),
+            over: false,
             lines,
             found: Vec::new(),
             inline: InlineStyle::NONE,
@@ -170,26 +172,35 @@ impl Canvas {
         self.cells.len()
     }
 
-    /// Make sure rows `..=row` exist.
-    fn reach(&mut self, row: usize) {
-        let need = (row + 1) * self.width;
-        if self.cells.len() < need {
-            self.cells.resize(need, Cell::Empty);
-        }
+    /// Whether something was drawn on a row that would have taken it past the most cells it may have:
+    /// that row isn't there, and the diagram is too big to show.
+    pub fn is_over(&self) -> bool {
+        self.over
     }
 
-    /// Add blank rows up to `rows`.
-    pub fn grow(&mut self, rows: usize) {
-        if rows > 0 {
-            self.reach(rows - 1);
+    /// Make sure rows `..=row` exist; `false` when that is more than [`MAX_CELLS`] (SEC-002).
+    fn reach(&mut self, row: usize) -> bool {
+        let need = row.saturating_add(1).saturating_mul(self.width);
+        if need <= self.cells.len() {
+            return true;
         }
+        if need > MAX_CELLS {
+            self.over = true;
+            return false;
+        }
+        self.cells.resize(need, Cell::Empty);
+        true
+    }
+
+    /// Add blank rows up to `rows`; `false` when they are more than the canvas may have.
+    pub fn grow(&mut self, rows: usize) -> bool {
+        rows == 0 || self.reach(rows - 1)
     }
 
     fn at(&mut self, row: usize, col: usize) -> Option<&mut Cell> {
-        if col >= self.width {
+        if col >= self.width || !self.reach(row) {
             return None;
         }
-        self.reach(row);
         self.cells.get_mut(row * self.width + col)
     }
 
@@ -342,7 +353,9 @@ impl Canvas {
         text: &str,
         mut key: impl FnMut(usize) -> StyleKey,
     ) -> (usize, usize) {
-        self.reach(row);
+        if !self.reach(row) {
+            return (col, 0);
+        }
         let base = row * self.width;
         let mut col = col;
         let mut bytes = text.len();
@@ -405,7 +418,9 @@ impl Canvas {
             }
             return;
         }
-        self.reach(row);
+        if !self.reach(row) {
+            return;
+        }
         let base = row * self.width;
         for col in from..to.min(self.width) {
             self.clear(base, col);
@@ -808,6 +823,36 @@ mod tests {
 
     fn rows(c: &Canvas) -> Vec<String> {
         (0..c.height()).map(|r| c.row_text(r)).collect()
+    }
+
+    /// Whatever is drawn past the most cells is left out, and said (SEC-002).
+    #[test]
+    fn a_canvas_never_holds_more_than_it_may() {
+        let width = 1_000;
+        let last = MAX_CELLS / width - 1;
+        let draws: [fn(&mut Canvas, usize); 5] = [
+            |c, row| c.hline(row, 0, 5, Pen::SOLID, K),
+            |c, row| c.vline(3, row, row, Pen::SOLID, K),
+            |c, row| assert!(c.text(row, 0, "text", K) <= 4),
+            |c, row| c.fill(row, 0, 5, '█', K),
+            |c, row| c.fill(row, 0, 5, '令', K),
+        ];
+        for draw in draws {
+            let mut c = Canvas::new(width, U);
+            draw(&mut c, last);
+            assert!(!c.is_over());
+            assert_eq!(c.cells(), MAX_CELLS);
+            for row in [last + 1, usize::MAX] {
+                let mut c = Canvas::new(width, U);
+                draw(&mut c, row);
+                assert!(c.is_over());
+                assert_eq!(c.cells(), 0);
+            }
+        }
+        let mut c = Canvas::new(width, U);
+        assert!(c.grow(0) && c.grow(last + 1) && !c.grow(last + 2));
+        assert!(c.is_over());
+        assert_eq!(c.height(), last + 1);
     }
 
     /// Every light and heavy mix Box Drawing has is in the table once, so no glyph was typed in

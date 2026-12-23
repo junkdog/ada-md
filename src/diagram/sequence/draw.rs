@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 
 use super::{Event, Head, Message, NoteAt, Sequence, Who};
 use crate::diagram::canvas::{Canvas, Lines, Pen};
-use crate::diagram::{Drawn, Text, cut, marker, pieces, width, wrap, wrap_size};
+use crate::diagram::{Drawn, MAX_CELLS, Text, cut, marker, pieces, width, wrap, wrap_size};
 use crate::theme::StyleKey;
 
 /// Labels are never capped below this many columns; past it the diagram scrolls instead.
@@ -19,6 +19,16 @@ const BOX_GAP: usize = 3;
 const LINE: StyleKey = StyleKey::DiagramLine;
 
 pub fn draw(s: &Sequence, avail: usize, lines: Lines) -> Option<Drawn> {
+    let plan = fitted(s, avail);
+    // too big whatever its labels wrap to: not painted first (SEC-002)
+    if plan.width.saturating_mul(least_rows(s)) > MAX_CELLS {
+        return None;
+    }
+    Some(Painter::new(s, plan, lines).paint())
+}
+
+/// The plan whose labels are the widest that fit it in `avail` columns, where any do.
+fn fitted(s: &Sequence, avail: usize) -> Plan {
     // each event's label, measured once for all the plans the search tries
     let labels: Vec<Option<Label>> = s
         .events
@@ -50,11 +60,35 @@ pub fn draw(s: &Sequence, avail: usize, lines: Lines) -> Option<Drawn> {
         }
         Some(lo)
     };
-    let plan = match cap {
+    match cap {
         None => natural,
         Some(cap) => Plan::new(s, &labels, Some(cap)),
-    };
-    Some(Painter::new(s, plan, lines).paint())
+    }
+}
+
+/// The rows [`Painter::paint`] takes at the least: each event's before a label wraps or a message
+/// has one. Known before anything is painted.
+fn least_rows(s: &Sequence) -> usize {
+    let title = s.title.iter().filter(|l| !l.is_empty()).count();
+    let names = s.participants.iter().map(|p| p.label.len()).max();
+    let mut open = 0;
+    let events = s.events.iter().map(|e| match e {
+        Event::Message(m) if m.from == m.to => 2,
+        Event::Message(_) => 1,
+        Event::Note { text, .. } => text.len() + 2,
+        Event::Begin { .. } => {
+            open += 1;
+            1
+        }
+        Event::Divider { .. } => usize::from(open > 0),
+        Event::End if open > 0 => {
+            open -= 1;
+            1
+        }
+        Event::End | Event::Activation { .. } => 0,
+    });
+    // the title and a blank row, the names in their boxes, a row under them and the last one
+    title + usize::from(title > 0) + names.unwrap_or(1) + 4 + events.sum::<usize>()
 }
 
 /// A message's label or a note's text: its lines, and the columns its number takes in front
@@ -466,6 +500,10 @@ impl<'a> Painter<'a> {
         // (participant, first row, last row) of each outermost activation
         let mut bars: Vec<(usize, usize, usize)> = Vec::new();
         for (i, e) in s.events.iter().enumerate() {
+            // too big: what is left would be drawn on no row
+            if self.canvas.is_over() {
+                break;
+            }
             match e {
                 Event::Message(m) if m.from == m.to => self.self_message(m),
                 Event::Message(m) => self.message(m),
@@ -653,6 +691,10 @@ impl<'a> Painter<'a> {
         let (l, r) = note_span(at, w, &c);
         let (l, r) = (l.max(0) as usize, r.max(0) as usize);
         let (top, bottom) = (self.row, self.row + lines.len() + 1);
+        // one note alone can be too big, a column at a time over all its lines
+        if !self.canvas.grow(bottom + 1) {
+            return;
+        }
         // blank text inside, so lifelines pass behind the note
         for row in top + 1..bottom {
             for x in l + 1..r {
@@ -844,6 +886,48 @@ mod tests {
             .collect();
         let (rows, _) = drawn(&format!("sequenceDiagram\n{src}"), 30);
         assert!(rows.iter().any(|r| width(r) > 30));
+    }
+
+    /// A name as wide as 200,000 letters, and what makes the rows: refused before it is painted,
+    /// and painted all the same, its canvas never holds more than it may (SEC-002).
+    #[test]
+    fn a_diagram_too_big_is_never_held() {
+        let name = "a".repeat(200_000);
+        let messages = "A->>B: hi\n".repeat(1_900);
+        let loops = "A->>A: hi\n".repeat(1_900);
+        let frames = "loop x\nA->>B: hi\nend\n".repeat(600);
+        let note = format!("Note over A: x{}\n", "<br/>x".repeat(30_000));
+        for events in [messages, loops, frames, note] {
+            let src = format!("sequenceDiagram\nparticipant A as {name}\nparticipant B\n{events}");
+            let Some(Diagram::Sequence(s)) = parse(&src) else {
+                panic!("didn't parse");
+            };
+            assert!(draw(&s, 80, Lines::Weighted).is_none());
+            let painted = Painter::new(&s, fitted(&s, 80), Lines::Weighted).paint();
+            assert!(painted.canvas.is_over());
+            assert!(painted.canvas.cells() <= MAX_CELLS);
+        }
+    }
+
+    /// What is refused before it is painted would have been too big: the rows counted for that are
+    /// never more than those drawn, and are those when no message has a label.
+    #[test]
+    fn the_least_rows_are_no_more_than_those_drawn() {
+        let exact = "sequenceDiagram\ntitle: T\nparticipant A as one<br/>two\nloop\nA->>+B:\nalt x\n\
+                     Note over A,B: a<br/>b\nelse y\nB-->>-A:\nend\nend\nA->>A: self";
+        let labeled = "sequenceDiagram\nautonumber\nA->>B: some words to wrap in a few columns\n\
+                       A->>A: one<br/>two<br/>three\nNote right of B: a note of some more words";
+        for (src, exact) in [(exact, true), (labeled, false)] {
+            let Some(Diagram::Sequence(s)) = parse(src) else {
+                panic!("didn't parse");
+            };
+            for avail in [10, 30, 200] {
+                let rows = drawn(src, avail).0.len();
+                let least = least_rows(&s);
+                assert!(least <= rows, "{least} of {rows} at {avail}");
+                assert!(!exact || least == rows, "{least} of {rows} at {avail}");
+            }
+        }
     }
 
     #[test]

@@ -24,7 +24,8 @@ pub enum Diagram {
     Gantt(gantt::Gantt),
 }
 
-/// The most cells a drawn diagram may have; a bigger one shows as source.
+/// The most cells a drawn diagram may have; a bigger one shows as source. A [`Canvas`] never holds
+/// more, whatever is drawn on it.
 const MAX_CELLS: usize = 2_000_000;
 
 /// The most statements a diagram may have.
@@ -113,7 +114,7 @@ pub fn draw(diagram: &Diagram, width: u16, glyphs: &Glyphs) -> Option<Drawn> {
         Diagram::Graph(g) => graph::draw(g, usize::from(width), lines)?,
         Diagram::Gantt(g) => gantt::draw(g, usize::from(width), lines)?,
     };
-    (drawn.canvas.cells() <= MAX_CELLS).then_some(drawn)
+    (!drawn.canvas.is_over()).then_some(drawn)
 }
 
 /// A diagram's statements with their 0-based line in the block: trimmed, blank lines,

@@ -624,6 +624,32 @@ fn diffs(b: &mut Bench) {
     );
 }
 
+/// Sequence diagrams: one of 400 messages, drawn, and one too big for its name, shown as its source
+/// without a canvas for it first (SEC-002).
+fn diagrams(b: &mut Bench) {
+    let sequence = |name: &str, messages: usize| -> Text {
+        let mut s = format!("```mermaid\nsequenceDiagram\nparticipant A as {name}\n");
+        for i in 0..messages {
+            let (from, to) = [("A", "B"), ("B", "C"), ("C", "A")][i % 3];
+            writeln!(s, "{from}->>{to}: {}", words(i, 4)).expect("a string");
+        }
+        s.push_str("```\n");
+        s.into()
+    };
+    let drawn = sequence("Ada", 400);
+    let too_big = sequence(&"a".repeat(20_000), 400);
+    for (name, text) in [("drawn", &drawn), ("too big", &too_big)] {
+        b.cell(
+            &format!("diagram of 400 messages, {name}: open"),
+            &mut (),
+            |()| (),
+            |()| {
+                Viewer::new().load("a.md", text);
+            },
+        );
+    }
+}
+
 /// The highlighting a load of `text` as `path` asks for.
 fn jobs_of(path: &str, text: &Text) -> Vec<Cmd> {
     let mut cmds = Viewer::new().load(path, text);
@@ -988,7 +1014,7 @@ fn main() -> ExitCode {
         heap: true,
         cells: Vec::new(),
     };
-    for group in [notes, hub, diffs, sources, logs, man_pages, views] {
+    for group in [notes, hub, diagrams, diffs, sources, logs, man_pages, views] {
         group(&mut b);
     }
     b.heap = false;

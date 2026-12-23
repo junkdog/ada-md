@@ -103,7 +103,7 @@ pub fn gather(path: &Path, text: &str, resolver: &dyn Resolver) -> Embeds {
                 Some(n) => (n.text.clone(), n.mtime, false),
                 None => {
                     let mtime = crate::images::mtime_of(&found);
-                    let Some(text) = read(&found, MAX_BYTES - bytes) else {
+                    let Some(text) = read(&found, MAX_BYTES.saturating_sub(bytes)) else {
                         continue;
                     };
                     bytes += text.len() as u64;
@@ -125,7 +125,8 @@ pub fn gather(path: &Path, text: &str, resolver: &dyn Resolver) -> Embeds {
     Embeds(notes.into())
 }
 
-/// A note's text, if it is one and has at most `left` bytes.
+/// A note's text, if it is one and has at most `left` bytes, in the file and as text: UTF-16 can take half as
+/// many again in UTF-8, and a byte that is none takes three (SEC-004).
 fn read(path: &Path, left: u64) -> Option<Text> {
     let file = fs::File::open(path).ok()?;
     let size = file.metadata().map_or(0, |m| m.len());
@@ -135,7 +136,11 @@ fn read(path: &Path, left: u64) -> Option<Text> {
         return None;
     }
     let bytes = utf8::from_utf16(bytes);
-    (!hexview::is_no_note(&bytes)).then(|| utf8::lossy(utf8::unmarked(bytes)).into())
+    if hexview::is_no_note(&bytes) {
+        return None;
+    }
+    let text = utf8::lossy(utf8::unmarked(bytes));
+    (text.len() as u64 <= left).then(|| text.into())
 }
 
 /// The notes `text` may embed, found by a scan of its text rather than a parse: every wiki embed
@@ -570,6 +575,44 @@ mod tests {
         assert!(embeds.0.iter().all(|n| n.mtime.is_some()));
         assert_eq!(embeds.files().len(), 3);
         assert!(gather(&host, "no embeds\n", &crate::links::BuiltinResolver).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a note takes as text counts, not only its file: past the budget it is no embed, and the
+    /// notes after it have what was left (SEC-004).
+    #[test]
+    fn a_note_that_grows_as_text_keeps_to_the_budget() {
+        let dir = std::env::temp_dir().join(format!("ada-embed-budget-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let most = MAX_BYTES as usize;
+        // three bytes a character in UTF-8, two in UTF-16
+        let utf16 = |chars: usize| {
+            let mut bytes = vec![0xff, 0xfe];
+            bytes.extend(
+                "令"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .cycle()
+                    .take(2 * chars),
+            );
+            bytes
+        };
+        fs::write(dir.join("fits.md"), utf16(1_000)).unwrap();
+        fs::write(dir.join("grows.md"), utf16(most / 3 + 1)).unwrap();
+        // no UTF-8: each byte is replaced by three
+        fs::write(dir.join("latin.md"), vec![0xe9; most / 3 + 1]).unwrap();
+        fs::write(dir.join("rest.md"), "a".repeat(most - 3_000)).unwrap();
+        fs::write(dir.join("one.md"), "a").unwrap();
+        let read = |text: &str| -> Vec<_> {
+            let embeds = gather(&dir.join("host.md"), text, &crate::links::BuiltinResolver);
+            (embeds.0.iter())
+                .map(|n| (n.path.file_stem().unwrap().to_owned(), n.text.len()))
+                .collect()
+        };
+        assert_eq!(
+            read("![[grows]] ![[latin]] ![[fits]] ![[rest]] ![[one]]"),
+            [("fits".into(), 3_000), ("rest".into(), most - 3_000)]
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
