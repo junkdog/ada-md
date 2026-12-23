@@ -134,14 +134,15 @@ mod counter {
 
 #[cfg(not(target_os = "linux"))]
 mod counter {
-    pub struct Counter;
+    /// There is none to read here.
+    pub enum Counter {}
 
     impl Counter {
         pub fn new() -> Option<Self> {
             None
         }
         pub fn read(&self) -> u64 {
-            0
+            match *self {}
         }
     }
 

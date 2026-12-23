@@ -1868,6 +1868,12 @@ mod tests {
             let exact = |n: &&str| ("-".into(), LocalTarget::Exact((*n).into()));
             names.iter().map(exact).collect()
         };
+        // joined as the system writes a path: `sub\a.rs` on Windows
+        let in_sub = |names: &[&str]| -> Targets {
+            let joined = |n: &&str| Path::new("sub").join(n).to_string_lossy().into_owned();
+            let exact = |n| ("-".into(), LocalTarget::Exact(joined(n)));
+            names.iter().map(exact).collect()
+        };
         let paged = Prefixed::new(&dir, "sub".into());
         let batches = [
             (None, paths(&["top.rs"])),
@@ -1882,10 +1888,10 @@ mod tests {
         assert_eq!(read(1), (Some(1), paths(&["a.rs"])), "a tie: from the top");
         assert_eq!(read(0), (None, paths(&["top.rs"])));
         paged.ask(1, batches[2].0, &batches[2].1);
-        let all = paths(&["sub/top.rs", "sub/a.rs", "sub/b.rs"]);
+        let all = in_sub(&["top.rs", "a.rs", "b.rs"]);
         assert_eq!(read(2), (None, all), "turned: all of them");
         paged.ask(1, batches[3].0, &batches[3].1);
-        assert_eq!(read(3), (Some(3), paths(&["sub/c.rs"])));
+        assert_eq!(read(3), (Some(3), in_sub(&["c.rs"])));
         // another document starts over
         paged.ask(2, None, &batches[0].1);
         let other = paged.read(2, None, batches[0].1.clone());
