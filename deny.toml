@@ -24,6 +24,8 @@ confidence-threshold = 0.93
 multiple-versions = "deny"
 skip = [
     { crate = "miniz_oxide@0.8.9", reason = "png 0.18 uses it directly; its flate2 has 0.9" },
+    { crate = "windows-sys@0.61.2", reason = "mio, rustix, tempfile and winapi-util, among others, are on it; ada's own is 0.101" },
+    { crate = "windows-link@0.2.1", reason = "windows-sys 0.61 and parking_lot_core are on it; ada's windows-sys has 0.101" },
 ]
 wildcards = "deny"
 
