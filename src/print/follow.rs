@@ -51,7 +51,7 @@ pub fn run(
 ) -> io::Result<()> {
     let mut input = match path == Path::new("-") {
         true => Input::Pipe(Chunks::spawn(crate::stdin::input())),
-        false => Input::File(Followed::open(path)?),
+        false => Input::File(Box::new(Followed::open(path)?)),
     };
     let mut stdout = io::stdout().lock();
     // a file of code prints on the terminal's background, as a note's text does
@@ -181,7 +181,7 @@ enum Got {
 
 enum Input {
     Pipe(Chunks),
-    File(Followed),
+    File(Box<Followed>),
 }
 
 impl Input {
