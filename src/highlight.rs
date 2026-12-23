@@ -186,7 +186,7 @@ pub(crate) fn named_language(path: &Path) -> Option<Option<&'static str>> {
     let by_name = name.and_then(names::by_extension).map(names::label);
     let by_ext = || {
         let ext = path.extension()?.to_str()?;
-        if is_plain(ext) {
+        if is_plain(ext) || Lang::is_tag_only(ext) {
             return None;
         }
         match Lang::from_token(ext) {
@@ -2833,8 +2833,12 @@ mod tests {
     /// (X-199); a `.rest` file is HTTP's, IntelliJ's and VS Code's requests, where the set says
     /// reStructuredText, which ada shows plain (X-200); a `.conf` is nginx's by its name or
     /// directories alone, where the set gives nginx every one, which bat's own mappings take back
-    /// (HL-022). A file's name is read as bat reads it: the set's, then, where that names nothing, without a
-    /// suffix bat ignores (`x.py.in`, `x.pyx.in`, X-145).
+    /// (HL-022); a `.tfstate` is JSON, where the set has a syntax of its own for it, which ada
+    /// shows plain, `BUILD` is Bazel's by its case, where the set says NAnt, any `.ru` is Ruby,
+    /// where the set knows `config.ru` alone, and `sqlite` is a fence's tag but no file's
+    /// extension (X-239). A file's name is read as bat reads it: the
+    /// set's, then, where that names nothing, without a suffix bat ignores (`x.py.in`,
+    /// `x.pyx.in`, X-145).
     #[test]
     fn the_language_table_agrees_with_the_set() {
         let covered = |name: Option<&str>| name.and_then(Lang::from_name);
@@ -2860,6 +2864,12 @@ mod tests {
                 || ours == Some(Lang::Http.name()) && file.is_some() && full != ours
                 || full == Some(Lang::Nginx.name())
                     && file.is_some_and(|f| f.eq_ignore_ascii_case("conf") || Lang::is_conf(f))
+                || full == Some("JSON (Terraform)") && ours == Some(Lang::Json.name())
+                || file.is_some_and(|f| f == "BUILD" || f.ends_with(".BUILD"))
+                || file.is_some_and(|f| {
+                    let f = f.to_ascii_lowercase();
+                    f.ends_with(".sqlite") || f.ends_with(".ru")
+                })
         };
         let mut words = words();
         words.extend(["PowerShell", "powershell", "ps1", "PSM1", "psd1"].map(String::from));

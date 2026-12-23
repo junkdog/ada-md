@@ -773,6 +773,26 @@ mod tests {
         );
     }
 
+    /// X-239: names no table had, each typed whole: a makefile's part isn't assembly, a rotated
+    /// log no man page, an `.mdx` renders, and a script named like an extension goes by its text.
+    #[test]
+    fn names_no_table_had() {
+        let of = |path: &str, text: &str| Some(FileType::of(Path::new(path), text));
+        assert_eq!(of("Makefile.inc", "a: b\n\tmov c\n"), lang("Makefile"));
+        assert_eq!(of("x.log.1", "2026-12-23 INFO a\n"), lang("log"));
+        assert_eq!(of("x.log.1.orig", "2026-12-23 INFO a\n"), lang("log"));
+        assert_eq!(of("a.csproj", "<Project/>\n"), lang("XML"));
+        assert_eq!(of("a.mdx", "# a\n"), Some(FileType::Markdown));
+        assert_eq!(
+            of("mill", "#!/bin/sh\necho\n"),
+            lang("Bourne Again Shell (bash)")
+        );
+        assert_eq!(
+            of("Dockerfile.txt", "a\n"),
+            Some(FileType::Text { lang: None })
+        );
+    }
+
     /// HL-022: a `.conf` by its path where that says, else by its text, else plain.
     #[test]
     fn confs() {
@@ -913,6 +933,9 @@ mod tests {
         assert!(opens("note.md"));
         assert!(opens("src/lib.rs"));
         assert!(opens("build.log"));
+        assert!(opens("App.csproj"));
+        // a tag that names a language but no file's extension (X-239)
+        assert!(!opens("app.sqlite"));
         assert!(!opens("pic.png"));
         assert!(!opens("report.pdf"));
         assert!(!opens("plain"));

@@ -258,7 +258,13 @@ fn shebang(first: &str) -> Option<Lang> {
     }
     let prog = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     Some(match prog {
-        "groovy" => Lang::Groovy,
+        // Gentoo's and Alpine's services, and Bats' tests, are a shell's
+        "bats" | "openrc-run" | "runscript" | "mksh" => Lang::Bash,
+        "nodejs" | "zx" => Lang::JavaScript,
+        "pypy" => Lang::Python,
+        "rust-script" | "cargo" => Lang::Rust,
+        "java" | "jshell" => Lang::Java,
+        "groovy" | "nextflow" => Lang::Groovy,
         "dart" => Lang::Dart,
         "Rscript" | "littler" => Lang::R,
         "kotlin" | "kotlinc" | "kscript" => Lang::Kotlin,
@@ -1226,6 +1232,32 @@ mod tests {
                 "groovy shebang",
                 "#!/usr/bin/env groovy\nprintln 'hi'\n",
                 lang("Groovy"),
+            ),
+            // X-239
+            (
+                "bats shebang",
+                "#!/usr/bin/env bats\n@test \"a\" {\n  true\n}\n",
+                lang("Bourne Again Shell (bash)"),
+            ),
+            (
+                "openrc shebang",
+                "#!/sbin/openrc-run\ncommand=/usr/bin/a\n",
+                lang("Bourne Again Shell (bash)"),
+            ),
+            (
+                "pypy shebang",
+                "#!/usr/bin/env pypy3\nprint(1)\n",
+                lang("Python"),
+            ),
+            (
+                "java shebang",
+                "#!/usr/bin/java --source 21\nvoid main() {}\n",
+                lang("Java"),
+            ),
+            (
+                "cargo shebang",
+                "#!/usr/bin/env -S cargo +nightly -Zscript\nfn main() {}\n",
+                lang("Rust"),
             ),
             (
                 "scala",

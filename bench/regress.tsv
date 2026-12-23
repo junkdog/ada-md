@@ -9,7 +9,7 @@ diff, 1.5 MB: 20 lines more	13886941	1787941
 diff, 1.5 MB: 20 more, their links	832425	6150
 diff, 1.5 MB: a filter in o	18525481	442098
 diff, 1.5 MB: a move in o	5370010	442092
-diff, 1.5 MB: highlight	187260417	741544
+diff, 1.5 MB: highlight	173884435	741544
 diff, 1.5 MB: n	491008	312
 diff, 1.5 MB: open	116640301	4333239
 hub, 15,000 links: Tab	426043	30000
@@ -30,7 +30,7 @@ note, 1 MB: resize	41581321	39616
 note, 1 MB: search	24475287	630581
 note, 12 KB: back and forward	797860	2882
 note, 12 KB: open	1406518	264040
-print: a diff, 300 KB	72381897	-
+print: a diff, 300 KB	69633476	-
 print: a man page, struck over, 300 KB	32754757	-
 print: a note, 1 MB	89199042	-
 print: a note, 1 MB, a preview	17850099	-

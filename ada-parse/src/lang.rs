@@ -286,6 +286,86 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("dos", "bat"),
     ("dosbatch", "bat"),
     ("winbatch", "bat"),
+    ("batscript", "bat"),
+    // tags that notes write and no table had (X-239): a session as its language, a database's or
+    // a vendor's name as what its text is, GitHub's and Pygments' longer spellings
+    ("golang", "go"),
+    ("irb", "rb"),
+    ("iex", "ex"),
+    ("pycon", "py"),
+    ("python2", "py"),
+    ("python3", "py"),
+    ("nodejs", "js"),
+    ("nextflow", "groovy"),
+    ("dash", "bash"),
+    ("mksh", "bash"),
+    ("sh-session", "bash"),
+    ("shell-session", "bash"),
+    ("bash-session", "bash"),
+    ("azurecli", "bash"),
+    ("azurecli-interactive", "bash"),
+    ("dotnetcli", "bash"),
+    ("azurepowershell", "powershell"),
+    ("azurepowershell-interactive", "powershell"),
+    ("postgres", "sql"),
+    ("postgresql", "sql"),
+    ("plsql", "sql"),
+    ("tsql", "sql"),
+    ("mariadb", "sql"),
+    ("sqlite", "sql"),
+    ("docker", "dockerfile"),
+    ("java-properties", "properties"),
+    ("ssh-config", "ssh_config"),
+    ("sshd-config", "sshd_config"),
+    ("editorconfig", "ini"),
+    ("systemd", "ini"),
+    ("objective-cpp", "mm"),
+    // Microsoft Graph's documented requests
+    ("msgraph-interactive", "http"),
+];
+
+/// [`ALIASES`] that say nothing as a file's extension: a `.sqlite` is a database, not SQL.
+const TAG_ONLY: &[&str] = &["sqlite"];
+
+/// Extensions of [`EXTENSIONS`] that say nothing as a file's whole name, nor inside a template's
+/// (`x.targets.cmake`): `service` and `mill` are scripts, `ru` a folder's Russian text (X-239).
+const EXTENSION_ONLY: &[&str] = &[
+    "service",
+    "socket",
+    "timer",
+    "target",
+    "path",
+    "mount",
+    "automount",
+    "swap",
+    "slice",
+    "network",
+    "netdev",
+    "nspawn",
+    "props",
+    "targets",
+    "pom",
+    "har",
+    "mill",
+    "bats",
+    "star",
+    "ru",
+    "mysql",
+    "psql",
+    "pgsql",
+];
+
+/// Files that a project keeps several of, each named for its use after a dot (X-239):
+/// `Dockerfile.dev`, `Makefile.win`, `Jenkinsfile.prod` ([`Lang::by_stem`]). Case counts: a
+/// `dockerfile.rs` is a program about them.
+const STEMS: &[(&str, Lang)] = &[
+    ("Dockerfile", Lang::Dockerfile),
+    ("Containerfile", Lang::Dockerfile),
+    ("Jenkinsfile", Lang::Groovy),
+    ("Makefile", Lang::Makefile),
+    ("makefile", Lang::Makefile),
+    ("GNUmakefile", Lang::Makefile),
+    ("Kbuild", Lang::Makefile),
 ];
 
 /// The suffixes bat ignores at a file name's end (its `IgnoredSuffixes`, checked on bat 0.26.1
@@ -310,8 +390,8 @@ pub const IGNORED_SUFFIXES: &[&str] = &[
     ".in",
 ];
 
-/// The extensions and whole file names each language's syntax claims: syntect compares them
-/// ignoring ASCII case. Looked up through [`BY_FIRST`].
+/// The extensions and whole file names each language's syntax claims, then those ada adds
+/// (X-239), compared ignoring ASCII case, as syntect does. Looked up through [`BY_FIRST`].
 const EXTENSIONS: &[(Lang, &[&str])] = &[
     (
         Lang::Json,
@@ -621,6 +701,123 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Scheme, &["scm", "ss", "sld"]),
     (Lang::Racket, &["rkt"]),
     (Lang::Clojure, &["clj", "cljc", "cljs", "edn"]),
+    // ada's own from here (X-239): what bat maps outside its syntax set, and what neither knows.
+    // Left out, where another reading is as common: `.sls` (Salt's, R6RS'), `.gsh` (GLSL's,
+    // Groovy's), `.bb` (BitBake's, Babashka's), `.link` (saved URLs, systemd's), `.config`
+    (
+        Lang::Xml,
+        &[
+            "csproj",
+            "fsproj",
+            "vbproj",
+            "vcxproj",
+            "props",
+            "targets",
+            "slnx",
+            "nuspec",
+            "resx",
+            "app.config",
+            "web.config",
+            "nuget.config",
+            "packages.config",
+            "xsl",
+            "wsdl",
+            "plist",
+            "xib",
+            "storyboard",
+            "pom",
+        ],
+    ),
+    (
+        Lang::Json,
+        &[
+            "geojson",
+            "ndjson",
+            "jsonld",
+            "sarif",
+            "code-workspace",
+            "webmanifest",
+            "har",
+            "avsc",
+            // the set's `JSON (Terraform)`, which ada would show plain
+            "tfstate",
+            "flake.lock",
+            "composer.lock",
+            "deno.lock",
+            ".babelrc",
+            ".swcrc",
+        ],
+    ),
+    (
+        Lang::Yaml,
+        &[
+            ".clang-format",
+            ".clang-tidy",
+            ".clangd",
+            // most of these two are JSON, which is YAML too
+            ".prettierrc",
+            ".eslintrc",
+            ".yamllint",
+            "cff",
+        ],
+    ),
+    // systemd's units
+    (
+        Lang::Ini,
+        &[
+            "service",
+            "socket",
+            "timer",
+            "target",
+            "path",
+            "mount",
+            "automount",
+            "swap",
+            "slice",
+            "network",
+            "netdev",
+            "nspawn",
+        ],
+    ),
+    (
+        Lang::Cpp,
+        &[
+            "tcc", "tpp", "txx", "cppm", "ixx", "ccm", "cxxm", "mpp", "ino", "cu", "cuh",
+        ],
+    ),
+    (
+        Lang::Bash,
+        &[
+            "ksh",
+            "bats",
+            "apkbuild",
+            ".xprofile",
+            ".xinitrc",
+            ".xsession",
+        ],
+    ),
+    // `just`'s recipes hold a shell's lines, as make's do
+    (Lang::Makefile, &["kbuild", "justfile", ".justfile", "just"]),
+    (Lang::Dockerfile, &["containerfile"]),
+    (Lang::Markdown, &["mdx"]),
+    (Lang::Scala, &["mill"]),
+    (Lang::Groovy, &["gy", "nf", "nextflow.config"]),
+    // `jshell`'s, and Processing's sketches
+    (Lang::Java, &["jsh", "pde"]),
+    (Lang::Haskell, &["hs-boot", "hsc", "hsig"]),
+    (Lang::Lisp, &["asd"]),
+    (Lang::Scheme, &["sps"]),
+    (Lang::Racket, &["rktd", "rktl"]),
+    (Lang::Elixir, &["mix.lock"]),
+    // Starlark, Python's look-alike; `BUILD` is `is_bazel_build`'s
+    (Lang::Python, &["star", "tiltfile"]),
+    (Lang::Ruby, &["ru", "rbi"]),
+    (Lang::Lua, &["luau", "rockspec", ".luacheckrc"]),
+    (Lang::Perl, &["psgi", "cpanfile"]),
+    (Lang::Sql, &["mysql", "psql", "pgsql"]),
+    (Lang::Terraform, &["tofu", "nomad"]),
+    (Lang::Css, &["pcss", "postcss"]),
+    (Lang::GraphQL, &["gqls"]),
 ];
 
 /// Each language's [`Lang::name`] and [`Lang::label`], in [`Lang::ALL`]'s order, so that a
@@ -1139,11 +1336,13 @@ impl Lang {
             .map(|i| &ALIAS_TOKENS[i])
     }
 
-    /// The language a markdown fence's token gives (`json`, `zsh`, `Makefile`): a syntax's own
-    /// name, then the token as an extension (after a few aliases: `zsh`, `ts`, `csharp`), then
-    /// a name ignoring case.
+    /// The language a markdown fence's token gives (`json`, `zsh`, `Makefile`): as an extension,
+    /// as a syntax's own name, by a few aliases (`golang`, `csharp`), then as a name ignoring
+    /// case.
     pub fn from_token(lang: &str) -> Option<Lang> {
-        if let Some(l) = Lang::from_name(lang) {
+        // the extensions first: the one list with an index, and a diff asks for each file's. No
+        // name or alias is another language's extension (`names_are_listed_once`)
+        if let Some(l) = Lang::from_extension(lang).or_else(|| Lang::from_name(lang)) {
             return Some(l);
         }
         let token = Lang::alias(lang).unwrap_or(lang);
@@ -1159,9 +1358,10 @@ impl Lang {
     }
 
     /// The language a file's name (not its path) gives, as ada reads one: the whole name
-    /// (`Makefile`, `.zshrc`), a CMake template's, then its extension as a token; failing those,
-    /// the name without a suffix bat ignores (`Config.cmake.in`, `Makefile.in`, `setup.py.orig`).
-    /// A `.conf` is nginx's only where its name says so ([`Lang::conf_by_path`]).
+    /// (`Makefile`, `.zshrc`), one named for its use (`Dockerfile.dev`), a CMake template's, then
+    /// its extension as a token; failing those, the name without a suffix bat ignores
+    /// (`Config.cmake.in`, `Makefile.in`, `setup.py.orig`). A `.conf` is nginx's only where its
+    /// name says so ([`Lang::conf_by_path`]).
     pub fn from_file_name(name: &str) -> Option<Lang> {
         if Lang::is_conf(name) {
             return Lang::conf_by_path(name);
@@ -1170,8 +1370,15 @@ impl Lang {
         if name.eq_ignore_ascii_case("conf") {
             return None;
         }
-        if let Some(l) = Lang::from_extension(name) {
+        if is_bazel_build(name) {
+            return Some(Lang::Python);
+        }
+        let whole = Lang::from_extension(name).filter(|_| !is_one_of(name, EXTENSION_ONLY));
+        if let Some(l) = whole.or_else(|| Lang::by_stem(name)) {
             return Some(l);
+        }
+        if is_rotated_log(name) {
+            return Some(Lang::Log);
         }
         if let Some(l) = Lang::header_template(name).or_else(|| Lang::configured_file(name)) {
             return Some(l);
@@ -1179,6 +1386,7 @@ impl Lang {
         // as `Path::extension`: after the last dot, but for a name that only starts with one
         if let Some((stem, ext)) = name.rsplit_once('.')
             && !stem.is_empty()
+            && !Lang::is_tag_only(ext)
             && let Some(l) = Lang::from_token(ext)
         {
             return Some(l);
@@ -1193,6 +1401,48 @@ impl Lang {
             return Some(Lang::Http);
         }
         Lang::strip_ignored_suffix(name).and_then(Lang::from_file_name)
+    }
+
+    /// Whether `ext` names a language as a fence's tag alone, not as a file's extension
+    /// (`sqlite`).
+    #[doc(hidden)]
+    pub fn is_tag_only(ext: &str) -> bool {
+        is_one_of(ext, TAG_ONLY)
+    }
+
+    /// The language of a file named for its use after a dot (X-239): its stem's of [`STEMS`],
+    /// but where the extension says what the text is. For any stem that's a data or text format
+    /// (`Dockerfile.json`, `Makefile.toml`), for a makefile a language too (`Makefile.PL`), but
+    /// for the words make's files use for their own: assembly's `.inc` and `.mac`, a systemd
+    /// unit's `.target`.
+    fn by_stem(name: &str) -> Option<Lang> {
+        // the first byte first: a diff asks this of every file's name
+        if !matches!(
+            name.as_bytes().first()?,
+            b'C' | b'D' | b'G' | b'J' | b'K' | b'M' | b'm'
+        ) {
+            return None;
+        }
+        let (stem, rest) = name.split_once('.')?;
+        let &(_, lang) = STEMS.iter().find(|(s, _)| *s == stem)?;
+        let ext = rest.rsplit('.').next().unwrap_or(rest);
+        let text = ["txt", "out", "adoc", "rst", "license", "dockerignore"];
+        if ext.is_empty() || is_one_of(ext, &text) {
+            return None;
+        }
+        let says = Lang::from_token(ext).is_some_and(|l| match l {
+            Lang::Json
+            | Lang::Yaml
+            | Lang::Toml
+            | Lang::Xml
+            | Lang::Html
+            | Lang::Markdown
+            | Lang::Log
+            | Lang::Diff => true,
+            Lang::X86Asm | Lang::Ini => false,
+            _ => lang == Lang::Makefile,
+        });
+        (!says).then_some(lang)
     }
 
     /// `name` without the suffix bat ignores at its end, if it has one ([`IGNORED_SUFFIXES`]):
@@ -1315,7 +1565,8 @@ impl Lang {
     /// name gives; `None` for any other name.
     pub fn assembly_by_text(name: &str) -> Option<Lang> {
         let (stem, ext) = name.rsplit_once('.')?;
-        if stem.is_empty() {
+        // a makefile's part is make's (`Makefile.inc`)
+        if stem.is_empty() || Lang::by_stem(name).is_some() {
             return None;
         }
         if ext.eq_ignore_ascii_case("s") {
@@ -1394,7 +1645,8 @@ impl Lang {
         if stem.is_empty() {
             return None;
         }
-        Lang::from_extension(inner).filter(|&l| l != Lang::CMake)
+        Lang::from_extension(inner)
+            .filter(|&l| l != Lang::CMake && !is_one_of(inner, EXTENSION_ONLY))
     }
 
     /// The language of a `.h` header's template (`h.in`, X-140) whose text starts with `text`:
@@ -1906,6 +2158,31 @@ fn is_rest(name: &str) -> bool {
             .is_some_and(|end| end.eq_ignore_ascii_case(".rest"))
 }
 
+/// Whether `name` is one of `words`, ignoring ASCII case.
+fn is_one_of(name: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| w.eq_ignore_ascii_case(name))
+}
+
+/// Bazel's `BUILD` and `WORKSPACE`, and a `BUILD` kept for another project (`zlib.BUILD`), in
+/// Starlark, Python's look-alike (X-239). Case counts: a `build` is a script, or NAnt's.
+fn is_bazel_build(name: &str) -> bool {
+    matches!(name, "BUILD" | "WORKSPACE") || name.len() > 6 && name.ends_with(".BUILD")
+}
+
+/// A log that was rotated, a number or a date after its `.log` (`x.log.1`, `x.log-20261223`):
+/// bat's set reads the `.1` as a man page's source (X-239).
+fn is_rotated_log(name: &str) -> bool {
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
+    let turn = &name[stem.len()..];
+    let log = stem.strip_suffix('.').unwrap_or(stem);
+    turn.ends_with(|c: char| c.is_ascii_digit())
+        && (log.len() < stem.len() || turn.starts_with('-'))
+        && log.len() > 4
+        && log
+            .get(log.len() - 4..)
+            .is_some_and(|end| end.eq_ignore_ascii_case(".log"))
+}
+
 /// The methods of bat's HTTP first-line regex.
 const HTTP_METHODS: [&str; 9] = [
     "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH",
@@ -2271,6 +2548,112 @@ mod tests {
         assert_eq!(Lang::from_file_name("gitconfig.nix"), Some(Lang::Nix));
         assert_eq!(Lang::from_file_name(".gitconfigs"), None);
         assert_eq!(Lang::from_file_name(".gitconfig-"), None);
+    }
+
+    /// X-239: the names bat's set doesn't have, and those it reads as something else.
+    #[test]
+    fn names_the_set_does_not_have() {
+        for (lang, names) in [
+            (
+                Lang::Xml,
+                "a.csproj Directory.Build.props a.targets web.config NuGet.Config Info.plist a.xsl",
+            ),
+            (
+                Lang::Json,
+                "a.geojson a.ndjson flake.lock .babelrc a.tfstate a.code-workspace Dockerfile.json",
+            ),
+            (Lang::Yaml, ".clang-format .prettierrc CITATION.cff"),
+            (Lang::Ini, "a.service a@.timer a.socket a.service.in"),
+            (Lang::Cpp, "a.tcc a.cppm a.ino a.cu"),
+            (Lang::Bash, "a.bats a.ksh APKBUILD .xprofile"),
+            (
+                Lang::Makefile,
+                "Kbuild justfile Makefile.inc Makefile.win Makefile.mac Makefile.build \
+                 Makefile.target Makefile.win.in makefile.common GNUmakefile.sub",
+            ),
+            (
+                Lang::Dockerfile,
+                "Containerfile Dockerfile.dev Dockerfile.java Dockerfile.golang Dockerfile.mysql \
+                 Containerfile.base Dockerfile.test.orig",
+            ),
+            (Lang::Groovy, "Jenkinsfile.prod main.nf nextflow.config"),
+            (
+                Lang::Log,
+                "x.log.1 x.LOG.12 x.log-20261223 x.log.2026-12-23",
+            ),
+            (
+                Lang::Python,
+                "BUILD WORKSPACE zlib.BUILD BUILD.bazel Tiltfile a.star",
+            ),
+            (Lang::Ruby, "app.ru config.ru a.rbi"),
+            (Lang::Markdown, "a.mdx Dockerfile.md"),
+            (Lang::Perl, "Makefile.PL app.psgi cpanfile"),
+            (Lang::Toml, "Makefile.toml"),
+            (Lang::Rust, "Makefile.rs dockerfile.rs"),
+            (Lang::Elixir, "mix.lock"),
+            (Lang::Sql, "a.pgsql a.mysql"),
+            (Lang::Java, "sketch.pde a.jsh"),
+            (Lang::Scala, "build.mill"),
+            (Lang::Terraform, "a.tofu a.nomad"),
+            // an extension's word stays CMake's inside a template's name
+            (Lang::CMake, "a.targets.cmake a.path.cmake"),
+        ] {
+            for name in names.split_whitespace() {
+                assert_eq!(Lang::from_file_name(name), Some(lang), "{name}");
+            }
+        }
+        let none = "service target path ru mill bats props Dockerfile.txt Dockerfile.dockerignore \
+                    a.sqlite x.1 .log.1 x.log. x.log- x.log5 xlog.1 dockerfile.dev a.config \
+                    build workspace";
+        for name in none.split_whitespace() {
+            assert_eq!(Lang::from_file_name(name), None, "{name}");
+        }
+        for name in ["Makefile.inc", "Makefile.mac"] {
+            assert_eq!(Lang::assembly_by_text(name), None, "{name}");
+        }
+        for (tag, lang) in [
+            ("golang", Lang::Go),
+            ("irb", Lang::Ruby),
+            ("pycon", Lang::Python),
+            ("sqlite", Lang::Sql),
+            ("mysql", Lang::Sql),
+            ("java-properties", Lang::Properties),
+            ("Shell-Session", Lang::Bash),
+            ("containerfile", Lang::Dockerfile),
+            ("ssh-config", Lang::SshConfig),
+            ("objective-cpp", Lang::ObjCpp),
+            ("csproj", Lang::Xml),
+        ] {
+            assert_eq!(Lang::from_token(tag), Some(lang), "{tag}");
+        }
+    }
+
+    /// Each name is listed once, since only its first language would count, and the lists of
+    /// exceptions name nothing the tables don't.
+    #[test]
+    fn names_are_listed_once() {
+        let mut names: Vec<String> = EXTENSIONS
+            .iter()
+            .flat_map(|(_, exts)| exts.iter().map(|e| e.to_ascii_lowercase()))
+            .collect();
+        names.sort_unstable();
+        let twice: Vec<_> = names.windows(2).filter(|w| w[0] == w[1]).collect();
+        assert!(twice.is_empty(), "{twice:?}");
+        for w in EXTENSION_ONLY {
+            assert!(Lang::from_extension(w).is_some(), "{w}");
+        }
+        for w in TAG_ONLY {
+            assert!(Lang::alias(w).is_some(), "{w}");
+        }
+        // `from_token` asks for an extension before a name or an alias
+        for name in Lang::ALL.iter().map(|l| l.name()) {
+            let ext = Lang::from_extension(name);
+            assert!(ext.is_none() || ext == Lang::from_name(name), "{name}");
+        }
+        for &(alias, token) in ALIASES {
+            let ext = Lang::from_extension(alias);
+            assert!(ext.is_none() || ext == Lang::from_token(token), "{alias}");
+        }
     }
 
     /// HL-022: a `.conf` is nginx's by its name or its directories, never by its extension.
