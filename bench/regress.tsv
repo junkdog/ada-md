@@ -5,12 +5,13 @@ code, 300 KB: highlight	14891488	292870
 code, 300 KB: o	19877287	176348
 code, 300 KB: open	3024050	260750
 code, 300 KB: the next change	4849991	4096
-diff, 1.5 MB: 20 lines more	20551233	2103709
-diff, 1.5 MB: a filter in o	18508495	442098
-diff, 1.5 MB: a move in o	5359030	442092
-diff, 1.5 MB: highlight	188471561	741544
-diff, 1.5 MB: n	485424	312
-diff, 1.5 MB: open	116199548	4333239
+diff, 1.5 MB: 20 lines more	13886941	1787941
+diff, 1.5 MB: 20 more, their links	832425	6150
+diff, 1.5 MB: a filter in o	18525481	442098
+diff, 1.5 MB: a move in o	5370010	442092
+diff, 1.5 MB: highlight	187260417	741544
+diff, 1.5 MB: n	491008	312
+diff, 1.5 MB: open	116640301	4333239
 hub, 15,000 links: Tab	426043	30000
 hub, 15,000 links: a line, one focused	138311	312
 log, 2 MB: highlight	78667271	616178
@@ -29,7 +30,7 @@ note, 1 MB: resize	41581321	39616
 note, 1 MB: search	24475287	630581
 note, 12 KB: back and forward	797860	2882
 note, 12 KB: open	1406518	264040
-print: a diff, 300 KB	72547451	-
+print: a diff, 300 KB	72381897	-
 print: a man page, struck over, 300 KB	32754757	-
 print: a note, 1 MB	89199042	-
 print: a note, 12 KB	1191674	-

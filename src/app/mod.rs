@@ -54,6 +54,7 @@ pub use effects::{
 };
 pub use find::{Listing, Outline, OutlineEntry, Prompt, Search};
 pub(crate) use follow::Compared;
+pub use follow::Shed;
 pub use imaging::{ImageFile, ImageView};
 pub use input::{Cursor, Input};
 pub use keymap::{Action, Bindings, Key, KeySeq, Keymap};
@@ -309,6 +310,8 @@ pub enum Msg {
     /// The local targets of a document's links, in the order `Cmd::ResolveLinks` asked.
     LinksResolved {
         doc_gen: u64,
+        /// The first of them among the document's, for those a growing one added: none for all.
+        from: Option<u32>,
         resolved: Vec<Resolved>,
     },
     /// Handing a file or URL to the system's opener failed.
@@ -504,9 +507,11 @@ pub enum Cmd {
     HighlightOnly(Epoch),
     /// Find the files a document's links name, each relative to the file it's in: the
     /// document's, or a note transcluded into it (OBS-007). Those of a `commit` shown (ACT-005)
-    /// are relative to the top of the worktree it's in.
+    /// are relative to the top of the worktree it's in. A document that grew asks for those its new
+    /// lines name first, numbered `from` that one on (PGR-015); any other for all, without it.
     ResolveLinks {
         doc_gen: u64,
+        from: Option<u32>,
         targets: Vec<(PathBuf, LocalTarget)>,
         commit: Option<String>,
     },
@@ -557,8 +562,11 @@ pub enum Cmd {
     Unwatch,
     /// Free what a navigation let go of, on the loader (O-034).
     Discard(Discarded),
-    /// Take the whole lines read of stdin since it was last read (FEAT-027): `Appended`.
-    TakeStdin,
+    /// Take the whole lines read of stdin since it was last read (FEAT-027): `Appended`. With `shed`,
+    /// its text is without its escapes from then on.
+    TakeStdin {
+        shed: Option<Shed>,
+    },
     /// Read the whole lines a followed file grew by past `text`, the document's (FEAT-027), on the
     /// loader: `Appended`, from `u64::MAX` when the file no longer holds that text (RLD-010) or its
     /// name holds another file now.
@@ -746,6 +754,11 @@ pub struct Document {
     grew: Vec<(u64, u32)>,
     /// How piped text without a type of `-l`'s was typed, to type it again as it grows (PGR-013).
     typing: Option<Typing>,
+    /// Its type no longer changes and `text` is what it shows, as stdin's reader now gives it
+    /// ([`Document::shed_escapes`]).
+    shed: bool,
+    /// The targets of its links, once it grew by some.
+    targets: Option<nav::Targets>,
 }
 
 /// What a load read beside a document's text: the file's modification time, the Obsidian vault
@@ -890,6 +903,8 @@ impl Document {
             paths,
             grew: Vec::new(),
             typing: None,
+            shed: false,
+            targets: None,
         }
     }
 
@@ -908,7 +923,7 @@ impl Document {
         let (from, at) = (self.doc.unit_count, code.text.len());
         let was = (
             code.highlight_text().len() as u32,
-            self.layout.code.first().copied(),
+            self.layout.code.first().and_then(|info| info.key),
         );
         // a block that shares the text takes it grown, rather than growing a copy
         let same = |t: &Text| t.as_ptr() == self.text.as_ptr() && t.len() == self.text.len();
@@ -953,12 +968,8 @@ impl Document {
             self.lay_out_again(glyphs, self.layout.params);
         }
         // what it was highlighted as stays until the new key's comes
-        if let (at, Some(old)) = was
-            && let Some(info) = self.layout.code.first_mut()
-        {
-            info.was = old.was;
-            self.grew.extend(old.key.map(|key| (key, at)));
-        }
+        let (at, key) = was;
+        self.grew.extend(key.map(|key| (key, at)));
         match after {
             true => Growth::After,
             false => Growth::LaidOutAgain,
@@ -1151,10 +1162,12 @@ impl Document {
             self.layout.params = params;
             return;
         }
+        let was = self.was();
         if let Some(prev) = &mut self.prev
             && prev.params == params
         {
             mem::swap(&mut self.layout, prev);
+            self.keep_was(was);
             return;
         }
         // prepared head first for a screen that changed before it came
@@ -1170,7 +1183,21 @@ impl Document {
         }
         let next = self.lay_out(glyphs, params);
         let last = mem::replace(&mut self.layout, next);
+        self.keep_was(was);
         self.prev = Some(last).filter(|l| !l.is_partial());
+    }
+
+    /// What a block that grew shows until its new key's highlighting comes ([`layout::CodeInfo::was`]).
+    fn was(&self) -> Option<(u64, u32)> {
+        self.layout.code.first().and_then(|info| info.was)
+    }
+
+    /// Have a layout made in place of the one that had `was` show that meanwhile too: without it the
+    /// block is plain until all of it is highlighted from its first line again (PGR-015).
+    fn keep_was(&mut self, was: Option<(u64, u32)>) {
+        if let (Some(_), Some(info)) = (was, self.layout.code.first_mut()) {
+            info.was = was;
+        }
     }
 
     /// What heads the outline and the heading path ([`Doc::title`]): no title while a heading of the
@@ -1322,8 +1349,10 @@ impl Document {
     /// layout is dropped first.
     fn lay_out_again(&mut self, glyphs: &Glyphs, params: LayoutParams) {
         self.prev = None;
+        let was = self.was();
         let own = mem::replace(&mut self.layout, Layout::empty(params));
         self.layout = layout::relayout(&self.doc, &self.measure, glyphs, params, own);
+        self.keep_was(was);
     }
 
     /// Drop what the document a reload brings builds for itself (O-36): the spare layout and the
@@ -2175,6 +2204,10 @@ impl State {
                 continue;
             };
             if self.highlights.wants(key) {
+                // one that grew goes on from its earlier lines, once they're done
+                if self.awaits_earlier(doc) {
+                    continue;
+                }
                 self.highlights.request(key);
             }
             if self.highlights.urge(key) {
@@ -2500,8 +2533,12 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             });
             state.stdin_waited()
         }
-        Msg::LinksResolved { doc_gen, resolved } => {
-            state.links_resolved(doc_gen, &resolved);
+        Msg::LinksResolved {
+            doc_gen,
+            from,
+            resolved,
+        } => {
+            state.links_resolved(doc_gen, from, &resolved);
             state.probe_cmd(doc_gen).into_iter().collect()
         }
         Msg::ImagesProbed { doc_gen, probes } => {
@@ -3538,6 +3575,15 @@ mod tests {
         )
     }
 
+    /// The answers for all of a document's local targets.
+    fn links_in(doc_gen: u64, resolved: Vec<Resolved>) -> Msg {
+        Msg::LinksResolved {
+            doc_gen,
+            from: None,
+            resolved,
+        }
+    }
+
     fn linked() -> String {
         let mut md = String::from("# A\n\nsee [b](b.md#part-two) and [[gone]] and [x](#later)\n\n");
         md.push_str(&sample());
@@ -3576,6 +3622,7 @@ mod tests {
             &mut state,
             Msg::LinksResolved {
                 doc_gen,
+                from: None,
                 resolved: vec![
                     Resolved::Found("b.md".into()),
                     Resolved::Broken("no such file: gone.md".into()),
@@ -3614,10 +3661,8 @@ mod tests {
             update(state, msg);
             state.take_redraw()
         };
-        let links = |state: &State, resolved: [Resolved; 2]| Msg::LinksResolved {
-            doc_gen: state.generation,
-            resolved: resolved.into(),
-        };
+        let links =
+            |state: &State, resolved: [Resolved; 2]| links_in(state.generation, resolved.into());
         let git = |state: &State, total: &str, untracked: bool| Msg::GitDiff {
             doc_gen: state.generation,
             untracked,
@@ -4086,6 +4131,7 @@ mod tests {
             &mut state,
             Msg::LinksResolved {
                 doc_gen,
+                from: None,
                 resolved: vec![
                     Resolved::Found("src/x.rs".into()),
                     Resolved::Broken("no such file: gone.rs".into()),
@@ -4210,7 +4256,7 @@ mod tests {
         let doc_gen = state.generation;
         let found = Resolved::Found("src/x.rs".into());
         let resolved = vec![found, Resolved::Broken("gone".into())];
-        update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+        update(&mut state, links_in(doc_gen, resolved));
         // the second hunk, `-30 +31`
         for _ in 0..3 {
             update(&mut state, Msg::FocusLink { dir: Dir::Next });
@@ -4271,7 +4317,7 @@ mod tests {
         load_at(&mut state, "n.md", "[x](src/x.rs)\n");
         let (doc_gen, found) = (state.generation, Resolved::Found("src/x.rs".into()));
         let resolved = vec![found];
-        update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+        update(&mut state, links_in(doc_gen, resolved));
         update(&mut state, Msg::FocusLink { dir: Dir::Next });
         update(&mut state, Msg::Follow);
         let cmds = load_at(&mut state, "src/x.rs", &rust);
@@ -4292,7 +4338,7 @@ mod tests {
             let doc_gen = state.generation;
             let found = Resolved::Found("src/x.rs".into());
             let resolved = vec![found, Resolved::Broken("gone".into())];
-            update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+            update(&mut state, links_in(doc_gen, resolved));
             update(&mut state, Msg::FocusLink { dir: Dir::Next });
             update(&mut state, Msg::Follow);
             load_at(&mut state, "src/x.rs", "a();\nb();\nc();\nd();\n");
@@ -4356,6 +4402,7 @@ mod tests {
             &mut state,
             Msg::LinksResolved {
                 doc_gen,
+                from: None,
                 resolved: vec![
                     Resolved::Found("src/x.rs".into()),
                     Resolved::Broken("no such file: gone.rs".into()),
@@ -4368,6 +4415,7 @@ mod tests {
             &mut state,
             Msg::LinksResolved {
                 doc_gen,
+                from: None,
                 resolved: vec![
                     Resolved::Found("src/x.rs".into()),
                     Resolved::Broken("no such file: gone.rs".into()),
@@ -4381,6 +4429,111 @@ mod tests {
             frag: Some("L5".into()),
         };
         assert_eq!(doc.links[5..], [y.clone(), y]);
+    }
+
+    /// PGR-015: a growing diff asks only for the files its new lines name first. Its links to one it
+    /// asked for before take that answer, whether it came before them or comes after.
+    #[test]
+    fn a_growing_diff_asks_for_each_file_once() {
+        let mut state = paged();
+        let file = |path: &str| {
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +5 @@\n-a\n+b\n"
+            )
+        };
+        let mut text = paged_diff();
+        let mut grow = |state: &mut State, more: &str| {
+            let from = text.len();
+            text.push_str(more);
+            let msg = Msg::Appended {
+                path: "-".into(),
+                from: from as u64,
+                more: Tail {
+                    text: text.as_str().into(),
+                    from,
+                },
+            };
+            let mut asked = resolves(update(state, msg)).into_iter().map(|c| match c {
+                Cmd::ResolveLinks { from, targets, .. } => {
+                    let names = targets.iter().map(|(_, t)| t.name().to_owned());
+                    (from, names.collect::<Vec<_>>())
+                }
+                c => panic!("{c:?}"),
+            });
+            (asked.next(), asked.next().is_none())
+        };
+        let answer = |state: &mut State, from: u32, path: &str| {
+            let doc_gen = state.doc.as_ref().unwrap().generation;
+            let resolved = vec![Resolved::Found(path.into())];
+            let from = Some(from);
+            update(
+                state,
+                Msg::LinksResolved {
+                    doc_gen,
+                    from,
+                    resolved,
+                },
+            );
+        };
+        let leads = |state: &State| -> Vec<String> {
+            let links = &state.doc.as_ref().unwrap().links[5..];
+            let to = |l: &LinkState| match l {
+                LinkState::Doc { path, .. } => path.to_string_lossy().into_owned(),
+                LinkState::Broken(_) => "broken".into(),
+                LinkState::Pending => "waits".into(),
+                l => panic!("{l:?}"),
+            };
+            links.iter().map(to).collect()
+        };
+        // `src/x.rs` and `gone.rs` were asked for as it was loaded
+        let more = [file("src/x.rs"), file("y.rs"), file("gone.rs")].concat();
+        let asked = Some((Some(2), vec!["y.rs".to_owned()]));
+        assert_eq!(grow(&mut state, &more), (asked, true));
+        let x = ["src/x.rs", "src/x.rs"];
+        let gone = ["broken", "broken"];
+        assert_eq!(leads(&state), [x, ["waits", "waits"], gone].concat());
+        let asked = Some((Some(3), vec!["z.rs".to_owned()]));
+        let more = [file("y.rs"), file("z.rs")].concat();
+        assert_eq!(grow(&mut state, &more), (asked, true));
+        assert_eq!(grow(&mut state, &file("z.rs")), (None, true));
+        // the answers come in any order
+        answer(&mut state, 3, "z.rs");
+        answer(&mut state, 2, "y.rs");
+        let (y, z) = (["y.rs", "y.rs"], ["z.rs", "z.rs"]);
+        assert_eq!(leads(&state), [x, y, gone, y, z, z].concat());
+    }
+
+    /// PGR-015: an image a diff names is known, for `Enter` to show, without a new layout: no row of
+    /// it shows an image.
+    #[test]
+    fn an_image_a_diff_names_shapes_no_row() {
+        let mut state = loaded("", 80, 20);
+        let graphics = Msg::Graphics {
+            proto: Proto::Halfblocks,
+            cell: Size { w: 10, h: 20 },
+            wire: Wire::Stream,
+        };
+        update(&mut state, graphics);
+        let diff = "diff --git a/cat.png b/cat.png\nindex 1..2 100644\nBinary files differ\n";
+        load_at(&mut state, "-", diff);
+        let doc_gen = state.generation;
+        let cmds = update(
+            &mut state,
+            links_in(doc_gen, vec![Resolved::Found("cat.png".into())]),
+        );
+        let paths = vec!["cat.png".into()];
+        assert_eq!(cmds, [Cmd::ProbeImages { doc_gen, paths }]);
+        let probe = Probe::Image {
+            w: 400,
+            h: 300,
+            mtime: None,
+        };
+        let probes = vec![probe];
+        update(&mut state, Msg::ImagesProbed { doc_gen, probes });
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!(doc.images[0].as_ref().map(|f| f.px), Some((400, 300)));
+        assert!(!doc.measure.has_images());
+        assert!(state.probe_cmd(doc_gen).is_none(), "read once");
     }
 
     /// FEAT-032: a word diff, kept in git's colors, has its paths and hunks as links too, read
@@ -5651,7 +5804,7 @@ mod tests {
             load_at(&mut state, "a.md", &format!("[x]({path}#L60)\n"));
             let doc_gen = state.generation;
             let resolved = vec![Resolved::Found(path.into())];
-            update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+            update(&mut state, links_in(doc_gen, resolved));
             update(&mut state, Msg::FocusLink { dir: Dir::Next });
             update(&mut state, Msg::Follow);
             let text = match path {
@@ -6566,7 +6719,7 @@ mod tests {
             load_at(&mut state, "a.md", link);
             let doc_gen = state.doc.as_ref().unwrap().generation;
             let resolved = vec![Resolved::Found("b.md".into())];
-            update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+            update(&mut state, links_in(doc_gen, resolved));
             update(&mut state, Msg::FocusLink { dir: Dir::Next });
             let cmds = update(&mut state, Msg::Follow);
             for msg in then {
@@ -7018,7 +7171,7 @@ mod tests {
         let resolved = ["ada.png", "neumann.jpeg", "n.md"]
             .map(|p| Resolved::Found(p.into()))
             .to_vec();
-        let cmds = update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+        let cmds = update(&mut state, links_in(doc_gen, resolved));
         (state, cmds)
     }
 
@@ -7375,7 +7528,7 @@ mod tests {
         let resolved = ["src/lib.rs", "x.pdf"]
             .map(|p| Resolved::Found(p.into()))
             .to_vec();
-        update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+        update(&mut state, links_in(doc_gen, resolved));
         let links = &state.doc.as_ref().unwrap().links;
         assert!(matches!(&links[0], LinkState::Doc { frag: Some(f), .. } if f == "L40"));
         assert_eq!(links[1], LinkState::File("x.pdf".into()));
@@ -7403,7 +7556,7 @@ mod tests {
         load_at(&mut state, "a.md", "[far](b.rs#L999)\n");
         let doc_gen = state.generation;
         let resolved = vec![Resolved::Found("b.rs".into())];
-        update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+        update(&mut state, links_in(doc_gen, resolved));
         update(&mut state, Msg::FocusLink { dir: Dir::Next });
         update(&mut state, Msg::Follow);
         load_at(&mut state, "b.rs", &rust_file());
@@ -7431,11 +7584,12 @@ mod tests {
         assert!(!cmds.iter().any(|c| matches!(c, Cmd::RunGit { .. })));
         assert!(cmds.contains(&Cmd::ResolveLinks {
             doc_gen,
+            from: None,
             targets: vec![("pics/cat.png".into(), LocalTarget::Path("cat.png".into()))],
             commit: None,
         }));
         let resolved = vec![Resolved::Found("pics/cat.png".into())];
-        let cmds = update(&mut state, Msg::LinksResolved { doc_gen, resolved });
+        let cmds = update(&mut state, links_in(doc_gen, resolved));
         assert_eq!(
             cmds,
             [Cmd::ProbeImages {

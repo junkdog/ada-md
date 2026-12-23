@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crate::geom::Size as Cells;
 
 use super::{Cmd, Document, LinkState, ScrollAnchor, State};
-use crate::doc::LinkId;
+use crate::doc::{LinkId, LinkKind};
 use crate::images::{self, Encoded, ImageKey, Job, Probe};
 use crate::links;
 
@@ -38,11 +38,13 @@ pub struct ImageView {
     pub file: ImageFile,
 }
 
-/// The image files a document's links lead to, without duplicates, in link order.
+/// The image files a document's links lead to whose headers aren't read yet, without duplicates, in
+/// link order.
 fn image_paths(doc: &Document) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
-    for state in &doc.links {
+    for (state, read) in doc.links.iter().zip(&doc.images) {
         if let LinkState::File(path) = state
+            && read.is_none()
             && links::is_image(path)
             && !paths.contains(path)
         {
@@ -71,7 +73,9 @@ impl State {
     }
 
     /// The headers have been read, in the order [`State::probe_cmd`] asked: lay out again with
-    /// the block images' sizes.
+    /// the block images' sizes, if it's an image the document shows. A diff only names them, and
+    /// laid out again for those of each batch of lines it grew by, one of 38 MB took a tenth of its
+    /// load for it (PGR-015).
     pub(super) fn images_probed(&mut self, doc_gen: u64, probes: &[Probe]) {
         let params = self.params();
         let current = self.doc.as_ref().is_some_and(|d| d.generation == doc_gen);
@@ -90,31 +94,36 @@ impl State {
             return;
         };
         let paths = image_paths(doc);
+        let mut shows = false;
         for (id, state) in doc.links.iter().enumerate() {
             let LinkState::File(path) = state else {
                 continue;
             };
-            let probe = paths
-                .iter()
-                .position(|p| p == path)
-                .and_then(|i| probes.get(i));
-            let file = match probe {
-                Some(&Probe::Image { w, h, mtime }) => Some(ImageFile {
-                    path: path.clone(),
-                    mtime,
-                    px: (w, h),
-                }),
-                _ => None,
+            let probe = (paths.iter().position(|p| p == path)).and_then(|i| probes.get(i));
+            let (Some(&Probe::Image { w, h, mtime }), None) = (probe, &doc.images[id]) else {
+                continue;
             };
-            doc.measure
-                .set_image(id as LinkId, file.as_ref().map(|f| f.px));
-            doc.images[id] = file;
+            let px = (w, h);
+            if doc
+                .doc
+                .links
+                .get(id)
+                .is_some_and(|l| l.kind == LinkKind::Image)
+            {
+                doc.measure.set_image(id as LinkId, Some(px));
+                shows = true;
+            }
+            doc.images[id] = Some(ImageFile {
+                path: path.clone(),
+                mtime,
+                px,
+            });
         }
         // a cached document that gave its layout up (MEM-038) is laid out as it comes back
-        if doc.laid_out {
+        if doc.laid_out && shows {
             doc.relayout_now(&self.theme.glyphs, params);
         }
-        if current {
+        if current && shows {
             let layout = &doc.layout;
             self.scroll = anchor.map_or(0, |a| a.restore(layout));
             self.scroll = self.scroll.min(self.max_scroll());

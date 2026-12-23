@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ada_tlv::utf16::{self, Decoder};
 
-use super::follow::Compared;
+use super::follow::{Compared, Shed};
 use super::load;
 use super::spares::Spares;
 use super::{Cmd, Computed, Msg};
@@ -24,7 +24,7 @@ use crate::git;
 use crate::hexview::{self, Told};
 use crate::highlight::{self, Request};
 use crate::images::{self, mtime_of};
-use crate::links::{BuiltinResolver, LocalTarget, Resolver};
+use crate::links::{BuiltinResolver, GitPrefix, LocalTarget, Resolver};
 use crate::source::{Derived, Source};
 use crate::stdin::{Chunk, Chunks, Utf16};
 use crate::text::{Tail, Text};
@@ -49,7 +49,7 @@ pub struct Effects {
     resolver: Arc<dyn Resolver + Send + Sync>,
     /// The folder of its worktree git pages from (`$GIT_PREFIX`), whose diff's paths on stdin
     /// may be from there (FEAT-031).
-    git_prefix: Option<PathBuf>,
+    git_prefix: Option<Arc<Prefixed>>,
     /// The terminal's image support, as the probe found it (or, replaying live, `Msg::Graphics`
     /// gave it). Without it, images are encoded as half-blocks.
     encoder: Option<images::Encoder>,
@@ -100,7 +100,7 @@ impl Effects {
     /// Git pages from `prefix`, a folder of its worktree, its `$GIT_PREFIX` (FEAT-031): a diff
     /// on stdin may name its paths from there.
     pub fn set_git_prefix(&mut self, prefix: PathBuf) {
-        self.git_prefix = Some(prefix);
+        self.git_prefix = Some(Arc::new(Prefixed::new(Path::new(""), prefix)));
     }
 
     /// Encode images with `encoder`: on a worker, once [`Effects::spawn_workers`] has run.
@@ -187,25 +187,32 @@ impl Effects {
             }
             Cmd::ResolveLinks {
                 doc_gen,
-                targets,
+                mut from,
+                mut targets,
                 commit,
             } => {
-                let (resolver, prefix) = (Arc::clone(&self.resolver), self.git_prefix.clone());
-                let resolve = move || {
-                    let mut targets = targets;
+                let resolver = Arc::clone(&self.resolver);
+                // told in the order asked, which the threads the answers are made on may not keep
+                let paged = (self.git_prefix.as_ref())
+                    .filter(|_| commit.is_none() && targets.iter().any(GitPrefix::takes))
+                    .map(Arc::clone);
+                if let Some(paged) = &paged {
+                    paged.ask(doc_gen, from, &targets);
+                }
+                self.aside(move || {
                     if let Some(commit) = commit {
                         from_top_of(&commit, &mut targets);
-                    } else if let Some(prefix) = &prefix {
-                        crate::links::from_git_prefix(&mut targets, Path::new(""), prefix);
+                    } else if let Some(paged) = paged {
+                        (from, targets) = paged.read(doc_gen, from, targets);
                     }
-                    Msg::LinksResolved {
+                    Some(Msg::LinksResolved {
                         doc_gen,
+                        from,
                         resolved: (targets.iter())
                             .map(|(source, t)| resolver.resolve(source, t))
                             .collect(),
-                    }
-                };
-                self.aside(move || Some(resolve()))
+                    })
+                })
             }
             Cmd::OpenWithSystem(target) => {
                 open_with_system(&target).err().map(|e| Msg::OpenFailed {
@@ -267,7 +274,7 @@ impl Effects {
                 self.hand_over(load::Job::Discard(discarded));
                 None
             }
-            Cmd::TakeStdin => Some(take_stdin(&self.stdin, self.results.as_ref())),
+            Cmd::TakeStdin { shed } => Some(take_stdin(&self.stdin, shed, self.results.as_ref())),
             Cmd::ReadOn { path, text } => {
                 let was = (self.watched.as_ref()).and_then(|(p, id)| (*p == path).then_some(*id));
                 let now = file_id(&path);
@@ -325,6 +332,83 @@ impl Effects {
             }
         });
         None
+    }
+}
+
+type Targets = Vec<(PathBuf, LocalTarget)>;
+
+/// The paths of the diff git pages from a folder (FEAT-031), which say together whether they are from
+/// it, a batch at a time as the diff grows (PGR-015).
+struct Prefixed {
+    dir: PathBuf,
+    prefix: PathBuf,
+    /// Those asked for and not counted yet, by document, with the first's number.
+    asked: Mutex<Vec<(u64, Option<u32>, Targets)>>,
+    counted: Mutex<Counted>,
+}
+
+/// The paths of one document counted so far, as written.
+struct Counted {
+    doc_gen: u64,
+    targets: Targets,
+    votes: GitPrefix,
+    /// What they said last.
+    from_folder: bool,
+}
+
+impl Prefixed {
+    fn new(dir: &Path, prefix: PathBuf) -> Self {
+        let counted = Mutex::new(Counted {
+            doc_gen: 0,
+            targets: Vec::new(),
+            votes: GitPrefix::new(dir, &prefix),
+            from_folder: false,
+        });
+        Self {
+            dir: dir.to_path_buf(),
+            prefix,
+            asked: Mutex::default(),
+            counted,
+        }
+    }
+
+    /// `targets` of the document `doc_gen` are asked for: all of them, or those from `from` on.
+    fn ask(&self, doc_gen: u64, from: Option<u32>, targets: &Targets) {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.push((doc_gen, from, targets.clone()));
+    }
+
+    /// `targets`, asked for so, from where the paths say they are; all of the document's when that
+    /// is no longer where those before them were read from.
+    fn read(&self, doc_gen: u64, from: Option<u32>, targets: Targets) -> (Option<u32>, Targets) {
+        let mut counted = self.counted.lock().unwrap_or_else(PoisonError::into_inner);
+        let counted = &mut *counted;
+        let asked = mem::take(&mut *self.asked.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut turned = false;
+        for (doc_gen, from, targets) in asked {
+            if from.is_none() || doc_gen != counted.doc_gen {
+                *counted = Counted {
+                    doc_gen,
+                    targets: Vec::new(),
+                    votes: GitPrefix::new(&self.dir, &self.prefix),
+                    from_folder: false,
+                };
+                turned = false;
+            }
+            let from_folder = counted.votes.count(&targets);
+            turned |= from_folder != counted.from_folder && !counted.targets.is_empty();
+            counted.from_folder = from_folder;
+            counted.targets.extend(targets);
+        }
+        let ours = doc_gen == counted.doc_gen;
+        let (from, mut targets) = match turned && ours {
+            true => (None, counted.targets.clone()),
+            false => (from, targets),
+        };
+        if ours && counted.from_folder {
+            counted.votes.put_on(&mut targets);
+        }
+        (from, targets)
     }
 }
 
@@ -429,6 +513,8 @@ pub(crate) struct Feed {
     /// The text isn't the one a document has with more after it, but another since: a view, which
     /// is read again whole (ACT-024).
     replaced: bool,
+    /// The text is without its escapes, and so are the lines taken onto it (PGR-015).
+    strips: bool,
 }
 
 impl Feed {
@@ -631,9 +717,17 @@ const TAKE: usize = 4 << 20;
 
 /// Take the whole lines read of stdin since it was last read, or all of it once it has ended,
 /// onto its text (FEAT-027), [`TAKE`] at most: `Appended` with them, even when there were none.
-/// When more is left, `StdinGrew` is posted to `tx` for it, behind what's queued.
-pub(crate) fn take_stdin(stdin: &Stdin, tx: Option<&Sender<Msg>>) -> Msg {
+/// When more is left, `StdinGrew` is posted to `tx` for it, behind what's queued. The text is
+/// `shed`'s from here on, unless a load has taken more of it than the document that shed it has: that
+/// is read again whole, and sheds it then.
+pub(crate) fn take_stdin(stdin: &Stdin, shed: Option<Shed>, tx: Option<&Sender<Msg>>) -> Msg {
     let mut feed = lock(stdin);
+    if let Some(Shed { of, text }) = shed
+        && !feed.replaced
+        && feed.text.as_ref().is_some_and(|t| t.len() == of)
+    {
+        (feed.text, feed.strips) = (Some(text), true);
+    }
     // no document's text, so it is read again whole, by a load that answers what was told
     if feed.replaced {
         return Msg::Appended {
@@ -896,14 +990,23 @@ fn take(feed: &mut Feed, max: usize) -> bool {
         true => &lines[utf8::mark_len(lines)..],
         false => lines,
     };
+    let mut push = |lines: &str| match feed.strips {
+        // whole lines: a sequence doesn't run past one
+        true => text.push_str(&crate::stdin::strip(lines)),
+        false => text.push_str(lines),
+    };
     match utf8::str(lines) {
-        Some(lines) => text.push_str(lines),
-        None => text.push_str(&crate::stdin::text(lines.to_vec())),
+        Some(lines) => push(lines),
+        None => push(&crate::stdin::text(lines.to_vec())),
     }
     feed.start += whole;
     if feed.start * 2 >= feed.pending.len() {
         feed.pending.drain(..feed.start);
         feed.start = 0;
+        // read far ahead of the takes, a long pipe's bytes were all there at once: their room goes
+        // as they do (PGR-015)
+        let room = 2 * feed.pending.len();
+        feed.pending.shrink_to(room);
     }
     let left = feed.waiting();
     !left.is_empty() && (feed.ended || memchr::memchr(b'\n', left).is_some())
@@ -1423,6 +1526,7 @@ mod tests {
         effects.results = Some(tx);
         let cmd = Cmd::ResolveLinks {
             doc_gen: 3,
+            from: None,
             targets: vec![("a.md".into(), LocalTarget::Path("b.md".into()))],
             commit: None,
         };
@@ -1433,6 +1537,7 @@ mod tests {
             msg,
             Msg::LinksResolved {
                 doc_gen: 3,
+                from: None,
                 resolved: vec![Resolved::Found("b.md".into())],
             }
         );
@@ -1639,7 +1744,7 @@ mod tests {
         assert_eq!(text(&stdin), "%PDF-1.4\n%some text\n");
         to.write_all(b"\0\x01\0").unwrap();
         assert_eq!(next(&rx), Msg::StdinGrew { ended: false });
-        let Msg::Appended { from, more, .. } = take_stdin(&stdin, None) else {
+        let Msg::Appended { from, more, .. } = take_stdin(&stdin, None, None) else {
             panic!("no `Appended`");
         };
         assert_eq!((from, more.more()), (u64::MAX, ""));
@@ -1679,6 +1784,115 @@ mod tests {
         }
     }
 
+    /// PGR-015: a colored diff that grows is held once, without its escapes, and reads as it does
+    /// loaded whole.
+    #[test]
+    fn a_growing_colored_diff_sheds_its_escapes() {
+        use super::super::{Config, Size, State, update};
+        use crate::doc::BlockKind;
+        use crate::theme::Theme;
+        let file = |n: u32| {
+            format!(
+                "\x1b[1mdiff --git a/f{n}.rs b/f{n}.rs\x1b[m\n\x1b[1m--- a/f{n}.rs\x1b[m\n\
+                 \x1b[1m+++ b/f{n}.rs\x1b[m\n\x1b[36m@@ -1 +{n} @@\x1b[m\n\x1b[31m-é\x1b[m\n\
+                 \x1b[32m+\x1b[m\x1b[32mb\x1b[m\n"
+            )
+        };
+        let load = |text: Text| {
+            let mut state = State::new(Theme::builtin(), Config::default());
+            state.config.language = Some(("-".into(), FileType::DIFF));
+            let size = Size { w: 80, h: 20 };
+            update(&mut state, Msg::Init { size });
+            let msg = Msg::DocLoaded {
+                path: "-".into(),
+                mtime: None,
+                text,
+                vault: Vault::None,
+                embeds: Default::default(),
+                doc: Computed(None),
+            };
+            update(&mut state, msg);
+            state
+        };
+        let text: Text = file(1).into();
+        let stdin = Stdin::default();
+        lock(&stdin).text = Some(text.clone());
+        let mut state = load(text);
+        let mut raw = file(1);
+        for n in 2..6 {
+            raw.push_str(&file(n));
+            lock(&stdin).pending.extend(file(n).bytes());
+            let cmds = update(&mut state, Msg::StdinGrew { ended: false });
+            let [Cmd::TakeStdin { shed }] = &cmds[..] else {
+                panic!("{cmds:?}");
+            };
+            assert_eq!(shed.is_some(), n == 2, "once");
+            let taken = take_stdin(&stdin, shed.clone(), None);
+            let cmds = update(&mut state, taken);
+            assert!(!cmds.iter().any(|c| matches!(c, Cmd::LoadDoc { .. })));
+        }
+        let whole = load(raw.as_str().into());
+        let (grown, whole) = (state.doc.unwrap(), whole.doc.unwrap());
+        assert_eq!(*grown.text, *crate::stdin::strip(&raw));
+        let Some(BlockKind::Code(code)) = grown.doc.blocks.first().map(|b| &b.kind) else {
+            panic!("a diff is code");
+        };
+        assert_eq!(code.text.as_ptr(), grown.text.as_ptr(), "held once");
+        let held = lock(&stdin).text.clone().unwrap();
+        assert_eq!(held.as_ptr(), grown.text.as_ptr(), "by the reader too");
+        assert_eq!(grown.doc.line_starts, whole.doc.line_starts);
+        let links = |links| format!("{links:?}");
+        assert_eq!(links(&grown.doc.links), links(&whole.doc.links));
+        assert_eq!(grown.doc.code_links, whole.doc.code_links);
+        // a load took more than the document that sheds has: read again whole
+        let shed = Shed {
+            of: 3,
+            text: "x\n".into(),
+        };
+        let Msg::Appended { from, .. } = take_stdin(&stdin, Some(shed), None) else {
+            panic!("no `Appended`");
+        };
+        assert_eq!(from, held.len() as u64);
+    }
+
+    /// FEAT-031 as a diff grows (PGR-015): its paths are from where all of them so far say, and when
+    /// that turns, those before are read again; a batch read ahead of an earlier one counts both.
+    #[test]
+    fn a_growing_diffs_paths_say_together_where_they_are_from() {
+        let dir = std::env::temp_dir().join(format!("ada-prefixed-{}", std::process::id()));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        for file in ["top.rs", "sub/a.rs", "sub/b.rs", "sub/c.rs"] {
+            fs::write(dir.join(file), "x").unwrap();
+        }
+        let paths = |names: &[&str]| -> Targets {
+            let exact = |n: &&str| ("-".into(), LocalTarget::Exact((*n).into()));
+            names.iter().map(exact).collect()
+        };
+        let paged = Prefixed::new(&dir, "sub".into());
+        let batches = [
+            (None, paths(&["top.rs"])),
+            (Some(1), paths(&["a.rs"])),
+            (Some(2), paths(&["b.rs"])),
+            (Some(3), paths(&["c.rs"])),
+        ];
+        let read = |i: usize| paged.read(1, batches[i].0, batches[i].1.clone());
+        for (from, targets) in &batches[..2] {
+            paged.ask(1, *from, targets);
+        }
+        assert_eq!(read(1), (Some(1), paths(&["a.rs"])), "a tie: from the top");
+        assert_eq!(read(0), (None, paths(&["top.rs"])));
+        paged.ask(1, batches[2].0, &batches[2].1);
+        let all = paths(&["sub/top.rs", "sub/a.rs", "sub/b.rs"]);
+        assert_eq!(read(2), (None, all), "turned: all of them");
+        paged.ask(1, batches[3].0, &batches[3].1);
+        assert_eq!(read(3), (Some(3), paths(&["sub/c.rs"])));
+        // another document starts over
+        paged.ask(2, None, &batches[0].1);
+        let other = paged.read(2, None, batches[0].1.clone());
+        assert_eq!(other, (None, paths(&["top.rs"])));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// FEAT-027: a take holds `max` bytes of whole lines at most, the rest left for the next,
     /// which it says is there; the end of the input takes its last line too.
     #[test]
@@ -1701,6 +1915,7 @@ mod tests {
         assert!(!take(&mut feed, 100));
         assert_eq!(text(&feed), "aaaa\nbbbb\ncccccccccccc\nd\ne");
         assert!(feed.waiting().is_empty());
+        assert_eq!(feed.pending.capacity(), 0, "no room is kept");
     }
 
     #[test]

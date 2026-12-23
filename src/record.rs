@@ -134,7 +134,7 @@ messages! {
     "quit" => Quit {},
     "doc-loaded" => DocLoaded { path, mtime, text, vault, embeds, doc },
     "doc-failed" => DocFailed { path, error },
-    "links-resolved" => LinksResolved { doc_gen, resolved },
+    "links-resolved" => LinksResolved { doc_gen, from, resolved },
     "open-failed" => OpenFailed { target, error },
     "git-diff" => GitDiff { doc_gen, untracked, total, unstaged },
     "git-since" => GitSince { doc_gen, commit, known, diff },
@@ -624,8 +624,8 @@ impl Field for Option<u64> {
     }
 }
 
-/// Left out when `None`: a partial highlighting's line count (O-05), which older recordings don't
-/// have.
+/// Left out when `None`: a partial highlighting's line count (O-05) and the first of a growing
+/// document's targets (PGR-015), which older recordings don't have.
 impl Field for Option<u32> {
     fn write(&self, key: &str, line: &mut String, _: &mut Vec<u8>) {
         if let Some(n) = self {
@@ -1178,6 +1178,7 @@ mod tests {
             Msg::SearchNext { dir: Dir::Prev },
             Msg::LinksResolved {
                 doc_gen: 2,
+                from: Some(7),
                 resolved: vec![
                     Resolved::Found("notes/a \"b\".md".into()),
                     Resolved::Broken("no such file: x.md".into()),
@@ -1185,6 +1186,7 @@ mod tests {
             },
             Msg::LinksResolved {
                 doc_gen: 3,
+                from: None,
                 resolved: Vec::new(),
             },
             Msg::JumpChange { dir: Dir::Next },

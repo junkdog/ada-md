@@ -13,7 +13,7 @@ use super::{Cmd, Document, Growth, Msg, State};
 use crate::doc::BlockKind;
 use crate::filetype::FileType;
 use crate::source::Source;
-use crate::text::Tail;
+use crate::text::{Tail, Text};
 
 /// Text this long or longer keeps the type it was read as, as stdin's first frame types it
 /// (PGR-008); shorter text read without a type of its name's or `-l`'s is typed again as it
@@ -53,6 +53,7 @@ impl Document {
     /// pipe's, typed again as it grows ([`State::appended`]).
     pub(super) fn grows(&self, forced: Option<FileType>) -> bool {
         let typed = forced.is_some()
+            || self.shed
             || self.typing.is_some()
             || FileType::by_path(self.source.as_path()).is_some()
             || self.text.len() >= TYPED;
@@ -68,6 +69,34 @@ impl Document {
             && matches!(self.filetype, FileType::Text { .. })
             && self.text.ends_with('\n')
     }
+
+    /// Hold a pipe that [grows](Document::grows) as it shows, once its type no longer changes, and
+    /// have its reader do the same from here on (PGR-015): a 49 MB colored diff was held twice over,
+    /// as read and without its escapes. Not one that shows by them: text in its own colors, and a man
+    /// page, whose struck-over characters go another way than escapes do.
+    fn shed_escapes(&mut self, forced: Option<FileType>) -> Option<Shed> {
+        let typed = forced.is_some() || self.text.len() >= TYPED;
+        let shows = !matches!(self.filetype, FileType::ANSI | FileType::MANPAGE);
+        if self.shed || !typed || !shows {
+            return None;
+        }
+        let Some(BlockKind::Code(code)) = self.doc.blocks.first().map(|b| &b.kind) else {
+            return None;
+        };
+        let of = self.text.len();
+        self.text = code.text.clone();
+        (self.shed, self.typing) = (true, None);
+        let text = self.text.clone();
+        Some(Shed { of, text })
+    }
+}
+
+/// The text of a pipe without its escapes, in place of the `of` bytes read of it: what its reader
+/// goes on from ([`Cmd::TakeStdin`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shed {
+    pub(super) of: usize,
+    pub text: Text,
 }
 
 impl Msg {
@@ -185,11 +214,13 @@ impl State {
             self.stdin_waits = true;
             return Vec::new();
         }
-        let Some(doc) = self.doc.as_ref().filter(|d| d.source.is_stdin()) else {
+        let Some(doc) = self.doc.as_mut().filter(|d| d.source.is_stdin()) else {
             return Vec::new();
         };
-        if doc.grows(self.config.forced_type(&doc.source)) {
-            return vec![Cmd::TakeStdin];
+        let forced = self.config.forced_type(&doc.source);
+        if doc.grows(forced) {
+            let shed = doc.shed_escapes(forced);
+            return vec![Cmd::TakeStdin { shed }];
         }
         self.read_whole()
     }
@@ -272,10 +303,9 @@ impl State {
         for key in doc.promote(|k| highlights.get(k).is_some_and(|s| !s.partial)) {
             highlights.remove(key);
         }
-        // a diff's new paths and hunks (FEAT-029, FEAT-030): the answer covers its links before
-        // them too
+        // a diff's new paths and hunks (FEAT-029, FEAT-030)
         let resolve = (doc.doc.links.len() > links)
-            .then(|| super::nav::resolve_cmd(doc))
+            .then(|| doc.resolve_grown(links))
             .flatten();
         self.rematch_grown(lines, grown);
         if moved {
@@ -301,17 +331,21 @@ impl State {
         else {
             return Vec::new();
         };
-        let earlier = doc
-            .grew
-            .iter()
-            .map(|&(k, _)| k)
-            .chain(info.was.map(|(k, _)| k));
-        if !self.highlights.wants(key) || earlier.clone().any(|k| self.highlights.is_pending(k)) {
+        if !self.highlights.wants(key) || self.awaits_earlier(doc) {
             return Vec::new();
         }
         self.highlights.request(key);
         self.highlights.urge(key);
         self.job(doc, 0, key, true).into_iter().collect()
+    }
+
+    /// Whether `doc`'s block, one that grew, is being highlighted as it was before: asked for as it is
+    /// now meanwhile, it would be lexed from its first line (PGR-015).
+    pub(super) fn awaits_earlier(&self, doc: &Document) -> bool {
+        let earlier = doc.grew.iter().copied().chain(doc.was());
+        earlier
+            .into_iter()
+            .any(|(k, _)| self.highlights.is_pending(k))
     }
 }
 
@@ -321,7 +355,6 @@ mod tests {
     use super::*;
     use crate::config::LiveReload;
     use crate::doc::Vault;
-    use crate::text::Text;
     use crate::theme::Theme;
 
     fn log(lines: std::ops::Range<u32>) -> String {
@@ -387,7 +420,17 @@ mod tests {
         let rows = state.doc.as_ref().unwrap().layout.row_count();
         assert_eq!(
             update(&mut state, Msg::StdinGrew { ended: false }),
-            [Cmd::TakeStdin]
+            [Cmd::TakeStdin {
+                shed: Some(Shed {
+                    of: log(0..100).len(),
+                    text: log(0..100).into()
+                })
+            }]
+        );
+        assert_eq!(
+            update(&mut state, Msg::StdinGrew { ended: false }),
+            [Cmd::TakeStdin { shed: None }],
+            "once"
         );
         let generation = state.doc.as_ref().unwrap().generation;
         let cmds = append(&mut state, "-", &log(100..130));
@@ -442,6 +485,53 @@ mod tests {
         assert_eq!(a.doc.line_starts, b.doc.line_starts);
         state.below = 0;
         assert_eq!(shown(&state), shown(&whole));
+    }
+
+    /// PGR-015: a layout made anew while the input grows, for a resize or its line numbers, keeps what
+    /// the block was highlighted as: its colors stay until the new ones come, and those go on from
+    /// them rather than from its first line.
+    #[test]
+    fn a_grown_block_laid_out_again_keeps_its_colors() {
+        let job = |cmds: Vec<Cmd>| {
+            cmds.into_iter().find_map(|c| match c {
+                Cmd::Highlight(job) => Some(job),
+                _ => None,
+            })
+        };
+        let based = |job: &crate::highlight::Job| job.grows.as_ref().unwrap().base.is_some();
+        let resize = |w| Msg::Resize {
+            size: Size { w, h: 20 },
+        };
+        let mut state = showing("-", &log(0..50), Config::default());
+        // the log's own, asked for as it was loaded
+        let doc = state.doc.as_ref().unwrap();
+        let key = doc.layout.code[0].key.unwrap();
+        let first = job(state.job(doc, 0, key, true).into_iter().collect()).unwrap();
+        update(&mut state, first.run());
+        let next = job(append(&mut state, "-", &log(50..60))).expect("a job");
+        assert!(based(&next));
+        let was = state.doc.as_ref().unwrap().was();
+        assert!(was.is_some());
+        // laid out for another width, swapped back, and in its own buffers
+        for msg in [resize(60), resize(80), Msg::ToggleLineNumbers] {
+            update(&mut state, msg.clone());
+            assert_eq!(state.doc.as_ref().unwrap().was(), was, "{msg:?}");
+        }
+        // more lines come before the job is done, and what shows is asked for: the one after it goes
+        // on from it
+        assert!(job(append(&mut state, "-", &log(60..70))).is_none());
+        assert!(
+            job(update(
+                &mut state,
+                Msg::Scroll {
+                    by: ScrollBy::Rows(1)
+                }
+            ))
+            .is_none()
+        );
+        assert!(job(state.visible_jobs()).is_none());
+        let after = job(update(&mut state, next.run())).expect("the lines since");
+        assert!(based(&after));
     }
 
     /// A search open while the input grows matches and projects only what came (SRCH-004), but for
@@ -576,7 +666,7 @@ mod tests {
         assert_ne!(was, FileType::DIFF);
         assert_eq!(
             update(&mut state, Msg::StdinGrew { ended: false }),
-            [Cmd::TakeStdin]
+            [Cmd::TakeStdin { shed: None }]
         );
         let generation = state.doc.as_ref().unwrap().generation;
         assert!(!is_load(&append(&mut state, "-", "    more of it\n")));

@@ -616,7 +616,10 @@ fn answer(
         // a replayed marker's job keeps its length
         Cmd::Highlight(job) => Some(job.run()),
         Cmd::ResolveLinks {
-            doc_gen, targets, ..
+            doc_gen,
+            from,
+            targets,
+            ..
         } => {
             let mut resolved = Vec::with_capacity(targets.len());
             for (_, target) in &targets {
@@ -648,7 +651,11 @@ fn answer(
                 1 => resolved.push(Resolved::Found(world.files[2].clone())),
                 _ => {}
             }
-            Some(Msg::LinksResolved { doc_gen, resolved })
+            Some(Msg::LinksResolved {
+                doc_gen,
+                from,
+                resolved,
+            })
         }
         Cmd::OpenWithSystem(target) => u.arbitrary::<bool>()?.then(|| Msg::OpenFailed {
             target: target.to_string_lossy().into_owned(),
@@ -755,8 +762,12 @@ fn answer(
         // a followed pipe's or file's next lines (FEAT-027): read on from the end of the text the
         // command holds (a pipe's from the first document's, which a first batch meets), now and
         // then a file rotated or rewritten (`u64::MAX`) or read from elsewhere, which read the
-        // whole again
-        Cmd::TakeStdin => Some(appended(u, "-".into(), doc.len() as u64)?),
+        // whole again. A pipe that sheds its escapes goes on from the end of the text without them
+        // (PGR-015)
+        Cmd::TakeStdin { shed } => {
+            let from = shed.map_or(doc.len(), |s| s.text.len());
+            Some(appended(u, "-".into(), from as u64)?)
+        }
         Cmd::ReadOn { path, text } => Some(appended(u, path.into(), text.len() as u64)?),
         Cmd::Watch { .. }
         | Cmd::Unwatch

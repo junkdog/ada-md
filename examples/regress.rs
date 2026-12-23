@@ -258,11 +258,15 @@ impl Viewer {
             let msg = match cmd {
                 Cmd::Highlight(job) => job.run(),
                 Cmd::ResolveLinks {
-                    doc_gen, targets, ..
+                    doc_gen,
+                    from,
+                    targets,
+                    ..
                 } => {
                     let found = |i| Resolved::Found(format!("n{i}.md").into());
                     Msg::LinksResolved {
                         doc_gen,
+                        from,
                         resolved: (0..targets.len()).map(found).collect(),
                     }
                 }
@@ -585,6 +589,38 @@ fn diffs(b: &mut Bench) {
         let grown = v.state.doc.as_ref().expect("a document").text.len();
         assert_eq!(grown, text.len() + more.len());
     });
+    // the next ones, where their links lead too: the files the lines before them name aren't looked for
+    // again (PGR-015)
+    let grow = |v: &mut Viewer, more: &str| {
+        let from = v.state.doc.as_ref().expect("a document").text.len() as u64;
+        let more = Tail {
+            text: more.into(),
+            from: 0,
+        };
+        let mut cmds = v.key(Msg::Appended {
+            path: "-".into(),
+            from,
+            more,
+        });
+        cmds.retain(|c| matches!(c, Cmd::ResolveLinks { .. }));
+        assert_eq!(cmds.len(), 1, "a file named first");
+        v.settle(cmds);
+    };
+    let new = |dir: &str| log_p(2).replace("src/", dir);
+    let grown = |v: &mut Option<Viewer>| {
+        let mut piped = Viewer::on("-", &text);
+        grow(&mut piped, &new("one/"));
+        *v = Some(piped);
+    };
+    let more = new("two/");
+    b.cell(
+        "diff, 1.5 MB: 20 more, their links",
+        &mut None,
+        grown,
+        |v| {
+            grow(v.as_mut().expect("a viewer"), &more);
+        },
+    );
 }
 
 /// The highlighting a load of `text` as `path` asks for.

@@ -207,27 +207,49 @@ fn exact(dir: &Path, path: &str) -> Resolved {
 /// pager at the worktree's top, `dir`. Git doesn't tell its pager the flag, so the paths say:
 /// when more of them name a file only from the folder than only from the top, they all are
 /// from the folder, each [`LocalTarget::Exact`] made `prefix/path`. A tie (a path that names a
-/// file from both, or from neither) reads them as written, from the top.
-pub fn from_git_prefix(targets: &mut [(PathBuf, LocalTarget)], dir: &Path, prefix: &Path) {
-    let on_stdin = |(source, target): &(PathBuf, LocalTarget)| {
+/// file from both, or from neither) reads them as written, from the top. Counted a batch of paths
+/// at a time, as a growing diff names them (PGR-015).
+#[derive(Debug)]
+pub struct GitPrefix {
+    dir: PathBuf,
+    prefix: PathBuf,
+    folder: usize,
+    top: usize,
+}
+
+impl GitPrefix {
+    pub fn new(dir: &Path, prefix: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            prefix: prefix.to_path_buf(),
+            folder: 0,
+            top: 0,
+        }
+    }
+
+    /// Whether `target` is a path of a diff on stdin.
+    pub fn takes((source, target): &(PathBuf, LocalTarget)) -> bool {
         source.as_os_str() == "-" && matches!(target, LocalTarget::Exact(_))
-    };
-    let (mut folder, mut top) = (0, 0);
-    for (_, target) in targets.iter().filter(|t| on_stdin(t)) {
-        let path = Path::new(target.name());
-        let (here, there) = (
-            dir.join(path).exists(),
-            dir.join(prefix).join(path).exists(),
-        );
-        folder += usize::from(there && !here);
-        top += usize::from(here && !there);
     }
-    if folder <= top {
-        return;
+
+    /// Count where `targets`, not counted yet, name files from: whether all so far are from the folder.
+    pub fn count(&mut self, targets: &[(PathBuf, LocalTarget)]) -> bool {
+        for (_, target) in targets.iter().filter(|t| Self::takes(t)) {
+            let path = Path::new(target.name());
+            let here = self.dir.join(path).exists();
+            let there = self.dir.join(&self.prefix).join(path).exists();
+            self.folder += usize::from(there && !here);
+            self.top += usize::from(here && !there);
+        }
+        self.folder > self.top
     }
-    for t in targets.iter_mut().filter(|t| on_stdin(t)) {
-        let path = prefix.join(t.1.name());
-        t.1 = LocalTarget::Exact(path.to_string_lossy().into_owned());
+
+    /// Make `targets`' paths the folder's.
+    pub fn put_on(&self, targets: &mut [(PathBuf, LocalTarget)]) {
+        for t in targets.iter_mut().filter(|t| Self::takes(t)) {
+            let path = self.prefix.join(t.1.name());
+            t.1 = LocalTarget::Exact(path.to_string_lossy().into_owned());
+        }
     }
 }
 
@@ -506,7 +528,10 @@ mod tests {
         let read = |paths: &[(&str, LocalTarget)]| {
             let mut targets: Vec<(PathBuf, LocalTarget)> =
                 (paths.iter()).map(|(s, t)| (s.into(), t.clone())).collect();
-            from_git_prefix(&mut targets, &dir, Path::new("crates/foo/"));
+            let mut votes = GitPrefix::new(&dir, Path::new("crates/foo/"));
+            if votes.count(&targets) {
+                votes.put_on(&mut targets);
+            }
             targets.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
         };
         let exact = |p: &str| LocalTarget::Exact(p.into());

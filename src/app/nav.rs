@@ -157,6 +157,42 @@ fn local_targets(doc: &Doc, path: &Path) -> (Vec<(PathBuf, LocalTarget)>, Vec<Op
     (targets, index)
 }
 
+/// The [`local_targets`] of a file that grows, kept from the first links it grew by, so that each
+/// batch of lines asks only for the files it names first (PGR-015): a 38 MB `git log -p` through a
+/// pipe took a fifth of its load to resolve every link again at each batch.
+#[derive(Debug, Default)]
+pub(super) struct Targets {
+    /// The number of each target, in the order their first links have.
+    numbers: HashMap<LocalTarget, u32>,
+    /// The first link to each.
+    firsts: Vec<LinkId>,
+    /// The number of each link's target.
+    of: Vec<Option<u32>>,
+}
+
+impl Targets {
+    /// Read the links of `doc`, one whole file's block, up to `end`, past those read: the targets no
+    /// link before them has.
+    fn read(&mut self, doc: &Doc, end: usize) -> Vec<LocalTarget> {
+        let mut new = Vec::new();
+        for (id, link) in doc.links.iter().enumerate().take(end).skip(self.of.len()) {
+            let number = match Target::of(link) {
+                Target::Local { target, .. } => {
+                    let next = self.firsts.len() as u32;
+                    Some(*self.numbers.entry(target).or_insert_with_key(|target| {
+                        new.push(target.clone());
+                        self.firsts.push(id as LinkId);
+                        next
+                    }))
+                }
+                _ => None,
+            };
+            self.of.push(number);
+        }
+        new
+    }
+}
+
 /// Link states that need no filesystem: anchors, footnotes, external links. A link to what `doc`
 /// lacks is broken only where it is `whole`: a note's head may have it still to come (PAR-027).
 pub(super) fn initial_links(doc: &Doc, whole: bool) -> Vec<LinkState> {
@@ -224,34 +260,66 @@ impl Document {
     ) -> bool {
         let mut otherwise = false;
         for (id, &i) in index.iter().enumerate() {
-            let (Some(i), Some(link)) = (i, self.doc.links.get(id)) else {
-                continue;
-            };
-            let Some(answer) = answer_for(i) else {
-                continue;
-            };
-            let frag = match Target::of(link) {
-                Target::Local { frag, .. } => frag,
-                _ => None,
-            };
-            // a diff's path opens in ada but for an image or a file of a kind ada doesn't
-            // read, and one without an extension too, which notes' links leave to the system
-            let path_link = link.kind == LinkKind::Path;
-            let now = match answer {
-                Resolved::Found(path)
-                    if FileType::opens_in_ada(&path) || path_link && path.extension().is_none() =>
-                {
-                    LinkState::Doc { path, frag }
-                }
-                Resolved::Found(path) => LinkState::File(path),
-                Resolved::Broken(why) => LinkState::Broken(why),
-            };
-            let was = &mut self.links[id];
-            let broken = |s: &LinkState| matches!(s, LinkState::Broken(_));
-            otherwise |= *was != now && (path_link || broken(was) || broken(&now));
-            *was = now;
+            if let Some(answer) = i.and_then(&answer_for) {
+                otherwise |= self.set_link(id, answer);
+            }
         }
         otherwise
+    }
+
+    /// Local link `id`'s state from the answer for its target; whether it shows otherwise now
+    /// ([`Document::set_links`]).
+    fn set_link(&mut self, id: usize, answer: Resolved) -> bool {
+        let Some(link) = self.doc.links.get(id) else {
+            return false;
+        };
+        let frag = match Target::of(link) {
+            Target::Local { frag, .. } => frag,
+            _ => None,
+        };
+        // a diff's path opens in ada but for an image or a file of a kind ada doesn't
+        // read, and one without an extension too, which notes' links leave to the system
+        let path_link = link.kind == LinkKind::Path;
+        let now = match answer {
+            Resolved::Found(path)
+                if FileType::opens_in_ada(&path) || path_link && path.extension().is_none() =>
+            {
+                LinkState::Doc { path, frag }
+            }
+            Resolved::Found(path) => LinkState::File(path),
+            Resolved::Broken(why) => LinkState::Broken(why),
+        };
+        let was = &mut self.links[id];
+        let broken = |s: &LinkState| matches!(s, LinkState::Broken(_));
+        let otherwise = *was != now && (path_link || broken(was) || broken(&now));
+        *was = now;
+        otherwise
+    }
+
+    /// The command that resolves the targets first named by the links past the `had` the document had
+    /// before it grew, if there are any. A link to one asked for before takes the answer that had, or
+    /// waits for it (PGR-015).
+    pub(super) fn resolve_grown(&mut self, had: usize) -> Option<Cmd> {
+        let mut targets = self.targets.take().unwrap_or_default();
+        // those of the links it was loaded with, asked for then
+        targets.read(&self.doc, had);
+        let from = targets.firsts.len();
+        let new = targets.read(&self.doc, self.doc.links.len());
+        for id in had..targets.of.len() {
+            let known = targets.of[id].filter(|&n| (n as usize) < from);
+            let first = known.map(|n| targets.firsts[n as usize] as usize);
+            if let Some(answer) = first.and_then(|first| answer(self.links.get(first)?)) {
+                self.set_link(id, answer);
+            }
+        }
+        self.targets = Some(targets);
+        let path = self.source.as_path();
+        (!new.is_empty()).then(|| Cmd::ResolveLinks {
+            doc_gen: self.generation,
+            from: Some(from as u32),
+            targets: new.into_iter().map(|t| (path.to_path_buf(), t)).collect(),
+            commit: None,
+        })
     }
 
     /// Start a reloaded document's local links where `old`, the same file as it was, left
@@ -346,6 +414,7 @@ pub(super) fn resolve_cmd(doc: &Document) -> Option<Cmd> {
     let commit = commit.flatten();
     (!targets.is_empty()).then(|| Cmd::ResolveLinks {
         doc_gen: doc.generation,
+        from: None,
         targets,
         commit: commit.map(str::to_owned),
     })
@@ -386,17 +455,38 @@ impl<'a> Stops<'a> {
 }
 
 impl State {
-    /// Take the answers for a document's local links, and ask for a frame when one on screen shows
-    /// otherwise with them.
-    pub(super) fn links_resolved(&mut self, doc_gen: u64, resolved: &[Resolved]) {
+    /// Take the answers for a document's local links, those from target `from` on or all, and ask for
+    /// a frame when one on screen shows otherwise with them.
+    pub(super) fn links_resolved(
+        &mut self,
+        doc_gen: u64,
+        from: Option<u32>,
+        resolved: &[Resolved],
+    ) {
         let on_screen = (self.doc.as_ref()).is_some_and(|d| d.generation == doc_gen);
         let Some(doc) = self.doc_by_gen_mut(doc_gen) else {
             return;
         };
         // an answer for fewer targets than the document has now is for the document before
         // it grew (FEAT-029): the links it added wait for the answer asked for them
-        let (_, index) = local_targets(&doc.doc, doc.source.as_path());
-        let otherwise = doc.set_links(&index, |i| resolved.get(i).cloned());
+        let from = from.unwrap_or(0) as usize;
+        let answer_for = |i: usize| resolved.get(i.checked_sub(from)?).cloned();
+        let otherwise = match doc.targets.take() {
+            Some(targets) => {
+                let mut otherwise = false;
+                for (id, n) in targets.of.iter().enumerate() {
+                    if let Some(answer) = n.and_then(|n| answer_for(n as usize)) {
+                        otherwise |= doc.set_link(id, answer);
+                    }
+                }
+                doc.targets = Some(targets);
+                otherwise
+            }
+            None => {
+                let (_, index) = local_targets(&doc.doc, doc.source.as_path());
+                doc.set_links(&index, answer_for)
+            }
+        };
         self.redraw |= on_screen && otherwise;
     }
 
