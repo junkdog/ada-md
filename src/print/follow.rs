@@ -220,7 +220,7 @@ impl Followed {
         let (tx, changes) = mpsc::channel();
         let mut watcher = Watcher::new(tx);
         let mtime = crate::images::mtime_of(path);
-        watcher.watch(path.to_owned(), mtime, Vec::new(), true);
+        watcher.watch(path.to_owned(), mtime, Vec::new(), true, Duration::ZERO);
         Ok(Followed {
             path: path.to_owned(),
             id: id(&file),

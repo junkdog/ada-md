@@ -21,9 +21,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
+use std::time::Instant;
 
 use super::effects::{Stdin, load_with, more_of, read_on};
-use super::watch::{Files, Watcher};
+use super::watch::{Files, Watcher, rest_after};
 use super::{Cmd, Computed, Document, HEAD_FROM, Msg, State};
 use crate::doc::{Embeds, Flavor};
 use crate::filetype::FileType;
@@ -194,7 +195,8 @@ pub enum Job {
 /// only, [`Prepare::lay_out`]), in order, and posts its `DocLoaded` or `DocFailed` to `tx`, and
 /// what failed of one that loaded ([`Load::warning`](super::effects::Load)). It
 /// finds the notes a note embeds with `resolver`. Between loads it moves the watch, whose
-/// `FileChanged` goes to `tx` too, reads a followed file on, which posts `Appended`, and frees
+/// `FileChanged` goes to `tx` too, but after a reload not before the file has rested
+/// (RLD-012), reads a followed file on, which posts `Appended`, and frees
 /// what's discarded.
 pub fn spawn_worker(
     stdin: Stdin,
@@ -205,9 +207,12 @@ pub fn spawn_worker(
     thread::spawn(move || {
         let mut watcher = Watcher::new(tx.clone());
         let mut read_to = None;
+        // when the reload began that the next watch comes after
+        let mut reloading: Option<Instant> = None;
         for job in rx {
             match job {
                 Job::Load(source, how) => {
+                    reloading = (!how.lay_out).then(Instant::now);
                     let loaded = load_with(source, &how, &stdin, &*resolver);
                     for msg in iter::once(prepare(loaded.msg, &how)).chain(loaded.warning) {
                         if tx.send(msg).is_err() {
@@ -216,7 +221,10 @@ pub fn spawn_worker(
                     }
                 }
                 Job::Watch(path, mtime, embeds, followed) => {
-                    watcher.watch(path, mtime, embeds, followed);
+                    // laid out and installed too by now, as `update` asks for the watch after that
+                    let took = reloading.take().map(|from| from.elapsed());
+                    let rest = rest_after(took.unwrap_or_default());
+                    watcher.watch(path, mtime, embeds, followed, rest);
                 }
                 Job::Unwatch => watcher.unwatch(),
                 Job::Discard(discarded) => drop(discarded),
