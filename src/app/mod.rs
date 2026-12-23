@@ -52,6 +52,7 @@ pub use effects::{
     load_doc_head, osc52, read_capped,
 };
 pub use find::{Listing, Outline, OutlineEntry, Prompt, Search};
+pub(crate) use follow::Compared;
 pub use imaging::{ImageFile, ImageView};
 pub use input::{Cursor, Input};
 pub use keymap::{Action, Bindings, Key, KeySeq, Keymap};
@@ -557,11 +558,12 @@ pub enum Cmd {
     Discard(Discarded),
     /// Take the whole lines read of stdin since it was last read (FEAT-027): `Appended`.
     TakeStdin,
-    /// Read the whole lines a followed file grew by past its first `from` bytes (FEAT-027):
-    /// `Appended`, from `u64::MAX` when it shrank or its name holds another file now.
+    /// Read the whole lines a followed file grew by past `text`, the document's (FEAT-027), on the
+    /// loader: `Appended`, from `u64::MAX` when the file no longer holds that text (RLD-010) or its
+    /// name holds another file now.
     ReadOn {
         path: PathBuf,
-        from: u64,
+        text: Text,
     },
     /// Read the config file, for `S` to compare the settings in effect with.
     ReadConfig(PathBuf),

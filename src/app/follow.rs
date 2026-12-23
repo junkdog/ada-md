@@ -3,9 +3,11 @@
 //! after its rows and highlighted on from where its lexer stopped, so an update costs what it
 //! adds. A pipe typed by its text is typed again as it grows, only where its type can change
 //! ([`Typing::grows`](crate::filetype::Typing::grows), PGR-013). Markdown, a file whose type its
-//! name doesn't tell, and a pipe whose lines change its type are read again whole.
+//! name doesn't tell, and a pipe whose lines change its type are read again whole. So is a file
+//! that no longer holds what was read of it: cut short, replaced, or written in place (RLD-010).
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use super::{Cmd, Document, Growth, Msg, State};
 use crate::doc::BlockKind;
@@ -18,6 +20,32 @@ use crate::text::Tail;
 /// grows, so that a pipe's first lines don't decide its type alone: a pipe's by its
 /// [`Typing`](crate::filetype::Typing), a file's whole.
 pub(super) const TYPED: usize = 1 << 20;
+
+/// How many of the last bytes read of a followed file are looked at again when it grows, to tell
+/// one written in place from one appended to (RLD-010). An edit further up in a longer file is
+/// missed until the file is written to without growing, which compares it whole.
+pub(crate) const COMPARED: u64 = 4 << 20;
+
+/// How many are at a growth within [`COMPARE_EVERY`] of the last look at [`COMPARED`]: those took
+/// ~0.8 ms of CPU, several times what a few lines more of a busy log do.
+const COMPARED_BETWEEN: u64 = 64 << 10;
+
+const COMPARE_EVERY: Duration = Duration::from_secs(1);
+
+/// When [`COMPARED`] bytes of a followed file were last looked at.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Compared(Option<Instant>);
+
+impl Compared {
+    /// How many bytes to look at now that the file grew.
+    pub(crate) fn next(&mut self) -> u64 {
+        if self.0.is_some_and(|at| at.elapsed() < COMPARE_EVERY) {
+            return COMPARED_BETWEEN;
+        }
+        self.0 = Some(Instant::now());
+        COMPARED
+    }
+}
 
 impl Document {
     /// Whether lines read past its end are appended in place ([`Document::append`]), rather
@@ -136,10 +164,9 @@ impl State {
             return Some(Vec::new());
         }
         if doc.grows(self.config.forced_type(&doc.source)) {
-            let from = doc.text.len() as u64;
             return Some(vec![Cmd::ReadOn {
                 path: path.to_owned(),
-                from,
+                text: doc.text.clone(),
             }]);
         }
         Some(self.read_whole())
@@ -181,7 +208,7 @@ impl State {
     /// document on screen when it is `source`'s and grows, else that document is read again. A
     /// document that isn't on screen reads them when it's next shown.
     pub(super) fn appended(&mut self, source: &Source, from: u64, tail: &Tail) -> Vec<Cmd> {
-        let more = tail.more();
+        let mut more = tail.more();
         if self.nav.is_some() {
             self.stdin_waits |= source.is_stdin();
             return Vec::new();
@@ -190,8 +217,18 @@ impl State {
         let Some(doc) = self.doc.as_mut().filter(|d| d.source == *source) else {
             return Vec::new();
         };
-        // a file that shrank or was replaced is read again whole
-        if doc.text.len() as u64 != from {
+        // a file changed twice before the loader read it on once: the lines it read the first time
+        // are in, and the second time it read those and what came after
+        let len = doc.text.len() as u64;
+        if from < len {
+            let since = &doc.text.as_bytes()[from as usize..];
+            match more.as_bytes().starts_with(since) {
+                true => more = &more[since.len()..],
+                false => return self.read_whole(),
+            }
+        }
+        // one that no longer holds the document's text is read again whole
+        if from > len {
             return self.read_whole();
         }
         if more.is_empty() {
@@ -645,6 +682,43 @@ mod tests {
         assert!(is_load(&cmds));
     }
 
+    /// RLD-010: the loader may be asked for the same lines twice before it answers. The second time
+    /// it reads them again, with what came since, which alone is appended.
+    #[test]
+    fn lines_read_twice_are_appended_once() {
+        let mut state = showing("app.log", &log(0..10), Config::default());
+        let from = log(0..10).len() as u64;
+        let mut read = |more: String| {
+            let msg = Msg::Appended {
+                path: "app.log".into(),
+                from,
+                more: Tail {
+                    text: more.into(),
+                    from: 0,
+                },
+            };
+            let loads = is_load(&update(&mut state, msg));
+            (loads, state.doc.as_ref().unwrap().text.to_string())
+        };
+        assert_eq!(read(log(10..12)), (false, log(0..12)));
+        assert_eq!(read(log(10..12)), (false, log(0..12)));
+        assert_eq!(read(log(10..15)), (false, log(0..15)));
+        // other lines, or fewer: written in place meanwhile
+        assert!(read(log(20..30)).0);
+    }
+
+    /// RLD-010: a log that grows many times a second is looked at far back once a second.
+    #[test]
+    fn a_busy_file_is_compared_far_back_once_a_second() {
+        let mut compared = Compared::default();
+        assert_eq!(compared.next(), COMPARED);
+        // set by hand, as a test may be held up for longer than a second
+        compared.0 = Some(Instant::now() + Duration::from_secs(60));
+        assert_eq!(compared.next(), COMPARED_BETWEEN);
+        compared.0 = Instant::now().checked_sub(COMPARE_EVERY);
+        assert_eq!(compared.next(), COMPARED);
+    }
+
     #[test]
     fn a_followed_file_is_read_on_from_its_end() {
         let config = Config {
@@ -663,10 +737,9 @@ mod tests {
             path: "app.log".into(),
             mtime: Some(7),
         };
-        let from = text.len() as u64;
         let read_on = Cmd::ReadOn {
             path: "app.log".into(),
-            from,
+            text: text.as_str().into(),
         };
         assert_eq!(update(state, changed.clone()), [read_on]);
         append(state, "app.log", &log(50..60));

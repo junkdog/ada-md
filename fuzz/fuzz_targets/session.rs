@@ -752,11 +752,12 @@ fn answer(
                 error: "fuzz".into(),
             },
         }),
-        // a followed pipe's or file's next lines (FEAT-027): read on from where the command says
-        // (a pipe's from the first document's end, which a first batch meets), now and then a
-        // file rotated (`u64::MAX`) or read from elsewhere, which read the whole again
+        // a followed pipe's or file's next lines (FEAT-027): read on from the end of the text the
+        // command holds (a pipe's from the first document's, which a first batch meets), now and
+        // then a file rotated or rewritten (`u64::MAX`) or read from elsewhere, which read the
+        // whole again
         Cmd::TakeStdin => Some(appended(u, "-".into(), doc.len() as u64)?),
-        Cmd::ReadOn { path, from } => Some(appended(u, path.into(), from)?),
+        Cmd::ReadOn { path, text } => Some(appended(u, path.into(), text.len() as u64)?),
         Cmd::Watch { .. }
         | Cmd::Unwatch
         | Cmd::Discard(_)

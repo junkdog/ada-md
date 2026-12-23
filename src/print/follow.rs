@@ -4,19 +4,19 @@
 //! `TAKE` at most, each batch a piece painted as the streaming print paints one
 //! ([`super::stream`]), its highlighting carried on from the batch before. Markdown prints each
 //! batch as a note of its own. A file waits for its next change on the live-reload watcher, so
-//! following costs nothing while nothing is written; one that's truncated or replaced is printed
-//! again from its start, as `tail -F` reopens it, with a note on stderr. A binary input is refused, as a
-//! view of it can't be read on.
+//! following costs nothing while nothing is written; one that's truncated, replaced or written in
+//! place (`Held`, RLD-010) is printed again from its start, as `tail -F` reopens it, with a note
+//! on stderr. A binary input is refused, as a view of it can't be read on.
 
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ada_tlv::utf16::Decoder;
 
-use crate::app::{Msg, Watcher};
+use crate::app::{Compared, Msg, Watcher};
 use crate::doc::{Dialect, Embeds};
 use crate::filetype::FileType;
 use crate::hexview::{self, Told};
@@ -174,7 +174,8 @@ enum Got {
     /// Nothing more for now.
     Paused,
     Ended,
-    /// A file truncated, or replaced under its name: it's read again from its start.
+    /// A file truncated, rewritten in place, or replaced under its name: it's read again from its
+    /// start.
     Reset(&'static str),
 }
 
@@ -204,6 +205,11 @@ struct Followed {
     id: Option<(u64, u64)>,
     /// At the end, told so.
     paused: bool,
+    /// What was read of it.
+    held: Held,
+    compared: Compared,
+    /// What it was before it was last read on: a write during the read makes it another.
+    seen: Seen,
     changes: Receiver<Msg>,
     _watcher: Watcher,
 }
@@ -217,49 +223,138 @@ impl Followed {
         Ok(Followed {
             path: path.to_owned(),
             id: id(&file),
+            seen: seen(&file)?,
             file,
             paused: false,
+            held: Held::default(),
+            compared: Compared::default(),
             changes,
             _watcher: watcher,
         })
     }
 
     fn next(&mut self) -> io::Result<Got> {
-        loop {
-            let mut buf = vec![0; 64 << 10];
-            let n = match self.file.read(&mut buf) {
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                n => n?,
-            };
-            if n > 0 {
-                self.paused = false;
-                buf.truncate(n);
-                return Ok(Got::Bytes(buf));
-            }
-            if !std::mem::replace(&mut self.paused, true) {
-                return Ok(Got::Paused);
-            }
-            // at the end: wait for the file to change, then see how
+        // at the end: wait for the file to change, then see how, before more of it is read
+        while self.paused {
             if self.changes.recv().is_err() {
                 return Ok(Got::Ended);
             }
-            let at = self.file.stream_position()?;
             // another file under the name: that one from its start
             if let Ok(now) = File::open(&self.path)
                 && id(&now).is_some_and(|now| Some(now) != self.id)
             {
                 self.id = id(&now);
                 self.file = now;
-                self.paused = false;
-                return Ok(Got::Reset("replaced"));
+                return self.reset("replaced");
             }
-            if self.file.metadata()?.len() < at {
-                self.file.seek(SeekFrom::Start(0))?;
-                self.paused = false;
-                return Ok(Got::Reset("truncated"));
+            let at = self.held.len();
+            let was = std::mem::replace(&mut self.seen, seen(&self.file)?);
+            let (len, modified) = self.seen;
+            if len < at {
+                return self.reset("truncated");
+            }
+            // told of what was read already
+            if len == at && modified.is_some() && self.seen == was {
+                continue;
+            }
+            let back = (len > at).then(|| self.compared.next());
+            if !self.held.is_in(&mut self.file, back)? {
+                return self.reset("rewritten");
+            }
+            self.paused = false;
+        }
+        let mut buf = vec![0; CHUNK];
+        let n = loop {
+            match self.file.read(&mut buf) {
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                n => break n?,
+            }
+        };
+        if n == 0 {
+            self.paused = true;
+            return Ok(Got::Paused);
+        }
+        buf.truncate(n);
+        self.held.push(&buf);
+        Ok(Got::Bytes(buf))
+    }
+
+    /// The file from its start, and `why`.
+    fn reset(&mut self, why: &'static str) -> io::Result<Got> {
+        self.seen = seen(&self.file)?;
+        self.file.seek(SeekFrom::Start(0))?;
+        self.held = Held::default();
+        self.paused = false;
+        Ok(Got::Reset(why))
+    }
+}
+
+/// A file's size, and when it was last written to.
+type Seen = (u64, Option<SystemTime>);
+
+fn seen(file: &File) -> io::Result<Seen> {
+    let meta = file.metadata()?;
+    Ok((meta.len(), meta.modified().ok()))
+}
+
+/// How much of a followed file is read at once, and hashed as one ([`Held`]).
+const CHUNK: usize = 64 << 10;
+
+/// What was read of a followed file, to tell whether it still holds that (RLD-010) without keeping
+/// it: a hash of each [`CHUNK`] bytes, and the bytes after those.
+#[derive(Default)]
+struct Held {
+    chunks: Vec<u64>,
+    last: Vec<u8>,
+}
+
+impl Held {
+    fn len(&self) -> u64 {
+        (self.chunks.len() * CHUNK + self.last.len()) as u64
+    }
+
+    /// `bytes` were read next.
+    fn push(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let (next, rest) = bytes.split_at(bytes.len().min(CHUNK - self.last.len()));
+            bytes = rest;
+            if next.len() == CHUNK {
+                self.chunks.push(hash(next));
+                continue;
+            }
+            self.last.extend_from_slice(next);
+            if self.last.len() == CHUNK {
+                self.chunks.push(hash(&self.last));
+                self.last.clear();
             }
         }
     }
+
+    /// Whether `file` holds it still: the last `back` bytes, from the chunk they start in, or all
+    /// of it. If so, `file` is read on from its end.
+    fn is_in(&self, file: &mut File, back: Option<u64>) -> io::Result<bool> {
+        let back = back.map_or(usize::MAX, |b| (b as usize).div_ceil(CHUNK));
+        let from = self.chunks.len().saturating_sub(back);
+        file.seek(SeekFrom::Start((from * CHUNK) as u64))?;
+        let mut buf = vec![0; CHUNK];
+        // false where the file was cut short meanwhile
+        let mut read = |buf: &mut [u8]| match file.read_exact(buf) {
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(false),
+            read => read.map(|()| true),
+        };
+        for &chunk in &self.chunks[from..] {
+            if !read(&mut buf)? || hash(&buf) != chunk {
+                return Ok(false);
+            }
+        }
+        let last = &mut buf[..self.last.len()];
+        Ok(read(last)? && *last == *self.last)
+    }
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    use std::hash::BuildHasher;
+    foldhash::quality::FixedState::with_seed(0).hash_one(bytes)
 }
 
 /// Which file `file` is: its device and inode. `None` where ada doesn't tell (Windows).
@@ -450,6 +545,84 @@ mod tests {
             assert_eq!(apart, whole, "{lang}");
         }
         assert_eq!(printed("Rust", &["\n", "x\n"]), printed("Rust", &["\nx\n"]));
+    }
+
+    /// RLD-010: a file is known by what was read of it, however that was cut into reads.
+    #[test]
+    fn what_was_read_is_told_from_a_file_written_in_place() {
+        let path = std::env::temp_dir().join(format!("ada-held-{}", std::process::id()));
+        let bytes: Vec<u8> = (0..CHUNK * 3 + 100).map(|i| (i % 251) as u8).collect();
+        let is_in = |held: &Held, now: &[u8], back| {
+            std::fs::write(&path, now).unwrap();
+            let mut file = File::open(&path).unwrap();
+            let is_in = held.is_in(&mut file, back).unwrap();
+            if is_in {
+                assert_eq!(file.stream_position().unwrap(), held.len());
+            }
+            is_in
+        };
+        for size in [CHUNK, 1000, CHUNK - 1, bytes.len()] {
+            let mut held = Held::default();
+            bytes.chunks(size).for_each(|read| held.push(read));
+            assert_eq!(held.len(), bytes.len() as u64);
+            assert_eq!((held.chunks.len(), held.last.len()), (3, 100));
+            let grown = [&bytes[..], b"more"].concat();
+            assert!(is_in(&held, &bytes, None) && is_in(&held, &grown, Some(1)));
+            assert!(!is_in(&held, &bytes[1..], None), "cut short");
+            for at in [0, CHUNK * 2, CHUNK * 3, bytes.len() - 1] {
+                let mut now = grown.clone();
+                now[at] ^= 1;
+                assert!(!is_in(&held, &now, None), "{at}");
+                // the last chunk and what follows it
+                assert_eq!(is_in(&held, &now, Some(1)), at < CHUNK * 2, "{at}");
+            }
+        }
+        assert!(is_in(&Held::default(), b"", None));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// RLD-010: a followed file written in place is read again from its start, one appended to or
+    /// touched isn't.
+    #[test]
+    fn a_file_written_in_place_starts_again() {
+        let path = std::env::temp_dir().join(format!("ada-again-{}.log", std::process::id()));
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        let mut file = Followed::open(&path).unwrap();
+        // told by hand, not by the watcher, whose times are the system's
+        let (told, changes) = mpsc::channel();
+        file.changes = changes;
+        let changed = || Msg::FileChanged {
+            path: path.clone(),
+            mtime: None,
+        };
+        let mut secs = 1;
+        // what is read after the file holds `now`, up to its end
+        let mut next = |now: &str| {
+            std::fs::write(&path, now).unwrap();
+            let written = File::options().write(true).open(&path).unwrap();
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+            written.set_modified(time).unwrap();
+            secs += 1;
+            told.send(changed()).unwrap();
+            let mut read = String::new();
+            loop {
+                match file.next().unwrap() {
+                    Got::Bytes(bytes) => read.push_str(std::str::from_utf8(&bytes).unwrap()),
+                    Got::Reset(why) => read.push_str(&format!("[{why}]")),
+                    Got::Paused | Got::Ended => return read,
+                }
+            }
+        };
+        assert_eq!(next("one\ntwo\n"), "one\ntwo\n");
+        assert_eq!(next("one\ntwo\n"), "", "touched");
+        assert_eq!(next("one\ntwo\nthree\n"), "three\n");
+        assert_eq!(next("one\nTWO\nthree\n"), "[rewritten]one\nTWO\nthree\n");
+        assert_eq!(
+            next("zero\none\nTWO\nthree\n"),
+            "[rewritten]zero\none\nTWO\nthree\n"
+        );
+        assert_eq!(next("one\n"), "[truncated]one\n");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// ACT-027: a binary input is no text to follow.

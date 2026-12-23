@@ -11,7 +11,8 @@
 //! `update`, as a load does without a loader (ADR-19).
 //!
 //! The loader also does what else a navigation leaves the UI thread to wait for: it sets the
-//! watch on the file on screen (RLD-008), and frees what the history let go of (O-034).
+//! watch on the file on screen (RLD-008), and frees what the history let go of (O-034). And it reads a
+//! followed file on, comparing what ada holds of it with the file first (RLD-010).
 
 use std::any::Any;
 use std::fmt;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
-use super::effects::{Stdin, load_with};
+use super::effects::{Stdin, load_with, more_of, read_on};
 use super::watch::{Files, Watcher};
 use super::{Cmd, Computed, Document, HEAD_FROM, Msg, State};
 use crate::doc::{Embeds, Flavor};
@@ -185,13 +186,16 @@ pub enum Job {
     Watch(PathBuf, Option<u64>, Files),
     Unwatch,
     Discard(Discarded),
+    /// Read a followed file on from the text ada holds of it ([`read_on`]).
+    ReadOn(PathBuf, Text),
 }
 
 /// Start the loader: it reads, parses and lays out each document it's sent (a reload parsed
 /// only, [`Prepare::lay_out`]), in order, and posts its `DocLoaded` or `DocFailed` to `tx`, and
 /// what failed of one that loaded ([`Load::warning`](super::effects::Load)). It
 /// finds the notes a note embeds with `resolver`. Between loads it moves the watch, whose
-/// `FileChanged` goes to `tx` too, and frees what's discarded.
+/// `FileChanged` goes to `tx` too, reads a followed file on, which posts `Appended`, and frees
+/// what's discarded.
 pub fn spawn_worker(
     stdin: Stdin,
     resolver: Arc<dyn Resolver + Send + Sync>,
@@ -200,6 +204,7 @@ pub fn spawn_worker(
     let (jobs, rx) = mpsc::channel::<Job>();
     thread::spawn(move || {
         let mut watcher = Watcher::new(tx.clone());
+        let mut read_to = None;
         for job in rx {
             match job {
                 Job::Load(source, how) => {
@@ -213,6 +218,15 @@ pub fn spawn_worker(
                 Job::Watch(path, mtime, embeds) => watcher.watch(path, mtime, embeds),
                 Job::Unwatch => watcher.unwatch(),
                 Job::Discard(discarded) => drop(discarded),
+                Job::ReadOn(path, text) => {
+                    let (msg, more) = read_on(&path, &text, &mut read_to);
+                    let more = more.then(|| more_of(path));
+                    for msg in iter::once(msg).chain(more) {
+                        if tx.send(msg).is_err() {
+                            return;
+                        }
+                    }
+                }
             }
         }
     });

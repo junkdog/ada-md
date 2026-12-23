@@ -129,8 +129,8 @@ the screen. Man pages are highlighted, and `o` lists their sections.
 A pipe that hasn't ended shows its lines as they arrive, and a binary one what came of it so far.
 `F` (or `-f`) keeps the view on the end as the input grows, a file too; scrolling up stops it, the
 status bar counts the lines that come in below, and `G` or `F` follows again. A followed file that's
-truncated or replaced is read again from its start, as `tail -F` reopens it. `-p -f` keeps printing
-what's appended, to text alone.
+truncated, replaced or rewritten in place is read again from its start, as `tail -F` reopens one.
+`-p -f` keeps printing what's appended, to text alone.
 
 ![a man page in ada, its outline open: NAME to SEE ALSO, the schedule's subsections, OPTIONS picked](site/media/man-outline.png)
 

@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ada_tlv::utf16::{self, Decoder};
 
+use super::follow::Compared;
 use super::load;
 use super::{Cmd, Computed, Msg};
 use crate::config;
@@ -274,7 +275,7 @@ impl Effects {
                 None
             }
             Cmd::TakeStdin => Some(take_stdin(&self.stdin, self.loads.as_ref())),
-            Cmd::ReadOn { path, from } => {
+            Cmd::ReadOn { path, text } => {
                 let was = (self.watched.as_ref()).and_then(|(p, id)| (*p == path).then_some(*id));
                 let now = file_id(&path);
                 // rotated: another file under the name, read again whole
@@ -289,7 +290,16 @@ impl Effects {
                         more: Tail::default(),
                     });
                 }
-                Some(read_on(&path, from, self.loads.as_ref()))
+                let load::Job::ReadOn(path, text) =
+                    self.hand_over(load::Job::ReadOn(path, text))?
+                else {
+                    return None;
+                };
+                let (msg, more) = read_on(&path, &text, &mut None);
+                if more && let Some(tx) = &self.loads {
+                    let _ = tx.send(more_of(path));
+                }
+                Some(msg)
             }
             Cmd::ReadConfig(path) => Some(match config::read(&path) {
                 Ok(text) => Msg::ConfigRead {
@@ -668,14 +678,30 @@ fn file_id(path: &Path) -> Option<FileId> {
     }
 }
 
-/// The whole lines a followed file grew by past the first `from` bytes of its text (FEAT-027), [`TAKE`] at
-/// most but for a line longer than that: `Appended`. When more is left, `FileChanged` is posted
-/// to `tx` for it, behind what's queued. A byte order mark at the file's start isn't in its text, so
-/// `from` is that much further on in the file (PAR-029). A file shorter than that was truncated or replaced:
-/// `Appended` from `u64::MAX`, which no document's text is, reads it again whole, as `tail -F`
-/// reads it; [`Effects::run`] tells a replaced one as long or longer by its inode. So does one in UTF-16,
-/// whose text is as long as none of its bytes.
-pub(crate) fn read_on(path: &Path, from: u64, tx: Option<&Sender<Msg>>) -> Msg {
+/// How far a followed file was read on ([`read_on`]), and what it was then.
+#[derive(Debug)]
+pub(crate) struct ReadTo {
+    path: PathBuf,
+    /// How long the text read is, and where in the file it ends.
+    text: u64,
+    at: u64,
+    len: u64,
+    modified: Option<SystemTime>,
+    compared: Compared,
+}
+
+/// The whole lines a followed file grew by past `text`, what ada holds of it (FEAT-027), [`TAKE`] at
+/// most but for a line longer than that: `Appended`, and whether more is left. A byte order mark at
+/// the file's start isn't in its text, so the text's end is that much further on in the file (PAR-029),
+/// and where bytes that aren't UTF-8 were replaced it is elsewhere again ([`replaced_end`]).
+///
+/// A file that no longer holds `text` is read again whole, as `tail -F` reads it: `Appended` from
+/// `u64::MAX`, which no document's text is. It is shorter, or was written in place (RLD-010): of one
+/// that grew, the last bytes of `text` are compared ([`Compared`]), and of one as long as when it was read
+/// `to` but written since, all of them. [`Effects::run`] tells one replaced under its name by its
+/// inode. Text in UTF-16 is read whole each time.
+pub(crate) fn read_on(path: &Path, text: &Text, to: &mut Option<ReadTo>) -> (Msg, bool) {
+    let from = text.len() as u64;
     let appended = |from, more: String| Msg::Appended {
         path: Source::File(path.to_owned()),
         from,
@@ -684,16 +710,47 @@ pub(crate) fn read_on(path: &Path, from: u64, tx: Option<&Sender<Msg>>) -> Msg {
             from: 0,
         },
     };
+    let was = to.take();
     let read = (|| {
         let mut file = fs::File::open(path)?;
-        let len = file.metadata()?.len();
+        let meta = file.metadata()?;
+        let (len, modified) = (meta.len(), meta.modified().ok());
         let mut start = Vec::new();
         (&mut file)
             .take(utf16::SAMPLE as u64)
             .read_to_end(&mut start)?;
-        let at = from + utf8::mark_len(&start) as u64;
-        if len < at || Decoder::of(&start).is_some() {
+        if Decoder::of(&start).is_some() {
             return Ok(None);
+        }
+        let mark = utf8::mark_len(&start) as u64;
+        let was = was.filter(|was| was.path == path && was.text == from);
+        let mut at = was.as_ref().map_or(mark + from, |was| was.at);
+        // the next take of what it grew by, or told of twice
+        let same = (was.as_ref())
+            .is_some_and(|was| was.len == len && modified.is_some() && was.modified == modified);
+        let mut compared = was.as_ref().map(|was| was.compared).unwrap_or_default();
+        if !same {
+            let grew = was.as_ref().map_or(at, |was| was.len) != len;
+            let back = if grew { compared.next() } else { from };
+            let last = from.min(back);
+            let holds = match at.checked_sub(last).filter(|_| at <= len) {
+                Some(start) => {
+                    io::Seek::seek(&mut file, io::SeekFrom::Start(start))?;
+                    goes_on_with(&mut file, &text.as_bytes()[(from - last) as usize..])?
+                }
+                None => false,
+            };
+            if !holds {
+                let known = was.map(|was| was.at);
+                let end = match grew || known.is_none() {
+                    true => replaced_end(&mut file, text, mark, known, back)?,
+                    false => None,
+                };
+                match end {
+                    Some(end) => at = end,
+                    None => return Ok(None),
+                }
+            }
         }
         io::Seek::seek(&mut file, io::SeekFrom::Start(at))?;
         let left = (len - at).min(MAX_DOC_BYTES.saturating_sub(at));
@@ -711,22 +768,108 @@ pub(crate) fn read_on(path: &Path, from: u64, tx: Option<&Sender<Msg>>) -> Msg {
         let more =
             left > whole as u64 && bytes[whole..].contains(&b'\n') || (bytes.len() as u64) < left;
         bytes.truncate(whole);
-        Ok::<_, io::Error>(Some((bytes, more)))
+        let lines = utf8::lossy(bytes);
+        *to = Some(ReadTo {
+            path: path.to_owned(),
+            text: from + lines.len() as u64,
+            at: at + whole as u64,
+            len,
+            modified,
+            compared,
+        });
+        Ok::<_, io::Error>(Some((lines, more)))
     })();
     match read {
-        Ok(Some((bytes, more))) => {
-            if more && let Some(tx) = tx {
-                let _ = tx.send(Msg::FileChanged {
-                    path: path.to_owned(),
-                    mtime: None,
-                });
-            }
-            appended(from, utf8::lossy(bytes))
-        }
-        Ok(None) => appended(u64::MAX, String::new()),
+        Ok(Some((lines, more))) => (appended(from, lines), more),
+        Ok(None) => (appended(u64::MAX, String::new()), false),
         // gone for a moment, as a file is while it's replaced: the next change reads it
-        Err(_) => appended(from, String::new()),
+        Err(_) => (appended(from, String::new()), false),
     }
+}
+
+/// Whether `held` is what `file` holds next, read a buffer at a time.
+fn goes_on_with(file: &mut fs::File, mut held: &[u8]) -> io::Result<bool> {
+    let mut buf = vec![0; held.len().min(256 << 10)];
+    while !held.is_empty() {
+        let most = held.len().min(buf.len());
+        let n = match file.read(&mut buf[..most]) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            n => n?,
+        };
+        let (next, rest) = held.split_at(n);
+        // at its end, it was cut short meanwhile
+        if n == 0 || buf[..n] != *next {
+            return Ok(false);
+        }
+        held = rest;
+    }
+    Ok(true)
+}
+
+/// Where `text` ends in `file`, which has bytes that aren't UTF-8: the text has a character of three
+/// bytes for each run of those, and as many lines as the file up to there. They are counted from the
+/// file's start once, until `known`. `None` for text without such characters, or whose last `back`
+/// bytes in the file, past its byte order mark of `mark` bytes, read as other text now.
+fn replaced_end(
+    file: &mut fs::File,
+    text: &str,
+    mark: u64,
+    known: Option<u64>,
+    back: u64,
+) -> io::Result<Option<u64>> {
+    if memchr::memmem::find(text.as_bytes(), "\u{fffd}".as_bytes()).is_none() {
+        return Ok(None);
+    }
+    let end = match known {
+        Some(end) => end,
+        None => {
+            let mut lines = memchr::memchr_iter(b'\n', text.as_bytes()).count();
+            let mut buf = vec![0; 256 << 10];
+            let mut end = 0;
+            io::Seek::seek(file, io::SeekFrom::Start(0))?;
+            while lines > 0 {
+                let n = match file.read(&mut buf) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    n => n?,
+                };
+                if n == 0 {
+                    return Ok(None);
+                }
+                let mut ends = memchr::memchr_iter(b'\n', &buf[..n]);
+                match ends.nth(lines - 1) {
+                    Some(last) => {
+                        end += last as u64 + 1;
+                        break;
+                    }
+                    None => {
+                        lines -= memchr::memchr_iter(b'\n', &buf[..n]).count();
+                        end += n as u64;
+                    }
+                }
+            }
+            end
+        }
+    };
+    let start = end.saturating_sub(back).max(mark);
+    io::Seek::seek(file, io::SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(end.saturating_sub(start))
+        .read_to_end(&mut bytes)?;
+    if start + bytes.len() as u64 != end {
+        return Ok(None);
+    }
+    if start == mark {
+        return Ok((utf8::lossy(bytes) == *text).then_some(end));
+    }
+    // from a line's start, as it may start inside a character
+    let line = memchr::memchr(b'\n', &bytes).map_or(bytes.len(), |nl| nl + 1);
+    let held = utf8::lossy(bytes.split_off(line));
+    Ok((!held.is_empty() && text.ends_with(&held)).then_some(end))
+}
+
+/// What asks for the rest of what `path` grew by, posted behind the lines read of it.
+pub(crate) fn more_of(path: PathBuf) -> Msg {
+    Msg::FileChanged { path, mtime: None }
 }
 
 /// Take [`take_stdin`]'s lines onto the feed's text, `max` bytes of them at most but for a line
@@ -1187,6 +1330,7 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::follow::COMPARED;
     use super::*;
     use crate::links::{LocalTarget, Resolved};
     use crate::source::{Action, Span};
@@ -1277,14 +1421,153 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("app.log");
         fs::write(&path, "one\ntwo\nthr").unwrap();
-        let read = |from| match read_on(&path, from, None) {
+        let read = |text| lines_past(&path, text, &mut None);
+        assert_eq!(read(""), (0, "one\ntwo\n".into()));
+        assert_eq!(read("one\n"), (4, "two\n".into()));
+        let waits = read("one\ntwo\n");
+        assert_eq!(waits, (8, String::new()), "a line not ended yet waits");
+        assert_eq!(read("one\ntwo\nthree\nfour\n"), AGAIN, "truncated");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What [`read_on`] says of a file to read again whole.
+    const AGAIN: (u64, String) = (u64::MAX, String::new());
+
+    /// The lines [`read_on`] reads of `path` past `text`, and where they go.
+    fn lines_past(path: &Path, text: &str, to: &mut Option<ReadTo>) -> (u64, String) {
+        match read_on(path, &text.into(), to).0 {
             Msg::Appended { from, more, .. } => (from, more.more().to_owned()),
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// RLD-010: a followed file written in place, as `cat >` and some editors do, is read again
+    /// whole when it no longer holds the text ada has, whatever its size.
+    #[test]
+    fn a_followed_file_written_in_place_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("ada-in-place-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.log");
+        let text = "one\ntwo\n";
+        for (now, read) in [
+            ("zero\none\ntwo\n", AGAIN),
+            ("one\nTWO\n", AGAIN),
+            ("ONE\ntwo\nthree\n", AGAIN),
+            ("one\n", AGAIN),
+            // the same, written again
+            (text, (8, String::new())),
+            ("one\ntwo\nthree\n", (8, "three\n".into())),
+        ] {
+            fs::write(&path, now).unwrap();
+            assert_eq!(lines_past(&path, text, &mut None), read, "{now:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// RLD-010: of a long file that grew, only the last [`COMPARED`] bytes are compared; written to
+    /// without growing, it is compared whole, but not when nothing was written since it was read.
+    #[test]
+    fn a_long_followed_file_is_compared_whole_when_it_didnt_grow() {
+        let dir = std::env::temp_dir().join(format!("ada-long-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.log");
+        let text = "some words\n".repeat(COMPARED as usize / 11 + 1000);
+        let mut edited = text.clone().into_bytes();
+        // a clock whose ticks a test can't fall between
+        let write = |bytes: &[u8], at: u64| {
+            fs::write(&path, bytes).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
+                .unwrap();
         };
-        assert_eq!(read(0), (0, "one\ntwo\n".into()));
-        assert_eq!(read(4), (4, "two\n".into()));
-        assert_eq!(read(8), (8, String::new()), "a line not ended yet waits");
-        assert_eq!(read(20), (u64::MAX, String::new()), "truncated");
+        let nothing = (text.len() as u64, String::new());
+        let mut to = None;
+        write(&edited, 1);
+        assert_eq!(lines_past(&path, &text, &mut to), nothing);
+        // touched
+        write(&edited, 2);
+        assert_eq!(lines_past(&path, &text, &mut to), nothing);
+        // its first line, at the same time and then later
+        edited[0] = b'S';
+        write(&edited, 2);
+        assert_eq!(lines_past(&path, &text, &mut to), nothing);
+        write(&edited, 3);
+        assert_eq!(lines_past(&path, &text, &mut to), AGAIN);
+        // and grown
+        edited.extend(b"more\n");
+        write(&edited, 4);
+        let more = (text.len() as u64, "more\n".to_owned());
+        assert_eq!(lines_past(&path, &text, &mut to), more);
+        // in what is compared
+        let near = text.len() - COMPARED as usize;
+        edited[near] ^= 1;
+        write(&edited, 5);
+        assert_eq!(lines_past(&path, &text, &mut to), AGAIN);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// RLD-010: a followed file with bytes that aren't UTF-8, each three in the text, is read on from
+    /// where its text ends in the file, and is read again whole when written in place.
+    #[test]
+    fn a_followed_file_with_bytes_replaced_is_read_on() {
+        let dir = std::env::temp_dir().join(format!("ada-replaced-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.log");
+        let long = b"some words\n".repeat(COMPARED as usize / 11 + 1000);
+        // Latin-1: at the start of a long file, in what is compared of it, and in a short one
+        for (mark, head, tail) in [
+            (&b""[..], &b"caf\xe9 \xe9\xe8\n"[..], &long[..]),
+            (b"", &long, b"caf\xe9\nplain\n"),
+            (b"\xef\xbb\xbf", b"caf\xe9\n\n", b"plain\n"),
+        ] {
+            let body = [head, tail].concat();
+            let mut file = [mark, &body].concat();
+            let mut text = String::from_utf8_lossy(&body).into_owned();
+            let mut to = None;
+            // the second time from where the first was read to
+            for more in [&b"na\xefve\n"[..], b"more\n"] {
+                file.extend(more);
+                fs::write(&path, &file).unwrap();
+                let lines = String::from_utf8_lossy(more).into_owned();
+                let read = lines_past(&path, &text, &mut to);
+                assert_eq!(read, (text.len() as u64, lines.clone()));
+                text.push_str(&lines);
+            }
+            // in its last line, with more after
+            let last = file.len() - 2;
+            file[last] = b'E';
+            file.extend(b"and more\n");
+            fs::write(&path, &file).unwrap();
+            assert_eq!(lines_past(&path, &text, &mut to), AGAIN);
+            assert_eq!(lines_past(&path, &text, &mut None), AGAIN);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// RLD-010: what a file grew by is read on the loader, a take at a time, each behind the one before.
+    #[test]
+    fn a_followed_file_is_read_on_by_the_loader() {
+        let dir = std::env::temp_dir().join(format!("ada-loader-on-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.log");
+        let line = "some words\n";
+        fs::write(&path, line.repeat(TAKE / line.len() + 10)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut effects = Effects::new(None);
+        effects.loads = Some(tx);
+        let text = Text::from(line);
+        let cmd = Cmd::ReadOn {
+            path: path.clone(),
+            text,
+        };
+        assert!(effects.run(cmd).is_none());
+        let next = || rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        let Msg::Appended { from, more, .. } = next() else {
+            panic!("no `Appended`");
+        };
+        assert_eq!(from, line.len() as u64);
+        assert_eq!(more.more().len(), TAKE / line.len() * line.len());
+        assert_eq!(next(), more_of(path));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1494,10 +1777,7 @@ mod tests {
         assert_eq!(load(&log, head(9, 9), None), "one é ");
         assert!(hexview::is_view(&load(&log, None, FileType::named("hex"))));
         // followed, it's read again whole
-        let Msg::Appended { from, .. } = read_on(&log, words.len() as u64, None) else {
-            panic!("no `Appended`");
-        };
-        assert_eq!(from, u64::MAX);
+        assert_eq!(lines_past(&log, &words, &mut None), AGAIN);
         fs::write(&log, utf16(&words)).unwrap();
         for head in [None, head(2, 1000)] {
             assert!(hexview::is_view(&load(&log, head, None)));
@@ -1538,14 +1818,12 @@ mod tests {
         let head = |lines, bytes| Some(Head { lines, bytes });
         assert_eq!(load(&log, head(1, 100), None), "one\n");
         assert!(hexview::is_view(&load(&log, None, FileType::named("hex"))));
-        let read = |from| match read_on(&log, from, None) {
-            Msg::Appended { from, more, .. } => (from, more.more().to_owned()),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(read(4), (4, "two\n".into()));
-        assert_eq!(read(8), (8, String::new()), "a line not ended yet waits");
+        let read = |text| lines_past(&log, text, &mut None);
+        assert_eq!(read("one\n"), (4, "two\n".into()));
+        let waits = read("one\ntwo\n");
+        assert_eq!(waits, (8, String::new()), "a line not ended yet waits");
         // shorter than the text and its mark, by a byte
-        assert_eq!(read(12), (u64::MAX, String::new()), "truncated");
+        assert_eq!(read("one\ntwo\nthr\n"), AGAIN, "truncated");
 
         let json = dir.join("a.json");
         fs::write(&json, "\u{feff}{\"a\":1}\n").unwrap();
