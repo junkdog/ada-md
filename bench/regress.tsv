@@ -1,0 +1,40 @@
+# What each cell of examples/regress.rs takes: its instructions and its heap's peak in bytes.
+# Written by `cargo regress --save`.
+# on rustc 1.100.0 (0ef1bc386 2026-11-09), AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S
+code, 300 KB: highlight	14891488	292870
+code, 300 KB: o	19877287	176348
+code, 300 KB: open	3024050	260750
+code, 300 KB: the next change	4849991	4096
+diff, 1.5 MB: 20 lines more	20551233	2103709
+diff, 1.5 MB: a filter in o	18508495	442098
+diff, 1.5 MB: a move in o	5359030	442092
+diff, 1.5 MB: highlight	188471561	741544
+diff, 1.5 MB: n	485424	312
+diff, 1.5 MB: open	116199548	4333239
+hub, 15,000 links: Tab	426043	30000
+hub, 15,000 links: a line, one focused	138311	312
+log, 2 MB: highlight	78667271	616178
+log, 2 MB: open	9568857	355040
+log, 2 MB: search	11816974	345800
+log, 2 MB: the end	823978	312
+note, 1 MB: a move in o	1484931	80320
+note, 1 MB: a page	515549	504
+note, 1 MB: l	5580420	105300
+note, 1 MB: open	67942657	7923528
+note, 1 MB: reload	10767568	199431
+note, 1 MB: resize	41581321	39616
+note, 1 MB: search	24475287	630581
+note, 12 KB: back and forward	797860	2882
+note, 12 KB: open	1406518	264040
+print: a diff, 300 KB	72547451	-
+print: a man page, struck over, 300 KB	113644549	-
+print: a note, 1 MB	89199042	-
+print: a note, 12 KB	1191674	-
+print: code, 300 KB	52433831	-
+print: colored text, 300 KB	38610615	-
+view of 4,000 records: Tab	1643213	144004
+view of 4,000 records: a line, one focused	401382	312
+view of 4,000 records: a move in o	19142933	2097470
+view of 4,000 records: l	156606193	5362452
+view of 4,000 records: open	243126502	27615183
+view of 4,000 records: written	210575968	10819040

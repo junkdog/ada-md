@@ -1,0 +1,974 @@
+//! Catches what makes ada slower or larger, in seconds: the instructions and the peak heap of the
+//! keys, frames, loads and prints a change once made cheap, against `bench/regress.tsv` (BEN-027).
+//!
+//! ```zsh
+//! cargo regress                 # every cell; exits 1 when one is over its limit
+//! cargo regress diff view       # the cells whose name has one of the words
+//! cargo regress --save [WORD…]  # what they take now becomes the baseline
+//! ```
+//!
+//! Counts, not times: they hold while other jobs run, so no quiet machine is needed, and a few
+//! percent show in one run. What they can't show, a cache miss, a wait or the work of several
+//! CPUs (it keeps to one, for its counts to repeat), is B2's to find (`bench/b2`), as are a print's
+//! peak and how ada fares beside other viewers. The inputs are made here, so the counts hang on
+//! nothing but the code, the compiler and the CPU's features; the baseline names the latter two.
+//! Instructions need Linux and `perf_event_paranoid` ≤ 2; without them only the heap is read.
+//!
+//! A change made for speed or memory adds the cell that would have shown its loss, where none does
+//! yet: the smallest input that shows it, a few tens of ms at most, for the whole run to stay at
+//! seconds.
+
+use std::alloc::{GlobalAlloc, Layout as Mem, System};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::process::{Command, ExitCode};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::Instant;
+use std::{env, fs, hint, io};
+
+use ada::app::{Cmd, Computed, Config, Cursor, Dir, Msg, ScrollBy, Size, State, update};
+use ada::geom::Size as Cells;
+use ada::grid::Screen;
+use ada::layout::{LayoutParams, LineNumbers};
+use ada::links::Resolved;
+use ada::text::{Tail, Text};
+use ada::theme::Theme;
+use ada::{filetype::FileType, print, ui};
+use counter::Counter;
+
+/// Each cell runs this often, and its fewest instructions and bytes count: a hash map's seed and an
+/// interrupt move a run by a little.
+const ROUNDS: usize = 5;
+/// Over the baseline by this share and by this much is a regression.
+const LIMIT: f64 = 0.05;
+const FEWEST: u64 = 2_000;
+const LEAST: u64 = 4 << 10;
+
+const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bench/regress.tsv");
+
+/// The system's allocator, counting.
+struct Counting;
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+impl Counting {
+    fn grew(n: usize) {
+        PEAK.fetch_max(LIVE.fetch_add(n, Relaxed) + n, Relaxed);
+    }
+}
+
+// SAFETY: every call is passed on to `System` as it came
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Mem) -> *mut u8 {
+        Self::grew(l.size());
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: Mem) -> *mut u8 {
+        Self::grew(l.size());
+        unsafe { System.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Mem) {
+        LIVE.fetch_sub(l.size(), Relaxed);
+        unsafe { System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Mem, n: usize) -> *mut u8 {
+        LIVE.fetch_sub(l.size(), Relaxed);
+        Self::grew(n);
+        unsafe { System.realloc(p, l, n) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: Counting = Counting;
+
+/// The instructions this process has run outside the kernel, its later threads' among them.
+#[cfg(target_os = "linux")]
+mod counter {
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+
+    pub struct Counter(File);
+
+    impl Counter {
+        pub fn new() -> Option<Self> {
+            // `perf_event_attr` as its first version had it, 64 bytes: the type (hardware, 0) and
+            // the size, the event (instructions, 1), and the flags `inherit`, `exclude_kernel` and
+            // `exclude_hv`
+            let attr: [u64; 8] = [64 << 32, 1, 0, 0, 0, 1 << 1 | 1 << 5 | 1 << 6, 0, 0];
+            // SAFETY: `attr` is a valid attribute of the size it says, for the call to read: this
+            // process, on any CPU, in no group, without flags
+            let fd = unsafe {
+                libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, 0_u64)
+            };
+            // SAFETY: the call answered with a new descriptor, which nothing else owns
+            (fd >= 0).then(|| Self(unsafe { File::from_raw_fd(fd as i32) }))
+        }
+
+        pub fn read(&self) -> u64 {
+            let mut n = [0; 8];
+            (&self.0).read_exact(&mut n).expect("the counter's 8 bytes");
+            u64::from_ne_bytes(n)
+        }
+    }
+
+    /// Keep to one CPU, for ada to work on one thread: on several, which pieces are held at once,
+    /// and so the heap's peak, is the scheduler's (a 1 MB note's +22 to +39% from run to run).
+    pub fn one_cpu() {
+        // SAFETY: a `cpu_set_t` of zeros is an empty one, which the calls read and fill
+        unsafe {
+            let (mut may, mut one): (libc::cpu_set_t, libc::cpu_set_t) = std::mem::zeroed();
+            let size = size_of::<libc::cpu_set_t>();
+            if libc::sched_getaffinity(0, size, &mut may) == 0 {
+                let mut cpus = 0..libc::CPU_SETSIZE as usize;
+                if let Some(cpu) = cpus.find(|&c| libc::CPU_ISSET(c, &may)) {
+                    libc::CPU_SET(cpu, &mut one);
+                    libc::sched_setaffinity(0, size, &one);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod counter {
+    pub struct Counter;
+
+    impl Counter {
+        pub fn new() -> Option<Self> {
+            None
+        }
+        pub fn read(&self) -> u64 {
+            0
+        }
+    }
+
+    pub fn one_cpu() {}
+}
+
+/// What a cell takes: instructions, where they can be counted, and the bytes its heap grew by at
+/// its peak, where that repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cost {
+    instructions: Option<u64>,
+    peak: Option<u64>,
+}
+
+impl Cost {
+    /// The least of both.
+    fn min(self, other: Cost) -> Cost {
+        let least = |a: Option<u64>, b: Option<u64>| a.into_iter().chain(b).min();
+        Cost {
+            instructions: least(self.instructions, other.instructions),
+            peak: least(self.peak, other.peak),
+        }
+    }
+}
+
+struct Bench {
+    counter: Option<Counter>,
+    words: Vec<String>,
+    /// Whether the heap's peak counts: not a print's, which highlights on a second thread even on
+    /// one CPU, and whose peak hangs on how far that is ahead (407 or 839 KiB, the same diff).
+    heap: bool,
+    cells: Vec<(String, Cost)>,
+}
+
+impl Bench {
+    fn takes(&self, name: &str) -> bool {
+        self.words.is_empty() || self.words.iter().any(|w| name.contains(w.as_str()))
+    }
+
+    /// Run `run` as the cell `name`, if it's wanted; `ready` before each round isn't counted.
+    fn cell<S>(
+        &mut self,
+        name: &str,
+        on: &mut S,
+        mut ready: impl FnMut(&mut S),
+        mut run: impl FnMut(&mut S),
+    ) {
+        if !self.takes(name) {
+            return;
+        }
+        let mut best: Option<Cost> = None;
+        for _ in 0..ROUNDS {
+            ready(on);
+            let live = LIVE.load(Relaxed);
+            PEAK.store(live, Relaxed);
+            let from = self.counter.as_ref().map(Counter::read);
+            run(on);
+            let to = self.counter.as_ref().map(Counter::read);
+            let cost = Cost {
+                peak: (self.heap).then(|| (PEAK.load(Relaxed) - live) as u64),
+                instructions: from.zip(to).map(|(from, to)| to - from),
+            };
+            best = Some(best.map_or(cost, |b| b.min(cost)));
+        }
+        self.cells.extend(best.map(|cost| (name.to_owned(), cost)));
+    }
+}
+
+/// The viewer without its terminal: a message's `update`, then its frame.
+struct Viewer {
+    state: State,
+    screen: Screen<io::Sink>,
+}
+
+const SIZE: Size = Size { w: 120, h: 40 };
+
+impl Viewer {
+    fn new() -> Self {
+        let mut state = State::new(Theme::builtin(), Config::default());
+        update(&mut state, Msg::Init { size: SIZE });
+        let screen = Screen::new(io::sink(), Cells::new(SIZE.w, SIZE.h));
+        Self { state, screen }
+    }
+
+    fn key(&mut self, msg: Msg) -> Vec<Cmd> {
+        let cmds = update(&mut self.state, msg);
+        let state = &self.state;
+        self.screen.draw(|g| ui::view(state, g)).expect("a frame");
+        cmds
+    }
+
+    /// `text` loaded as the file `path`, and its frame.
+    fn load(&mut self, path: &str, text: &Text) -> Vec<Cmd> {
+        self.key(Msg::DocLoaded {
+            path: path.into(),
+            mtime: None,
+            text: text.clone(),
+            vault: ada::doc::Vault::None,
+            embeds: Default::default(),
+            doc: Computed(None),
+        })
+    }
+
+    /// `text` open as the file `path`, its code highlighted and its links resolved.
+    fn on(path: &str, text: &Text) -> Self {
+        let mut v = Self::new();
+        let cmds = v.load(path, text);
+        v.settle(cmds);
+        v
+    }
+
+    fn settle(&mut self, cmds: Vec<Cmd>) {
+        for cmd in cmds {
+            let msg = match cmd {
+                Cmd::Highlight(job) => job.run(),
+                Cmd::ResolveLinks {
+                    doc_gen, targets, ..
+                } => {
+                    let found = |i| Resolved::Found(format!("n{i}.md").into());
+                    Msg::LinksResolved {
+                        doc_gen,
+                        resolved: (0..targets.len()).map(found).collect(),
+                    }
+                }
+                _ => continue,
+            };
+            self.key(msg);
+        }
+    }
+
+    /// To the middle of the document, nothing open or focused.
+    fn middle(&mut self) {
+        self.state.focus = None;
+        self.state.search = None;
+        self.state.outline = None;
+        self.state.scroll = self.state.max_scroll() / 2;
+        self.key(Msg::HelpClose);
+    }
+}
+
+fn scroll(rows: i32) -> Msg {
+    Msg::Scroll {
+        by: ScrollBy::Rows(rows),
+    }
+}
+
+fn search(pattern: &str) -> Msg {
+    Msg::SearchInput {
+        pattern: pattern.into(),
+        cursor: Cursor::END,
+    }
+}
+
+fn filter(text: &str) -> Msg {
+    Msg::OutlineFilter {
+        text: text.into(),
+        cursor: Cursor::END,
+    }
+}
+
+const NEXT: Dir = Dir::Next;
+
+/// `n` words of a small vocabulary, the same for the same `seed`.
+fn words(seed: usize, n: usize) -> String {
+    const WORDS: [&str; 16] = [
+        "the", "layout", "of", "a", "row", "keeps", "its", "spans", "and", "text", "as", "they",
+        "were", "measured", "in", "columns",
+    ];
+    let mut at = seed.wrapping_mul(2_654_435_761) | 1;
+    let mut word = || {
+        at = at.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        WORDS[at >> 40 & 15]
+    };
+    let mut out = word().to_owned();
+    for _ in 1..n {
+        out.push(' ');
+        out.push_str(word());
+    }
+    out
+}
+
+/// A note of `sections`, ~1.5 KB each: prose with marks and links, a list, a table and code.
+fn note(sections: usize) -> String {
+    let mut s = String::from("# A note\n\n");
+    for i in 0..sections {
+        let w = |k: usize, n| words(i * 31 + k, n);
+        write!(
+            s,
+            "## Section {i} on {}\n\n{} **{}** `{}` {} [{}](n{}.md#part) {}.\n\n- {}\n- {}\n  - {}\n\n\
+             | {} | {} |\n|---|---:|\n| {} | {i} |\n| {} | {} |\n\n```rust\nfn f{i}(x: u32) -> u32 {{\n    \
+             // {}\n    x + {i}\n}}\n```\n\n{}\n\n",
+            w(0, 3), w(1, 40), w(2, 3), w(3, 2), w(4, 20), w(5, 3), i % 50, w(6, 30), w(7, 12),
+            w(8, 18), w(9, 9), w(10, 2), w(11, 1), w(12, 6), w(13, 4), i * 7, w(14, 7), w(15, 60),
+        )
+        .expect("a string");
+    }
+    s
+}
+
+/// `git log -p` of `commits`, two files each.
+fn log_p(commits: usize) -> String {
+    let mut s = String::new();
+    for i in 0..commits {
+        let subject = words(i, 6);
+        write!(
+            s,
+            "commit {:040x}\nAuthor: A <a@b.c>\nDate:   Tue Dec 23 10:00:00 2026 +0100\n\n    {subject}\n\n",
+            i as u128 * 0x9e37_79b9_7f4a_7c15 + 1
+        )
+        .expect("a string");
+        for f in 0..2 {
+            let path = format!("src/m{}/f{}.rs", i % 40, i * 2 + f);
+            write!(
+                s,
+                "diff --git a/{path} b/{path}\nindex 1234567..89abcde 100644\n--- a/{path}\n+++ b/{path}\n\
+                 @@ -{0},5 +{0},5 @@ fn f() {{\n let a = {i};\n-let b = \"{1}\";\n+let b = \"{2}\";\n \
+                 let c = a + b;\n }}\n",
+                i + 10,
+                words(i + f, 5),
+                words(i + f + 1, 5),
+            )
+            .expect("a string");
+        }
+    }
+    s
+}
+
+/// A Rust file of `n` functions with their comments.
+fn code(n: usize) -> String {
+    let mut s = String::new();
+    for i in 0..n {
+        write!(
+            s,
+            "/// {}.\npub fn f{i}(x: &str, n: usize) -> Option<usize> {{\n    let at = x.find(\"{}\")?;\n    \
+             if at > {i} {{ return None; }}\n    Some(at + n * 0x{i:x}) // {}\n}}\n\n",
+            words(i, 9),
+            words(i + 1, 2),
+            words(i + 2, 4)
+        )
+        .expect("a string");
+    }
+    s
+}
+
+fn log(lines: usize) -> String {
+    let line = |i: usize| {
+        let level = ["INFO", "WARN", "DEBUG", "ERROR"][i * 7 % 4];
+        format!(
+            "2026-12-23T10:{:02}:{:02}.{:03}Z {level} worker[{}]: {} id={i}\n",
+            i / 60 % 60,
+            i % 60,
+            i % 1000,
+            i % 16,
+            words(i, 8)
+        )
+    };
+    (0..lines).map(line).collect()
+}
+
+/// CBOR: an array of `n` records, a map of four each.
+fn records(n: u32) -> Vec<u8> {
+    let mut out = vec![0x9a];
+    out.extend(n.to_be_bytes());
+    for i in 0..n {
+        out.extend(b"\xa4\x62id\x1a");
+        out.extend((i + 100_000).to_be_bytes());
+        out.extend(b"\x64name\x69sensor-");
+        out.extend(format!("{:02}", i % 100).bytes());
+        out.extend(b"\x64temp\xfa");
+        out.extend((20.0 + (i % 77) as f32 / 8.0).to_be_bytes());
+        out.extend(b"\x62ok\xf5");
+    }
+    out
+}
+
+fn notes(b: &mut Bench) {
+    let small: Text = note(10).into();
+    b.cell(
+        "note, 12 KB: open",
+        &mut (),
+        |()| (),
+        |()| {
+            Viewer::new().load("a.md", &small);
+        },
+    );
+    let text = note(820);
+    let edited: Text = text
+        .replacen("Section 400 on", "Section 400, edited, on", 1)
+        .into();
+    let text: Text = text.into();
+    b.cell(
+        "note, 1 MB: open",
+        &mut (),
+        |()| (),
+        |()| {
+            Viewer::new().load("a.md", &text);
+        },
+    );
+    let v = &mut Viewer::on("a.md", &text);
+    b.cell("note, 1 MB: a page", v, Viewer::middle, |v| {
+        v.key(Msg::Scroll {
+            by: ScrollBy::Page(NEXT),
+        });
+    });
+    let size = |w| Msg::Resize {
+        size: Size { w, h: SIZE.h },
+    };
+    // by two other widths, as the layout before the last is kept
+    let narrow = |v: &mut Viewer| {
+        v.key(size(90));
+        v.key(size(100));
+    };
+    b.cell("note, 1 MB: resize", v, narrow, |v| {
+        v.key(size(SIZE.w));
+    });
+    v.key(size(SIZE.w));
+    let searching = |v: &mut Viewer| {
+        v.middle();
+        v.key(Msg::SearchOpen);
+        v.key(search("measure"));
+    };
+    b.cell("note, 1 MB: search", v, searching, |v| {
+        v.key(search("measured"));
+    });
+    v.key(Msg::SearchCancel);
+    let listing = |v: &mut Viewer| {
+        v.middle();
+        v.key(Msg::OpenOutline);
+    };
+    b.cell("note, 1 MB: a move in o", v, listing, |v| {
+        v.key(Msg::OutlineMove { by: 1 });
+    });
+    b.cell("note, 1 MB: l", v, Viewer::middle, |v| {
+        v.key(Msg::OpenLinks);
+    });
+    // one line changed (RLD-004), then as it was
+    let as_was = |v: &mut Viewer| {
+        v.middle();
+        v.load("a.md", &text);
+    };
+    b.cell("note, 1 MB: reload", v, as_was, |v| {
+        v.load("a.md", &edited);
+    });
+    // a link followed, and back (RLD-007)
+    let mut v = Viewer::on("a.md", &small);
+    v.key(Msg::FocusLink { dir: NEXT });
+    let followed = v.key(Msg::Follow);
+    assert!(!followed.is_empty(), "the link leads to a note");
+    let next: Text = note(9).into();
+    v.load("n0.md", &next);
+    let on = |v: &Viewer, path: &str| {
+        let doc = v.state.doc.as_ref().expect("a document");
+        assert_eq!(doc.source, path.into());
+    };
+    on(&v, "n0.md");
+    b.cell(
+        "note, 12 KB: back and forward",
+        &mut v,
+        |_| (),
+        |v| {
+            v.key(Msg::Back);
+            on(v, "a.md");
+            v.load("a.md", &small);
+            v.key(Msg::Forward);
+            v.load("n0.md", &next);
+        },
+    );
+}
+
+/// A note of 15,000 links (TRM-008).
+fn hub(b: &mut Bench) {
+    let text: String = (0..15_000)
+        .map(|i| format!("- [note {i}](n{i}.md)\n"))
+        .collect();
+    let v = &mut Viewer::on("hub.md", &text.into());
+    b.cell("hub, 15,000 links: Tab", v, Viewer::middle, |v| {
+        v.key(Msg::FocusLink { dir: NEXT });
+    });
+    let focused = |v: &mut Viewer| {
+        v.middle();
+        v.key(Msg::FocusLink { dir: NEXT });
+        assert!(v.state.visible_focus().is_some());
+    };
+    b.cell("hub, 15,000 links: a line, one focused", v, focused, |v| {
+        v.key(scroll(-1));
+    });
+}
+
+/// `git log -p`, 2,300 commits of two files each (PGR-017).
+fn diffs(b: &mut Bench) {
+    let text: Text = log_p(2_300).into();
+    b.cell(
+        "diff, 1.5 MB: open",
+        &mut (),
+        |()| (),
+        |()| {
+            Viewer::new().load("a.diff", &text);
+        },
+    );
+    b.cell(
+        "diff, 1.5 MB: highlight",
+        &mut Vec::new(),
+        |jobs| {
+            *jobs = jobs_of("a.diff", &text);
+        },
+        |jobs| {
+            jobs.drain(..).for_each(run);
+        },
+    );
+    let v = &mut Viewer::on("a.diff", &text);
+    // the first reads the files
+    v.key(Msg::SearchNext { dir: NEXT });
+    b.cell("diff, 1.5 MB: n", v, Viewer::middle, |v| {
+        let from = v.state.scroll;
+        v.key(Msg::SearchNext { dir: NEXT });
+        assert!(v.state.scroll > from);
+    });
+    let listing = |v: &mut Viewer| {
+        v.middle();
+        v.key(Msg::OpenOutline);
+    };
+    b.cell("diff, 1.5 MB: a move in o", v, listing, |v| {
+        v.key(Msg::OutlineMove { by: 1 });
+    });
+    b.cell("diff, 1.5 MB: a filter in o", v, listing, |v| {
+        v.key(filter("src m7"));
+    });
+    // a pipe that grows (PGR-013)
+    let more: Text = log_p(2).into();
+    let piped = |v: &mut Option<Viewer>| *v = Some(Viewer::on("-", &text));
+    b.cell("diff, 1.5 MB: 20 lines more", &mut None, piped, |v| {
+        let v = v.as_mut().expect("a viewer");
+        v.key(Msg::Appended {
+            path: "-".into(),
+            from: text.len() as u64,
+            more: Tail {
+                text: more.clone(),
+                from: 0,
+            },
+        });
+        let grown = v.state.doc.as_ref().expect("a document").text.len();
+        assert_eq!(grown, text.len() + more.len());
+    });
+}
+
+/// The highlighting a load of `text` as `path` asks for.
+fn jobs_of(path: &str, text: &Text) -> Vec<Cmd> {
+    let mut cmds = Viewer::new().load(path, text);
+    cmds.retain(|c| matches!(c, Cmd::Highlight(_)));
+    assert!(!cmds.is_empty(), "{path} has nothing to highlight");
+    cmds
+}
+
+fn run(cmd: Cmd) {
+    if let Cmd::Highlight(job) = cmd {
+        hint::black_box(job.run());
+    }
+}
+
+/// A source file.
+fn sources(b: &mut Bench) {
+    let text: Text = code(1_380).into();
+    b.cell(
+        "code, 300 KB: open",
+        &mut (),
+        |()| (),
+        |()| {
+            Viewer::new().load("a.rs", &text);
+        },
+    );
+    b.cell(
+        "code, 300 KB: highlight",
+        &mut Vec::new(),
+        |jobs| {
+            *jobs = jobs_of("a.rs", &text);
+        },
+        |jobs| {
+            jobs.drain(..).for_each(run);
+        },
+    );
+    // the first `o` lexes the file for its definitions (FEAT-034)
+    let fresh = |v: &mut Option<Viewer>| *v = Some(Viewer::on("a.rs", &text));
+    b.cell("code, 300 KB: o", &mut None, fresh, |v| {
+        v.as_mut().expect("a viewer").key(Msg::OpenOutline);
+    });
+    // every tenth line changed (LAY-026)
+    let hunks: String = (1..900)
+        .map(|i| format!("@@ -{0} +{0} @@\n-a\n+b\n", i * 10))
+        .collect();
+    let v = &mut Viewer::on("a.rs", &text);
+    let diff: Arc<str> = hunks.into();
+    v.key(Msg::GitDiff {
+        doc_gen: v.state.doc.as_ref().expect("a document").generation,
+        untracked: false,
+        total: diff.clone(),
+        unstaged: diff,
+    });
+    b.cell("code, 300 KB: the next change", v, Viewer::middle, |v| {
+        let from = v.state.scroll;
+        v.key(Msg::JumpChange { dir: NEXT });
+        assert!(v.state.scroll > from);
+    });
+}
+
+fn logs(b: &mut Bench) {
+    let text: Text = log(22_400).into();
+    b.cell(
+        "log, 2 MB: open",
+        &mut (),
+        |()| (),
+        |()| {
+            Viewer::new().load("a.log", &text);
+        },
+    );
+    b.cell(
+        "log, 2 MB: highlight",
+        &mut Vec::new(),
+        |jobs| {
+            *jobs = jobs_of("a.log", &text);
+        },
+        |jobs| {
+            jobs.drain(..).for_each(run);
+        },
+    );
+    let v = &mut Viewer::on("a.log", &text);
+    let searching = |v: &mut Viewer| {
+        v.middle();
+        v.key(Msg::SearchOpen);
+        v.key(search("ERRO"));
+    };
+    b.cell("log, 2 MB: search", v, searching, |v| {
+        v.key(search("ERROR"));
+    });
+    v.key(Msg::SearchCancel);
+    b.cell("log, 2 MB: the end", v, Viewer::middle, |v| {
+        v.key(Msg::Scroll {
+            by: ScrollBy::Bottom,
+        });
+    });
+}
+
+/// `ada-hex`'s view of CBOR (ACT-006).
+fn views(b: &mut Bench) {
+    let bytes = records(4_000);
+    let show = || {
+        let mut out = Vec::new();
+        let mut sink = ada_hex::view::Writer::new(&mut out);
+        ada_hex::show("a.cbor", &bytes[..], None, &mut sink).expect("a view");
+        drop(sink);
+        out
+    };
+    b.cell(
+        "view of 4,000 records: written",
+        &mut (),
+        |()| (),
+        |()| {
+            hint::black_box(show());
+        },
+    );
+    let text: Text = String::from_utf8(show()).expect("a view is text").into();
+    b.cell(
+        "view of 4,000 records: open",
+        &mut (),
+        |()| (),
+        |()| {
+            Viewer::new().load("a.cbor", &text);
+        },
+    );
+    let v = &mut Viewer::on("a.cbor", &text);
+    assert!(v.state.doc.as_ref().expect("a document").is_view());
+    b.cell("view of 4,000 records: Tab", v, Viewer::middle, |v| {
+        v.key(Msg::FocusLink { dir: NEXT });
+    });
+    let focused = |v: &mut Viewer| {
+        v.middle();
+        v.key(Msg::FocusLink { dir: NEXT });
+    };
+    b.cell(
+        "view of 4,000 records: a line, one focused",
+        v,
+        focused,
+        |v| {
+            v.key(scroll(-1));
+        },
+    );
+    let listing = |v: &mut Viewer| {
+        v.middle();
+        v.key(Msg::OpenOutline);
+    };
+    b.cell("view of 4,000 records: a move in o", v, listing, |v| {
+        v.key(Msg::OutlineMove { by: 1 });
+    });
+    b.cell("view of 4,000 records: l", v, Viewer::middle, |v| {
+        v.key(Msg::OpenLinks);
+    });
+}
+
+/// `ada -p`, from the text on.
+fn prints(b: &mut Bench) {
+    let theme = Theme::builtin();
+    let params = LayoutParams {
+        width: 100,
+        max_width: None,
+        table_mode: Default::default(),
+        code_wrap: true,
+        code_labels: false,
+        bare: true,
+        line_numbers: LineNumbers::Off,
+        glyphs_gen: theme.glyphs.generation(),
+        properties: Default::default(),
+        images: None,
+    };
+    let mut print = |name: &str, path: &str, text: &dyn Fn() -> String| {
+        if !b.takes(name) {
+            return;
+        }
+        let text: Text = text().into();
+        let path = Path::new(path);
+        b.cell(
+            name,
+            &mut (),
+            |()| (),
+            |()| {
+                let filetype = FileType::of(path, &text);
+                let doc =
+                    filetype.parse_shared(path, &text, Default::default(), &Default::default());
+                print::write(
+                    &doc,
+                    &theme,
+                    params,
+                    print::Options::default(),
+                    &mut io::sink(),
+                )
+                .expect("a print");
+            },
+        );
+    };
+    print("print: a note, 12 KB", "a.md", &|| note(10));
+    print("print: a note, 1 MB", "a.md", &|| note(820));
+    print("print: code, 300 KB", "a.rs", &|| code(1_380));
+    print("print: a diff, 300 KB", "a.diff", &|| log_p(460));
+    // git's own colors (PGR-014)
+    print("print: colored text, 300 KB", "-", &|| {
+        let color = |(i, l): (usize, &str)| format!("\x1b[{}m{l}\x1b[m\n", 31 + i % 6);
+        log(3_400).lines().enumerate().map(color).collect()
+    });
+    // bold struck over, as `man` writes it for a pager
+    print("print: a man page, struck over, 300 KB", "-", &|| {
+        let bold = |s: &str| {
+            s.chars()
+                .fold(String::new(), |o, c| o + &format!("{c}\x08{c}"))
+        };
+        let mut s = String::from("ADA(1)      User Commands      ADA(1)\n\n");
+        for i in 0..900 {
+            writeln!(
+                s,
+                "{}\n       {}\n       {} {}\n",
+                bold(&format!("PART {i}")),
+                words(i, 10),
+                bold("--flag"),
+                words(i + 1, 30)
+            )
+            .expect("a string");
+        }
+        s + "\nada 1.5      December 2026      ADA(1)\n"
+    });
+}
+
+/// The compiler and the CPU, which the counts hang on.
+fn made_on() -> String {
+    let rustc = Command::new("rustc").arg("-V").output();
+    let rustc = rustc.map_or_else(
+        |_| "rustc ?".into(),
+        |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+    );
+    let info = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let cpu = info
+        .lines()
+        .find_map(|l| l.strip_prefix("model name")?.split(": ").nth(1));
+    format!("{rustc}, {}", cpu.unwrap_or(env::consts::ARCH))
+}
+
+/// `bench/regress.tsv`: what it was made on, and each cell's cost.
+fn read_baseline() -> (String, BTreeMap<String, Cost>) {
+    let text = fs::read_to_string(BASELINE).unwrap_or_default();
+    let on = text
+        .lines()
+        .find_map(|l| l.strip_prefix("# on "))
+        .unwrap_or_default();
+    let cost = |l: &str| {
+        let mut fields = l.split('\t');
+        let name = fields.next()?.to_owned();
+        let instructions = fields.next()?.parse().ok();
+        let peak = fields.next()?.parse().ok();
+        Some((name, Cost { instructions, peak }))
+    };
+    (
+        on.to_owned(),
+        text.lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(cost)
+            .collect(),
+    )
+}
+
+fn save(cells: &BTreeMap<String, Cost>) -> io::Result<()> {
+    let mut out = format!(
+        "# What each cell of examples/regress.rs takes: its instructions and its heap's peak in bytes.\n\
+         # Written by `cargo regress --save`.\n# on {}\n",
+        made_on()
+    );
+    for (name, c) in cells {
+        let (instructions, peak) = (or_dash(c.instructions), or_dash(c.peak));
+        writeln!(out, "{name}\t{instructions}\t{peak}").expect("a string");
+    }
+    fs::write(BASELINE, out)
+}
+
+/// What wasn't counted is a dash.
+fn or_dash(n: Option<impl ToString>) -> String {
+    n.map_or("-".into(), |n| n.to_string())
+}
+
+/// How `now` stands against `was`: the share it changed by, and whether that is past the limit, up
+/// (`Some(true)`) or down.
+fn against(now: u64, was: u64, least: u64) -> (f64, Option<bool>) {
+    let share = now as f64 / was.max(1) as f64 - 1.0;
+    let far = share.abs() > LIMIT && now.abs_diff(was) > least;
+    (share, far.then_some(now > was))
+}
+
+fn main() -> ExitCode {
+    let mut words: Vec<String> = env::args().skip(1).collect();
+    let saves = words.iter().any(|w| w == "--save");
+    words.retain(|w| w != "--save");
+    if let Some(flag) = words.iter().find(|w| w.starts_with('-')) {
+        eprintln!("{flag}: unknown\nusage: cargo regress [--save] [WORD]...");
+        return ExitCode::from(2);
+    }
+    counter::one_cpu();
+    let start = Instant::now();
+    let mut b = Bench {
+        counter: Counter::new(),
+        words,
+        heap: true,
+        cells: Vec::new(),
+    };
+    for group in [notes, hub, diffs, sources, logs, views] {
+        group(&mut b);
+    }
+    b.heap = false;
+    prints(&mut b);
+    let (on, mut baseline) = read_baseline();
+    if b.counter.is_none() {
+        println!("no instructions counted here (Linux, perf_event_paranoid ≤ 2): the heap alone\n");
+    }
+    if !baseline.is_empty() && on != made_on() {
+        println!(
+            "the baseline is from another setup: {on}\nthis one: {}\n",
+            made_on()
+        );
+    }
+    println!(
+        "{:<44} {:>14} {:>8} {:>12} {:>8}",
+        "cell", "instructions", "", "peak, KiB", ""
+    );
+    let (mut worse, mut better, mut new) = (0, 0, 0);
+    for (name, now) in &b.cells {
+        let was = baseline.get(name);
+        let instructions = (now.instructions).zip(was.and_then(|w| w.instructions));
+        let instructions = instructions.map(|(now, was)| against(now, was, FEWEST));
+        let peak = now.peak.zip(was.and_then(|w| w.peak));
+        let peak = peak.map(|(now, was)| against(now, was, LEAST));
+        let sides = [instructions, peak];
+        let up = sides.iter().flatten().any(|s| s.1 == Some(true));
+        let down = sides.iter().flatten().any(|s| s.1 == Some(false));
+        worse += u32::from(up);
+        better += u32::from(down && !up);
+        new += u32::from(was.is_none());
+        let share =
+            |s: Option<(f64, _)>| s.map_or(String::new(), |s| format!("{:+.1}%", s.0 * 100.0));
+        let said = match (was, up, down) {
+            (None, ..) => "new",
+            (_, true, _) => "WORSE",
+            (_, _, true) => "better",
+            _ => "",
+        };
+        println!(
+            "{name:<44} {:>14} {:>8} {:>12} {:>8}  {said}",
+            or_dash(now.instructions),
+            share(instructions),
+            or_dash(now.peak.map(|n| format!("{:.1}", n as f64 / 1024.0))),
+            share(peak),
+        );
+    }
+    let gone: Vec<&String> = (baseline.keys())
+        .filter(|name| b.takes(name) && !b.cells.iter().any(|(cell, _)| cell == *name))
+        .collect();
+    for name in &gone {
+        println!("{name}: in the baseline, but no cell any more");
+    }
+    println!(
+        "\n{} cells in {:.1} s: {worse} worse, {better} better, {new} new",
+        b.cells.len(),
+        start.elapsed().as_secs_f64()
+    );
+    if saves {
+        if b.words.is_empty() {
+            baseline.clear();
+        }
+        baseline.extend(b.cells);
+        return match save(&baseline) {
+            Ok(()) => {
+                println!("saved in {BASELINE}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{BASELINE}: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if better + new > 0 {
+        println!("once it's meant to stay so: cargo regress --save");
+    }
+    match worse {
+        0 => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
