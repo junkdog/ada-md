@@ -8,7 +8,7 @@ use std::{env, fs, thread};
 use ada::app::{self, Config, Effects, Head, Msg, Shown, State, StdinRest};
 use ada::cli::{self, Args, Input};
 use ada::config::LiveReload;
-use ada::doc::Vault;
+use ada::doc::{Doc, Vault};
 use ada::filetype::{self, FileType};
 use ada::git::{self, LineMarks};
 use ada::hexview::{self, Told};
@@ -264,6 +264,11 @@ fn run() -> Result<(), String> {
 /// Rows a preview prints past the line it starts at, when its pane is shorter: room to scroll,
 /// and a bound on a huge file, which isn't read past them (plan, "ada as the only fzf previewer").
 const PREVIEW_ROWS: usize = 2000;
+
+/// The lines a note is parsed to for each row its preview prints (PRN-013): a paragraph's lines join
+/// into fewer rows, and blank ones and comments may show none. Where they give too few rows still,
+/// the note is read whole and laid out again.
+const LINES_A_ROW: u32 = 2;
 
 /// What stdin holds.
 enum Piped {
@@ -659,15 +664,29 @@ fn print_doc(
         true => ada::doc::embed::gather(path, &text, resolver),
         false => Default::default(),
     };
-    let doc = match filetype {
-        FileType::VIEW => hexview::printed(&text),
-        _ => filetype.parse_shared(path, &text, config.flavor.dialect(vault), &embeds),
+    let dialect = config.flavor.dialect(vault);
+    // a preview of a note parses as far as its rows are likely to go (PRN-013), unless a match may take
+    // in what comes after them
+    let within = matches
+        .as_ref()
+        .is_none_or(|re| search::stays_in_line(re.as_str()));
+    let lines = rows.filter(|_| fit.is_none() && within).map(|rows| {
+        let rows = u32::try_from(rows).unwrap_or(u32::MAX);
+        (args.line.unwrap_or(0)).saturating_add(rows.saturating_mul(LINES_A_ROW))
+    });
+    let (mut doc, rest) = match (filetype, lines) {
+        (FileType::VIEW, _) => (hexview::printed(&text), None),
+        (_, Some(lines)) => filetype.parse_head(path, &text, dialect, &embeds, lines),
+        _ => (filetype.parse_shared(path, &text, dialect, &embeds), None),
     };
     // fzf redraws its preview pane for every file: its images can replace the last file's
     let reuse_ids = env::var_os("FZF_PREVIEW_LINES").is_some();
-    let pictures = proto
-        .zip(cell)
-        .map(|(proto, cell)| print::Pictures::find(&doc, path, resolver, proto, cell, reuse_ids));
+    let find = |doc: &Doc| {
+        let (proto, cell) = proto.zip(cell)?;
+        let found = print::Pictures::find(doc, path, resolver, proto, cell, reuse_ids);
+        Some(found)
+    };
+    let pictures = find(&doc);
     let gutter = diffs
         .and_then(|git| git.join().ok().flatten())
         .map(|d| LineMarks::new(&d.total, &d.unstaged, d.untracked));
@@ -700,7 +719,26 @@ fn print_doc(
             _ => Ok(true),
         };
     }
-    let result = print::run(&doc, theme, params, opts);
+    let result = match rest {
+        None => print::run(&doc, theme, params, opts),
+        Some(rest) => match print::run_head(&doc, theme, params, opts) {
+            Ok(None) => {
+                std::mem::forget(rest);
+                Ok(())
+            }
+            // the head shows fewer rows than are asked for: the rest of the note's after them
+            Ok(Some(written)) => {
+                rest.finish(&mut doc);
+                let pictures = find(&doc);
+                let opts = print::Options {
+                    images: pictures.as_ref(),
+                    ..opts
+                };
+                print::run_past(&doc, theme, params, opts, written)
+            }
+            Err(e) => Err(e),
+        },
+    };
     // ada exits next: the document is left for the OS to reclaim instead of freed (O-31).
     std::mem::forget(doc);
     std::mem::forget(text);

@@ -19,11 +19,11 @@ use crate::highlight::{self, Arriving, Highlighting, Highlights, Rule, SyntaxThe
 use crate::images::{self, Probe, Proto};
 use crate::kitty;
 use crate::layout::{
-    self, ImageSlot, Layout, LayoutParams, Measure, PieceRoom, Pieces, ReadRow, RowKind, Span,
+    self, ImageSlot, Layout, LayoutParams, Measure, Part, PieceRoom, Pieces, ReadRow, RowKind, Span,
 };
 use crate::links::{self, Resolved, Resolver, Target};
 use crate::pixels::{self, HalfBlock};
-use crate::search::{Projection, Regex, SearchMap};
+use crate::search::{self, Projection, Regex, SearchMap};
 use crate::theme::{StyleKey, Theme};
 use crate::ui::{Cut, Emit, Painter};
 
@@ -153,7 +153,8 @@ pub fn render_reserved(
 ) -> (String, Vec<Reserved>) {
     let mut out = Vec::new();
     let mut reserved = Vec::new();
-    write_with(doc, theme, params, opts, &mut out, Some(&mut reserved)).expect("writing to a Vec");
+    let how = (false, Some(&mut reserved));
+    write_with(doc, theme, params, opts, &mut out, how).expect("writing to a Vec");
     (String::from_utf8_lossy(&out).into_owned(), reserved)
 }
 
@@ -171,40 +172,104 @@ pub fn write(
     opts: Options,
     w: &mut dyn Write,
 ) -> io::Result<()> {
-    write_with(doc, theme, params, opts, w, None)
+    write_with(doc, theme, params, opts, w, (false, None)).map(drop)
 }
 
-/// [`write`], the block images' rows left blank and added to `reserved` when it's given, not
-/// drawn ([`render_reserved`]).
+/// The rows to print of a note read only to a line ([`doc::parse_head`](crate::doc::parse_head)), as
+/// [`write()`] prints them of the whole note, or how many lines were written when the head has too few
+/// (PRN-013): the note read to its end is written past them then ([`Past`]). The matches of
+/// `opts.matches` must be [within a line](search::stays_in_line), or the rest of the note may change
+/// the head's.
+pub fn write_head(
+    doc: &Doc,
+    theme: &Theme,
+    params: LayoutParams,
+    opts: Options,
+    w: &mut dyn Write,
+) -> io::Result<Option<usize>> {
+    match write_with(doc, theme, params, opts, w, (true, None))? {
+        Wrote::All => Ok(None),
+        Wrote::Short(lines) => Ok(Some(lines)),
+    }
+}
+
+/// A writer that leaves out the first `lines` lines it's given: those written already
+/// ([`write_head`]).
+pub struct Past<W> {
+    pub lines: usize,
+    pub to: W,
+}
+
+impl<W: Write> Write for Past<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.lines == 0 {
+            return self.to.write(bytes);
+        }
+        let rest = past_lines(bytes, &mut self.lines);
+        self.to.write_all(rest)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.to.flush()
+    }
+}
+
+/// What [`write_with`] wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wrote {
+    /// Every row asked for that there is.
+    All,
+    /// This many lines, the first of them: the note's head has no more rows.
+    Short(usize),
+}
+
+/// [`write`], or with `head` [`write_head`]; the block images' rows left blank and added to `reserved`
+/// when it's given, not drawn ([`render_reserved`]).
 fn write_with(
     doc: &Doc,
     theme: &Theme,
     params: LayoutParams,
     opts: Options,
     w: &mut dyn Write,
-    mut reserved: Option<&mut Vec<Reserved>>,
-) -> io::Result<()> {
-    // a mark or an image is placed by rows before it, or after: those lay out whole
-    let whole = opts.align.is_some()
-        || opts.matches.is_some()
-        || opts.gutter.is_some()
-        || (opts.images).is_some_and(|p| p.files.iter().any(Option::is_some));
-    if !whole && let Some(pieces) = Pieces::plan(doc, &theme.glyphs, params) {
-        return write_pieces(doc, theme, &pieces, params, opts.rows, w);
+    (head, mut reserved): (bool, Option<&mut Vec<Reserved>>),
+) -> io::Result<Wrote> {
+    let part = part(doc, opts, head);
+    if head && (part.is_none() || opts.rows.is_none()) {
+        return Ok(Wrote::Short(0));
     }
+    // git's marks and images take the rows before them, or after: those lay out on one thread
+    let pictured = (opts.images).is_some_and(|p| p.files.iter().any(Option::is_some));
+    if let Some(part) = part
+        && opts.gutter.is_none()
+        && !pictured
+        && (opts.matches).is_none_or(|re| search::stays_in_line(re.as_str()))
+        && let Some(pieces) = Pieces::plan(doc, &theme.glyphs, params, part)
+        && let Some(wrote) = write_pieces(doc, theme, &pieces, params, opts, w)?
+    {
+        return Ok(match head {
+            true => wrote,
+            false => Wrote::All,
+        });
+    }
+    let plain = opts.align.is_none() && opts.matches.is_none() && opts.gutter.is_none();
     // a file too short for several painters, about, and placed by nothing: its rows needn't be counted
-    let in_order = !whole
+    let in_order = plain
+        && !pictured
         && matches!(doc.blocks.first().map(|b| &b.kind), Some(BlockKind::Code(code))
             if code.whole_file && doc.line_starts.len() + code.text.len() / 80 < 2 * BATCH);
+    // a note is laid out as far as its rows show (PRN-010)
+    let part = part.filter(|_| opts.rows.is_some());
     let lay_out = || {
         let mut measure = Measure::new(doc, &theme.glyphs);
         for (id, file) in opts.images.map_or(&[][..], |p| &p.files).iter().enumerate() {
             measure.set_image(id as LinkId, file.as_ref().map(|f| f.1));
         }
         // matches are projected through the search segments, which only they need
-        match opts.matches {
-            Some(_) => layout::layout_marked(doc, &measure, &theme.glyphs, params),
-            None => layout::layout_print(doc, &measure, &theme.glyphs, params, in_order),
+        match (part, opts.matches) {
+            (Some(part), _) => layout::layout_part(doc, &measure, &theme.glyphs, params, part),
+            (_, Some(_)) => layout::layout_marked(doc, &measure, &theme.glyphs, params),
+            _ => layout::layout_print(doc, &measure, &theme.glyphs, params, in_order),
         }
     };
     // only what shows: front matter shown as rows needs no YAML highlight, nor its thread (PRN-006)
@@ -214,7 +279,14 @@ fn write_with(
     let highlighting = (blocks.iter().any(|&b| highlight::key(b).is_some()))
         .then(|| Highlighting::start(&blocks, &Arc::new(SyntaxTheme::new(&theme.syntax))));
     let layout = lay_out();
-    let highlights = highlighting.map_or_else(Highlights::default, Highlighting::finish);
+    let cut = part.is_some_and(|part| layout.is_cut(doc, part));
+    if head && !cut {
+        return Ok(Wrote::Short(0));
+    }
+    let highlights = highlighting.map_or_else(Highlights::default, |made| match cut {
+        true => made.finish_those(layout.code.iter().filter_map(|c| c.key)),
+        false => made.finish(),
+    });
     let landed = opts.align.and_then(|line| layout.row_for_line(line));
     let (skip, pad) = match (opts.align, landed) {
         (Some(line), Some(row)) => alignment(row, line),
@@ -234,10 +306,14 @@ fn write_with(
         .rows
         .map_or(usize::MAX, |rows| rows.saturating_add(above));
     let end = skip.saturating_add(rows).min(layout.row_count() as usize);
-    let painters = crate::threads_for(end.saturating_sub(skip) / BATCH);
-    if painters > 1 && opts.images.is_none() {
+    // an image is drawn between its rows, on this thread. A preview that could show some but has none
+    // paints on threads too when it's long: M's gained no time by it, for 12% more CPU
+    let least = if opts.images.is_some() { 8 * BATCH } else { 0 };
+    let shown = end.saturating_sub(skip);
+    let painters = crate::threads_for(shown / BATCH);
+    if painters > 1 && shown >= least && layout.images.is_empty() {
         w.write_all("\n".repeat(pad).as_bytes())?;
-        return paint_on(&painter, &overlay, skip..end, painters, w);
+        return paint_on(&painter, &overlay, skip..end, painters, w).map(|()| Wrote::All);
     }
     let mut out = Vec::with_capacity(PIECE * 2);
     out.resize(pad, b'\n');
@@ -293,77 +369,120 @@ fn write_with(
             out.clear();
         }
     }
-    w.write_all(&out)
+    w.write_all(&out)?;
+    Ok(Wrote::All)
+}
+
+/// The part of `doc`, a note's head alone or all of it, that a print with `opts` shows. `None` for a whole
+/// file, and where only all the rows tell the one it's aligned to: the line is in a footnote, which shows
+/// at the end wherever it's defined, or past the note's last, or a `\r` ends lines alone, which code
+/// counts and the note's lines don't.
+fn part(doc: &Doc, opts: Options, head: bool) -> Option<Part> {
+    let file = matches!(doc.blocks.first().map(|b| &b.kind), Some(BlockKind::Code(code))
+        if code.whole_file);
+    let sought = |line: u32| {
+        // a newline stands for such a `\r` in the text the parser read
+        let note = doc.text.note.as_bytes();
+        let last = usize::from(!note.ends_with(b"\n"));
+        let lines = memchr::memchr_iter(b'\n', note).count() + last;
+        line > doc.line_count()
+            || lines > doc.line_starts.len()
+            || doc.footnotes.iter().any(|f| f.src.contains(line))
+    };
+    (!file && !opts.align.is_some_and(sought)).then(|| Part {
+        head,
+        line: opts.align,
+        rows: opts.rows,
+        marked: opts.matches.is_some(),
+    })
 }
 
 /// [`render`] of `doc` cut into pieces at the top-level blocks `cuts`, whatever its size, as a large
-/// note is printed: the output is [`render`]'s, without marks or images (LAY-015). For the tests and
-/// the `print` fuzz target.
+/// note is printed (LAY-015): the output is [`render`]'s, without a gutter or images. `None` where the
+/// line of `opts` lands in no piece known before, and a print lays out whole. For the tests and the
+/// `print` fuzz target.
 #[doc(hidden)]
 pub fn render_cut(
     doc: &Doc,
     theme: &Theme,
     params: LayoutParams,
-    rows: Option<usize>,
+    opts: Options,
     cuts: &[usize],
-) -> String {
+) -> Option<String> {
     let mut out = Vec::new();
-    let pieces = Pieces::cut(doc, &theme.glyphs, params, cuts);
-    write_pieces(doc, theme, &pieces, params, rows, &mut out).expect("writing to a Vec");
-    String::from_utf8_lossy(&out).into_owned()
+    let pieces = Pieces::cut(doc, &theme.glyphs, params, part(doc, opts, false)?, cuts);
+    write_pieces(doc, theme, &pieces, params, opts, &mut out).expect("writing to a Vec")?;
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Print a large note a piece at a time, each laid out and painted on one thread and written in
-/// order (LAY-015), `rows` rows at most: the whole layout never exists. Its code is highlighted
-/// beside them, and a piece waits only for its own.
+/// order (LAY-015), as far as the rows of `opts` go: the whole layout never exists. Its code is
+/// highlighted beside them, and a piece waits only for its own. `None`, and nothing written, where the
+/// line it's aligned to lands on no row of its [home](Pieces::home).
 fn write_pieces(
     doc: &Doc,
     theme: &Theme,
     pieces: &Pieces,
     params: LayoutParams,
-    rows: Option<usize>,
+    opts: Options,
     w: &mut dyn Write,
-) -> io::Result<()> {
+) -> io::Result<Option<Wrote>> {
     let blocks = doc.shown_code(|p| params.properties.as_written(p));
     if !blocks.iter().any(|&b| highlight::key(b).is_some()) {
-        return paint_pieces(theme, pieces, None, rows, w);
+        return paint_pieces(doc, theme, pieces, None, opts, w);
     }
     let syntax = Arc::new(SyntaxTheme::new(&theme.syntax));
     let spans = Arriving::default();
     thread::scope(|s| {
         s.spawn(|| spans.compute(&blocks, &syntax));
-        let painted = paint_pieces(theme, pieces, Some(&spans), rows, w);
+        let painted = paint_pieces(doc, theme, pieces, Some(&spans), opts, w);
         spans.stop();
         painted
     })
 }
 
-/// Pieces a thread may be ahead of the writer: the output held is at most these.
+/// Pieces a thread may be ahead of the writer: the output held is at most these, and all that comes
+/// before the row a print is aligned to ([`Pieces::home`]).
 const AHEAD: usize = 2;
+
+/// A piece of a print, painted.
+#[derive(Clone, Debug, Default)]
+struct Piece {
+    out: Vec<u8>,
+    rows: usize,
+    /// The row the print's line lands on, in its home piece.
+    landed: Option<usize>,
+}
 
 /// Where [`paint_pieces`] is.
 struct Turns {
     /// The next piece to claim.
     next: usize,
-    /// The pieces written.
+    /// The pieces the writer took.
     written: usize,
-    /// Each piece's output until it's written, `None` in it when its thread panicked.
-    done: Vec<Option<Option<Vec<u8>>>>,
+    /// Each piece until the writer takes it, `None` in it when its thread panicked.
+    done: Vec<Option<Option<Piece>>>,
     /// Outputs written, for the next ones.
     spare: Vec<Vec<u8>>,
 }
 
 /// [`write_pieces`] on the [crew](crate::crew): each thread claims the next piece no thread has, up
 /// to [`AHEAD`] a thread past the last written; this one writes them in order as they come, and
-/// paints pieces of its own between.
+/// paints pieces of its own between. A print aligned to a line writes nothing until the row it lands on
+/// is counted, which says how many rows to leave out at the top.
 fn paint_pieces(
+    doc: &Doc,
     theme: &Theme,
     pieces: &Pieces,
     spans: Option<&Arriving>,
-    rows: Option<usize>,
+    opts: Options,
     w: &mut dyn Write,
-) -> io::Result<()> {
+) -> io::Result<Option<Wrote>> {
     let (count, threads) = (pieces.count(), pieces.threads());
+    let home = pieces.home();
+    let line = opts.align.unwrap_or(0);
+    // the pieces painted whatever is written: those up to the line's
+    let held = home.map_or(0, |home| home + 1);
     let turns = Mutex::new(Turns {
         next: 0,
         written: 0,
@@ -376,7 +495,7 @@ fn paint_pieces(
     let claim = |wait: bool| {
         let mut t = turn();
         while t.next < count {
-            if t.next < t.written + AHEAD * threads {
+            if t.next < t.written.max(held) + AHEAD * threads {
                 t.next += 1;
                 return Some((t.next - 1, t.spare.pop().unwrap_or_default()));
             }
@@ -387,8 +506,19 @@ fn paint_pieces(
         }
         None
     };
-    let paint = |k: usize, out: &mut Vec<u8>, room: &mut PieceRoom, sgr: &mut Sgr| {
+    let paint = |k: usize, mut out: Vec<u8>, room: &mut PieceRoom, sgr: &mut Sgr| {
         let layout = pieces.lay_out(k, room);
+        let matches = opts.matches.map_or_else(Projection::default, |re| {
+            Projection::of_piece(doc, pieces.blocks(k), re, layout)
+        });
+        let landed = (home == Some(k))
+            .then(|| layout.row_for_line(line))
+            .flatten();
+        let overlay = Overlay {
+            landed: landed.and_then(|r| landed_lines(layout, r)),
+            matches,
+            gutter: None,
+        };
         let highlights = spans.map_or_else(Highlights::default, |spans| {
             spans.take(layout.code.iter().filter_map(|c| c.key))
         });
@@ -399,30 +529,34 @@ fn paint_pieces(
             code_x: 0,
             links: &[],
         };
-        let overlay = Overlay::default();
         for row in layout.reader() {
-            let line = start_line(&painter, &overlay, &row, out, sgr);
-            end_line(&line, out);
+            let line = start_line(&painter, &overlay, &row, &mut out, sgr);
+            end_line(&line, &mut out);
+        }
+        Piece {
+            out,
+            rows: layout.row_count() as usize,
+            landed: landed.map(|r| r as usize),
         }
     };
-    let fill = |k: usize, out: Option<Vec<u8>>| {
-        turn().done[k] = Some(out);
+    let fill = |k: usize, piece: Option<Piece>| {
+        turn().done[k] = Some(piece);
         painted.notify_one();
     };
     let help = || {
         /// Says its piece isn't coming when the thread panics on it.
-        struct Claimed<'f>(&'f (dyn Fn(usize, Option<Vec<u8>>) + Sync), usize);
+        struct Claimed<'f>(&'f (dyn Fn(usize, Option<Piece>) + Sync), usize);
         impl Drop for Claimed<'_> {
             fn drop(&mut self) {
                 (self.0)(self.1, None);
             }
         }
         let (mut room, mut sgr) = (PieceRoom::default(), Sgr::new());
-        while let Some((k, mut out)) = claim(true) {
+        while let Some((k, out)) = claim(true) {
             let claimed = Claimed(&fill, k);
-            paint(k, &mut out, &mut room, &mut sgr);
+            let piece = paint(k, out, &mut room, &mut sgr);
             mem::forget(claimed);
-            fill(k, Some(out));
+            fill(k, Some(piece));
         }
     };
     crate::crew::with_help(threads - 1, &help, || {
@@ -439,24 +573,55 @@ fn paint_pieces(
         };
         let _over = Over(&over);
         let (mut room, mut sgr) = (PieceRoom::default(), Sgr::new());
-        let mut left = rows.unwrap_or(usize::MAX);
+        let most = opts.rows.unwrap_or(usize::MAX);
+        // the rows left to write, counted once the line's row is, those to leave out before them, and the
+        // blank lines written first
+        let mut budget = if held > 0 { usize::MAX } else { most };
+        let (mut left, mut skip, mut pad) = (budget, 0, 0);
+        let write = |w: &mut dyn Write, piece: &mut Piece, left: &mut usize, skip: &mut usize| {
+            if *skip >= piece.rows {
+                *skip -= piece.rows;
+            } else {
+                w.write_all(first_lines(past_lines(&piece.out, skip), left))?;
+            }
+            piece.out.clear();
+            turn().spare.push(mem::take(&mut piece.out));
+            io::Result::Ok(())
+        };
+        // the pieces up to the line's, until its row is counted
+        let mut before: Vec<Piece> = Vec::new();
         let mut at = 0;
         while at < count && left > 0 {
             let done = turn().done[at].take();
-            if let Some(out) = done {
+            if let Some(piece) = done {
                 // none when its thread panicked, which the crew then passes on
-                let Some(mut out) = out else { break };
-                w.write_all(first_lines(&out, &mut left))?;
-                out.clear();
+                let Some(mut piece) = piece else { break };
+                if at >= held {
+                    write(w, &mut piece, &mut left, &mut skip)?;
+                } else {
+                    let landed = piece.landed;
+                    let above: usize = before.iter().map(|p| p.rows).sum();
+                    before.push(piece);
+                    if at + 1 == held {
+                        let Some(landed) = landed.map(|r| above + r) else {
+                            return Ok(None);
+                        };
+                        (skip, pad) = alignment(landed as u32, line);
+                        // the budget counts from the row the line lands on
+                        budget = most.saturating_add(landed - skip);
+                        left = budget;
+                        w.write_all("\n".repeat(pad).as_bytes())?;
+                        for piece in &mut before {
+                            write(w, piece, &mut left, &mut skip)?;
+                        }
+                    }
+                }
                 at += 1;
-                let mut t = turn();
-                t.written = at;
-                t.spare.push(out);
-                drop(t);
+                turn().written = at;
                 wrote.notify_all();
-            } else if let Some((k, mut out)) = claim(false) {
-                paint(k, &mut out, &mut room, &mut sgr);
-                turn().done[k] = Some(Some(out));
+            } else if let Some((k, out)) = claim(false) {
+                let piece = paint(k, out, &mut room, &mut sgr);
+                turn().done[k] = Some(Some(piece));
             } else {
                 let mut t = turn();
                 while t.done[at].is_none() {
@@ -464,8 +629,24 @@ fn paint_pieces(
                 }
             }
         }
-        Ok(())
+        Ok(Some(match left {
+            0 => Wrote::All,
+            _ => Wrote::Short(pad + (budget - left)),
+        }))
     })
+}
+
+/// `out` past its first `skip` lines, taken off `skip`.
+fn past_lines<'a>(out: &'a [u8], skip: &mut usize) -> &'a [u8] {
+    let mut at = 0;
+    while *skip > 0 {
+        match memchr::memchr(b'\n', &out[at..]) {
+            Some(end) => at += end + 1,
+            None => return &[],
+        }
+        *skip -= 1;
+    }
+    &out[at..]
 }
 
 /// The first `left` lines of `out`, taken off `left`.
@@ -590,14 +771,18 @@ struct Overlay<'a> {
     gutter: Option<&'a LineMarks>,
 }
 
+/// The source lines [`Overlay::landed`] marks, when `--line` lands on row `r` of `layout`.
+fn landed_lines(layout: &Layout, r: u32) -> Option<LineRange> {
+    let row = layout.get_row(r)?;
+    Some(row.src).filter(|&src| src != LineRange::NONE)
+}
+
 impl<'a> Overlay<'a> {
     fn new(doc: &Doc, layout: &Layout, opts: Options<'a>) -> Self {
         let landed = opts
             .align
             .and_then(|line| layout.row_for_line(line))
-            .and_then(|r| layout.get_row(r))
-            .map(|row| row.src)
-            .filter(|&src| src != LineRange::NONE);
+            .and_then(|r| landed_lines(layout, r));
         let matches = opts.matches.map_or_else(Projection::default, |re| {
             let map = SearchMap::build(doc);
             Projection::new(&map, &map.find(re), layout)
@@ -1267,8 +1452,36 @@ fn color_runs(
 
 /// Print a document to stdout. A closed pipe (fzf moving on) is not an error.
 pub fn run(doc: &Doc, theme: &Theme, params: LayoutParams, opts: Options) -> io::Result<()> {
+    run_past(doc, theme, params, opts, 0)
+}
+
+/// [`run`] of a note's head, as [`write_head`] writes it: how many lines were written, when it has too
+/// few rows, for [`run_past`] to go on from with the whole note.
+pub fn run_head(
+    doc: &Doc,
+    theme: &Theme,
+    params: LayoutParams,
+    opts: Options,
+) -> io::Result<Option<usize>> {
     let mut stdout = io::stdout().lock();
-    match write(doc, theme, params, opts, &mut stdout).and_then(|()| stdout.flush()) {
+    let wrote = write_head(doc, theme, params, opts, &mut stdout);
+    match wrote.and_then(|short| stdout.flush().map(|()| short)) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(None),
+        result => result,
+    }
+}
+
+/// [`run`] without the first `lines` lines, written already.
+pub fn run_past(
+    doc: &Doc,
+    theme: &Theme,
+    params: LayoutParams,
+    opts: Options,
+    lines: usize,
+) -> io::Result<()> {
+    let to = io::stdout().lock();
+    let mut out = Past { lines, to };
+    match write(doc, theme, params, opts, &mut out).and_then(|()| out.flush()) {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result,
     }
@@ -2399,15 +2612,22 @@ mod tests {
         let rows = 0..layout.row_count() as usize;
         paint_on(&painter, &Overlay::default(), rows, 2, &mut whole).unwrap();
         if crate::cores() > 1 && !cfg!(miri) {
-            assert!(Pieces::plan(&doc, &theme.glyphs, params).is_some());
+            assert!(Pieces::plan(&doc, &theme.glyphs, params, Part::default()).is_some());
         }
         let out = render(&doc, &theme, params, Options::default());
         assert!(out.as_bytes() == whole);
 
         let cuts: Vec<usize> = (2..doc.blocks.len()).step_by(40).collect();
-        let pieces = Pieces::cut(&doc, &theme.glyphs, params, &cuts);
-        let err = write_pieces(&doc, &theme, &pieces, params, None, &mut Closed).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        for align in [None, Some(doc.line_count() / 2)] {
+            let opts = Options {
+                align,
+                ..Options::default()
+            };
+            let part = part(&doc, opts, false).unwrap();
+            let pieces = Pieces::cut(&doc, &theme.glyphs, params, part, &cuts);
+            let err = write_pieces(&doc, &theme, &pieces, params, opts, &mut Closed).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        }
     }
 
     /// What a pipe nobody reads any more is to its writer.

@@ -269,17 +269,17 @@ fn a_print_cut_into_pieces_is_the_whole_print() {
             let rows = whole.lines().count();
             for (i, cuts) in sets.iter().enumerate() {
                 let at = format!("{name} at {width}, cut at {cuts:?}");
-                let pieces = render_cut(&doc, &theme, p, None, cuts);
-                assert!(pieces == whole, "{at}");
+                let pieces = render_cut(&doc, &theme, p, Options::default(), cuts);
+                assert!(pieces.as_ref() == Some(&whole), "{at}");
                 // the first rows alone, another number of them for each set of cuts
                 let first = i * 7 % (rows + 2);
                 let opts = Options {
                     rows: Some(first),
                     ..Options::default()
                 };
-                let head = render_cut(&doc, &theme, p, Some(first), cuts);
+                let head = render_cut(&doc, &theme, p, opts, cuts);
                 assert!(
-                    head == render(&doc, &theme, p, opts),
+                    head == Some(render(&doc, &theme, p, opts)),
                     "{at}, {first} of {rows} rows"
                 );
                 cut += 1;
@@ -288,6 +288,113 @@ fn a_print_cut_into_pieces_is_the_whole_print() {
     }
     let least = if THIN { 20 } else { 100 };
     assert!(cut > least, "prints cut: {cut}");
+}
+
+/// A preview, `--line` and `--match` and all, is the first rows of the print that lays out the whole note:
+/// laid out only as far as they go (PRN-010), in pieces, and of a note read only to a line, its rest
+/// printed after where it has too few rows (PRN-013).
+#[test]
+fn a_preview_is_the_first_rows_of_the_whole_print() {
+    use std::io::Write;
+
+    use crate::doc::parse_head;
+    use crate::git::LineMarks;
+    use crate::print::{Options, Past, render, render_cut, write, write_head};
+    use crate::search::compile;
+    let theme = Theme::builtin();
+    let g = &theme.glyphs;
+    // a letter in most rows, one in few, and what links and math hide
+    let patterns = ["e", "th", "http|frac|md"].map(|p| compile(p).unwrap());
+    let (mut cut, mut headed, mut short) = (0, 0, 0);
+    let (step, few) = if THIN { (23, 3) } else { (1, usize::MAX) };
+    let marks = LineMarks::new(
+        "@@ -3,2 +3,4 @@\n@@ -9,2 +11,0 @@\n@@ -20 +20 @@\n",
+        "",
+        false,
+    );
+    // the definitions of footnotes first, which show last, and blank lines and comments, which don't
+    let footnotes = "[^a]: one\n\n    two\n\na[^b]\n\n<!-- x\n\ny -->\n\n\n\nb[^a]\n\n[^b]: three\n\n\
+        - c\n\n  d\n\n\n";
+    // and a `\r` alone, which ends lines of code past its block's last and the note's
+    let returns = "a\n\n```\nx\ry\rz\n1\r2\r3\r4\r5\r6\n```\n\nb\n\nc\n\n```\n\r\r\r\r\r\rd\n```\n";
+    let mut notes = vec![
+        ("footnotes".to_owned(), footnotes.to_owned()),
+        ("returns".to_owned(), returns.to_owned()),
+    ];
+    notes.extend(fixtures());
+    for (name, md) in notes.iter().take(few) {
+        let doc = parse(md);
+        let n = doc.blocks.len();
+        let text = md.as_str().into();
+        for (width, line_numbers) in [(30, LineNumbers::Off), (100, LineNumbers::All)] {
+            let p = LayoutParams {
+                line_numbers,
+                ..params(width)
+            };
+            let laid_out = layout(&doc, g, p);
+            for (i, line) in (0..doc.line_count() + 8).step_by(step).enumerate() {
+                let align = (i % 5 != 0).then_some(line);
+                let matches = patterns.get(i % 4);
+                // none at times, at a line too
+                let rows = i * 7 % 40 * usize::from(i % 6 != 0);
+                let gutter = (i % 3 == 2).then_some(&marks);
+                let whole = Options {
+                    align,
+                    matches,
+                    gutter,
+                    ..Options::default()
+                };
+                let opts = Options {
+                    rows: Some(rows),
+                    ..whole
+                };
+                let at = format!(
+                    "{name} at {width}, line {align:?}, {rows} rows, match {}",
+                    i % 4
+                );
+                // the rows are counted from the one the line lands on, which is output line `line`
+                let landed = align.filter(|&l| laid_out.row_for_line(l).is_some());
+                let most = rows + landed.map_or(0, |l| (l as usize).saturating_sub(1));
+                let want: String = render(&doc, &theme, p, whole)
+                    .split_inclusive('\n')
+                    .take(most)
+                    .collect();
+                assert!(render(&doc, &theme, p, opts) == want, "{at}");
+                // pieces have no gutter
+                let cuts: Vec<usize> = (2..n).step_by(i % 4 + 1).collect();
+                if gutter.is_none()
+                    && let Some(pieces) = render_cut(&doc, &theme, p, opts, &cuts)
+                {
+                    assert!(pieces == want, "{at}, in pieces");
+                    cut += 1;
+                }
+                // read to a line before those rows' end, and past it
+                for lines in [line / 2, line + 2 * rows as u32] {
+                    let (mut head, rest) = parse_head(&text, Dialect::CommonMark, lines);
+                    let Some(rest) = rest else { continue };
+                    let mut out = Vec::new();
+                    if let Some(lines) = write_head(&head, &theme, p, opts, &mut out).unwrap() {
+                        assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), lines, "{at}");
+                        rest.finish(&mut head);
+                        let mut past = Past {
+                            lines,
+                            to: &mut out,
+                        };
+                        write(&head, &theme, p, opts, &mut past).unwrap();
+                        past.flush().unwrap();
+                        short += 1;
+                    }
+                    assert!(out == want.as_bytes(), "{at}, read to line {lines}");
+                    headed += 1;
+                }
+            }
+        }
+    }
+    let least = if THIN { (3, 3, 1) } else { (300, 500, 200) };
+    assert!(
+        cut > least.0 && headed > least.1 && short > least.2,
+        "in pieces {cut}, of a head {headed}, too few rows {short}"
+    );
 }
 
 /// [`plan`](super::plan) cuts a large note into pieces that shrink as they go, none over the most

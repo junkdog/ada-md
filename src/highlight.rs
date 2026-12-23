@@ -2189,6 +2189,21 @@ impl Highlighting {
         out
     }
 
+    /// Wait for the blocks of `keys` alone, those a print shows of a note (PRN-010).
+    pub fn finish_those(self, keys: impl Iterator<Item = u64>) -> Highlights {
+        let mut out = Highlights::default();
+        let mut left: HashSet<u64, Keyed> = keys.collect();
+        left.retain(|key| self.jobs.iter().any(|job| job.0 == *key));
+        if !left.is_empty() {
+            self.each(&mut |spans| {
+                left.remove(&spans.key);
+                out.put(spans.key, spans);
+                !left.is_empty()
+            });
+        }
+        out
+    }
+
     /// Each block's highlighting given to `took` as it's done, in no order, until `took` says to
     /// stop.
     fn each(mut self, took: &mut dyn FnMut(Arc<CodeSpans>) -> bool) {

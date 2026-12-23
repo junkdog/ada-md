@@ -747,6 +747,21 @@ impl Layout {
             .map(|(i, _)| self.seg_row(i))
     }
 
+    /// Whether it ends at `part`'s rows, before `doc`'s blocks do ([`layout_part`]).
+    pub fn is_cut(&self, doc: &Doc, part: Part) -> bool {
+        self.rest.is_some_and(|rest| rest < part.blocks(doc))
+    }
+
+    /// Its search segments' units counted from the first of them on: the range they were in.
+    pub(crate) fn count_units(&mut self) -> Range<UnitId> {
+        let units = || self.search.iter().map(|s| s.unit);
+        let (Some(first), Some(last)) = (units().min(), units().max()) else {
+            return 0..0;
+        };
+        self.search.iter_mut().for_each(|s| s.unit -= first);
+        first..last + 1
+    }
+
     /// How many search segments there are.
     pub fn seg_count(&self) -> usize {
         match &self.file {
@@ -1056,6 +1071,32 @@ enum Extent<'c> {
     /// As [`Extent::Alone`], for a print that reads the rows in order, the [`Reader`] an iterator: a
     /// whole file's aren't counted first ([`Builder::counts`]), and [`Layout::row_count`] says 0.
     InOrder,
+    /// As far as a print shows of a note, on this thread (PRN-010).
+    Part(Part),
+}
+
+/// The part of a note a print shows (PRN-010).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Part {
+    /// Whether the document is only the note's head ([`crate::doc::parse_head`]): its footnotes, which
+    /// come last and may be renumbered by what is left to read, aren't laid out.
+    pub head: bool,
+    /// The source line the print is aligned to, which no footnote holds: they show at the end, wherever
+    /// they're defined.
+    pub line: Option<u32>,
+    /// The most rows shown from the one `line` lands on, or from the first; all without it.
+    pub rows: Option<usize>,
+    /// Whether matches are projected on the rows, which takes their search segments and links' hits.
+    pub marked: bool,
+}
+
+impl Part {
+    /// How many of `doc`'s top-level blocks may show.
+    fn blocks(&self, doc: &Doc) -> usize {
+        let footnotes =
+            (doc.blocks.last()).is_some_and(|b| matches!(b.kind, BlockKind::FootnoteDefs));
+        doc.blocks.len() - usize::from(self.head && footnotes)
+    }
 }
 
 /// Lay out the top-level blocks from `from` on to `extent`: the first block left, if any is.
@@ -1064,6 +1105,7 @@ fn lay_out_extent(b: &mut Builder<'_>, from: usize, extent: Extent<'_>) -> Optio
     let (to, plan) = match extent {
         Extent::Head(rows) => return lay_out_blocks(b, from, len, Some(rows)),
         Extent::Alone | Extent::InOrder => return lay_out_blocks(b, from, len, None),
+        Extent::Part(part) => return lay_out_part(b, part),
         Extent::Whole => (len, plan(b.doc, from..len, PIECE_WEIGHT, crate::cores)),
         Extent::To(to) => (to, plan(b.doc, from..to, PIECE_WEIGHT, crate::cores)),
         Extent::Cut(cuts, to) => {
@@ -1084,7 +1126,7 @@ fn lay_out_extent(b: &mut Builder<'_>, from: usize, extent: Extent<'_>) -> Optio
 /// [`layout_measured`] for print, which reads only the rows: without the search segments and
 /// [`Layout::hits`], which only the TUI's search and link focus read (MEM-05: 2–3% of a print's
 /// instructions; XL's map is 1.6 MiB, though it sat in heap the peak held anyway). On this thread
-/// alone: a large note prints from its [`Pieces`] (LAY-015), unless it has marks or images. With
+/// alone: a large note prints from its [`Pieces`] (LAY-015), unless it shows images or git's marks. With
 /// `in_order`, the rows are only read in order, and a whole file's aren't counted: they're read from
 /// the first on, the [`Reader`] an iterator, and [`Layout::row_count`] says 0.
 pub fn layout_print(
@@ -1125,6 +1167,30 @@ pub fn layout_marked(
     )
 }
 
+/// [`layout_print`], or [`layout_marked`] where `part` says so, of the blocks of a note that `part` shows,
+/// and on to one that renders source past them, which the git gutter reads (PRN-010). A part that ends
+/// before the blocks do leaves the first of the others in what [`Layout::is_cut`] tells.
+pub fn layout_part(
+    doc: &Doc,
+    measure: &Measure,
+    glyphs: &Glyphs,
+    params: LayoutParams,
+    part: Part,
+) -> Layout {
+    let (spare, lines) = (Layout::empty(params), doc.line_count());
+    let extent = Extent::Part(part);
+    relayout_lines(
+        doc,
+        measure,
+        glyphs,
+        params,
+        spare,
+        lines,
+        part.marked,
+        extent,
+    )
+}
+
 /// [`layout_print`] for a piece of a longer file printed a piece at a time (O-52), its rows read in
 /// order: its line numbers take the width the whole file's `lines` need, as they do in the other
 /// pieces.
@@ -1158,6 +1224,11 @@ pub struct Pieces<'a> {
     params: LayoutParams,
     /// The first block of each piece, and the end.
     bounds: Vec<usize>,
+    /// The piece [`Part::line`] lands in, when there's one: it holds the last block that starts at the
+    /// line or before it, and the next, whose first row it lands on where the line renders none.
+    home: Option<usize>,
+    /// [`Part::marked`].
+    marked: bool,
     threads: usize,
 }
 
@@ -1170,48 +1241,83 @@ pub struct PieceRoom {
 }
 
 impl<'a> Pieces<'a> {
-    /// The pieces to lay `doc` out in, or `None` for one small enough for one thread.
-    pub fn plan(doc: &'a Doc, glyphs: &'a Glyphs, params: LayoutParams) -> Option<Self> {
-        let blocks = doc.blocks.len();
+    /// The pieces to lay `part` of `doc` out in, or `None` for one small enough for one thread. Its
+    /// rows aren't counted: the print stops at them.
+    pub fn plan(
+        doc: &'a Doc,
+        glyphs: &'a Glyphs,
+        params: LayoutParams,
+        part: Part,
+    ) -> Option<Self> {
+        let blocks = part.blocks(doc);
         // a block weighs its bytes twice at most: most notes are told by their size
         let most = 2 * block_start(doc, blocks) as u64 + 96 * blocks as u64;
         if most < 2 * PRINT_WEIGHT {
             return None;
         }
         let plan = plan(doc, 0..blocks, PRINT_WEIGHT, crate::cores);
-        (plan.threads > 1).then(|| Self::of(doc, glyphs, params, &plan.cuts, plan.threads))
+        (plan.threads > 1).then(|| Self::of(doc, glyphs, params, part, plan))
     }
 
     /// Cut at `cuts`, however small the pieces, for up to three threads: for the tests and the
     /// fuzzer, as [`relayout_cut`].
     #[doc(hidden)]
-    pub fn cut(doc: &'a Doc, glyphs: &'a Glyphs, params: LayoutParams, cuts: &[usize]) -> Self {
-        let threads = (cuts.len() + 1).min(3);
-        Self::of(doc, glyphs, params, cuts, threads)
+    pub fn cut(
+        doc: &'a Doc,
+        glyphs: &'a Glyphs,
+        params: LayoutParams,
+        part: Part,
+        cuts: &[usize],
+    ) -> Self {
+        let blocks = part.blocks(doc);
+        let plan = Plan {
+            threads: (cuts.len() + 1).min(3),
+            cuts: cuts.iter().copied().filter(|&c| c < blocks).collect(),
+        };
+        Self::of(doc, glyphs, params, part, plan)
     }
 
     fn of(
         doc: &'a Doc,
         glyphs: &'a Glyphs,
         params: LayoutParams,
-        cuts: &[usize],
-        threads: usize,
+        part: Part,
+        Plan { threads, mut cuts }: Plan,
     ) -> Self {
+        let blocks = part.blocks(doc);
+        let home = part.line.map(|line| {
+            // the footnotes' block, the last, has no lines of its own
+            let shown = &doc.blocks[..blocks];
+            let own = match shown.split_last() {
+                Some((last, own)) if last.src.is_none() => own,
+                _ => shown,
+            };
+            own.partition_point(|b| b.src.start <= line)
+                .saturating_sub(1)
+        });
+        if let Some(home) = home {
+            cuts.retain(|&c| c != home + 1);
+        }
         let mut bounds = Vec::with_capacity(cuts.len() + 2);
         bounds.push(0);
-        bounds.extend_from_slice(cuts);
-        bounds.push(doc.blocks.len());
+        bounds.extend_from_slice(&cuts);
+        bounds.push(blocks);
         debug_assert!(
             bounds.is_sorted() && cuts.first().is_none_or(|&c| c >= 2),
-            "cuts {cuts:?} of {}",
-            doc.blocks.len()
+            "cuts {cuts:?} of {blocks}",
         );
         Pieces {
             doc,
-            measure: Measure::new(doc, glyphs),
+            // a short head's rows are scanned as they come, not the whole note for them
+            measure: match part.head && block_start(doc, blocks) < doc.text.note.len() / 2 {
+                true => Measure::of_head(doc, glyphs),
+                false => Measure::new(doc, glyphs),
+            },
             glyphs,
             params,
+            home: home.map(|h| bounds[1..bounds.len() - 1].partition_point(|&b| b <= h)),
             bounds,
+            marked: part.marked,
             threads,
         }
     }
@@ -1226,20 +1332,35 @@ impl<'a> Pieces<'a> {
         self.threads
     }
 
+    /// The piece the print's line lands in, if it's aligned to one: none before it holds a row for the
+    /// line, nor does one after it when this one does.
+    pub fn home(&self) -> Option<usize> {
+        self.home
+    }
+
+    /// The top-level blocks of piece `k`.
+    pub fn blocks(&self, k: usize) -> Range<usize> {
+        self.bounds[k]..self.bounds[k + 1]
+    }
+
     /// Lay out piece `k`, in what `room` holds of the thread's last.
-    pub fn lay_out<'r>(&self, k: usize, room: &'r mut PieceRoom) -> &'r Layout {
-        let blocks = self.bounds[k]..self.bounds[k + 1];
+    pub fn lay_out<'r>(&self, k: usize, room: &'r mut PieceRoom) -> &'r mut Layout {
+        let blocks = self.blocks(k);
         let (numbers, margin) = columns(self.doc.line_count(), self.glyphs, self.params);
         let out = Layout::piece(
             (self.params, numbers, margin),
             self.doc,
             block_bytes(self.doc, blocks.clone()),
-            false,
+            self.marked,
             room.layout.take(),
         );
         let kept = mem::take(&mut room.kept);
-        let mut b = Builder::with(self.doc, &self.measure, self.glyphs, out, false, kept);
+        let (doc, marked) = (self.doc, self.marked);
+        let mut b = Builder::with(doc, &self.measure, self.glyphs, out, marked, kept);
         lay_out_blocks(&mut b, blocks.start, blocks.end, None);
+        if marked {
+            b.out.end_segs();
+        }
         room.kept = b.keep(true);
         room.layout.insert(b.out)
     }
@@ -1734,6 +1855,41 @@ fn lay_out_blocks(b: &mut Builder<'_>, from: usize, to: usize, head: Option<u32>
         "text past the last span"
     );
     None
+}
+
+/// Lay out the top-level blocks `part` shows, and on to one that renders source past its rows: the
+/// first block left, if any is.
+fn lay_out_part(b: &mut Builder<'_>, part: Part) -> Option<usize> {
+    let (doc, to) = (b.doc, part.blocks(b.doc));
+    // the row the line lands on, and the rows looked at for it
+    let (mut landed, mut looked) = (part.line.is_none().then_some(0), 0);
+    // the rows looked at for one past the end that renders source
+    let mut past = 0;
+    for (i, block) in doc.blocks[..to].iter().enumerate() {
+        let rows = &b.out.rows;
+        // no block from here on holds the line, as they come in its order
+        if let Some(line) = part.line
+            && landed.is_none()
+            && block.src.start > line
+        {
+            landed = match looked {
+                0 => b.out.row_for_line(line).map(|r| r as usize),
+                _ => (rows[looked..].iter())
+                    .position(|r| r.src.start > line)
+                    .map(|r| looked + r),
+            };
+            looked = rows.len();
+        }
+        if let (Some(landed), Some(most)) = (landed, part.rows) {
+            past = past.max(landed.saturating_add(most));
+            if (rows.get(past..)).is_some_and(|rows| rows.iter().any(|r| !r.src.is_none())) {
+                return Some(i);
+            }
+            past = past.max(rows.len());
+        }
+        lay_out_blocks(b, i, i + 1, None);
+    }
+    (to < doc.blocks.len()).then_some(to)
 }
 
 /// Lay out what [`crate::doc::file::append`] added to a document that is one whole-file code

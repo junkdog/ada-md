@@ -830,6 +830,42 @@ fn prints(b: &mut Bench) {
         log(3_400).lines().enumerate().map(color).collect()
     });
     print("print: a man page, struck over, 300 KB", "-", &man_page);
+    // fzf's previews of a note, as `main` reads them: only as far as the rows go (PRN-010, PRN-013)
+    let mut preview = |name: &str, line: Option<u32>, pattern: Option<&str>| {
+        if !b.takes(name) {
+            return;
+        }
+        let text: Text = note(820).into();
+        let matches = pattern.map(|p| ada::search::compile(p).expect("a pattern"));
+        let opts = print::Options {
+            align: line,
+            rows: Some(2_000),
+            matches: matches.as_ref(),
+            ..Default::default()
+        };
+        b.cell(
+            name,
+            &mut (),
+            |()| (),
+            |()| {
+                let lines = line.unwrap_or(0) + 4_000;
+                let (doc, _rest) = ada::doc::parse_head(&text, Default::default(), lines);
+                let short = print::write_head(&doc, &theme, params, opts, &mut io::sink());
+                assert_eq!(short.expect("a print"), None, "a head of enough rows");
+            },
+        );
+    };
+    preview("print: a note, 1 MB, a preview", None, None);
+    preview(
+        "print: a note, 1 MB, a preview at line 2,000",
+        Some(2_000),
+        None,
+    );
+    preview(
+        "print: a note, 1 MB, a preview at line 2,000, matches",
+        Some(2_000),
+        Some("measured"),
+    );
 }
 
 /// A man page, its bold struck over, as `man` writes it for a pager.

@@ -8,8 +8,10 @@
 //! (FEAT-022: colored stdin that isn't a diff, or `-l ansi`) has its runs, read from its SGR
 //! sequences, checked against the lines it shows. With images on, half the inputs print again
 //! as a host that draws the images itself would (`render_reserved`, FEAT-037): the same lines,
-//! but the images' rows, blank up to each image and where they say. With no marks and no images,
-//! the print cut into pieces on threads, as a large note's is, is the same. Nothing may panic.
+//! but the images' rows, blank up to each image and where they say. With no gutter and no images,
+//! the print cut into pieces on threads, as a large note's is, is the same; and a note's preview of a
+//! few rows is the first of the whole print's, however far the note was read for it (PRN-013).
+//! Nothing may panic.
 //!
 //! ```zsh
 //! cargo +nightly fuzz run -s none -a print -- -dict=fuzz/markdown.dict -max_len=16384
@@ -21,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use ada::app::{Head, cut_to_head};
-use ada::doc::Dialect;
+use ada::doc::{self, Dialect};
 use ada::filetype::{self, FileType};
 use ada::geom::Size;
 use ada::git::LineMarks;
@@ -312,19 +314,70 @@ fuzz_target!(|data: &[u8]| {
         !out.contains('\u{FFFD}') || text.contains('\u{FFFD}'),
         "the output has bytes that aren't UTF-8"
     );
-    // a large note's print (LAY-015), which has no marks nor images: a piece at a time, cut every
+    // a large note's print (LAY-015), which has no gutter nor images: a piece at a time, cut every
     // few blocks from block 2 on
-    if opts.align.is_none() && matches.is_none() && gutter.is_none() && pictures.is_none() {
-        let every = usize::from(setup.cell.1 % 5) + 1;
-        let cuts: Vec<usize> = (2..doc.blocks.len()).step_by(every).collect();
-        let cut = print::render_cut(&doc, &theme, filetype.params(params), rows, &cuts);
-        assert!(cut == out, "a print in pieces cut at {cuts:?} differs");
+    let within = (matches.as_ref()).is_none_or(|re| search::stays_in_line(re.as_str()));
+    let every = usize::from(setup.cell.1 % 5) + 1;
+    let cuts: Vec<usize> = (2..doc.blocks.len()).step_by(every).collect();
+    let params = filetype.params(params);
+    let in_pieces = |opts: Options, whole: &str| {
+        if within
+            && opts.gutter.is_none()
+            && opts.images.is_none()
+            && let Some(cut) = print::render_cut(&doc, &theme, params, opts, &cuts)
+        {
+            assert!(cut == whole, "a print in pieces cut at {cuts:?} differs");
+        }
+    };
+    in_pieces(opts, &out);
+    // a preview of a note, of fewer rows than `main`'s (PRN-010): the first of the whole print's, and the
+    // same read only to a line, the rest after where it has too few rows (PRN-013)
+    if filetype == FileType::Markdown && pictures.is_none() {
+        let few = usize::from(setup.preview.unwrap_or(setup.width) % 48);
+        let line = opts.align.map_or(0, |l| (l as usize).saturating_sub(1));
+        let whole = Options { rows: None, ..opts };
+        let opts = Options {
+            rows: Some(few),
+            ..opts
+        };
+        let all = print::render(&doc, &theme, params, whole);
+        let preview = print::render(&doc, &theme, params, opts);
+        let lines = |s: &str| s.bytes().filter(|&b| b == b'\n').count();
+        let (shown, total) = (lines(&preview), lines(&all));
+        assert!(
+            all.starts_with(&preview),
+            "a preview differs from the print"
+        );
+        // counted from the row `--line` lands on, if it lands
+        assert!(
+            shown == few.min(total) || shown == (few + line).min(total),
+            "{shown} rows of {total} for {few} from line {line}"
+        );
+        in_pieces(opts, &preview);
+        let to = u32::from(setup.cell.0) + opts.align.unwrap_or(0) / 2;
+        let shared = filetype.shown_text(path, &text).into_owned().into();
+        if within && let (mut head, Some(rest)) = doc::parse_head(&shared, dialect, to) {
+            let mut out = Vec::new();
+            let wrote = print::write_head(&head, &theme, params, opts, &mut out);
+            if let Some(lines) = wrote.expect("writing to a Vec") {
+                rest.finish(&mut head);
+                let mut past = print::Past {
+                    lines,
+                    to: &mut out,
+                };
+                print::write(&head, &theme, params, opts, &mut past).expect("writing to a Vec");
+            }
+            assert!(
+                out == preview.as_bytes(),
+                "a preview read to line {to} differs"
+            );
+        }
     }
     // a host's print (FEAT-037): the images' rows left blank, on the top bit of the cell's width
     if let Some(pictures) = &pictures
         && setup.cell.0 & 0x80 != 0
     {
-        let (kept, reserved) = print::render_reserved(&doc, &theme, filetype.params(params), opts);
+        let (kept, reserved) = print::render_reserved(&doc, &theme, params, opts);
         if trace {
             eprintln!("{reserved:#?}");
         }

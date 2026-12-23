@@ -613,6 +613,32 @@ impl Projection {
         Self::of(cells(map, matches, &[all], layout), matches.len())
     }
 
+    /// The matches of `re`, a pattern that [stays in a line](stays_in_line), on a piece of a print: the
+    /// top-level blocks `blocks` of `doc`, laid out alone in `layout` with their search segments
+    /// (LAY-015). They show where the whole note's do ([`Projection::new`]), their numbers the piece's
+    /// own, as are `layout`'s units after.
+    pub fn of_piece(doc: &Doc, blocks: Range<usize>, re: &Regex, layout: &mut Layout) -> Self {
+        let units = layout.count_units();
+        let mut texts = Texts::new(units.clone(), layout.text.len());
+        let blocks = &doc.blocks[blocks];
+        collect(blocks, doc, &mut texts);
+        if (blocks.iter()).any(|b| matches!(b.kind, BlockKind::FootnoteDefs)) {
+            for footnote in &doc.footnotes {
+                collect(&footnote.blocks, doc, &mut texts);
+            }
+        }
+        texts.math.retain(|(unit, ..)| units.contains(unit));
+        let links = || layout.hits.iter().map(|h| h.link);
+        let links = links().min().unwrap_or(0)..links().max().map_or(0, |l| l + 1);
+        let mut map = SearchMap::of(texts, doc, links.start as usize..links.end as usize);
+        for u in &mut map.units {
+            if let UnitKind::Behind { unit, .. } = &mut u.kind {
+                *unit -= units.start;
+            }
+        }
+        Self::new(&map, &map.find(re), layout)
+    }
+
     /// Project the matches a whole file's new lines added to `matches`
     /// ([`SearchMap::find_new`]), where `layout` laid them out after the rows it had.
     pub fn grow(&mut self, map: &SearchMap, matches: &[Match], layout: &Layout) {

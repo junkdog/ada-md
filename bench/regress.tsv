@@ -33,6 +33,9 @@ note, 12 KB: open	1406518	264040
 print: a diff, 300 KB	72381897	-
 print: a man page, struck over, 300 KB	32754757	-
 print: a note, 1 MB	89199042	-
+print: a note, 1 MB, a preview	17850099	-
+print: a note, 1 MB, a preview at line 2,000	26759484	-
+print: a note, 1 MB, a preview at line 2,000, matches	49391713	-
 print: a note, 12 KB	1191674	-
 print: code, 300 KB	52433831	-
 print: colored text, 300 KB	38610615	-
