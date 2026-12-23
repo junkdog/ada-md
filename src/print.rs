@@ -1359,10 +1359,12 @@ pub fn start() {
 }
 
 /// `--color-only` (X-174): `text`'s lines, each in `lang`'s colors and a diff's tints and changed
-/// words (FEAT-023), one line
-/// out for each line in: no layout, no margin, no padding rows, nothing past a line's text, as
-/// git's `interactive.diffFilter` wants it (`git add -p` pairs the lines up). Tabs expand as the
-/// highlighter reads them. Written to stdout, a closed pipe the end of it.
+/// words (FEAT-023), one line out for each line in: no layout, no margin, no padding rows, nothing
+/// past a line's text, as git's `interactive.diffFilter` wants it (`git add -p` pairs the lines
+/// up). Tabs expand as the highlighter reads them. Text in its own colors ([`highlight::ANSI`])
+/// keeps them, its lines as a terminal shows them. The only escapes written are ada's SGR
+/// sequences: none of the input's gets out (SEC-003). Written to stdout, a closed pipe the end of
+/// it.
 pub fn color_only(text: &str, lang: Option<&str>, theme: &Theme) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     let result = write_color_only(text, lang, theme, &mut stdout).and_then(|()| stdout.flush());
@@ -1381,10 +1383,15 @@ pub fn write_color_only(
 ) -> io::Result<()> {
     let syntax = SyntaxTheme::new(&theme.syntax);
     let spans = lang.map(|lang| highlight::highlight(1, lang, text, &syntax));
+    // text in its own colors: the highlighting reads its escapes, the lines are without them
+    let shown = match lang {
+        Some(highlight::ANSI) => highlight::ansi_shown(text),
+        _ => text.into(),
+    };
     let base = theme.style(StyleKey::CodeText);
     let palette = spans.as_ref().map_or(&[][..], |s| s.palette());
     let (mut out, mut sgr, mut buf) = (Vec::new(), Sgr::new(), Vec::new());
-    for (n, line) in crate::doc::code_lines(text).enumerate() {
+    for (n, line) in crate::doc::code_lines(&shown).enumerate() {
         let line = layout::expand_tabs(line);
         let spans = spans.as_ref().map(|s| s.line_spans(n as u32, &mut buf));
         let spans = spans.unwrap_or_default();
@@ -1613,6 +1620,65 @@ mod tests {
             sgr(Style::new(), Style::new().underline_color(Color::RED)),
             ""
         );
+    }
+
+    /// SEC-003: `--color-only` keeps the input's colors and none of its other escapes: a title, the
+    /// clipboard, a cleared screen, a link, C1 controls, a line written over. A line out for each
+    /// line in, whatever the input is typed as.
+    #[test]
+    fn color_only_writes_colors_alone() {
+        let theme = Theme::builtin().with_bg(false).without_code_bg();
+        let print = |text: &str, lang| {
+            let mut out = Vec::new();
+            write_color_only(text, lang, &theme, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        // the text without its SGR sequences, each one's parameters checked
+        let plain = |line: &str| {
+            let (mut s, mut rest) = (String::new(), line);
+            while let Some(i) = rest.find("\x1b[") {
+                s += &rest[..i];
+                let end = i + rest[i..].find('m').expect("an SGR sequence");
+                let sets = |c: char| c.is_ascii_digit() || matches!(c, ';' | ':');
+                assert!(rest[i + 2..end].chars().all(sets), "{line:?}");
+                rest = &rest[end + 1..];
+            }
+            s += rest;
+            assert!(!s.contains(char::is_control), "{line:?}");
+            s
+        };
+        let cases = [
+            ("\x1b]0;title\x07one", "one"),
+            ("\x1b]52;c;cm0gLXJmIH4K\x1b\\two", "two"),
+            ("\x1b[2J\x1b[H\x1b[31mthree\x1b[m", "three"),
+            ("", ""),
+            ("\x1b]8;;https://x\x1b\\four\x1b]8;;\x1b\\", "four"),
+            ("\x1bP1$r0m\x1b\\\x1b_Gi=1;AAAA\x1b\\five\x1bc", "five"),
+            ("\u{9d}0;t\u{9c}six \u{9b}2J", " 0;t six  2J"),
+            ("hidden\rseven!", "seven!"),
+            ("a\x07b\x0ec", "a b c"),
+            ("\x1b[31mred\x1b[m\r", "red"),
+            ("\x1b[?25l\x1b[>4;2mlast\x1b", "last"),
+        ];
+        let text: String = cases.iter().map(|(l, _)| format!("{l}\n")).collect();
+        let out = print(&text, Some(highlight::ANSI));
+        let lines: Vec<String> = out.lines().map(plain).collect();
+        let shown: Vec<&str> = cases.iter().map(|&(_, shown)| shown).collect();
+        assert_eq!(
+            lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>(),
+            shown
+        );
+        // a file's escapes, read as text, are no terminal's either
+        for lang in [None, Some("Diff"), Some("Rust")] {
+            let out = print(&text, lang);
+            assert_eq!(out.lines().map(plain).count(), cases.len(), "{lang:?}");
+        }
+        // the colors stay, of a word diff's words
+        let words = "\x1b[36m@@ -1 +1 @@\x1b[m\nlet x = \x1b[31m1\x1b[m\x1b[1;32m2\x1b[m;\n";
+        let out = print(words, Some(highlight::ANSI));
+        let line = out.lines().nth(1).unwrap();
+        assert_eq!(plain(line), "let x = 12;");
+        assert!(line.contains("\x1b[31m1\x1b[1;32m2\x1b["), "{line:?}");
     }
 
     #[test]

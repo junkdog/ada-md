@@ -10,7 +10,8 @@
 //! piece before it, a JSON comment or a heredoc, string or block comment open across a cut, CRLF
 //! and invalid UTF-8 at a cut, a line longer than a piece. Any width, with or without line numbers,
 //! and any split of what `start` reads first from the rest. The same text through
-//! `--color-only` must come out a line for each line in, each its text. Nothing may panic.
+//! `--color-only` must come out a line for each line in, each its text, with no escape but colors;
+//! and once more as text in its own colors when it has escapes (SEC-003). Nothing may panic.
 //!
 //! ```zsh
 //! cargo +nightly fuzz run -s none -a stream -- -dict=fuzz/tokens.dict -max_len=65536
@@ -23,6 +24,7 @@ use std::sync::OnceLock;
 
 use ada::doc::code_lines;
 use ada::filetype::FileType;
+use ada::highlight::{ANSI, ansi_shown};
 use ada::layout::{LayoutParams, LineNumbers, TableMode, expand_tabs};
 use ada::print::stream::{Limits, write_bytes};
 use ada::print::{Options, render, write_color_only};
@@ -110,19 +112,28 @@ fuzz_target!(|data: &[u8]| {
             b.get(at),
         );
     }
-    color_only(&String::from_utf8_lossy(text), lang);
+    color_only(&shown, lang);
+    // as `-l ansi` and git's own colors have it: escapes read, or a line written over
+    if shown.contains(['\x1b', '\x08', '\r']) {
+        color_only(&shown, Some(ANSI));
+    }
 });
 
 /// `--color-only` (X-174, FEAT-023), git's `interactive.diffFilter`: one line out for each line
 /// in, as `git add -p` pairs them up, and each line its text in colors, tabs expanded (blanks at
-/// its end may go, where nothing paints them).
+/// its end may go, where nothing paints them), with no control character but the colors' own
+/// sequences (SEC-003). Text in its own colors is what a terminal shows of it.
 fn color_only(text: &str, lang: Option<&str>) {
     static THEME: OnceLock<Theme> = OnceLock::new();
     let theme = THEME.get_or_init(|| theme().with_bg(false).without_code_bg());
     let mut out = Vec::new();
     write_color_only(text, lang, theme, &mut out).expect("write");
     let out = String::from_utf8(out).expect("--color-only's output is UTF-8");
-    let lines: Vec<&str> = code_lines(text).collect();
+    let shown = match lang {
+        Some(ANSI) => ansi_shown(text),
+        _ => text.into(),
+    };
+    let lines: Vec<&str> = code_lines(&shown).collect();
     let written: Vec<&str> = out.split_terminator('\n').collect();
     assert_eq!(
         lines.len(),
@@ -132,11 +143,11 @@ fn color_only(text: &str, lang: Option<&str>) {
         written.len()
     );
     for (n, (line, written)) in lines.iter().zip(&written).enumerate() {
-        // a line's own escapes can't be told from the ones written
-        if line.contains('\x1b') {
-            continue;
-        }
         let shown = without_sgr(written);
+        assert!(
+            !shown.contains(char::is_control),
+            "{lang:?}, line {n}: a control character gets out: {written:?}"
+        );
         assert_eq!(
             expand_tabs(line).trim_end_matches(' '),
             shown.trim_end_matches(' '),
@@ -145,15 +156,21 @@ fn color_only(text: &str, lang: Option<&str>) {
     }
 }
 
-/// `line` without its SGR sequences (`ESC [ … m`).
+/// `line` without its SGR sequences: `ESC [`, digits, `;` and `:`, then `m`. Any other escape stays.
 fn without_sgr(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
     while let Some(at) = rest.find("\x1b[") {
         out.push_str(&rest[..at]);
         let after = &rest[at + 2..];
-        let end = after.find('m').expect("an SGR sequence ends");
-        rest = &after[end + 1..];
+        let end = after.find(|c: char| !(c.is_ascii_digit() || matches!(c, ';' | ':')));
+        match end {
+            Some(end) if after[end..].starts_with('m') => rest = &after[end + 1..],
+            _ => {
+                out.push_str("\x1b[");
+                rest = after;
+            }
+        }
     }
     out.push_str(rest);
     out

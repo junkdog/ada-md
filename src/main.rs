@@ -781,17 +781,6 @@ fn color_only(path: &Path, forced: Option<FileType>, theme: &Theme) -> Result<()
     };
     let text = utf8(ada::utf8::from_utf16(bytes));
     let filetype = forced.unwrap_or_else(|| FileType::of(path, &text));
-    // text in its own colors (`-l ansi`) is what it shows, a line for each line
-    if filetype == FileType::ANSI {
-        let mut stdout = io::stdout().lock();
-        return match stdout
-            .write_all(text.as_bytes())
-            .and_then(|()| stdout.flush())
-        {
-            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e.to_string()),
-            _ => Ok(()),
-        };
-    }
     let lang = match filetype {
         FileType::Text { lang } => lang,
         _ => None,
