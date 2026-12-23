@@ -93,7 +93,6 @@
        "&" constant.character.entity.tsx punctuation.definition.entity.tsx
        "#xA9" constant.character.entity.tsx
        ";" constant.character.entity.tsx punctuation.definition.entity.tsx
-       "&" invalid.illegal.bad-ampersand.tsx
    6 |     <></>
        "<" punctuation.definition.tag.begin.tsx
        ">" punctuation.definition.tag.end.tsx

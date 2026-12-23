@@ -130,13 +130,14 @@
        "still" string.quoted.double.env variable.other.env
        "}" string.quoted.double.env string.interpolated.env keyword.other.template.end.env
        "\"" string.quoted.double.env punctuation.definition.string.end
-       "'" string.quoted.single.env punctuation.definition.string.begin.env
    4 | C='a
-       "C=" string.quoted.single.env
-       "'" string.quoted.single.env punctuation.definition.string.end
-   5 | b' "
+       "C" variable.other.env
+       "=" keyword.operator.assignment.env
        "'" string.quoted.single.env punctuation.definition.string.begin.env
-       " \"" string.quoted.single.env
+       "a" string.quoted.single.env
+   5 | b' "
+       "b" string.quoted.single.env
+       "'" string.quoted.single.env punctuation.definition.string.end
 
 ## block 6
    1 | K="$\u{7f}" ${é} $é1 $_x_ ${1}"
@@ -146,9 +147,18 @@
        "$\u{7f}" string.quoted.double.env
        "\"" string.quoted.double.env punctuation.definition.string.end
        "1" constant.numeric.env
-       "\"" string.quoted.double.env punctuation.definition.string.begin.env
    2 | é=é café=1 =1 ==2 a = b
-       "é=é café=1 =1 ==2 a = b" string.quoted.double.env
+       "é" variable.other.env
+       "=" keyword.operator.assignment.env
+       "café" variable.other.env
+       "=" keyword.operator.assignment.env
+       "1" variable.other.env
+       " =" keyword.operator.assignment.env
+       "1" variable.other.env
+       " =" keyword.operator.assignment.env
+       "2" constant.numeric.env
+       "a" variable.other.env
+       " =" keyword.operator.assignment.env
 
 ## block 7
    1 | 0x=1 0x 1.e5 .e5 1..2 x=1.2.3 x=-1 +2 x=1_000
@@ -175,11 +185,8 @@
    1 | #
        "#" comment.line.number-sign.env punctuation.definition.comment.env
    2 | "
-       "\"" string.quoted.double.env punctuation.definition.string.begin.env
    3 | '
-       "'" string.quoted.double.env
    4 | ${
-       "${" string.quoted.double.env string.interpolated.env keyword.other.template.begin.env
 
 ## block 11
    1 |   # lead
@@ -194,11 +201,5 @@
    4 |    =true
        "true" constant.language.env
    5 |   ' x
-       "'" string.quoted.single.env punctuation.definition.string.begin.env
-       " x" string.quoted.single.env
    6 | \t'
-       "\t" string.quoted.single.env
-       "'" string.quoted.single.env punctuation.definition.string.end
    7 |   "s
-       "\"" string.quoted.double.env punctuation.definition.string.begin.env
-       "s" string.quoted.double.env

@@ -1190,7 +1190,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.sub(F_SUB);
             return q + 1;
         }
-        p + 1
+        // of a run that names nothing, only its last `$` can open a `$(`: read again from each,
+        // the run was quadratic (X-237)
+        (q - 1).max(p + 1)
     }
 
     /// `\` at `p` outside quotes: an escape (`\x41`, `\u00e9`, `\n`, `\ `…), or at the line's end

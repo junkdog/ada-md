@@ -131,6 +131,8 @@ impl<K: Sink> Scan<'_, '_, K> {
                     self.prev = match top {
                         F_T_TPARAMS => P_KEYED,
                         F_T_ARROW_TP => P_ARROW_TP,
+                        // what is cast follows: an object's `{`, a regex's `/`, another cast
+                        F_T_CAST => P_OP,
                         _ => P_VALUE,
                     };
                     p + 1
@@ -305,6 +307,16 @@ impl<K: Sink> Scan<'_, '_, K> {
                             self.prev = after;
                             return self.tok(p, e, leaf);
                         }
+                        None if id == ID_CONST
+                            && prev == P_OP
+                            && matches!(
+                                top,
+                                F_T_ANGLE | F_T_TPARAMS | F_T_ARROW_TP | F_T_ARROW_TP_LINE
+                            ) =>
+                        {
+                            // `<const T>`, its name after it
+                            return self.tok_far(p, e, MODIFIER);
+                        }
                         None => {
                             if next == Some(b'.') {
                                 TYPE_MODULE
@@ -473,18 +485,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             if !b.get(s).is_some_and(|&c| NAME[usize::from(c)] || c == b'>') {
                 return None;
             }
-            // `<T,>(` and `<T extends …>(`: a generic arrow's
-            let mut e = s;
-            while e < b.len() && NAME[usize::from(b[e])] {
-                e += 1;
-            }
-            let t = skip_blanks(b, e);
-            if e > s
-                && (b.get(t) == Some(&b',') || (t > e && has(b, t, b"extends ")))
-                && self
-                    .args_end(p, true)
-                    .is_some_and(|q| b.get(q) == Some(&b'('))
-            {
+            if arrow_params(b, s) {
                 return Some(self.generic_arrow(p, F_T_ARROW_TP));
             }
             return Some(self.jsx_open(p));
@@ -717,6 +718,33 @@ fn type_args_ends(b: &[u8], from: usize, defaults: bool, ends: &mut Vec<(u32, u3
             _ => base = open.len(),
         }
         i += 1;
+    }
+}
+
+/// Whether TSX's `<` before `p` opens a generic arrow's type parameters, not a tag, as
+/// TypeScript's parser tells them (X-227): past a `const`, a name before a `,`, a `=` or an
+/// `extends` that is no attribute (`<T,>(…) =>`, `<T = unknown>(…) =>`, `<const T extends U>(…) =>`).
+fn arrow_params(b: &[u8], p: usize) -> bool {
+    let name = |s: usize| {
+        let mut e = s;
+        while e < b.len() && NAME[usize::from(b[e])] {
+            e += 1;
+        }
+        (e, skip_blanks(b, e))
+    };
+    let (mut e, mut t) = name(p);
+    if &b[p..e] == b"const" && t > e && b.get(t).is_some_and(|&c| NAME[usize::from(c)]) {
+        (e, t) = name(t);
+    }
+    match b.get(t) {
+        Some(b',' | b'=') => e > p,
+        Some(b'e') if t > e && has(b, t, b"extends") => {
+            let x = t + 7;
+            !b.get(x)
+                .is_some_and(|&c| NAME[usize::from(c)] || matches!(c, b'-' | b':' | b'.'))
+                && !matches!(b.get(skip_blanks(b, x)), Some(b'=' | b'>' | b'/'))
+        }
+        _ => false,
     }
 }
 

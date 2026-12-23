@@ -455,6 +455,7 @@ fn long_lines_are_linear() {
         "a ",
         "echo -x --y=z 'a' \"b $c\" ",
         "$a[1..2]",
+        "$",
         "(",
         "$(",
         "\"$(",

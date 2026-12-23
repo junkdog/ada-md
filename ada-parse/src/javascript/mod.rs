@@ -193,9 +193,7 @@ leaves! {
     JSTR_BEGIN = "string.quoted.jsx punctuation.definition.string.begin.jsx",
     JSTR_END = "string.quoted.jsx punctuation.definition.string.end.jsx",
     JSTR_ENTITY = "string.quoted.jsx constant.character.entity.jsx",
-    JSTR_BAD = "string.quoted.jsx invalid.illegal.bad-ampersand.jsx",
     ENTITY = "constant.character.entity.jsx",
-    BAD_AMP = "invalid.illegal.bad-ampersand.jsx",
     EMBED_BEGIN = "punctuation.section.embedded.begin.jsx",
     EMBED_END = "punctuation.section.embedded.end.jsx",
     TAGGED = "variable.function.tagged-template.js",
@@ -1233,6 +1231,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
             },
             Some(b':') if matches!(top, F_TOP | F_BLOCK) && b.get(s + 1) != Some(&b':') => {
+                if declared(b, p) {
+                    // Flow's annotation, whose `<T>(…) => …` would open a JSX tag (X-227)
+                    self.tok(p, e, var_kind(b, p, e));
+                    return self.annotation(s);
+                }
                 // a label
                 self.tok(p, e, OBJ_KEY_LABEL);
                 self.tok(e, s, OBJ_KEY);
@@ -1788,7 +1791,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     fn arrow_params(&mut self, g: Group) -> usize {
         let open = g.open as usize;
         self.pop();
-        // groups opened inside it are gone with its writing
+        // groups opened inside it are gone with its writing, and so are the marks from inside it:
+        // read again, an `async (`, a `name =` or a `Foo.x =` would undo to what is another's now
+        self.asy.0 = usize::MAX;
+        self.cls.0 = usize::MAX;
+        self.assign.value = NO_VALUE;
         if g.assign.value == g.open {
             self.assign = g.assign;
             self.function_named(open);
@@ -2454,6 +2461,20 @@ impl<K: Sink> Scan<'_, '_, K> {
     }
 }
 
+/// Whether the name at `p` is declared there, right after a `const`, `let` or `var` on its line.
+#[inline(never)]
+fn declared(b: &[u8], p: usize) -> bool {
+    let mut k = p;
+    while k > 0 && matches!(b[k - 1], b' ' | b'\t') {
+        k -= 1;
+    }
+    let mut s = k;
+    while s > 0 && k - s < 6 && NAME[usize::from(b[s - 1])] {
+        s -= 1;
+    }
+    k < p && matches!(&b[s..k], b"const" | b"let" | b"var")
+}
+
 /// Whether `a` is a name to look up only as itself: `[A-Z_$][A-Z0-9_$]*` past its first.
 #[inline(always)]
 fn is_upper(c: u8) -> bool {
@@ -2693,6 +2714,61 @@ mod tests {
 
     fn has(m: &[(&str, &str)], text: &str, scopes: &str) {
         assert!(m.contains(&(text, scopes)), "{text:?} {scopes:?} in {m:?}");
+    }
+
+    /// `Foo.x = (…) =>` in a group read again as an arrow's parameters: the mark from its first
+    /// reading isn't gone back to, which left an empty span (`marked` checks each).
+    #[test]
+    fn a_class_member_in_a_group_read_again() {
+        for l in [
+            " t((Foo.x = (a) => ) => {",
+            " t((Foo.x = (a) => 1) => {",
+            " t((a, b, Foo.x = function () {}) => {",
+        ] {
+            for lines in [&["class A {", l][..], &[l]] {
+                has(&js(lines), "=>", "storage.type.function.arrow.js");
+            }
+        }
+    }
+
+    /// A `&` that starts no entity is text, and a declared name's `:` starts Flow's type, whose
+    /// `<T>` is no tag (X-227): a statement after each reads as it does alone.
+    #[test]
+    fn lone_ampersands_and_annotations() {
+        const AFTER: &str = "let zz = \"s\" / 2;";
+        let alone = js(&[AFTER]);
+        for lines in [
+            &["const a = <b>R&D</b>;"][..],
+            &["a = <p className=\"[&>p]:mb-4\" t='&;'>a & b &x</p>;"],
+            &["const f: <T>(x: T) => T = (x) => x;"],
+            &["export const f: <", "  T,", ">(x: T) => T = (x) => x;"],
+            &["let a: ?Foo = null, b: Map<A, B>;", "var c: string"],
+        ] {
+            let m = js(&[lines, &[AFTER]].concat());
+            assert!(m.ends_with(&alone), "{lines:?}: {m:?}");
+            assert!(
+                !m.iter().any(|(_, s)| s.contains("illegal")),
+                "{lines:?}: {m:?}"
+            );
+        }
+        let m = js(&[
+            "const f: <T>(x: T) => T = g;",
+            "a = <b c=\"[&>p]:d&amp;\" />;",
+            "top: for (;;) {}",
+        ]);
+        has(&m, "f", "variable.other.readwrite.js");
+        has(&m, "T", "variable.other.flowtype.js");
+        has(&m, "[&>p]:d", "string.quoted.jsx");
+        has(
+            &m,
+            "&amp;",
+            "string.quoted.jsx constant.character.entity.jsx",
+        );
+        has(
+            &m,
+            "top",
+            "constant.other.object.key.js string.unquoted.label.js",
+        );
     }
 
     /// `class` and `function` as names an export gives (X-198: Svelte's `class` property) open no

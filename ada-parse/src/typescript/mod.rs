@@ -330,13 +330,10 @@ leaves! {
     JSX_EMBED_END = ["punctuation.section.embedded.end"],
     JSX_ENTITY = ["constant.character.entity"],
     JSX_ENTITY_MARK = ["constant.character.entity", "punctuation.definition.entity"],
-    JSX_BAD_AMP = ["invalid.illegal.bad-ampersand"],
     JSX_STR_D_ENTITY = ["string.quoted.double", "constant.character.entity"],
     JSX_STR_D_ENTITY_MARK = ["string.quoted.double", "constant.character.entity", "punctuation.definition.entity"],
-    JSX_STR_D_BAD_AMP = ["string.quoted.double", "invalid.illegal.bad-ampersand"],
     JSX_STR_S_ENTITY = ["string.quoted.single", "constant.character.entity"],
     JSX_STR_S_ENTITY_MARK = ["string.quoted.single", "constant.character.entity", "punctuation.definition.entity"],
-    JSX_STR_S_BAD_AMP = ["string.quoted.single", "invalid.illegal.bad-ampersand"],
 }
 
 /// A kind's bit for a token inside a template's `${…}`: under `string.template` too.
@@ -921,21 +918,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// destructuring.
     #[inline(always)]
     fn arg(&self) -> u16 {
-        u16::from(self.saved_prev())
+        u16::from(self.prev)
             | u16::from(self.substs) << ARG_SUBSTS_SHIFT
             | if self.bind_const { ARG_BIND_CONST } else { 0 }
-    }
-
-    /// The previous token a state keeps: a line that ended after a value at the top level or in
-    /// a block a statement's start, as the next line would read it ([`Scan::line_start`]), so
-    /// a closed state is the default one.
-    #[inline(always)]
-    fn saved_prev(&self) -> u8 {
-        if self.prev == P_VALUE && self.cur <= F_BLOCK {
-            P_START
-        } else {
-            self.prev
-        }
     }
 
     /// The state this line leaves.
@@ -956,11 +941,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.args.read = 0;
         self.args.spent = 0;
         let mut p = 0;
-        if self.prev == P_VALUE {
-            self.line_start();
-        }
         if self.cur < TEXT {
             p = indent(self.b);
+            if self.prev == P_VALUE {
+                self.line_start(p);
+            }
             if self.substs != 0 && p > 0 && self.b.get(p) != Some(&b'/') {
                 // as the run loop's blanks: before a `/`, `slash`'s to write
                 self.tok_far(0, p, TPL);
@@ -981,16 +966,20 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.tok_far(2, self.b.len(), SHEBANG)
     }
 
-    /// A line after one that ended after a value: the frames that line closed (a
-    /// declaration's, a field's; an annotation's unless the line goes on with a union's or an
+    /// A line, its text from `s`, after one that ended after a value: the frames that line closed
+    /// (a declaration's, a field's; an annotation's unless the line goes on with a union's or an
     /// intersection's operator, a type alias's unless it goes on with one of a type's
-    /// operators), and the place it starts at as bat reads a line (a statement's, a member's).
+    /// operators), and the place it starts at: a statement's or a member's, as bat reads a line,
+    /// unless it goes on with the value ([`Scan::value_goes_on`]). A line with nothing on it
+    /// closes nothing: the one after it is asked.
     #[inline(always)]
-    fn line_start(&mut self) {
+    fn line_start(&mut self, s: usize) {
         loop {
             match self.cur {
                 F_TOP | F_BLOCK => {
-                    self.prev = P_START;
+                    if !self.value_goes_on(s) {
+                        self.prev = P_START;
+                    }
                     return;
                 }
                 F_CLASS_BODY => {
@@ -1004,14 +993,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 F_TYPE | F_TYPE_AS | F_TYPE_RET => {
                     // a union's or an intersection's next member on this line: the type goes
                     // on, as TypeScript reads it past a line's end (X-121)
-                    if self.type_operand_follows() {
+                    if self.type_operand_follows(s) {
                         return;
                     }
                     self.pop();
                 }
                 F_FIELD => self.pop(),
                 F_TYPE_DECL => {
-                    if self.type_goes_on() {
+                    if self.type_goes_on(s) {
                         return;
                     }
                     self.pop();
@@ -1021,27 +1010,44 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
     }
 
-    /// Whether the line goes on with a type: a type's operator first (bat's alias ends at an
-    /// empty line), or a comment, which leaves the previous token, so the line after it is
-    /// asked again.
-    #[inline(never)]
-    fn type_goes_on(&self) -> bool {
-        let b = self.b;
-        let s = skip_blanks(b, 0);
-        matches!(b.get(s), Some(b'|' | b'&' | b'?' | b':' | b'=' | b'.'))
-            || (b.get(s) == Some(&b'/') && matches!(b.get(s + 1), Some(b'/' | b'*')))
-            || (b.len() - s.min(b.len()) >= 7 && &b[s..s + 7] == b"extends")
+    /// Whether the line from `s` goes on with the value before it (X-227): a `/` divides it, where
+    /// a statement's would start a regex, and a `<` with a blank, a `=` or a `<` after it compares
+    /// or shifts it, where a statement's would start a cast. A `<` before a name stays a tag's or
+    /// a cast's: a snippet's `<App />` under an `import` without its `;`. An empty line or a `//`
+    /// comment leaves the previous token, so the line after it is asked again.
+    #[inline(always)]
+    fn value_goes_on(&self, s: usize) -> bool {
+        let next = self.b.get(s + 1);
+        match self.b.get(s) {
+            None => true,
+            Some(b'/') => next != Some(&b'*'),
+            Some(b'<') => matches!(next, None | Some(b' ' | b'\t' | b'=' | b'<')),
+            _ => false,
+        }
     }
 
-    /// Whether the line goes on with a union's `|` or an intersection's `&` (not `||`, `&&`),
-    /// or a comment, which leaves the previous token, so the line after it is asked again.
+    /// Whether the line from `s` goes on with a type: a type's operator first, or an empty line
+    /// (bat's alias ends there) or a comment, which leave the previous token, so the line after
+    /// them is asked again.
     #[inline(never)]
-    fn type_operand_follows(&self) -> bool {
+    fn type_goes_on(&self, s: usize) -> bool {
         let b = self.b;
-        let s = skip_blanks(b, 0);
-        match b.get(s) {
-            Some(&c @ (b'|' | b'&')) => b.get(s + 1) != Some(&c),
-            Some(b'/') => matches!(b.get(s + 1), Some(b'/' | b'*')),
+        s >= b.len()
+            || matches!(b[s], b'|' | b'&' | b'?' | b':' | b'=' | b'.')
+            || (b[s] == b'/' && matches!(b.get(s + 1), Some(b'/' | b'*')))
+            || has(b, s, b"extends")
+    }
+
+    /// Whether the line from `s` goes on with a union's `|` or an intersection's `&` (not `||`,
+    /// `&&`), or is empty or a comment, which leave the previous token, so the line after it is
+    /// asked again.
+    #[inline(never)]
+    fn type_operand_follows(&self, s: usize) -> bool {
+        let next = self.b.get(s + 1);
+        match self.b.get(s) {
+            None => true,
+            Some(c @ (b'|' | b'&')) => next != Some(c),
+            Some(b'/') => matches!(next, Some(b'/' | b'*')),
             _ => false,
         }
     }
@@ -2687,7 +2693,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     fn arrow_params(&mut self, g: Group) -> usize {
         let open = g.open as usize;
         self.pop();
-        // groups opened inside it are gone with its writing
+        // groups opened inside it are gone with its writing, and so are the marks from inside it:
+        // read again, an `async (` or a `name =` would undo to what is another's now
+        self.asy.0 = usize::MAX;
+        self.assign.value = NO_VALUE;
         if g.assign.value == g.open {
             self.assign = g.assign;
             self.function_named();
@@ -3915,6 +3924,75 @@ mod tests {
         has(&m, "x", "variable.other.readwrite.ts");
     }
 
+    /// X-227's forms, which had what follows read wrong: a statement after each reads as it does
+    /// alone.
+    #[test]
+    fn what_follows_reads_right() {
+        const AFTER: &str = "let zz = \"s\" / 2;";
+        let both = [Lang::TypeScript, Lang::TypeScriptReact];
+        let tsx = [Lang::TypeScriptReact];
+        let ts = [Lang::TypeScript];
+        let cases: [(&[Lang], &[&'static str]); 16] = [
+            (&tsx, &["const a = <b>R&D</b>;"]),
+            (
+                &tsx,
+                &["a = <p className=\"[&>p]:mb-4\" t='&;'>a & b &x</p>;"],
+            ),
+            (&both, &["const f = <T = unknown>(x: T) => x;"]),
+            (&both, &["const f = <const T,>(x: T) => x;"]),
+            (&both, &["const f = <const T extends A>(x: T) => x;"]),
+            (&both, &["const f = <T,", "  U = {}>(x: T) => x;"]),
+            (&tsx, &["a = <T a=\"b\">x</T>;", "b = <T extends />;"]),
+            (&tsx, &["a = <T extends=\"b\" />;", "b = <T extends-x />;"]),
+            (&ts, &["const a = <I>{ class: X, if: 1 };"]),
+            (&ts, &["const a = <any><I>{ class: X };"]),
+            (&ts, &["const a = <RegExp>/a\"b/;"]),
+            (&both, &["type U =", "", "  | 'a'", "", "  | 'b'", ""]),
+            (&both, &["let r = total", "  / count // c", "", "  / 2"]),
+            (&both, &["let r = a", "  < b", "let q = 1", "  << 2"]),
+            (&both, &["let r = a", "/** c */ type Q = string"]),
+            (&tsx, &["import A from 'a'", "<A b=\"c\" />"]),
+        ];
+        for (langs, lines) in cases {
+            for &lang in langs {
+                let alone = marked(lang, &[AFTER]);
+                let m = marked(lang, &[lines, &[AFTER]].concat());
+                assert!(m.ends_with(&alone), "{lines:?}: {m:?}");
+                assert!(
+                    !m.iter().any(|(_, s)| s.contains("illegal")),
+                    "{lines:?}: {m:?}"
+                );
+            }
+        }
+    }
+
+    /// A `&` that starts no entity is text, a string's in an attribute, beside those that do; a
+    /// generic arrow's `const` a modifier, its assigned name a function's.
+    #[test]
+    fn lone_ampersands_and_const_parameters() {
+        let m = marked(
+            Lang::TypeScriptReact,
+            &["const f = <const T,>(x: T) => <b c=\"[&>p]:d&amp;\">R&D &#123;</b>;"],
+        );
+        has(&m, "[&>p]:d", "string.quoted.double.tsx");
+        for (entity, scopes) in [
+            (
+                "amp",
+                "string.quoted.double.tsx constant.character.entity.tsx",
+            ),
+            ("#123", "constant.character.entity.tsx"),
+        ] {
+            has(&m, entity, scopes);
+        }
+        has(&m, "const", "storage.modifier.tsx");
+        has(
+            &m,
+            "f",
+            "variable.other.constant.tsx entity.name.function.tsx",
+        );
+        has(&m, "T", "entity.name.type.tsx");
+    }
+
     /// A type predicate's `x is T` at any return type's start: a function's, an arrow's, a
     /// method signature's, a function type's; its object type across lines.
     #[test]
@@ -4524,7 +4602,7 @@ mod tests {
         // a group open at the line's end: the literal goes on, its `/` the regex's
         let (mut state, mut spans) = (State::default(), Vec::new());
         crate::lex(Lang::TypeScript, "y = /(a/", &mut state, &mut spans);
-        crate::lex(Lang::TypeScript, "b)/; z = 1", &mut state, &mut spans);
+        crate::lex(Lang::TypeScript, "b)/; z = 1;", &mut state, &mut spans);
         let k = spans.iter().find(|s| s.start == 1).unwrap().kind;
         assert!(
             Lang::TypeScript

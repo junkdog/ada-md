@@ -3,8 +3,9 @@
 //! `export`, a constant after the `=`, a number, a comment, the strings) from its first byte, as
 //! bat's grammar reads them, but where `.env`'s readers read otherwise (X-116): `export` only as
 //! the line's first word, in lowercase, before a blank (`export A=1`), `true`, `false` and `null`
-//! only as whole words, a number only as the whole of its token (`1.5x` none). A `"` or `'`
-//! string runs on across lines, and is all the state there is.
+//! only as whole words, a number only as the whole of its token (`1.5x` none), a quote after a word
+//! its text (X-235: `APP_NAME=Bob's App`). A `"` or `'` string at a value's start runs on across
+//! lines, and is all the state there is; one elsewhere ends with its line.
 //!
 //! `main` tests its patterns at a byte where one can start, in the grammar's order, where
 //! syntect asks every pattern for its leftmost match; the bytes none can start at are passed in
@@ -177,6 +178,8 @@ fn scan<K: Sink>(c: &mut Cursor<K>, mut p: usize, mut ctx: Ctx) -> u64 {
     let b = c.b;
     let l = Line { b };
     let nl = b.len();
+    // whether the string open, or the last one, may run on past the line
+    let mut runs_on = true;
     while p < nl {
         match ctx {
             Ctx::Main => {
@@ -188,9 +191,10 @@ fn scan<K: Sink>(c: &mut Cursor<K>, mut p: usize, mut ctx: Ctx) -> u64 {
                 }
                 match main_at(&l, p, c) {
                     Step::To(e) => p = e,
-                    Step::Open(e, open) => {
+                    Step::Open(e, open, whole) => {
                         p = e;
                         ctx = open;
+                        runs_on = whole;
                     }
                 }
             }
@@ -216,14 +220,20 @@ fn scan<K: Sink>(c: &mut Cursor<K>, mut p: usize, mut ctx: Ctx) -> u64 {
                         p += 2;
                         ctx = Ctx::Interpolation;
                     }
-                    b'$' => match variable_at(&l, p) {
-                        Some((q, e)) => {
-                            c.tok(Some(DOUBLE), p, q, VARIABLE_MARK);
-                            c.tok(Some(DOUBLE), q, e, VARIABLE);
-                            p = e;
+                    b'$' => {
+                        // `(\$+)(NAME*?\b)`
+                        let q = l.run(p, |c| c == b'$');
+                        match name_at(&l, q) {
+                            Ok(e) => {
+                                c.tok(Some(DOUBLE), p, q, VARIABLE_MARK);
+                                c.tok(Some(DOUBLE), q, e, VARIABLE);
+                                p = e;
+                            }
+                            // of a run that names nothing, only its last `$` can open a `${`: read
+                            // again from each, the run was quadratic (X-237)
+                            Err(_) => p = (q - 1).max(p + 1),
                         }
-                        None => p += 1,
-                    },
+                    }
                     // `\\[nrt\\\$\"\']`
                     _ if l.is(p + 1, |c| b"nrt\\$\"'".contains(&c)) => {
                         c.tok(Some(DOUBLE), p, p + 2, ESCAPE);
@@ -241,15 +251,16 @@ fn scan<K: Sink>(c: &mut Cursor<K>, mut p: usize, mut ctx: Ctx) -> u64 {
                 }
                 // `(\$+)?([a-zA-Z_\x{7f}-\x{ff}][a-zA-Z0-9_\x{7f}-\x{ff}]*?\b)`
                 let q = l.run(p, |c| c == b'$');
-                match l.is(q, is_name_start).then(|| lazy_name(&l, q)).flatten() {
-                    Some(e) => {
+                match name_at(&l, q) {
+                    Ok(e) => {
                         if q > p {
                             c.tok(Some(DOUBLE), p, q, VARIABLE_MARK);
                         }
                         c.tok(Some(DOUBLE), q, e, VARIABLE);
                         p = e;
                     }
-                    None => p += 1,
+                    // no name from any `$` of the run, nor from inside what was read
+                    Err(e) => p = e.max(p + 1),
                 }
             }
             Ctx::Single => {
@@ -270,13 +281,14 @@ fn scan<K: Sink>(c: &mut Cursor<K>, mut p: usize, mut ctx: Ctx) -> u64 {
         Ctx::Single => Some(SINGLE),
     };
     c.text(text, nl);
-    ctx as u64
+    if runs_on { ctx as u64 } else { 0 }
 }
 
 /// What a step in `main` did: moved on to a place, or opened a string there.
 enum Step {
     To(usize),
-    Open(usize, Ctx),
+    /// The string's context, and whether it may run on across lines.
+    Open(usize, Ctx, bool),
 }
 
 /// `\w` at `i`, the `\n` not.
@@ -299,28 +311,22 @@ fn is_name(c: u8) -> bool {
     is_name_start(c) || c.is_ascii_digit()
 }
 
-/// `NAME*?\b` from a name's first character at `q`: the shortest run of name characters
-/// that a `\b` follows.
-fn lazy_name(l: &Line, q: usize) -> Option<usize> {
+/// `NAME*?\b` at `q`: the shortest run of name characters that a `\b` follows, where it ends; else
+/// how far was read, from where no name starts before it either.
+fn name_at(l: &Line, q: usize) -> Result<usize, usize> {
+    if !l.is(q, is_name_start) {
+        return Err(q);
+    }
     let mut e = q + 1;
     loop {
         if boundary(l, e) {
-            return Some(e);
+            return Ok(e);
         }
         if !l.is(e, is_name) {
-            return None;
+            return Err(e);
         }
         e += 1;
     }
-}
-
-/// `(\$+)(NAME*?\b)` at `p`: where the name starts and ends.
-fn variable_at(l: &Line, p: usize) -> Option<(usize, usize)> {
-    let q = l.run(p, |c| c == b'$');
-    if !l.is(q, is_name_start) {
-        return None;
-    }
-    Some((q, lazy_name(l, q)?))
 }
 
 /// Whether `b` holds `word`, a lowercase word of letters, at `i` in any case: a letter's two
@@ -347,6 +353,29 @@ fn constant_word(b: &[u8], i: usize) -> Option<usize> {
     ok.map(|n| i + n)
 }
 
+/// Whether a value starts at `p`, where alone a quote opens a string that may run on across lines, as
+/// `.env`'s readers take one (X-235): past the line's name, `export` before it or not, and its `=`,
+/// or a `:` and a blank. A quote elsewhere is a shell's (`echo "$A"` in an `.envrc`): a string where
+/// it closes on the line, and text after a word (`APP_NAME=Bob's App`), where bat's grammar opens a
+/// string over the lines after it.
+#[inline(never)]
+fn starts_value(b: &[u8], p: usize) -> bool {
+    let back = |mut i: usize, f: fn(u8) -> bool| {
+        while i > 0 && f(b[i - 1]) {
+            i -= 1;
+        }
+        i
+    };
+    let s = back(p, is_space);
+    if s == 0 || !(b[s - 1] == b'=' || b[s - 1] == b':' && s < p) {
+        return false;
+    }
+    let e = back(s - 1, is_space);
+    let n = back(e, |c| is_word(c) || matches!(c, b'.' | b'-'));
+    let k = back(n, is_space);
+    n < e && (k == 0 || k < n && b[..k].ends_with(b"export") && back(k - 6, is_space) == 0)
+}
+
 /// `main`'s patterns at `p`, in the grammar's order (a comment, the strings, `=`, a name, `export`,
 /// a constant, a number); past a word none of them takes, to its end.
 #[inline]
@@ -360,13 +389,18 @@ fn main_at<K: Sink>(l: &Line, p: usize, o: &mut Cursor<K>) -> Step {
             o.tok(None, p + 1, b.len(), COMMENT);
             return Step::To(b.len());
         }
-        b'"' => {
-            o.tok(None, p, p + 1, DOUBLE_BEGIN);
-            return Step::Open(p + 1, Ctx::Double);
-        }
-        b'\'' => {
-            o.tok(None, p, p + 1, SINGLE_BEGIN);
-            return Step::Open(p + 1, Ctx::Single);
+        b'"' | b'\'' => {
+            let whole = starts_value(b, p);
+            if !whole && (p > 0 && is_word(b[p - 1]) || find(b, p + 1, [c]) == b.len()) {
+                return Step::To(p + 1);
+            }
+            let (begin, ctx) = if c == b'"' {
+                (DOUBLE_BEGIN, Ctx::Double)
+            } else {
+                (SINGLE_BEGIN, Ctx::Single)
+            };
+            o.tok(None, p, p + 1, begin);
+            return Step::Open(p + 1, ctx, whole);
         }
         _ => {}
     }
@@ -508,6 +542,63 @@ mod tests {
                 got.iter().all(|(_, s)| *s != "keyword.other.env"),
                 "{line:?}: {got:?}"
             );
+        }
+    }
+
+    /// A quote opens a string that runs on across lines only at a value's start (X-235); one
+    /// elsewhere is text after a word or unclosed, else a string that ends with its line.
+    #[test]
+    fn a_quote_later_in_a_value_is_text() {
+        let after = "A=true";
+        let next = |line: &str| {
+            let m = crate::tests::marked(Lang::DotEnv, &[line, after]);
+            let last = m.last().map(|&(t, s)| (t.to_owned(), s));
+            last == Some(("true".to_owned(), "constant.language.env"))
+        };
+        let string = |line: &str| leaves(line).iter().any(|(_, s)| s.contains("string"));
+        for line in [
+            "APP_NAME=Bob's App",
+            "A=it\"s",
+            "A= Bob's and Al's",
+            "A=x 'y",
+            "don't",
+        ] {
+            assert!(!string(line) && next(line), "{line:?}: {:?}", leaves(line));
+        }
+        for line in ["echo \"$A\" 'b'", "A=-Dx=\"a b\"", "A=\"a\"'b'"] {
+            assert!(string(line) && next(line), "{line:?}: {:?}", leaves(line));
+        }
+        // no `"` closes in the `${`: open at the end, but not past it
+        assert!(next("A=x \"${b\" c"));
+        for line in [
+            "A=\"x",
+            "A = 'x",
+            "  export A-b.c=\"x",
+            "A: 'x",
+            "A=\"a ${b\" c",
+        ] {
+            assert!(string(line) && !next(line), "{line:?}: {:?}", leaves(line));
+        }
+    }
+
+    /// Long lines lex in linear time: a run of `$` that names nothing is read once (X-237).
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn long_lines_are_linear() {
+        for (head, unit) in [
+            ("A=\"", "$"),
+            ("A=\"${", "$"),
+            ("A=\"${", "\x7f"),
+            ("", "a='"),
+            ("", " \""),
+            ("", "= '"),
+        ] {
+            let [short, long] = [4_000, 16_000].map(|n| head.to_owned() + &unit.repeat(n));
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            let run = |s: &str, spans: &mut Vec<crate::Span>| {
+                crate::lex(Lang::DotEnv, s, &mut crate::State::default(), spans);
+            };
+            crate::tests::assert_linear(unit, || run(&short, &mut a), || run(&long, &mut b));
         }
     }
 

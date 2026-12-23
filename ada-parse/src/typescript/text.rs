@@ -1154,10 +1154,10 @@ impl<K: Sink> Scan<'_, '_, K> {
     fn jsx_string_text(&mut self, mut p: usize, top: u8) -> usize {
         let b = self.b;
         let n = b.len();
-        let (q, text, end, ent, bad) = if top == T_JSX_STR_D {
-            (b'"', STR_D, STR_D_END, JSX_STR_D_ENTITY, JSX_STR_D_BAD_AMP)
+        let (q, text, end, ent) = if top == T_JSX_STR_D {
+            (b'"', STR_D, STR_D_END, JSX_STR_D_ENTITY)
         } else {
-            (b'\'', STR_S, STR_S_END, JSX_STR_S_ENTITY, JSX_STR_S_BAD_AMP)
+            (b'\'', STR_S, STR_S_END, JSX_STR_S_ENTITY)
         };
         loop {
             let i = crate::prim::find_in(b, p, n, [q, b'&']);
@@ -1172,9 +1172,14 @@ impl<K: Sink> Scan<'_, '_, K> {
                 self.pop();
                 return i + 1;
             }
-            let e = self.entity(i, ent, bad, top == T_JSX_STR_D);
-            self.at = e;
-            p = e;
+            p = match self.entity(i, ent, top == T_JSX_STR_D) {
+                Some(e) => {
+                    self.at = e;
+                    e
+                }
+                // a `&` of its own: the string's text
+                None => i + 1,
+            };
         }
     }
 
@@ -1197,7 +1202,7 @@ impl<K: Sink> Scan<'_, '_, K> {
                 self.prev = P_OP;
                 i + 1
             }
-            b'&' => self.entity(i, JSX_ENTITY, JSX_BAD_AMP, false),
+            b'&' => self.entity(i, JSX_ENTITY, false).unwrap_or(i + 1),
             _ => {
                 if b.get(i + 1) == Some(&b'/') {
                     // a closing tag: the element ends
@@ -1224,9 +1229,10 @@ impl<K: Sink> Scan<'_, '_, K> {
         }
     }
 
-    /// `&…;` at `p`: an entity (its `&` and `;` marks in children), else a bad `&` up to the
-    /// last `;` before a space; else the `&` alone, plain.
-    fn entity(&mut self, p: usize, ok: u16, bad: u16, dq: bool) -> usize {
+    /// `&…;` at `p`: an entity, its `&` and `;` marks, to its end. `None` for a `&` that starts
+    /// none, which is text as any other (`R&D`, Tailwind's `[&>p]:mb-4`), where bat takes all up
+    /// to a later `;` for a bad one (X-227).
+    fn entity(&mut self, p: usize, ok: u16, dq: bool) -> Option<usize> {
         let b = self.b;
         let n = b.len();
         let run = |from: usize, f: fn(&u8) -> bool| {
@@ -1255,18 +1261,9 @@ impl<K: Sink> Scan<'_, '_, K> {
             };
             self.tok_far(p, p + 1, m);
             self.tok_far(p + 1, e, ok);
-            return self.tok_far(e, e + 1, m);
+            return Some(self.tok_far(e, e + 1, m));
         }
-        let mut s = p + 1;
-        while s < n && !matches!(b[s], b' ' | b'\t') {
-            s += 1;
-        }
-        match b[p + 1..s].iter().rposition(|&c| c == b';') {
-            Some(k) => self.tok_far(p, p + 1 + k + 1, bad),
-            // a `&` before a blank or the end: bat's bad ampersand
-            None if s == p + 1 => self.tok_far(p, p + 1, bad),
-            None => p + 1,
-        }
+        None
     }
 }
 
