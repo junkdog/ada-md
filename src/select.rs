@@ -1061,17 +1061,16 @@ impl<'a> Shown<'a> {
     }
 }
 
-/// `text` cut to at most [`MAX_COPY`] bytes, at a character boundary; and whether it was cut.
+/// As much of `text` as a copy may be: [`MAX_COPY`] bytes at most, cut at a character boundary.
+pub fn copy_of(text: &str) -> &str {
+    &text[..text.floor_char_boundary(MAX_COPY)]
+}
+
+/// `text` cut as [`copy_of`] cuts it; and whether it was cut.
 pub fn cut_copy(mut text: String) -> (String, bool) {
-    if text.len() <= MAX_COPY {
-        return (text, false);
-    }
-    let mut end = MAX_COPY;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let (whole, end) = (text.len(), copy_of(&text).len());
     text.truncate(end);
-    (text, true)
+    (text, end < whole)
 }
 
 /// When a selection is copied (`copy_on` in the config).

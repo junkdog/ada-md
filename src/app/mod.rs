@@ -638,7 +638,7 @@ pub struct Config {
     /// The config file, for the help to point at.
     pub file: Option<PathBuf>,
     /// The type `-l` gives the file ada opened, over what its name and contents say. Files
-    /// reached by a link are typed as usual.
+    /// reached by a link are typed as usual. The path is as typed until [`Msg::Open`] opens it.
     pub language: Option<(PathBuf, FileType)>,
     /// Which markdown notes are read as: `--flavor` over `[markdown] flavor` (ADR-45).
     pub flavor: Flavor,
@@ -2500,8 +2500,14 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             cmds
         }
         Msg::Open { path } => {
-            let source = Source::of(crate::links::normalize(&path));
-            vec![state.load_cmd(source, true)]
+            let opened = crate::links::normalize(&path);
+            // `-l` names the file as it was typed, `./a.txt` (FEAT-040)
+            if let Some((typed, _)) = &mut state.config.language
+                && *typed == path
+            {
+                typed.clone_from(&opened);
+            }
+            vec![state.load_cmd(Source::of(opened), true)]
         }
         Msg::DocLoaded {
             path,
@@ -6955,6 +6961,33 @@ mod tests {
             panic!("no load in {cmds:?}");
         };
         assert!(how.lay_out);
+    }
+
+    /// FEAT-040: `-l` holds for the file ada opens, however its path is typed, and for no other.
+    #[test]
+    fn a_language_holds_for_a_path_as_typed() {
+        for typed in [
+            "a.txt",
+            "./a.txt",
+            "b/../a.txt",
+            "../in/./a.txt",
+            "/in/a.txt",
+        ] {
+            let mut state = loaded("", 80, 20);
+            state.config.language = Some((typed.into(), FileType::Markdown));
+            let mut forced = |path: &str| {
+                let cmds = update(&mut state, Msg::Open { path: path.into() });
+                let [Cmd::LoadDoc { prepare: how, .. }] = &cmds[..] else {
+                    panic!("no load in {cmds:?}");
+                };
+                how.forced
+            };
+            assert_eq!(forced(typed), Some(FileType::Markdown), "{typed}");
+            assert_eq!(forced("./other.txt"), None, "{typed}");
+            // read again, by the path it was opened by
+            let opened = crate::links::normalize(typed.as_ref());
+            assert_eq!(forced(opened.to_str().unwrap()), Some(FileType::Markdown));
+        }
     }
 
     /// O-36: while a reload loads, the old document drops the caches the new one builds anyway,

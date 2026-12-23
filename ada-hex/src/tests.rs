@@ -263,6 +263,10 @@ fn a_broken_block_says_why() {
         &[&shown[..], &["✗ no line ends the block"]].concat(),
     );
     broken(
+        "-----BEGIN X-----\nMAMCAQU=\n-----END Y-----\n",
+        &[&shown[..], &["✗ line 6 isn't the block's END line"]].concat(),
+    );
+    broken(
         "-----BEGIN X-----\n*\n-----END X-----\n",
         &["X", "✗ line 5 isn't base64"],
     );

@@ -351,7 +351,8 @@ impl Target {
     }
 }
 
-fn size(bytes: usize) -> String {
+/// A length as the status line says it.
+pub(super) fn size(bytes: usize) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
         1024..0x10_0000 => format!("{} KB", bytes.div_ceil(1024)),

@@ -4,13 +4,13 @@
 
 use std::path::Path;
 
-use super::{Action, Cmd, CopyOn, LinkState, ScrollAnchor, State, nav};
+use super::{Action, Cmd, CopyOn, LinkState, ScrollAnchor, State, nav, picker::size};
 use crate::config::LiveReload;
 use crate::doc::LinkKind;
 use crate::filetype::FileType;
 use crate::hexview;
 use crate::images::ImageCache;
-use crate::select::cut_copy;
+use crate::select::{copy_of, cut_copy};
 
 impl State {
     /// Watch the current document's file, and the notes it transcludes (OBS-007), when live
@@ -102,7 +102,7 @@ impl State {
 
     /// `y`: the selection, which goes once copied when `copy_on` is `yank`; or else the focused
     /// link's target, a view's item as its bytes in hex (ACT-027), or else the first code block on
-    /// screen.
+    /// screen; each cut to what terminals take, which the status line says (FEAT-041).
     pub(super) fn yank(&mut self) -> Vec<Cmd> {
         if let Some(cmds) = self.copy_selection() {
             if self.config.copy_on == CopyOn::Yank {
@@ -142,7 +142,17 @@ impl State {
                 Some(LinkState::External(url)) => url.clone(),
                 _ => link_ref.dest.to_string(),
             };
-            self.status = Some(format!("copied {text}"));
+            let whole = text.len();
+            let (text, cut) = cut_copy(text);
+            self.status = Some(match cut {
+                // one so long hides whatever is said after it
+                true => format!(
+                    "copied the link's target, {}, cut to {}",
+                    size(whole),
+                    size(text.len())
+                ),
+                false => format!("copied {text}"),
+            });
             return vec![Cmd::Osc52(text)];
         }
         let blocks = doc.doc.code_blocks();
@@ -161,8 +171,16 @@ impl State {
             .as_deref()
             .map_or_else(String::new, |l| format!("{l} "));
         let plural = if lines == 1 { "" } else { "s" };
-        self.status = Some(format!("copied the {what}code block, {lines} line{plural}"));
-        vec![Cmd::Osc52(code.text.to_string())]
+        // a whole file's may be long: only what goes is copied
+        let text = copy_of(&code.text);
+        let cut = match text.len() < code.text.len() {
+            true => format!(", cut to {}", size(text.len())),
+            false => String::new(),
+        };
+        self.status = Some(format!(
+            "copied the {what}code block, {lines} line{plural}{cut}"
+        ));
+        vec![Cmd::Osc52(text.to_owned())]
     }
 }
 
@@ -170,6 +188,7 @@ impl State {
 mod tests {
     use crate::app::{Cmd, Computed, Config, Dir, Msg, ScrollBy, Size, State, only_load, update};
     use crate::config::LiveReload;
+    use crate::select::MAX_COPY;
     use crate::theme::Theme;
 
     fn loaded(path: &str, text: &str) -> State {
@@ -471,5 +490,32 @@ mod tests {
             state.status.as_deref(),
             Some("copied the rust code block, 2 lines")
         );
+    }
+
+    /// FEAT-041: a code block and a link's target are cut as every copy is, and said to be.
+    #[test]
+    fn a_long_yank_is_cut() {
+        let yanked = |text: &str, link: bool| {
+            let mut state = loaded("a.md", text);
+            if link {
+                update(&mut state, Msg::FocusLink { dir: Dir::Next });
+            }
+            match &update(&mut state, Msg::Yank)[..] {
+                [Cmd::Osc52(text)] => (text.clone(), state.status.take().unwrap()),
+                cmds => panic!("{cmds:?}"),
+            }
+        };
+        let code = "a line of 25 characters ✓\n".repeat(4000);
+        let (text, status) = yanked(&format!("```text\n{code}```\n"), false);
+        assert!(code.starts_with(&text) && text.len() > MAX_COPY - 4 && text.len() <= MAX_COPY);
+        assert_eq!(
+            status,
+            "copied the text code block, 4000 lines, cut to 74 KB"
+        );
+
+        let url = format!("https://example.com/{}", "a".repeat(100 << 10));
+        let (text, status) = yanked(&format!("[a link]({url})\n"), true);
+        assert_eq!(text, url[..MAX_COPY]);
+        assert_eq!(status, "copied the link's target, 101 KB, cut to 74 KB");
     }
 }

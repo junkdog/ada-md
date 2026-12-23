@@ -290,6 +290,31 @@ fn a_print_cut_into_pieces_is_the_whole_print() {
     assert!(cut > least, "prints cut: {cut}");
 }
 
+/// No rows of a note from a line of it, cut into pieces: only those above the line's row, none from the
+/// first line, whichever piece the line lands in (fuzz round 21).
+#[test]
+fn a_print_of_no_rows_in_pieces_is_the_whole_print() {
+    use crate::print::{Options, render, render_cut};
+    let theme = Theme::builtin();
+    let md = "# a\n\nb\n\n- c\n- d\n\n```\ne\n```\n\nf\n";
+    let doc = parse(md);
+    let cuts: Vec<usize> = (2..doc.blocks.len()).collect();
+    let mut cut = 0;
+    for line in 0..=doc.line_count() {
+        let opts = Options {
+            align: Some(line),
+            rows: Some(0),
+            ..Options::default()
+        };
+        let whole = render(&doc, &theme, params(40), opts);
+        if let Some(pieces) = render_cut(&doc, &theme, params(40), opts, &cuts) {
+            assert_eq!(pieces, whole, "line {line}");
+            cut += 1;
+        }
+    }
+    assert!(cut > 4, "prints cut: {cut}");
+}
+
 /// A preview, `--line` and `--match` and all, is the first rows of the print that lays out the whole note:
 /// laid out only as far as they go (PRN-010), in pieces, and of a note read only to a line, its rest
 /// printed after where it has too few rows (PRN-013).

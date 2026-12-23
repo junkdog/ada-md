@@ -6,6 +6,9 @@ use std::fmt;
 
 use crate::{asn1, base64, without_bom};
 
+/// What a line that ends a block starts with.
+const END: &[u8] = b"-----END ";
+
 /// One block, decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
@@ -32,6 +35,8 @@ pub enum Broken {
     Line(usize),
     /// Letters are missing, or the padding is wrong.
     Short,
+    /// This line of the text, from 1, ends the block, but isn't the `END` line of its label.
+    End(usize),
     /// Another begins, or the text ends, before a line that ends it.
     NoEnd,
 }
@@ -41,6 +46,7 @@ impl fmt::Display for Broken {
         match self {
             Broken::Line(n) => write!(f, "line {n} isn't base64"),
             Broken::Short => write!(f, "letters of its base64 are missing"),
+            Broken::End(n) => write!(f, "line {n} isn't the block's END line"),
             Broken::NoEnd => write!(f, "no line ends the block"),
         }
     }
@@ -71,6 +77,13 @@ fn begins(line: &[u8]) -> Option<&str> {
     // text as it is, up to the signature's block
     let signed = label == "PGP SIGNED MESSAGE";
     (plain && !signed && !label.is_empty()).then_some(label)
+}
+
+/// Whether a line that ends a block, one that starts with `END`, is the one of a block of `label`: of another's,
+/// or with more on it, no other reader takes it.
+fn ends(line: &[u8], label: &str) -> bool {
+    let line = line.trim_ascii().strip_prefix(END);
+    line.and_then(|line| line.strip_prefix(label.as_bytes())) == Some(b"-----")
 }
 
 /// Whether `text` starts with a block of DER, told by the first letters of its base64: a certificate, a key, a
@@ -159,9 +172,12 @@ impl<'a> Open<'a> {
         self.body.extend(letters);
     }
 
-    /// The block, which a line `ended` or not.
-    fn block(mut self, ended: bool) -> Block {
-        let mut broken = self.bad.map(Broken::Line);
+    /// The block, which `end` ends, a line and its number, or none does.
+    fn block(mut self, end: Option<(usize, &[u8])>) -> Block {
+        let wrong = end.filter(|(_, line)| !ends(line, self.label));
+        // the first of them; letters are missing where the block was cut before another's end
+        let bad = self.bad.map(Broken::Line);
+        let mut broken = bad.or(wrong.map(|(n, _)| Broken::End(n)));
         let mut bytes = base64::decode(&self.body).unwrap_or_else(|| {
             broken = broken.or(Some(Broken::Short));
             let letters = self.body.iter().take_while(|&&b| b != b'=').count();
@@ -169,7 +185,7 @@ impl<'a> Open<'a> {
             self.body.truncate(letters - usize::from(letters % 4 == 1));
             base64::decode(&self.body).unwrap_or_default()
         });
-        if !ended {
+        if end.is_none() {
             broken = Some(Broken::NoEnd);
             // words after it are base64's letters too
             let item = asn1::header(&bytes, 0).ok().and_then(|item| item.end());
@@ -192,14 +208,14 @@ pub fn blocks(text: &[u8]) -> Vec<Block> {
     let mut open: Option<Open> = None;
     for (i, line) in lines(text).enumerate() {
         if let Some(label) = begins(line) {
-            blocks.extend(open.replace(Open::new(label)).map(|b| b.block(false)));
-        } else if line.trim_ascii().starts_with(b"-----END ") {
-            blocks.extend(open.take().map(|b| b.block(true)));
+            blocks.extend(open.replace(Open::new(label)).map(|b| b.block(None)));
+        } else if line.trim_ascii().starts_with(END) {
+            blocks.extend(open.take().map(|b| b.block(Some((i + 1, line)))));
         } else if let Some(open) = &mut open {
             open.line(i + 1, line);
         }
     }
-    blocks.extend(open.map(|b| b.block(false)));
+    blocks.extend(open.map(|b| b.block(None)));
     blocks
 }
 
@@ -286,6 +302,33 @@ MAMCAQU=
             read("-----BEGIN X-----"),
             [(Vec::new(), Some(Broken::NoEnd))]
         );
+    }
+
+    /// ACT-030: a block ends at another's line, or at its own with more on it, and says so.
+    #[test]
+    fn a_block_that_the_wrong_line_ends_says_so() {
+        let whole = (DER.to_vec(), None);
+        let good = pem("MAMCAQU=");
+        for end in [
+            "-----END Y-----",
+            "-----END X Y-----",
+            "-----END -----",
+            "-----END X-----junk",
+            "-----END X----",
+            "-----END X----------BEGIN X-----",
+        ] {
+            let ended = |body: &str| read(&format!("-----BEGIN X-----\n{body}\n{end}\n{good}"));
+            let wrong = |bytes: &[u8]| (bytes.to_vec(), Some(Broken::End(3)));
+            assert_eq!(ended("MAMCAQU="), [wrong(&DER), whole.clone()], "{end}");
+            // cut before it, which is why letters are missing
+            assert_eq!(ended("MAMCA"), [wrong(&DER[..3]), whole.clone()], "{end}");
+            // what is wrong before it is said first
+            let line = (DER[..3].to_vec(), Some(Broken::Line(2)));
+            assert_eq!(ended("MAMC*"), [line, whole.clone()], "{end}");
+        }
+        // blanks around it are none of its text
+        let blanks = good.replace("-----END X-----", " \t-----END X----- \r");
+        assert_eq!(read(&blanks), [whole]);
     }
 
     /// What the first letters say, all of the block does, whatever breaks it.

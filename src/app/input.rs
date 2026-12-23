@@ -128,11 +128,8 @@ impl Input {
 
     /// `Ctrl-W`: the word before the cursor, and the blanks after it.
     pub fn kill_word(&mut self) -> bool {
-        let before = &self.text[..self.cursor];
-        let start = before
-            .trim_end()
-            .rfind(char::is_whitespace)
-            .map_or(0, |i| i + 1);
+        let before = self.text[..self.cursor].trim_end();
+        let start = before.trim_end_matches(|c: char| !c.is_whitespace()).len();
         let changed = start < self.cursor;
         self.text.replace_range(start..self.cursor, "");
         self.cursor = start;
@@ -232,6 +229,15 @@ mod tests {
         let mut input = at("foo  |bar");
         input.kill_word();
         assert_eq!(show(&input), "|bar");
+
+        // FEAT-039: a no-break space, an em space
+        for blank in ['\u{a0}', '\u{2003}'] {
+            let mut input = at(&format!("foo{blank}bar{blank}|baz"));
+            assert!(input.kill_word());
+            assert_eq!(show(&input), format!("foo{blank}|baz"));
+            assert!(input.kill_word());
+            assert_eq!(show(&input), "|baz");
+        }
 
         let mut input = at("foo|bar");
         assert!(input.kill_start());

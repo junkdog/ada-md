@@ -330,6 +330,8 @@ fn key(code: u8, mods: u8) -> KeyEvent {
     ];
     let code = match code {
         0x20..=0x7e => KeyCode::Char(char::from(code)),
+        // a blank longer than a byte (FEAT-039)
+        0xa0 => KeyCode::Char('\u{a0}'),
         _ => NAMED[usize::from(code) % NAMED.len()],
     };
     // mostly plain keys; ctrl, alt and shift now and then
@@ -724,6 +726,8 @@ fn answer(
             status: i32::from(u.arbitrary::<i8>()?),
         }),
         Cmd::Osc52(text) => {
+            // FEAT-041: no more than terminals take
+            assert!(text.len() <= ada::select::MAX_COPY, "{} bytes", text.len());
             let _ = app::osc52(&text, u.arbitrary()?);
             None
         }

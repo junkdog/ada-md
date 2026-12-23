@@ -651,8 +651,10 @@ fn past_lines<'a>(out: &'a [u8], skip: &mut usize) -> &'a [u8] {
 
 /// The first `left` lines of `out`, taken off `left`.
 fn first_lines<'a>(out: &'a [u8], left: &mut usize) -> &'a [u8] {
-    if *left == usize::MAX {
-        return out;
+    match *left {
+        0 => return &[],
+        usize::MAX => return out,
+        _ => {}
     }
     for end in memchr::memchr_iter(b'\n', out) {
         *left -= 1;

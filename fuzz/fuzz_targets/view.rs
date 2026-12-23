@@ -496,17 +496,21 @@ fn written(bytes: &[u8]) {
         // a byte order mark before it, and broken blocks between two of it, hide none (ACT-016)
         let bad = whole.replacen("-----\n", "-----\n*", 1);
         let begun = "-----BEGIN Z-----";
-        let bundle = format!("\u{feff}{whole}\n{bad}\n{begun}\n{whole}");
+        // and one that another's line ends (ACT-030)
+        let other = whole.replace("END X Y", "END X");
+        let bundle = format!("\u{feff}{whole}\n{bad}\n{begun}\n{other}\n{whole}");
         assert!(pem::starts_der(bundle.as_bytes()));
         let blocks = pem::blocks(bundle.as_bytes());
         let read: Vec<_> = (blocks.iter())
             .map(|b| (b.bytes == bytes, b.broken))
             .collect();
         let line = whole.lines().count() + 2;
+        let end = 3 * whole.lines().count() + 1;
         let expected = [
             (true, None),
             (false, Some(pem::Broken::Line(line))),
             (false, Some(pem::Broken::NoEnd)),
+            (true, Some(pem::Broken::End(end))),
             (true, None),
         ];
         assert_eq!(read, expected, "{bundle:?}");
