@@ -284,11 +284,16 @@ impl LineMarks {
     fn source_row_mark(&self, layout: &Layout, row: u32) -> Option<Mark> {
         let mut rows = layout.rows_from(row).map(|r| r.src);
         let src = rows.next()?;
+        self.lines_mark(src, || rows.find(|s| !s.is_none()))
+    }
+
+    /// The mark of a row that renders `src`, `next` the lines of the next row that renders any.
+    fn lines_mark(&self, src: LineRange, next: impl FnOnce() -> Option<LineRange>) -> Option<Mark> {
         if self.untracked {
             return self.strongest(src);
         }
         // This row owns the deletions after its first line, up to the next row's first line.
-        let next = rows.find(|s| !s.is_none()).map_or(u32::MAX, |s| s.start);
+        let next = next().map_or(u32::MAX, |s| s.start);
         let owned = src.start..next.max(src.start);
         let last = src.end.max(owned.end.saturating_sub(1));
         let from = self.marks.partition_point(|&(l, _)| l < src.start);
@@ -303,16 +308,26 @@ impl LineMarks {
             .max()
     }
 
-    /// The rows where a run of changed rows starts, in order.
+    /// The rows where a run of changed rows starts, in order, by [`Self::row_mark`]'s marks. The rows
+    /// are read once, in order: a file's row on its own is read from the last kept one before it.
     pub fn change_starts(&self, layout: &Layout) -> Vec<u32> {
         let mut starts = Vec::new();
-        let mut prev = None;
-        for r in 0..layout.row_count() {
-            let mark = self.row_mark(layout, r);
-            if mark.is_some() && mark != prev {
+        let mut rows = (layout.reader())
+            .map(|r| (r.r, r.row.src))
+            .filter(|(_, src)| !src.is_none())
+            .peekable();
+        // the last row that renders source lines, and its mark
+        let mut above: Option<(u32, Mark)> = None;
+        while let Some((r, src)) = rows.next() {
+            let mark = self.lines_mark(src, || rows.peek().map(|&(_, src)| src));
+            // the rows without source between the two go on with a mark both have, but a deletion's
+            let goes_on = above.is_some_and(|(row, m)| {
+                Some(m) == mark && (row + 1 == r || m.kind != Kind::Deleted)
+            });
+            if mark.is_some() && !goes_on {
                 starts.push(r);
             }
-            prev = mark;
+            above = mark.map(|m| (r, m));
         }
         starts
     }
@@ -882,6 +897,69 @@ mod tests {
         // deletions mark a point, never a span
         let lm = LineMarks::new("@@ -2 +1,0 @@\n@@ -5 +3,0 @@\n", "", false);
         assert_eq!(kinds(&lm), [Some(Deleted), None, Some(Deleted), None, None]);
+    }
+
+    /// The changes' starts, read in one pass, are where [`LineMarks::row_mark`] changes, in notes and in
+    /// files whose lines wrap.
+    #[test]
+    fn change_starts_are_the_row_marks() {
+        let theme = crate::theme::Theme::builtin();
+        let note = "# one\n\ntwo words\n\n| a | b |\n|---|---|\n| c | d |\n| e | f |\n\n- x\n- y\n\n\n```\ncode\n\nmore\n```\n\nend\n";
+        let long = "word ".repeat(40);
+        let code = format!("fn a() {{}}\n\n{long}\n{long}\n\n\nlet b;\n{long}\nlet c;\n");
+        let docs = [
+            crate::doc::parse(note),
+            crate::doc::file::code(&code, None),
+            crate::doc::parse(""),
+        ];
+        let diffs = [
+            ("", ""),
+            ("@@ -0,0 +1,3 @@\n@@ -3 +5 @@\n", ""),
+            (
+                "@@ -0,0 +3,5 @@\n@@ -9 +10 @@\n",
+                "@@ -0,0 +4 @@\n@@ -9 +10 @@\n",
+            ),
+            ("@@ -2 +1,0 @@\n@@ -5 +3,0 @@\n@@ -9 +4,0 @@\n", ""),
+            (
+                "@@ -1 +0,0 @@\n@@ -3 +3 @@\n@@ -5 +3,0 @@\n@@ -8,2 +8 @@\n",
+                "@@ -5 +3,0 @@\n",
+            ),
+        ];
+        let mut found = 0;
+        for (doc, width) in docs.iter().flat_map(|d| [1, 7, 20, 80].map(|w| (d, w))) {
+            let params = crate::layout::LayoutParams {
+                width,
+                max_width: None,
+                table_mode: Default::default(),
+                code_wrap: true,
+                code_labels: true,
+                bare: false,
+                line_numbers: Default::default(),
+                glyphs_gen: 0,
+                properties: Default::default(),
+                images: None,
+            };
+            let layout = crate::layout::layout(doc, &theme.glyphs, params);
+            for (total, unstaged) in diffs {
+                for untracked in [false, true] {
+                    let lm = LineMarks::new(total, unstaged, untracked);
+                    let marks: Vec<_> = (0..layout.row_count())
+                        .map(|r| lm.row_mark(&layout, r))
+                        .collect();
+                    let starts: Vec<u32> = (0..layout.row_count())
+                        .filter(|&r| {
+                            let mark = marks[r as usize];
+                            let above = r.checked_sub(1).and_then(|r| marks[r as usize]);
+                            mark.is_some() && mark != above
+                        })
+                        .collect();
+                    let what = format!("{total:?} {unstaged:?} {untracked} at {width}");
+                    assert_eq!(lm.change_starts(&layout), starts, "{what}");
+                    found += starts.len();
+                }
+            }
+        }
+        assert!(found > 50, "{found}");
     }
 
     #[test]
