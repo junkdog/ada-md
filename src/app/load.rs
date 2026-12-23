@@ -181,9 +181,9 @@ impl Eq for Discarded {}
 pub enum Job {
     /// Load a document, prepared so.
     Load(Source, Box<Prepare>),
-    /// Watch a file, with the time of its text on screen, and the notes it transcludes
-    /// ([`Watcher::watch`]).
-    Watch(PathBuf, Option<u64>, Files),
+    /// Watch a file, with the time of its text on screen, the notes it transcludes, and whether
+    /// it's followed ([`Watcher::watch`]).
+    Watch(PathBuf, Option<u64>, Files, bool),
     Unwatch,
     Discard(Discarded),
     /// Read a followed file on from the text ada holds of it ([`read_on`]).
@@ -215,7 +215,9 @@ pub fn spawn_worker(
                         }
                     }
                 }
-                Job::Watch(path, mtime, embeds) => watcher.watch(path, mtime, embeds),
+                Job::Watch(path, mtime, embeds, followed) => {
+                    watcher.watch(path, mtime, embeds, followed);
+                }
                 Job::Unwatch => watcher.unwatch(),
                 Job::Discard(discarded) => drop(discarded),
                 Job::ReadOn(path, text) => {

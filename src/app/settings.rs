@@ -1224,6 +1224,7 @@ mod tests {
                 path: "t.md".into(),
                 mtime: None,
                 embeds: Vec::new(),
+                followed: false,
             }]
         );
 

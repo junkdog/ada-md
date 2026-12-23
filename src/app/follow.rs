@@ -856,7 +856,10 @@ mod tests {
         let state = &mut showing("app.log", &log(0..50), config);
         assert!(state.watch_cmd().is_none());
         let cmds = update(state, Msg::Tail);
-        assert!(cmds.iter().any(|c| matches!(c, Cmd::Watch { .. })));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::Watch { followed: true, .. }))
+        );
         assert!(state.following && state.live());
     }
 }

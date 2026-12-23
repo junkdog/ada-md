@@ -1,6 +1,8 @@
 //! Live reload (ADR-26): posts `FileChanged` when the open file changes on disk. It waits on
 //! the system for the file's directory, inotify on Linux and `ReadDirectoryChangesW` on Windows,
-//! so a save shows within the time a reload takes, and an idle ada doesn't wake at all.
+//! so a save shows within the time a reload takes, and an idle ada doesn't wake at all. A file
+//! that is written to without a pause shows a few times a second when it's followed, else once a
+//! second (RLD-011).
 //! Elsewhere, on a network filesystem, or when the system's watch fails, it `stat`s the file
 //! every second (ADR-14). The notes a note transcludes (OBS-007) are `stat`ed every second
 //! beside it, whichever way it is watched.
@@ -9,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
+#[cfg(any(target_os = "linux", windows, test))]
+use std::time::Instant;
 
 use super::Msg;
 use crate::images::mtime_of;
@@ -46,8 +50,18 @@ impl Watcher {
     /// note's beside it. A file already past it is posted at once, as the poll's first look
     /// would: it changed while live reload was off, or between its read and the watch. The
     /// system's watch is set before the file is looked at, so no write falls between the two,
-    /// however long after the read this runs (RLD-008).
-    pub fn watch(&mut self, path: PathBuf, mut mtime: Option<u64>, mut embeds: Files) {
+    /// however long after the read this runs (RLD-008). A `followed` file waits less for its
+    /// writes to pause (RLD-011).
+    pub fn watch(
+        &mut self,
+        path: PathBuf,
+        mut mtime: Option<u64>,
+        mut embeds: Files,
+        followed: bool,
+    ) {
+        // the poll never waits for a pause
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = followed;
         for (note, known) in &mut embeds {
             if !post_if_changed(note, known, &self.tx) {
                 return;
@@ -60,7 +74,7 @@ impl Watcher {
                 .native
                 .get_or_insert_with(|| Native::spawn(tx.clone()).ok());
             if let Some(native) = native {
-                if native.watch(&path, mtime) {
+                if native.watch(&path, mtime, Wait::longest(followed)) {
                     self.poll(embeds);
                     return;
                 }
@@ -101,6 +115,58 @@ impl Watcher {
 
 /// How often the polling thread looks at the file (ADR-14).
 const POLL_EVERY: Duration = Duration::from_secs(1);
+
+/// How long a file has to stay quiet after a write that may not be its last, so that a save in
+/// several writes isn't read half done.
+#[cfg(any(target_os = "linux", windows, test))]
+const SETTLE: Duration = Duration::from_millis(50);
+
+/// The longest a followed file's writes wait for that quiet (RLD-011): a busy log has none.
+#[cfg(any(target_os = "linux", windows, test))]
+const FOLLOWED_WAIT: Duration = Duration::from_millis(250);
+
+/// The wait of a file that was written to and may be written to again: until it has been quiet
+/// for [`SETTLE`], or at the latest some time after the first of its writes not posted yet.
+#[cfg(any(target_os = "linux", windows, test))]
+#[derive(Default)]
+struct Wait {
+    /// The first of those writes, and when the wait is over.
+    since: Option<(Instant, Instant)>,
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+impl Wait {
+    /// The longest wait for a file, `followed` or not: any other shows within the time the poll
+    /// takes to see it.
+    fn longest(followed: bool) -> Duration {
+        match followed {
+            true => FOLLOWED_WAIT,
+            false => POLL_EVERY,
+        }
+    }
+
+    /// The file was written to at `now`.
+    fn wrote(&mut self, now: Instant, longest: Duration) {
+        let first = self.since.map_or(now, |(first, _)| first);
+        self.since = Some((first, (now + SETTLE).min(first + longest)));
+    }
+
+    /// How long is left of it at `now`; `None` when nothing waits.
+    fn left(&self, now: Instant) -> Option<Duration> {
+        self.since
+            .map(|(_, due)| due.saturating_duration_since(now))
+    }
+
+    /// Whether it's over at `now`; the next write then starts another.
+    fn over(&mut self, now: Instant) -> bool {
+        self.since.take_if(|(_, due)| now >= *due).is_some()
+    }
+
+    /// Nothing waits any more.
+    fn clear(&mut self) {
+        self.since = None;
+    }
+}
 
 /// Start the polling thread: once it has files, it `stat`s them every second and posts
 /// `FileChanged` when one's modification time moves. Without any, it sleeps in `recv()`.
@@ -206,11 +272,7 @@ mod inotify {
     use rustix::fs::inotify::{self, CreateFlags, ReadFlags, Reader, WatchFlags};
     use rustix::io::Errno;
 
-    use super::{Msg, post_if_changed};
-
-    /// How long a file has to stay quiet after a write that didn't close it. A writer that
-    /// closes the file, or renames a new one into place, is done at once.
-    const SETTLE: Duration = Duration::from_millis(50);
+    use super::{Msg, Wait, post_if_changed};
 
     /// Filesystems whose files can change on another machine, which inotify never hears of:
     /// NFS, SMB (three kinds), FUSE, 9p, Ceph and AFS. Their files are polled.
@@ -226,13 +288,14 @@ mod inotify {
         0x6b41_4653,
     ];
 
-    /// The file being watched: its directory's watch, its name in it, and the time of the
-    /// text on screen.
+    /// The file being watched: its directory's watch, its name in it, the time of the text on
+    /// screen, and the longest its writes wait for a pause.
     struct Target {
         wd: i32,
         name: OsString,
         path: PathBuf,
         known: Option<u64>,
+        longest: Duration,
     }
 
     /// The inotify instance, shared with the thread that reads it.
@@ -254,8 +317,8 @@ mod inotify {
         /// Watch `path` through its directory, which sees editors that save by writing a new
         /// file and renaming it over the old one; then post it if it's past `mtime` already.
         /// The kernel walks the directory's cached entries to set a watch (RLD-008). False when
-        /// inotify can't do it.
-        pub fn watch(&self, path: &Path, mtime: Option<u64>) -> bool {
+        /// inotify can't do it. Its writes are posted `longest` after the first at the latest.
+        pub fn watch(&self, path: &Path, mtime: Option<u64>, longest: Duration) -> bool {
             // through symlinks, to the directory the writes land in
             let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
             let Some(name) = real.file_name() else {
@@ -282,6 +345,7 @@ mod inotify {
                 name: name.to_owned(),
                 path: path.to_owned(),
                 known: mtime,
+                longest,
             };
             let old = {
                 // the reading thread waits for the time posted here, so it posts none twice
@@ -309,14 +373,14 @@ mod inotify {
     }
 
     /// The reading thread: sleeps until the directory has events, and posts `FileChanged` for
-    /// the target's once it's done being written. Returns when the app is gone or inotify fails.
+    /// the target's: at once when its writer closed it or renamed a new one into place, else
+    /// when the wait for its writes is over. Returns when the app is gone or inotify fails.
     fn read(fd: &OwnedFd, target: &Mutex<Option<Target>>, tx: &Sender<Msg>) {
         let mut buf = [MaybeUninit::uninit(); 4096];
-        // when a write that left the file open has settled
-        let mut due: Option<Instant> = None;
+        // for a write that left the file open
+        let mut wait = Wait::default();
         loop {
-            let timeout = due.map(|d| {
-                let left = d.saturating_duration_since(Instant::now());
+            let timeout = wait.left(Instant::now()).map(|left| {
                 Timespec::try_from(left).unwrap_or(Timespec {
                     tv_sec: 0,
                     tv_nsec: 0,
@@ -326,7 +390,8 @@ mod inotify {
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(_) => return,
             }
-            let (mut done, mut writing) = (false, false);
+            // done being written, and written to since, with the longest wait for that
+            let (mut done, mut writing) = (false, None);
             {
                 let target = lock(target);
                 let mut events = Reader::new(fd, &mut buf);
@@ -349,20 +414,20 @@ mod inotify {
                         .events()
                         .intersects(ReadFlags::CLOSE_WRITE | ReadFlags::MOVED_TO)
                     {
-                        (done, writing) = (true, false);
+                        (done, writing) = (true, None);
                     } else {
-                        writing = true;
+                        writing = Some(t.longest);
                     }
                 }
             }
-            if writing {
-                due = Some(Instant::now() + SETTLE);
-            } else if due.is_some_and(|d| Instant::now() >= d) {
-                (done, due) = (true, None);
-            } else if done {
-                due = None;
-            }
+            let now = Instant::now();
             if done {
+                wait.clear();
+            }
+            if let Some(longest) = writing {
+                wait.wrote(now, longest);
+            }
+            if wait.over(now) || done {
                 let mut target = lock(target);
                 if let Some(t) = target.as_mut()
                     && !post_if_changed(&t.path, &mut t.known, tx)
@@ -376,7 +441,7 @@ mod inotify {
 
 /// Windows' inotify: `ReadDirectoryChangesW` on the file's directory, read overlapped by a
 /// thread that also waits for the next file to watch. The system has no `CLOSE_WRITE`: every
-/// write settles first, and only a rename into place is done at once.
+/// write waits for a pause ([`Wait`]), and only a rename into place is done at once.
 #[cfg(windows)]
 mod read_changes {
     use std::fs;
@@ -403,19 +468,16 @@ mod read_changes {
         CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects,
     };
 
-    use super::{Msg, notified, post_if_changed};
+    use super::{Msg, Wait, notified, post_if_changed};
 
-    /// How long a file has to stay quiet after a write. A file renamed into place is done at
-    /// once.
-    const SETTLE: Duration = Duration::from_millis(50);
-
-    /// The file being watched: its directory, its name there in lowercase, and the time of
-    /// the text on screen.
+    /// The file being watched: its directory, its name there in lowercase, the time of the
+    /// text on screen, and the longest its writes wait for a pause.
     struct Target {
         dir: PathBuf,
         name: String,
         path: PathBuf,
         known: Option<u64>,
+        longest: Duration,
     }
 
     /// What the reading thread is told; each `Watch` is answered, true when it's watched.
@@ -452,8 +514,9 @@ mod read_changes {
         }
 
         /// Watch `path` through its directory, which sees editors that save by writing a new
-        /// file and renaming it over the old one. False when the system can't do it.
-        pub fn watch(&self, path: &Path, mtime: Option<u64>) -> bool {
+        /// file and renaming it over the old one. False when the system can't do it. Its writes
+        /// are posted `longest` after the first at the latest.
+        pub fn watch(&self, path: &Path, mtime: Option<u64>, longest: Duration) -> bool {
             // through symlinks, to the directory the writes land in
             let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
             let Some(name) = real.file_name() else {
@@ -471,6 +534,7 @@ mod read_changes {
                 name: name.to_string_lossy().to_lowercase(),
                 path: path.to_owned(),
                 known: mtime,
+                longest,
             };
             self.send(Cmd::Watch(target)) && self.acks.recv().unwrap_or(false)
         }
@@ -660,15 +724,15 @@ mod read_changes {
     }
 
     /// The reading thread: sleeps until it's told something or the directory changes, and
-    /// posts `FileChanged` for the target's changes once they settle. Returns when told to
-    /// quit, or when the app is gone.
+    /// posts `FileChanged` for the target's changes: at once for a new file renamed into place,
+    /// else when the wait for its writes is over. Returns when told to quit, or when the app is
+    /// gone.
     fn read(cmds: &Receiver<Cmd>, acks: &Sender<bool>, wake: &Event, tx: &Sender<Msg>) {
         let mut open: Option<(Dir, Target)> = None;
-        // when a write has settled
-        let mut due: Option<Instant> = None;
+        // for a write
+        let mut wait = Wait::default();
         loop {
-            let ms = due.map_or(INFINITE, |d| {
-                let left = d.saturating_duration_since(Instant::now());
+            let ms = wait.left(Instant::now()).map_or(INFINITE, |left| {
                 u32::try_from(left.as_millis()).unwrap_or(INFINITE - 1)
             });
             let (handles, count) = match &open {
@@ -683,7 +747,7 @@ mod read_changes {
                 WAIT_OBJECT_0 => loop {
                     match cmds.try_recv() {
                         Ok(Cmd::Watch(mut target)) => {
-                            due = None;
+                            wait.clear();
                             // the same directory keeps its read
                             let dir = match open.take() {
                                 Some((dir, _)) if dir.path == target.dir => Some(dir),
@@ -699,29 +763,38 @@ mod read_changes {
                                 return;
                             }
                         }
-                        Ok(Cmd::Stop) => (open, due) = (None, None),
+                        Ok(Cmd::Stop) => {
+                            open = None;
+                            wait.clear();
+                        }
                         Ok(Cmd::Quit) | Err(TryRecvError::Disconnected) => return,
                         Err(TryRecvError::Empty) => break,
                     }
                 },
-                WAIT_TIMEOUT => (done, due) = (true, None),
+                // over, or less than a millisecond short of it
+                WAIT_TIMEOUT => done = true,
                 _ if woke == WAIT_OBJECT_0 + 1 => {
                     let Some((dir, target)) = open.as_mut() else {
                         continue;
                     };
                     match dir.changes(&target.name) {
                         Some(seen) => (done, writing) = seen,
-                        None => (open, due) = (None, None),
+                        None => {
+                            open = None;
+                            wait.clear();
+                        }
                     }
                 }
                 _ => return,
             }
-            if writing {
-                due = Some(Instant::now() + SETTLE);
-            } else if done {
-                due = None;
+            let now = Instant::now();
+            if done {
+                wait.clear();
             }
-            if done
+            if writing && let Some((_, t)) = &open {
+                wait.wrote(now, t.longest);
+            }
+            if (wait.over(now) || done)
                 && let Some((_, t)) = open.as_mut()
                 && !post_if_changed(&t.path, &mut t.known, tx)
             {
@@ -776,6 +849,58 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// RLD-011: writes wait for a pause, but no longer than the first of them allows.
+    #[test]
+    fn a_wait_ends_with_a_pause_or_at_its_longest() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut wait = Wait::default();
+        assert!(wait.left(at(0)).is_none() && !wait.over(at(0)));
+        // two writes, then a pause
+        let longest = Wait::longest(true);
+        wait.wrote(at(0), longest);
+        wait.wrote(at(30), longest);
+        assert!(!wait.over(at(79)));
+        assert_eq!(wait.left(at(70)), Some(Duration::from_millis(10)));
+        assert!(wait.over(at(80)) && !wait.over(at(80)), "once");
+        // one every 20 ms: over a few times a second, sooner for a followed file
+        let mut busy = |followed| {
+            wait.clear();
+            (1000..4000)
+                .step_by(20)
+                .filter(|&ms| {
+                    wait.wrote(at(ms), Wait::longest(followed));
+                    wait.over(at(ms))
+                })
+                .count()
+        };
+        assert_eq!((busy(true), busy(false)), (10, 2));
+    }
+
+    /// RLD-011: a followed file that is written to all the time, its writer never closing it, is
+    /// posted meanwhile.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_busy_followed_file_is_reported_while_written() {
+        use std::io::Write;
+
+        let dir = temp_dir("busy");
+        let path = dir.join("w.log");
+        let mut file = fs::File::create(&path).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut watcher = Watcher::new(tx);
+        watcher.watch(path.clone(), mtime_of(&path), Vec::new(), true);
+        let start = Instant::now();
+        let mut posted = None;
+        while posted.is_none() && start.elapsed() < Duration::from_secs(10) {
+            file.write_all(b"x\n").unwrap();
+            posted = next(&rx, Duration::from_millis(5));
+        }
+        assert!(matches!(posted, Some(Msg::FileChanged { path: p, .. }) if p == path));
+        drop((watcher, file));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The writes, each seen in well under the poll's second.
     #[cfg(any(target_os = "linux", windows))]
     #[test]
@@ -788,7 +913,7 @@ mod tests {
         fs::write(&path, "a").unwrap();
         let (tx, rx) = mpsc::channel();
         let mut watcher = Watcher::new(tx);
-        watcher.watch(path.clone(), mtime_of(&path), Vec::new());
+        watcher.watch(path.clone(), mtime_of(&path), Vec::new(), false);
         assert!(watcher.poll.is_none(), "the system watches it");
         let soon = Duration::from_millis(400);
         // nothing happened yet
@@ -820,7 +945,7 @@ mod tests {
         assert_eq!(next(&rx, Duration::from_millis(200)), None);
 
         // until it's the one watched; the old one then says nothing
-        watcher.watch(other.clone(), mtime_of(&other), Vec::new());
+        watcher.watch(other.clone(), mtime_of(&other), Vec::new(), false);
         thread::sleep(Duration::from_millis(5));
         fs::write(&path, "e").unwrap();
         assert_eq!(next(&rx, Duration::from_millis(200)), None);
@@ -832,7 +957,7 @@ mod tests {
         fs::create_dir_all(&sub).unwrap();
         let deeper = sub.join("z.md");
         fs::write(&deeper, "a").unwrap();
-        watcher.watch(deeper.clone(), mtime_of(&deeper), Vec::new());
+        watcher.watch(deeper.clone(), mtime_of(&deeper), Vec::new(), false);
         thread::sleep(Duration::from_millis(5));
         fs::write(&other, "z").unwrap();
         assert_eq!(next(&rx, Duration::from_millis(200)), None);
@@ -856,7 +981,7 @@ mod tests {
         fs::write(&path, "a").unwrap();
         let (tx, rx) = mpsc::channel();
         let mut watcher = Watcher::new(tx);
-        watcher.watch(path.clone(), Some(1), Vec::new());
+        watcher.watch(path.clone(), Some(1), Vec::new(), false);
         assert_eq!(rx.try_recv().ok(), Some(changed(&path)), "posted at once");
         // the time it posted is the one known: the next write is posted, once
         thread::sleep(Duration::from_millis(5));
@@ -869,7 +994,7 @@ mod tests {
         fs::write(&path, "c").unwrap();
         assert_eq!(next(&rx, Duration::from_millis(400)), None, "not watched");
         // watched again, from the time on screen: the write meanwhile is posted
-        watcher.watch(path.clone(), Some(1), Vec::new());
+        watcher.watch(path.clone(), Some(1), Vec::new(), false);
         assert_eq!(rx.try_recv().ok(), Some(changed(&path)));
         drop(watcher);
         fs::remove_dir_all(&dir).unwrap();
@@ -932,7 +1057,7 @@ mod tests {
         std::os::unix::fs::symlink(&file, &link).unwrap();
         let (tx, rx) = mpsc::channel();
         let mut watcher = Watcher::new(tx);
-        watcher.watch(link.clone(), mtime_of(&link), Vec::new());
+        watcher.watch(link.clone(), mtime_of(&link), Vec::new(), false);
         thread::sleep(Duration::from_millis(5));
         fs::write(&file, "b").unwrap();
         assert_eq!(

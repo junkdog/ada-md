@@ -219,7 +219,8 @@ impl Followed {
         let file = File::open(path)?;
         let (tx, changes) = mpsc::channel();
         let mut watcher = Watcher::new(tx);
-        watcher.watch(path.to_owned(), crate::images::mtime_of(path), Vec::new());
+        let mtime = crate::images::mtime_of(path);
+        watcher.watch(path.to_owned(), mtime, Vec::new(), true);
         Ok(Followed {
             path: path.to_owned(),
             id: id(&file),

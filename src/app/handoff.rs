@@ -24,6 +24,7 @@ impl State {
             path: doc.source.file()?.to_path_buf(),
             mtime: doc.mtime,
             embeds: doc.embeds.files(),
+            followed: self.follows(doc),
         })
     }
 
@@ -245,6 +246,7 @@ mod tests {
             path: "a.md".into(),
             mtime: Some(5),
             embeds: vec![("notes/other.md".into(), Some(7))],
+            followed: false,
         }));
         // the note at the time it was read says nothing; a newer one reads the host again
         let changed = |mtime| Msg::FileChanged {
@@ -281,6 +283,7 @@ mod tests {
             path: "a.md".into(),
             mtime: Some(5),
             embeds: Vec::new(),
+            followed: false,
         }));
 
         for (live_reload, watched) in [(LiveReload::Notify, true), (LiveReload::Off, false)] {

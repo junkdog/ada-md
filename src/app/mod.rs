@@ -552,11 +552,13 @@ pub enum Cmd {
     Mouse(bool),
     /// Watch `path` for changes, through inotify or by polling its modification time (ADR-26),
     /// and by polling, `embeds`, the notes it transcludes (OBS-007). Replaces the files watched
-    /// before. The loader sets it (RLD-008).
+    /// before. The loader sets it (RLD-008). A `followed` file shows sooner while it is
+    /// written to without a pause (RLD-011).
     Watch {
         path: PathBuf,
         mtime: Option<u64>,
         embeds: Vec<(PathBuf, Option<u64>)>,
+        followed: bool,
     },
     /// Stop watching, with live reload turned off.
     Unwatch,
@@ -5872,6 +5874,7 @@ mod tests {
                     path: "a.md".into(),
                     mtime: None,
                     embeds: Vec::new(),
+                    followed: false,
                 }
             ]
         );

@@ -260,9 +260,10 @@ impl Effects {
                 path,
                 mtime,
                 embeds,
+                followed,
             } => {
                 self.watched = Some((path.clone(), file_id(&path)));
-                self.hand_over(load::Job::Watch(path, mtime, embeds));
+                self.hand_over(load::Job::Watch(path, mtime, embeds, followed));
                 None
             }
             Cmd::Unwatch => {
@@ -1491,6 +1492,7 @@ mod tests {
             path: path.clone(),
             mtime: Some(1),
             embeds: Vec::new(),
+            followed: false,
         };
         assert!(effects.run(watch).is_none());
         assert!(effects.run(discard()).is_none());
