@@ -8,6 +8,7 @@ use std::borrow::Cow;
 
 use unicode_width::UnicodeWidthStr;
 
+use super::find::Place;
 use super::{Cmd, Dir, Document, Listing, OutlineEntry, State};
 use crate::doc::TableId;
 use crate::layout::{LayoutParams, Sort};
@@ -53,9 +54,9 @@ impl State {
         let entry = |id: u32, text: String, dest: Option<String>| OutlineEntry {
             id,
             level: 0,
-            row: 0,
+            place: Place::Row(0),
             text: Cow::Owned(text),
-            dest,
+            dest: dest.map(Cow::Owned),
             broken: false,
         };
         let names: Vec<String> = (0..table.column_count())

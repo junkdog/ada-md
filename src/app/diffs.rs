@@ -4,7 +4,6 @@
 
 use crate::doc::{CodeLink, Doc, ImageSize, LinkId, LinkKind, LinkRef, code_lines, more_lines};
 use crate::git::{Change, Run};
-use crate::layout::Layout;
 
 /// A file in a diff, or a commit in `git log -p`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,19 +162,6 @@ pub fn files(text: &str) -> Vec<DiffFile> {
         }
     }
     found
-}
-
-/// The rows `files` start on in `layout`, `None` past its end.
-pub fn rows(layout: &Layout, files: &[DiffFile]) -> Vec<Option<u32>> {
-    rows_of(layout, files.iter().map(|f| f.line))
-}
-
-/// The rows `lines` (from 1, ascending) start on in `layout`, `None` past its end: a diff's
-/// files, a man page's sections (X-188). Both are whole files, whose rows are told from the line.
-pub fn rows_of(layout: &Layout, lines: impl IntoIterator<Item = u32>) -> Vec<Option<u32>> {
-    (lines.into_iter())
-        .map(|line| layout.row_for_line(line))
-        .collect()
 }
 
 /// The hash of a `commit <hash>` line, as `git log` writes it, decorations after it.

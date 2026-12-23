@@ -3,9 +3,11 @@
 //! so recordings replay them exactly.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 
 use ada_hex::view::To;
 
+use super::symbols::Symbol;
 use super::{Cmd, Dir, Document, Growth, Input, State};
 use crate::doc::{BlockKind, LinkId, LinkKind, TableId, UnitId};
 use crate::layout::{Cut, Layout, RowKind};
@@ -164,33 +166,52 @@ pub struct OutlineEntry<'a> {
     pub id: u32,
     /// The heading level; 0 for links.
     pub level: u8,
-    pub row: u32,
+    pub(super) place: Place,
     pub text: Cow<'a, str>,
     /// Where a link leads, as written, unless the text already says so; how a diff's file
     /// changed; what a source file's definition defines (`fn`, `struct`).
-    pub dest: Option<String>,
+    pub dest: Option<Cow<'a, str>>,
     pub broken: bool,
 }
 
-impl OutlineEntry<'_> {
-    fn matches(&self, filter: &str) -> bool {
-        match &self.dest {
-            Some(dest) => matches_filter(&format!("{} {dest}", self.text), filter),
-            None => matches_filter(&self.text, filter),
-        }
-    }
+/// Where an entry of the outline is. A frame shows no entry's, so a whole file's, whose rows are
+/// told from its text, are left to be sought for the entries asked about (PGR-017).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    Row(u32),
+    /// The first row of this line of a whole file, from 1.
+    Line(u32),
 }
 
-/// Every word of `filter` occurs in `text`. Smart-case, as search is: ignoring case unless
-/// `filter` has an uppercase letter.
-fn matches_filter(text: &str, filter: &str) -> bool {
-    if filter.chars().any(char::is_uppercase) {
-        return filter.split_whitespace().all(|w| text.contains(w));
+/// What is typed to filter the outline by: every word of it occurs in an entry's text or its
+/// destination. Smart-case, as search is: ignoring case unless it has an uppercase letter.
+struct Filter {
+    words: Vec<String>,
+    any_case: bool,
+}
+
+impl Filter {
+    fn new(typed: &str) -> Self {
+        let any_case = !typed.chars().any(char::is_uppercase);
+        let word = |w: &str| match any_case {
+            true => w.to_lowercase(),
+            false => w.to_owned(),
+        };
+        Self {
+            words: typed.split_whitespace().map(word).collect(),
+            any_case,
+        }
     }
-    let text = text.to_lowercase();
-    filter
-        .split_whitespace()
-        .all(|w| text.contains(&w.to_lowercase()))
+
+    fn takes(&self, text: &str, dest: Option<&str>) -> bool {
+        let read = |s| match self.any_case {
+            true => Cow::Owned(str::to_lowercase(s)),
+            false => Cow::Borrowed(s),
+        };
+        let (text, dest) = (read(text), dest.map(read));
+        (self.words.iter())
+            .all(|w| text.contains(w) || dest.as_ref().is_some_and(|d| d.contains(w)))
+    }
 }
 
 /// The lines a view lists (ACT-006): its tree's, by depth, and its parts' headings.
@@ -198,12 +219,11 @@ fn view_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
     let listed = doc.doc.view.iter().flat_map(|v| &v.outline);
     (listed.enumerate())
         .filter_map(|(i, listed)| {
-            let (row, text) = view_line(doc, listed.line)?;
             Some(OutlineEntry {
                 id: i as u32,
                 level: u8::try_from(listed.level.saturating_add(1)).unwrap_or(u8::MAX),
-                row,
-                text: Cow::Borrowed(text.get(listed.start as usize..)?),
+                place: Place::Line(listed.line.checked_add(1)?),
+                text: Cow::Borrowed(view_line(doc, listed.line)?.get(listed.start as usize..)?),
                 dest: None,
                 broken: false,
             })
@@ -211,14 +231,13 @@ fn view_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
         .collect()
 }
 
-/// The row and the text of a view's line `line`, from 0.
-fn view_line(doc: &Document, line: u32) -> Option<(u32, &str)> {
+/// The text of a view's line `line`, from 0.
+fn view_line(doc: &Document, line: u32) -> Option<&str> {
     let BlockKind::Code(code) = &doc.doc.blocks.first()?.kind else {
         return None;
     };
     let start = *doc.doc.line_starts.get(line as usize)?;
-    let text = code.text.get(start as usize..)?.split('\n').next()?;
-    Some((doc.layout.row_for_line(line.checked_add(1)?)?, text))
+    code.text.get(start as usize..)?.split('\n').next()
 }
 
 /// A view's links from its tree, with the text of each and the bytes it leads to (ACT-006): not
@@ -231,13 +250,13 @@ fn view_links(doc: &Document) -> Vec<OutlineEntry<'_>> {
     let links = doc.doc.code_links.iter().filter(|l| to_bytes(l.link));
     links
         .filter_map(|l| {
-            let (row, text) = view_line(doc, l.line)?;
+            let text = view_line(doc, l.line)?;
             Some(OutlineEntry {
                 id: l.link,
                 level: 0,
-                row,
+                place: Place::Line(l.line.checked_add(1)?),
                 text: Cow::Borrowed(text.get(l.start as usize..l.end as usize)?),
-                dest: Some(super::nav::written_dest(&doc.doc, l.link)),
+                dest: Some(Cow::Owned(super::nav::written_dest(&doc.doc, l.link))),
                 broken: false,
             })
         })
@@ -265,7 +284,7 @@ pub(super) fn link_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
                 entries.push(OutlineEntry {
                     id: hit.link,
                     level: 0,
-                    row: hit.row,
+                    place: Place::Row(hit.row),
                     text: Cow::Owned(String::new()),
                     dest: None,
                     broken: doc.is_broken(hit.link),
@@ -297,7 +316,7 @@ pub(super) fn link_entries(doc: &Document) -> Vec<OutlineEntry<'_>> {
         if text.is_empty() {
             entry.text = Cow::Owned(written);
         } else {
-            entry.dest = (text != *link.dest).then_some(written);
+            entry.dest = (text != *link.dest).then_some(Cow::Owned(written));
             entry.text = Cow::Owned(text);
         }
     }
@@ -820,76 +839,53 @@ impl State {
                 .map(|(i, t)| OutlineEntry {
                     id: i as u32,
                     level: 0,
-                    row: 0,
+                    place: Place::Row(0),
                     text: Cow::Borrowed(&t.name),
-                    dest: (outline.theme.as_ref() == Some(&t.name)).then(|| "current".to_owned()),
+                    dest: (outline.theme.as_ref() == Some(&t.name)).then(|| "current".into()),
                     broken: false,
                 })
                 .collect(),
             (_, None) => Vec::new(),
-            (Listing::Headings, Some(doc)) if doc.is_diff() => {
-                let files = doc.diff_files();
-                files
-                    .iter()
-                    .zip(super::diffs::rows(&doc.layout, files))
-                    .enumerate()
-                    .filter_map(|(i, (f, row))| {
-                        Some(OutlineEntry {
-                            id: i as u32,
-                            level: f.level,
-                            row: row?,
-                            text: Cow::Borrowed(&f.name),
-                            dest: f.note.clone(),
-                            broken: false,
-                        })
-                    })
-                    .collect()
-            }
+            (Listing::Headings, Some(doc)) if doc.is_diff() => (doc.diff_files().iter())
+                .enumerate()
+                .map(|(i, f)| OutlineEntry {
+                    id: i as u32,
+                    level: f.level,
+                    place: Place::Line(f.line),
+                    text: Cow::Borrowed(&f.name),
+                    dest: f.note.as_deref().map(Cow::Borrowed),
+                    broken: false,
+                })
+                .collect(),
             (Listing::Headings, Some(doc)) if doc.is_view() => view_entries(doc),
-            (Listing::Headings, Some(doc)) if doc.is_man_page() => {
-                let chapters = doc.chapters();
-                let rows = super::diffs::rows_of(&doc.layout, chapters.iter().map(|c| c.line));
-                chapters
-                    .iter()
-                    .zip(rows)
-                    .enumerate()
-                    .filter_map(|(i, (c, row))| {
-                        Some(OutlineEntry {
-                            id: i as u32,
-                            level: c.level,
-                            row: row?,
-                            text: Cow::Borrowed(&c.name),
-                            dest: None,
-                            broken: false,
-                        })
-                    })
-                    .collect()
-            }
-            (Listing::Headings, Some(doc)) if doc.is_source() => {
-                let symbols = doc.symbols();
-                let rows = super::diffs::rows_of(&doc.layout, symbols.iter().map(|s| s.line));
-                symbols
-                    .iter()
-                    .zip(rows)
-                    .enumerate()
-                    .filter_map(|(i, (s, row))| {
-                        Some(OutlineEntry {
-                            id: i as u32,
-                            level: s.level,
-                            row: row?,
-                            text: Cow::Borrowed(&s.name),
-                            dest: Some(s.kind.label().to_owned()),
-                            broken: false,
-                        })
-                    })
-                    .collect()
-            }
+            (Listing::Headings, Some(doc)) if doc.is_man_page() => (doc.chapters().iter())
+                .enumerate()
+                .map(|(i, c)| OutlineEntry {
+                    id: i as u32,
+                    level: c.level,
+                    place: Place::Line(c.line),
+                    text: Cow::Borrowed(&c.name),
+                    dest: None,
+                    broken: false,
+                })
+                .collect(),
+            (Listing::Headings, Some(doc)) if doc.is_source() => (doc.symbols().iter())
+                .enumerate()
+                .map(|(i, s)| OutlineEntry {
+                    id: i as u32,
+                    level: s.level,
+                    place: Place::Line(s.line),
+                    text: Cow::Borrowed(&s.name),
+                    dest: Some(Cow::Borrowed(s.kind.label())),
+                    broken: false,
+                })
+                .collect(),
             // a note without an H1 is headed by its properties' title (ADR-46), at the top
             (Listing::Headings, Some(doc)) => (doc.title())
                 .map(|title| OutlineEntry {
                     id: TITLE,
                     level: 1,
-                    row: 0,
+                    place: Place::Row(0),
                     text: Cow::Borrowed(title),
                     dest: None,
                     broken: false,
@@ -899,7 +895,7 @@ impl State {
                     Some(OutlineEntry {
                         id: h.anchor,
                         level: h.level,
-                        row: h.row,
+                        place: Place::Row(h.row),
                         text: Cow::Borrowed(&doc.doc.anchors.get(h.anchor as usize)?.text),
                         dest: None,
                         broken: false,
@@ -914,22 +910,50 @@ impl State {
 
     /// What the outline lists, filtered.
     pub fn outline_entries(&self) -> Vec<OutlineEntry<'_>> {
-        let filter = self.outline.as_ref().map_or("", |o| o.filter.text());
         let mut entries = self.outline_all();
-        entries.retain(|e| e.matches(filter));
+        self.filter_entries(&mut entries);
         entries
     }
 
-    /// The row each of a source file's definitions is jumped to at, by its id, its comment above
-    /// it (FEAT-036).
-    fn definition_tops(&self, doc: &Document) -> Vec<Option<u32>> {
-        let symbols = doc.symbols();
-        let rows = super::diffs::rows_of(&doc.layout, symbols.iter().map(|s| s.line));
-        let docs = super::diffs::rows_of(&doc.layout, symbols.iter().map(|s| s.doc));
-        rows.into_iter()
-            .zip(docs)
-            .map(|(row, above)| row.map(|row| self.context_top(row, above.unwrap_or(row))))
-            .collect()
+    /// Leave of `entries`, all the outline lists, those its filter takes.
+    pub fn filter_entries(&self, entries: &mut Vec<OutlineEntry<'_>>) {
+        let typed = self.outline.as_ref().map_or("", |o| o.filter.text());
+        let filter = Filter::new(typed);
+        if !filter.words.is_empty() {
+            entries.retain(|e| filter.takes(&e.text, e.dest.as_deref()));
+        }
+    }
+
+    /// The row `entry` of the outline is on.
+    pub(super) fn entry_row(&self, entry: &OutlineEntry<'_>) -> u32 {
+        match (entry.place, &self.doc) {
+            (Place::Row(row), _) => row,
+            (Place::Line(line), Some(doc)) => doc.layout.row_for_line(line).unwrap_or(0),
+            (Place::Line(_), None) => 0,
+        }
+    }
+
+    /// Whether an entry of the outline is above row `row`. A line's own row isn't sought, but the
+    /// first line that starts on `row` or below it, once for all of them.
+    fn above(&self, row: u32) -> impl Fn(&OutlineEntry<'_>) -> bool {
+        let first = LazyCell::new(move || {
+            let layout = &self.doc.as_ref()?.layout;
+            let line = layout.get_row(row)?.src.start;
+            let starts = layout.row_for_line(line) == Some(row);
+            Some(if starts { line } else { line + 1 })
+        });
+        move |entry| match entry.place {
+            Place::Row(at) => at < row,
+            Place::Line(line) => first.is_none_or(|first| line < first),
+        }
+    }
+
+    /// The row a source file's definition `symbol` is jumped to at, its comment above it
+    /// (FEAT-036).
+    fn definition_top(&self, doc: &Document, symbol: &Symbol) -> Option<u32> {
+        let row = doc.layout.row_for_line(symbol.line)?;
+        let above = doc.layout.row_for_line(symbol.doc).unwrap_or(row);
+        Some(self.context_top(row, above))
     }
 
     /// Where the outline of a source file's definitions opens: at the one picked last, if the
@@ -943,9 +967,10 @@ impl State {
         if picked.is_some() || self.scroll == 0 {
             return picked;
         }
-        let tops = self.definition_tops(doc);
+        let symbols = doc.symbols();
         entries.iter().rposition(|e| {
-            let top = tops.get(e.id as usize).copied().flatten();
+            let symbol = symbols.get(e.id as usize);
+            let top = symbol.and_then(|s| self.definition_top(doc, s));
             top.is_some_and(|top| top <= self.scroll)
         })
     }
@@ -966,12 +991,15 @@ impl State {
         let selected = match listing {
             Listing::Headings => match self.doc.as_ref().filter(|d| d.is_source()) {
                 Some(doc) => self.definition_open(doc, &entries),
-                None => entries.iter().rposition(|e| e.row <= scroll),
+                None => entries.iter().rposition(self.above(scroll + 1)),
             },
             Listing::Links => entries
                 .iter()
                 .position(|e| Some(e.id) == focus)
-                .or_else(|| entries.iter().position(|e| e.row >= scroll))
+                .or_else(|| {
+                    let above = self.above(scroll);
+                    entries.iter().position(|e| !above(e))
+                })
                 .or(entries.len().checked_sub(1)),
             Listing::Themes => entries.iter().position(|e| e.dest.is_some()),
             Listing::Columns(table) => {
@@ -1090,7 +1118,7 @@ impl State {
         let picked = self
             .outline_entries()
             .get(self.outline.as_ref().map_or(0, |o| o.selected))
-            .map(|e| (e.id, e.row));
+            .map(|e| (e.id, self.entry_row(e)));
         let (Some(outline), Some((id, row))) = (self.outline.take(), picked) else {
             return Vec::new();
         };
@@ -1128,13 +1156,21 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::matches_filter;
+    use super::Filter;
+
+    fn matches_filter(text: &str, filter: &str) -> bool {
+        Filter::new(filter).takes(text, None)
+    }
 
     #[test]
     fn outline_filters_by_words() {
         assert!(matches_filter("P4 · Links, history", "hist p4"));
         assert!(matches_filter("anything", ""));
         assert!(!matches_filter("P4 · Links", "search"));
+        // a word is in the text or in the destination, not across them
+        let link = |filter: &str| Filter::new(filter).takes("The Plan", Some("plan.md#Next"));
+        assert!(link("the next") && link("plan.md") && link("Plan Next"));
+        assert!(!link("planplan") && !link("Plan the"));
     }
 
     #[test]

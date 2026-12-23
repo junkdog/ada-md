@@ -324,13 +324,9 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
     // view's, on nearly all of its text, keep the colors of what they're on (ACT-006)
     if !doc.doc.code_links.is_empty() && !doc.is_view() {
         for &(y, r) in lines {
-            let first = layout.hits.partition_point(|h| h.row < r);
-            let mut hits = layout.hits[first..]
-                .iter()
-                .take_while(|h| h.row == r)
-                .peekable();
+            let hits = layout.hits_on(r..r + 1);
             // looked up once a row: a whole file's row is told from its text (LAY-018)
-            if hits.peek().is_none() || !matches!(layout.row(r).kind, RowKind::Code { .. }) {
+            if hits.is_empty() || !matches!(layout.row(r).kind, RowKind::Code { .. }) {
                 continue;
             }
             for hit in hits {
@@ -371,7 +367,8 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
     }
     if let Some(focus) = state.visible_focus() {
         for &(y, r) in lines {
-            for hit in layout.hits.iter().filter(|h| h.row == r && h.link == focus) {
+            let hits = layout.hits_on(r..r + 1).iter();
+            for hit in hits.filter(|h| h.link == focus) {
                 patch(
                     buf,
                     y,

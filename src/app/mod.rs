@@ -1940,17 +1940,21 @@ impl State {
             return false;
         };
         let files = doc.diff_files();
-        let rows = diffs::rows(&doc.layout, files).into_iter().flatten();
+        let row = |f: &diffs::DiffFile| doc.layout.row_for_line(f.line);
         // near the end, the files past the last screen are on it: no jump moves to them
         let max = self.max_scroll();
+        // sought, as they come by row: a long `git log -p` has thousands of them (PGR-017)
         let target = match dir {
-            Dir::Next => rows
-                .into_iter()
-                .map(|r| r.min(max))
-                .find(|&r| r > self.scroll),
-            Dir::Prev => rows.into_iter().rev().find(|&r| r < self.scroll),
+            Dir::Next => {
+                let passed = |f: &_| row(f).is_some_and(|r| r.min(max) <= self.scroll);
+                files.get(files.partition_point(passed))
+            }
+            Dir::Prev => {
+                let above = |f: &_| row(f).is_some_and(|r| r < self.scroll);
+                files[..files.partition_point(above)].last()
+            }
         };
-        match target {
+        match target.and_then(row) {
             Some(row) => self.scroll = row.min(max),
             None if files.is_empty() => self.status = Some("no files to jump to".into()),
             None => {
@@ -5179,6 +5183,124 @@ mod tests {
         assert_eq!(state.status.as_deref(), Some("no more files below"));
     }
 
+    /// PGR-017: from every row, `n`, `N` and `o` in a diff seek what a walk over all its files
+    /// finds, its lines wrapped or not.
+    #[test]
+    fn a_diffs_files_are_sought_as_a_walk_finds_them() {
+        let body: String = (1..=9)
+            .map(|i| format!(" {}\n", "word ".repeat(i * 4)))
+            .collect();
+        let file = |i: u32| {
+            format!("diff --git a/{i} b/{i}\n--- a/{i}\n+++ b/{i}\n@@ -1,9 +1,9 @@\n{body}")
+        };
+        let text: String = (0..5)
+            .map(|i| {
+                format!(
+                    "commit {i}123abcd\n\n    Subject {i}\n\n{}{}",
+                    file(i),
+                    file(i + 9)
+                )
+            })
+            .collect();
+        let mut state = loaded("x", 40, 10);
+        load_at(&mut state, "x.diff", &text);
+        for wrap in [true, false] {
+            assert_eq!(state.code_wrap, wrap);
+            update(&mut state, Msg::OpenOutline);
+            let entries = state.outline_entries();
+            let rows: Vec<u32> = entries.iter().map(|e| state.entry_row(e)).collect();
+            assert_eq!(rows.len(), 15);
+            update(&mut state, Msg::OutlineClose);
+            let max = state.max_scroll();
+            for scroll in 0..=max {
+                let next = rows.iter().map(|&r| r.min(max)).find(|&r| r > scroll);
+                let prev = rows.iter().copied().rfind(|&r| r < scroll);
+                for (dir, to) in [(Dir::Next, next), (Dir::Prev, prev)] {
+                    state.scroll = scroll;
+                    update(&mut state, Msg::SearchNext { dir });
+                    assert_eq!(state.scroll, to.unwrap_or(scroll), "{dir:?} from {scroll}");
+                    assert_eq!(state.status.is_some(), to.is_none());
+                }
+                state.scroll = scroll;
+                update(&mut state, Msg::OpenOutline);
+                let at = rows.iter().rposition(|&r| r <= scroll).unwrap_or(0);
+                assert_eq!(
+                    state.outline.as_ref().unwrap().selected,
+                    at,
+                    "from {scroll}"
+                );
+                update(&mut state, Msg::OutlineClose);
+            }
+            update(&mut state, Msg::ToggleCodeWrap);
+        }
+    }
+
+    /// TRM-008: from every row, with any link focused or none, `Tab`, `S-Tab` and `l` seek what a
+    /// walk over all links finds: beside each other in a table's cells they wrap in turns, and its
+    /// header is pinned over some.
+    #[test]
+    fn links_are_sought_as_a_walk_finds_them() {
+        let mut md =
+            String::from("[top](#t)\n\n| [name of it](#a) | [value of it](#b) |\n|---|---|\n");
+        for i in 0..8 {
+            md.push_str(&format!(
+                "| [one {i} of these](#c{i}) | [another {i} of them](#d{i}) |\n"
+            ));
+        }
+        md.push_str(&"\ntext\n".repeat(9));
+        md.push_str("\n[a link that wraps](#e) and [end](#f)\n");
+        let mut state = loaded(&md, 24, 8);
+        let hits = state.doc.as_ref().unwrap().layout.hits.clone();
+        let mut stops: Vec<(u32, LinkId)> = Vec::new();
+        for h in &hits {
+            if stops.iter().all(|&(_, link)| link != h.link) {
+                stops.push((h.row, h.link));
+            }
+        }
+        let turns = |w: &[layout::Hit]| w[0].link == w[2].link && w[0].link != w[1].link;
+        assert!(
+            hits.windows(3).any(turns),
+            "no links wrap in turns: {hits:?}"
+        );
+        let links = || std::iter::once(None).chain(stops.iter().map(|&(_, link)| Some(link)));
+        let mut pinned = 0;
+        for scroll in 0..=state.max_scroll() {
+            for focus in links() {
+                state.scroll = scroll;
+                state.focus = focus;
+                pinned += u32::from(state.pinned().is_some());
+                let seen = |link| hits.iter().any(|h| h.link == link && state.visible(h.row));
+                let current = focus.filter(|&link| seen(link));
+                assert_eq!(state.visible_focus(), current, "{focus:?} from {scroll}");
+                let at = current.and_then(|f| stops.iter().position(|&(_, link)| link == f));
+                let bottom = scroll + state.viewport_height();
+                let next = match at {
+                    Some(i) => stops.get(i + 1),
+                    None => stops.iter().find(|s| state.visible(s.0) || s.0 >= bottom),
+                };
+                let prev = match at {
+                    Some(i) => stops[..i].last(),
+                    None => stops.iter().rfind(|s| state.visible(s.0) || s.0 < scroll),
+                };
+                let next = next.unwrap_or(&stops[0]).1;
+                let prev = prev.unwrap_or(&stops[stops.len() - 1]).1;
+                let listed = at.or_else(|| stops.iter().position(|s| s.0 >= scroll));
+                for (dir, to) in [(Dir::Next, next), (Dir::Prev, prev)] {
+                    (state.scroll, state.focus) = (scroll, focus);
+                    update(&mut state, Msg::FocusLink { dir });
+                    assert_eq!(state.focus, Some(to), "{dir:?} of {focus:?} from {scroll}");
+                    assert_eq!(state.visible_focus(), Some(to));
+                }
+                (state.scroll, state.focus) = (scroll, focus);
+                update(&mut state, Msg::OpenLinks);
+                let selected = state.outline.as_ref().unwrap().selected;
+                assert_eq!(selected, listed.unwrap_or(stops.len() - 1), "from {scroll}");
+                update(&mut state, Msg::OutlineClose);
+            }
+        }
+        assert!(pinned > 0, "no header was pinned");
+    }
+
     /// PGR-001, PGR-004: git output in its own colors, a word diff or a plain `git log`, goes
     /// from commit to commit and file to file as a diff ada colors does.
     #[test]
@@ -5250,7 +5372,7 @@ mod tests {
                 (2, "b.c".into(), Some("added · +1".into())),
             ]
         );
-        let b = state.outline_entries()[2].row;
+        let b = state.entry_row(&state.outline_entries()[2]);
         update(&mut state, Msg::OutlineMove { by: 2 });
         update(&mut state, Msg::OutlinePick);
         assert_eq!(state.scroll, b.min(state.max_scroll()));
@@ -5342,7 +5464,7 @@ mod tests {
                 (2, "Exit status:".into()),
             ]
         );
-        let sub = state.outline_entries()[2].row;
+        let sub = state.entry_row(&state.outline_entries()[2]);
         update(&mut state, Msg::OutlineMove { by: 2 });
         update(&mut state, Msg::OutlinePick);
         assert_eq!(state.scroll, sub.min(state.max_scroll()));
@@ -5379,7 +5501,13 @@ mod tests {
             state
                 .outline_entries()
                 .iter()
-                .map(|e| (e.level, e.text.to_string(), e.dest.clone()))
+                .map(|e| {
+                    (
+                        e.level,
+                        e.text.to_string(),
+                        e.dest.as_deref().map(str::to_owned),
+                    )
+                })
                 .collect()
         };
         assert_eq!(
@@ -5392,7 +5520,7 @@ mod tests {
                 (1, "main".into(), Some("fn".into())),
             ]
         );
-        let main = state.outline_entries()[4].row;
+        let main = state.entry_row(&state.outline_entries()[4]);
         update(&mut state, Msg::OutlineMove { by: 4 });
         update(&mut state, Msg::OutlinePick);
         assert_eq!(state.scroll, main.min(state.max_scroll()));

@@ -35,10 +35,7 @@ pub fn draw(buf: &mut Grid, area: Rect, state: &State) {
         return;
     };
     let theme = &state.theme;
-    let entries = state.outline_entries();
-    // Sized for every entry, not just the filtered ones, so the frame holds still while typing.
-    let all = state.outline_all();
-    let widest = all.iter().map(entry_width).max().unwrap_or(0);
+    let mut entries = state.outline_all();
     let diff = state
         .doc
         .as_ref()
@@ -55,12 +52,21 @@ pub fn draw(buf: &mut Grid, area: Rect, state: &State) {
         Listing::Themes => (MAX_WIDTH, "themes"),
         Listing::Columns(_) => (MAX_WIDTH, "sort by"),
     };
+    // Sized for every entry, not just the filtered ones, so the frame holds still while typing. A
+    // big file has thousands: they are built once a frame, and measured up to the widest shown.
+    let mut widest = 0;
+    for entry in &entries {
+        widest = entry_width(entry).max(widest);
+        if widest >= usize::from(max_width) {
+            break;
+        }
+    }
     // saturating: a heading or a count past u16::MAX would wrap
     let width = cells(widest)
         .saturating_add(4)
         .clamp(32, max_width)
         .min(area.width.saturating_sub(2));
-    let height = cells(all.len().max(1))
+    let height = cells(entries.len().max(1))
         .saturating_add(3)
         .min(area.height.saturating_sub(2));
     if width < 8 || height < 4 {
@@ -72,6 +78,7 @@ pub fn draw(buf: &mut Grid, area: Rect, state: &State) {
         width,
         height,
     };
+    state.filter_entries(&mut entries);
     // the border, with the title on top
     popup_frame(buf, rect, theme);
     let inner = usize::from(width - 2);

@@ -413,10 +413,9 @@ fn add_unseen(map: &SearchMap, layout: &Layout, rows: Range<u32>, units: &mut Ve
             _ => LinkId::MAX,
         };
         let links = &map.units[hidden..];
-        let first = layout.hits.partition_point(|h| h.row < rows.start);
         // the link before's, where the next one's is looked for from: they mostly come in order
         let mut at = 0;
-        for hit in layout.hits[first..].iter().take_while(|h| h.row < rows.end) {
+        for hit in layout.hits_on(rows) {
             at = layout::seek(links, at, |u| owner(u) < hit.link);
             if links.get(at).is_some_and(|u| owner(u) == hit.link) {
                 units.push((hidden + at) as UnitId);

@@ -551,6 +551,7 @@ pub struct Layout {
     /// [`Layout::block_row`] finds when a link is followed).
     pub anchor_rows: Vec<u32>,
     pub headings: Vec<HeadingRow>,
+    /// The links' cells, by row: [`Layout::hits_on`] finds some rows'.
     pub hits: Vec<Hit>,
     /// Search units → rows and columns, in screen order: by row, then column. Read them with
     /// [`Layout::seg`], which has a whole file's too.
@@ -627,6 +628,13 @@ impl Layout {
     /// whole, waits for [`lay_out_rest`].
     pub fn is_partial(&self) -> bool {
         self.rest.is_some()
+    }
+
+    /// The links' cells on the rows `rows`, sought in [`Layout::hits`].
+    pub fn hits_on(&self, rows: Range<u32>) -> &[Hit] {
+        let from = self.hits.partition_point(|h| h.row < rows.start);
+        let hits = &self.hits[from..];
+        &hits[..hits.partition_point(|h| h.row < rows.end)]
     }
 
     /// The columns `hit` shows in, the code shifted `code_x` columns sideways: a link in a line

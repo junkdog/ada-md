@@ -18,6 +18,7 @@ use super::{Cmd, Dir, Discarded, Document, Loaded, Prepared, ScrollAnchor, State
 use crate::doc::{AnchorId, AnchorKind, BlockKind, Doc, LineRange, LinkId, LinkKind};
 use crate::filetype::FileType;
 use crate::git::{Change, LineMarks, Moved};
+use crate::layout::Hit;
 use crate::links::{self, LocalTarget, Resolved, Target};
 use crate::source::{self, Source};
 use crate::text::Text;
@@ -350,6 +351,40 @@ pub(super) fn resolve_cmd(doc: &Document) -> Option<Cmd> {
     })
 }
 
+/// Where `Tab` stops: each link shown, at the first of its hits.
+struct Stops<'a> {
+    doc: &'a Document,
+    /// Whether each of the layout's hits is its link's first.
+    firsts: Vec<bool>,
+}
+
+impl<'a> Stops<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let mut seen = vec![false; doc.doc.links.len()];
+        let first =
+            |h: &Hit| (seen.get_mut(h.link as usize)).is_some_and(|s| !mem::replace(s, true));
+        let firsts = doc.layout.hits.iter().map(first).collect();
+        Self { doc, firsts }
+    }
+
+    /// Whether `Tab` stops at hit `i`, on a row `on` takes. Whether its link shows is asked last, of
+    /// the few hits looked at: that reads the link, and a view has one for nearly every item.
+    fn at(&self, i: usize, on: impl Fn(u32) -> bool) -> bool {
+        let hit = &self.doc.layout.hits[i];
+        self.firsts[i] && on(hit.row) && self.doc.shows(hit.link)
+    }
+
+    /// The first stop from hit `from` on, on a row `on` takes.
+    fn first(&self, from: usize, on: impl Fn(u32) -> bool) -> Option<usize> {
+        (from..self.firsts.len()).find(|&i| self.at(i, &on))
+    }
+
+    /// The last stop before hit `to`, on a row `on` takes.
+    fn last(&self, to: usize, on: impl Fn(u32) -> bool) -> Option<usize> {
+        (0..to).rfind(|&i| self.at(i, &on))
+    }
+}
+
 impl State {
     /// Take the answers for a document's local links, and ask for a frame when one on screen shows
     /// otherwise with them.
@@ -371,15 +406,16 @@ impl State {
         crate::ui::sticky_header(&doc.layout, self.scroll, self.viewport_height())
     }
 
-    /// Whether `row` is drawn: the rows under a pinned header aren't, the header's rows are.
+    /// The rows drawn: a pinned header's, and those below it. The rows under it aren't.
+    fn visible_rows(&self) -> [Range<u32>; 2] {
+        let header = self.pinned().unwrap_or(0..0);
+        let below = self.scroll + header.len() as u32;
+        [header, below..self.scroll + self.viewport_height()]
+    }
+
+    /// Whether `row` is drawn.
     pub(super) fn visible(&self, row: u32) -> bool {
-        let bottom = self.scroll + self.viewport_height();
-        match self.pinned() {
-            Some(header) => {
-                header.contains(&row) || (self.scroll + header.len() as u32..bottom).contains(&row)
-            }
-            None => (self.scroll..bottom).contains(&row),
-        }
+        self.visible_rows().iter().any(|rows| rows.contains(&row))
     }
 
     /// Scroll as little as possible to bring `row` on screen, below a pinned header.
@@ -398,82 +434,53 @@ impl State {
         }
     }
 
-    /// Each link once, at its first row, in row order.
-    fn stops(&self) -> Vec<(u32, LinkId)> {
-        let Some(doc) = &self.doc else {
-            return Vec::new();
-        };
-        let mut seen = vec![false; doc.doc.links.len()];
-        let mut stops = Vec::new();
-        for hit in &doc.layout.hits {
-            if let Some(s) = seen.get_mut(hit.link as usize)
-                && !*s
-                && doc.shows(hit.link)
-            {
-                *s = true;
-                stops.push((hit.row, hit.link));
-            }
-        }
-        stops
-    }
-
     /// The focused link, if it's on screen.
     pub fn visible_focus(&self) -> Option<LinkId> {
         let focus = self.focus?;
         let doc = self.doc.as_ref()?;
-        let on_screen = |h: &crate::layout::Hit| {
-            h.link == focus
-                && self.visible(h.row)
-                && !doc.layout.hit_cols(h, self.code_x).is_empty()
-        };
-        (doc.shows(focus) && doc.layout.hits.iter().any(on_screen)).then_some(focus)
+        let shown = |h: &Hit| h.link == focus && !doc.layout.hit_cols(h, self.code_x).is_empty();
+        let on_screen = |rows| doc.layout.hits_on(rows).iter().any(shown);
+        (doc.shows(focus) && self.visible_rows().into_iter().any(on_screen)).then_some(focus)
     }
 
     /// `Tab` / `S-Tab`: the next link after the focused one, or the first one from the top of
     /// the viewport, scrolling when it runs past the edge. Wraps around.
     pub(super) fn focus_link(&mut self, dir: Dir) {
-        let stops = self.stops();
-        if stops.is_empty() {
+        let Some(doc) = &self.doc else {
             self.status = Some("no links".into());
             return;
-        }
-        let current = self
-            .visible_focus()
-            .and_then(|f| stops.iter().position(|&(_, l)| l == f));
-        let bottom = self.scroll + self.viewport_height();
-        let last = stops.len() - 1;
-        let (next, wrapped) = match (current, dir) {
-            (Some(i), Dir::Next) if i < last => (i + 1, false),
-            (Some(_), Dir::Next) => (0, true),
-            (Some(i), Dir::Prev) if i > 0 => (i - 1, false),
-            (Some(_), Dir::Prev) => (last, true),
-            (None, Dir::Next) => match stops
-                .iter()
-                .position(|&(r, _)| self.visible(r) || r >= bottom)
-            {
-                Some(i) => (i, false),
-                None => (0, true),
-            },
-            (None, Dir::Prev) => match stops
-                .iter()
-                .rposition(|&(r, _)| self.visible(r) || r < self.scroll)
-            {
-                Some(i) => (i, false),
-                None => (last, true),
-            },
         };
+        let (hits, stops) = (&doc.layout.hits, Stops::new(doc));
+        let current = (self.visible_focus()).and_then(|f| hits.iter().position(|h| h.link == f));
+        let rows = self.visible_rows();
+        let visible = |r: u32| rows.iter().any(|rows| rows.contains(&r));
+        let near = match (current, dir) {
+            (Some(i), Dir::Next) => stops.first(i + 1, |_| true),
+            (Some(i), Dir::Prev) => stops.last(i, |_| true),
+            (None, Dir::Next) => stops.first(0, |r| visible(r) || r >= rows[1].end),
+            (None, Dir::Prev) => stops.last(hits.len(), |r| visible(r) || r < self.scroll),
+        };
+        let wrapped = near.is_none();
+        let next = near.or_else(|| match dir {
+            Dir::Next => stops.first(0, |_| true),
+            Dir::Prev => stops.last(hits.len(), |_| true),
+        });
+        let Some(next) = next else {
+            self.status = Some("no links".into());
+            return;
+        };
+        let (row, link) = (hits[next].row, hits[next].link);
         if wrapped {
             self.status = Some(match dir {
                 Dir::Next => "links wrapped to the top".into(),
                 Dir::Prev => "links wrapped to the bottom".into(),
             });
         }
-        let (row, link) = stops[next];
         self.focus = Some(link);
         self.reveal(row);
         // a link in code shifted sideways out of its window (FEAT-029) shifts back into it
         if let Some(doc) = &self.doc
-            && let Some(hit) = doc.layout.hits.iter().find(|h| h.link == link)
+            && let Some(hit) = doc.layout.hits.get(next)
             && let Some(start) = hit.window
             && doc.layout.hit_cols(hit, self.code_x).is_empty()
         {
@@ -616,10 +623,7 @@ impl State {
         };
         // the rows' columns start right of the line numbers
         let col = col.checked_sub(layout.numbers.min(self.size.w))?;
-        let first = layout.hits.partition_point(|h| h.row < r);
-        layout.hits[first..]
-            .iter()
-            .take_while(|h| h.row == r)
+        (layout.hits_on(r..r + 1).iter())
             .find(|h| layout.hit_cols(h, self.code_x).contains(&col) && doc.shows(h.link))
             .map(|h| h.link)
     }

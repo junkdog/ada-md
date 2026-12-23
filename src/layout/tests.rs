@@ -344,6 +344,8 @@ fn print_layout_is_the_screen_layout_without_search_and_hits() {
             let print = layout_print(&doc, &measure, &theme.glyphs, params(width), false);
             assert!(print.search.is_empty() && print.hits.is_empty(), "{name}");
             assert!(print.row_segs.is_empty(), "{name}");
+            // as `hits_on` seeks them
+            assert!(screen.hits.is_sorted_by_key(|h| h.row), "{name}");
             screen.search.clear();
             screen.row_segs.clear();
             screen.hits.clear();
