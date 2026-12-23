@@ -13,9 +13,9 @@ ignore = [
 
 [licenses]
 # What today's tree needs, and no more: every crate offers MIT or Apache-2.0, alongside
-# unicode-ident's Unicode data (Unicode-3.0).
+# unicode-ident's Unicode data (Unicode-3.0), but foldhash, which is Zlib alone.
 version = 2
-allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Zlib"]
 confidence-threshold = 0.93
 
 [bans]
