@@ -14,9 +14,12 @@ diff, 1.5 MB: open	116199548	4333239
 hub, 15,000 links: Tab	426043	30000
 hub, 15,000 links: a line, one focused	138311	312
 log, 2 MB: highlight	78667271	616178
-log, 2 MB: open	9568857	355040
+log, 2 MB: o	432834	318
+log, 2 MB: open	9569103	355040
 log, 2 MB: search	11816974	345800
 log, 2 MB: the end	823978	312
+man page, struck over, 300 KB: o	1915025	93792
+man page, struck over, 300 KB: open	21876005	437839
 note, 1 MB: a move in o	1484931	80320
 note, 1 MB: a page	515549	504
 note, 1 MB: l	5580420	105300
@@ -27,7 +30,7 @@ note, 1 MB: search	24475287	630581
 note, 12 KB: back and forward	797860	2882
 note, 12 KB: open	1406518	264040
 print: a diff, 300 KB	72547451	-
-print: a man page, struck over, 300 KB	113644549	-
+print: a man page, struck over, 300 KB	32754757	-
 print: a note, 1 MB	89199042	-
 print: a note, 12 KB	1191674	-
 print: code, 300 KB	52433831	-

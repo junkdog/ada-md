@@ -24,7 +24,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::OpenLine;
 use crate::layout::TAB_STOP;
-use crate::stdin::{Strip, has_overstrike, strip};
+use crate::stdin::{Strip, has_escape, has_overstrike, strip};
 use crate::style::{Color, Kind, Modifier, Style};
 
 /// The rule of palette entry 0; entry `i` is `PALETTE + i`. Past any theme's rules, below the
@@ -236,44 +236,93 @@ pub fn shown(colored: &str) -> Cow<'_, str> {
     if memchr::memchr3(0x1b, b'\r', 0x08, colored.as_bytes()).is_none() {
         return Cow::Borrowed(colored);
     }
-    // stripped whole, at once; unless a line may write over itself, which a line shows only
-    // when it has a backspace, text after a `\r`, an erase after one, or a move: then each line
-    // as [`Shown`] reads it, cell by cell where it does
-    let mut bytes = colored.as_bytes().to_vec();
-    let mut strip = Strip::default();
-    let kept = strip.bytes(&mut bytes);
-    bytes.truncate(kept);
-    let over = strip.moved()
-        || memchr::memchr(0x08, &bytes).is_some()
-        || memchr::memchr_iter(b'\r', &bytes)
-            .any(|i| strip.erased() || bytes.get(i + 1).is_some_and(|&c| c != b'\n'));
-    if !over {
-        // whole characters only went: a sequence starts and ends on ASCII bytes
-        return Cow::Owned(String::from_utf8(bytes).expect("stripped text is UTF-8"));
-    }
-    drop(bytes);
-    let (mut out, mut line) = (String::with_capacity(colored.len()), Shown::default());
-    let mut pen = Style::new();
-    let mut rest = colored;
-    loop {
-        let (text, next) = match rest.find('\n') {
-            Some(i) => (&rest[..i], Some(&rest[i + 1..])),
-            None => (rest, None),
-        };
-        if memchr::memchr3(0x1b, b'\r', 0x08, text.as_bytes()).is_none() {
-            out.push_str(text);
-        } else {
-            line.read(text, &mut pen, false);
-            // whole characters only went, or were written whole
-            out.push_str(std::str::from_utf8(&line.plain).expect("a shown line is UTF-8"));
+    // whether a line may write over itself: when it has a backspace, text after a `\r`, or an
+    // erase after one
+    let over = |bytes: &[u8], erased: bool| {
+        memchr::memchr(0x08, bytes).is_some()
+            || memchr::memchr_iter(b'\r', bytes)
+                .any(|i| erased || bytes.get(i + 1).is_some_and(|&c| c != b'\n'))
+    };
+    if has_escape(colored.as_bytes()) {
+        // stripped whole, at once, unless a line may, or has a move
+        let mut bytes = colored.as_bytes().to_vec();
+        let mut strip = Strip::default();
+        let kept = strip.bytes(&mut bytes);
+        bytes.truncate(kept);
+        if !strip.moved() && !over(&bytes, strip.erased()) {
+            // whole characters only went: a sequence starts and ends on ASCII bytes
+            return Cow::Owned(String::from_utf8(bytes).expect("stripped text is UTF-8"));
         }
-        let Some(next) = next else {
+    } else if !over(colored.as_bytes(), false) {
+        return Cow::Owned(colored.to_owned());
+    }
+    // then each line on its own: struck over alone, or as [`Shown`] reads it
+    let (mut out, mut line) = (Vec::with_capacity(colored.len()), Shown::default());
+    let mut pen = Style::new();
+    let mut rest = colored.as_bytes();
+    let mut at = 0;
+    loop {
+        let next = memchr::memchr(b'\n', rest);
+        let text = &colored[at..at + next.unwrap_or(rest.len())];
+        if memchr::memchr3(0x1b, b'\r', 0x08, text.as_bytes()).is_none() {
+            out.extend_from_slice(text.as_bytes());
+        } else if !strike(text, &mut out) {
+            line.read(text, &mut pen, false);
+            out.extend_from_slice(&line.plain);
+        }
+        let Some(nl) = next else {
             break;
         };
-        out.push('\n');
-        rest = next;
+        out.push(b'\n');
+        at += nl + 1;
+        rest = &rest[nl + 1..];
     }
-    Cow::Owned(out)
+    // whole characters only went, or were written whole
+    Cow::Owned(String::from_utf8(out).expect("shown lines are UTF-8"))
+}
+
+/// Write `line` as it shows onto `out`, when all it does is strike characters over the ones before
+/// them, as `man` writes bold and underline to a pager (`X\bX`, `_\bX`; PGR-016): what
+/// [`Shown::render`] makes of it, without its cells. False, and nothing written, for a line with
+/// anything else in it: an escape, a `\r`, a tab, a character not one column wide, a backspace with
+/// no character on either side.
+fn strike(line: &str, out: &mut Vec<u8>) -> bool {
+    let b = line.as_bytes();
+    // the length of the character at `i`, if it's one column wide
+    let narrow = |i: usize| match b.get(i) {
+        Some(b' '..=b'~') => Some(1),
+        Some(0x80..) => (line[i..].chars().next())
+            .filter(|c| c.width() == Some(1))
+            .map(char::len_utf8),
+        _ => None,
+    };
+    let from = out.len();
+    out.resize(from + b.len(), 0);
+    let to = &mut out[from..];
+    // where the last character starts in `to`, and where it ends
+    let (mut last, mut end) = (0, 0);
+    let mut i = 0;
+    while i < b.len() {
+        let struck = b[i] == 0x08;
+        let at = i + usize::from(struck);
+        let Some(n) = narrow(at).filter(|_| !struck || end > 0) else {
+            out.truncate(from);
+            return false;
+        };
+        i = at + n;
+        if struck {
+            if b[at] == b'_' {
+                // under the character there, which stays
+                continue;
+            }
+            end = last;
+        }
+        last = end;
+        to[end..end + n].copy_from_slice(&b[at..at + n]);
+        end += n;
+    }
+    out.truncate(from + end);
+    true
 }
 
 /// `colored` without a last line that shows nothing (escapes after the last newline, PGR-008,
@@ -1208,9 +1257,47 @@ mod tests {
             read("x\x1b[31m50%\r\x1b[32m100%\x1b[m\n"),
             [vec![("100%".into(), fg(Color::GREEN))]]
         );
+        // struck over in other ways, each as a terminal shows it
+        for (text, want) in [
+            ("_\x08X\x08X", "X"),
+            ("X\x08_", "X"),
+            ("a\x08b\x08", "b"),
+            ("\x08ab\x08\x08c", "cb"),
+            ("\t_\x08a", "    a"),
+            ("‐\x08‐ _\x08é é\x08_", "‐ é é"),
+            ("日\x08X", " X"),
+        ] {
+            assert_eq!(shown(text), want, "{text:?}");
+        }
         assert!(has_overstrike(b"N\x08NAME"));
         assert!(!has_overstrike(b"a\x08\x08b, \x08"));
         assert!(keeps_own_colors("N\x08NA\x08AM\x08ME\x08E\n", false));
+    }
+
+    /// PGR-016: [`strike`] makes of a line what its cells do, or leaves it to them: every line of up
+    /// to six of these characters, and the lines it takes are more than the plain ones.
+    #[test]
+    fn a_line_struck_over_shows_as_its_cells_do() {
+        const PARTS: [&str; 9] = ["a", "_", " ", "\x08", "\x08", "\t", "é", "日", "\u{301}"];
+        let (mut cells, mut out) = (Shown::default(), Vec::new());
+        let (mut taken, mut struck) = (0, 0);
+        for len in 1..=6 {
+            for n in 0..PARTS.len().pow(len) {
+                let part = |k| PARTS[n / PARTS.len().pow(k) % PARTS.len()];
+                let line: String = (0..len).map(part).collect();
+                out.clear();
+                out.push(b'>');
+                if !strike(&line, &mut out) {
+                    assert_eq!(out, b">", "{line:?}");
+                    continue;
+                }
+                cells.render(&line, &mut Style::new(), false);
+                assert_eq!(out[1..], cells.plain, "{line:?}");
+                taken += 1;
+                struck += usize::from(line.contains('\x08'));
+            }
+        }
+        assert!(struck > 10_000 && taken > struck, "{struck} of {taken}");
     }
 
     /// PGR-007: an `ESC [ K` with a background set fills the row past the text (delta's

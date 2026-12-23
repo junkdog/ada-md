@@ -676,6 +676,11 @@ fn logs(b: &mut Bench) {
         v.key(search("ERROR"));
     });
     v.key(Msg::SearchCancel);
+    // it names no definition, and isn't lexed for any (HL-015)
+    let fresh = |v: &mut Option<Viewer>| *v = Some(Viewer::on("a.log", &text));
+    b.cell("log, 2 MB: o", &mut None, fresh, |v| {
+        v.as_mut().expect("a viewer").key(Msg::OpenOutline);
+    });
     b.cell("log, 2 MB: the end", v, Viewer::middle, |v| {
         v.key(Msg::Scroll {
             by: ScrollBy::Bottom,
@@ -788,25 +793,46 @@ fn prints(b: &mut Bench) {
         let color = |(i, l): (usize, &str)| format!("\x1b[{}m{l}\x1b[m\n", 31 + i % 6);
         log(3_400).lines().enumerate().map(color).collect()
     });
-    // bold struck over, as `man` writes it for a pager
-    print("print: a man page, struck over, 300 KB", "-", &|| {
-        let bold = |s: &str| {
-            s.chars()
-                .fold(String::new(), |o, c| o + &format!("{c}\x08{c}"))
-        };
-        let mut s = String::from("ADA(1)      User Commands      ADA(1)\n\n");
-        for i in 0..900 {
-            writeln!(
-                s,
-                "{}\n       {}\n       {} {}\n",
-                bold(&format!("PART {i}")),
-                words(i, 10),
-                bold("--flag"),
-                words(i + 1, 30)
-            )
-            .expect("a string");
-        }
-        s + "\nada 1.5      December 2026      ADA(1)\n"
+    print("print: a man page, struck over, 300 KB", "-", &man_page);
+}
+
+/// A man page, its bold struck over, as `man` writes it for a pager.
+fn man_page() -> String {
+    let bold = |s: &str| {
+        s.chars()
+            .fold(String::new(), |o, c| o + &format!("{c}\x08{c}"))
+    };
+    let mut s = String::from("ADA(1)      User Commands      ADA(1)\n\n");
+    for i in 0..900 {
+        writeln!(
+            s,
+            "{}\n       {}\n       {} {}\n",
+            bold(&format!("PART {i}")),
+            words(i, 10),
+            bold("--flag"),
+            words(i + 1, 30)
+        )
+        .expect("a string");
+    }
+    s + "\nada 1.5      December 2026      ADA(1)\n"
+}
+
+/// `ada` as `MANPAGER` (PGR-016).
+fn man_pages(b: &mut Bench) {
+    let text: Text = man_page().into();
+    b.cell(
+        "man page, struck over, 300 KB: open",
+        &mut (),
+        |()| (),
+        |()| {
+            Viewer::new().load("-", &text);
+        },
+    );
+    let fresh = |v: &mut Option<Viewer>| *v = Some(Viewer::on("-", &text));
+    b.cell("man page, struck over, 300 KB: o", &mut None, fresh, |v| {
+        let v = v.as_mut().expect("a viewer");
+        v.key(Msg::OpenOutline);
+        assert_eq!(v.state.outline_entries().len(), 900);
     });
 }
 
@@ -889,7 +915,7 @@ fn main() -> ExitCode {
         heap: true,
         cells: Vec::new(),
     };
-    for group in [notes, hub, diffs, sources, logs, views] {
+    for group in [notes, hub, diffs, sources, logs, man_pages, views] {
         group(&mut b);
     }
     b.heap = false;

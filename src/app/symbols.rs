@@ -108,12 +108,42 @@ pub fn lists(lang: Lang) -> bool {
     !matches!(lang, Lang::Diff | Lang::Manpage)
 }
 
+/// Whether `lang`'s lexer marks any name as a definition's. A log's, a data format's, most
+/// configurations' and an assembly's mark none, so `o` on one lists nothing without lexing it
+/// (HL-015).
+pub fn names_any(lang: Lang) -> bool {
+    !matches!(
+        lang,
+        Lang::Log
+            | Lang::Json
+            | Lang::Yaml
+            | Lang::Toml
+            | Lang::Xml
+            | Lang::Css
+            | Lang::Ini
+            | Lang::Properties
+            | Lang::DotEnv
+            | Lang::TextProto
+            | Lang::Terraform
+            | Lang::CMakeCache
+            | Lang::Fstab
+            | Lang::KnownHosts
+            | Lang::GitIgnore
+            | Lang::GitAttributes
+            | Lang::GitMailmap
+            | Lang::GitLink
+            | Lang::Diff
+    ) && !lang.is_assembly()
+}
+
 /// What a scope (under the language's base) says a name defines, if it is a definition's.
 fn classify(lang: Lang, scope: &str) -> Option<Kind> {
     // not a definition the outline lists: C's `#define f(x)`, a parameter named as a function,
-    // Clojure's `(fn name …)`, a template's tag, Scala's `package`, JSDoc's types, what PHP's
-    // `use function … as` names (its `use … as` names an `entity.name.class.alias`, none below)
+    // Clojure's `(fn name …)`, a template's tag, Scala's `package`, JSDoc's types, the program a
+    // log's line is from, what PHP's `use function … as` names (its `use … as` names an
+    // `entity.name.class.alias`, none below)
     const LEFT_OUT: &[&str] = &[
+        "entity.name.function.log",
         "entity.name.function.alias",
         "entity.name.function.preprocessor",
         "entity.name.function.prepocessor",
@@ -123,7 +153,8 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         "entity.name.namespace.header",
         "entity.name.type.instance",
     ];
-    if LEFT_OUT.iter().any(|f| in_family(scope, f)) {
+    // a text proto's message has the types of a schema elsewhere (`[type.googleapis.com/a.B]`)
+    if lang == Lang::TextProto || LEFT_OUT.iter().any(|f| in_family(scope, f)) {
         return None;
     }
     if lang == Lang::GraphQL {
@@ -242,6 +273,15 @@ fn is_comment(lang: Lang, scopes: &[&str]) -> bool {
     within("comment") && !(lang == Lang::Python && within("comment.block.documentation"))
 }
 
+/// What a lexeme of `scopes` defines, if it is a definition's name.
+fn defines(lang: Lang, scopes: &[&str]) -> Option<Kind> {
+    // TypeScript's calls are a function's name under a call's scope
+    if scopes.iter().any(|s| in_family(s, "meta.function-call")) {
+        return None;
+    }
+    scopes.iter().rev().find_map(|s| classify(lang, s))
+}
+
 /// A highlighter's rules that give each definition kind's lexemes the [`Kind`]'s number as
 /// their rule, a comment's [`COMMENT`], and every other lexeme none.
 struct Definitions {
@@ -256,14 +296,7 @@ impl Rules for Definitions {
 
     fn resolve(&mut self, kind: u16) -> Rule {
         let scopes = self.lang.scopes(kind);
-        // TypeScript's calls are a function's name under a call's scope
-        let call = scopes.iter().any(|s| in_family(s, "meta.function-call"));
-        let defines = scopes
-            .iter()
-            .rev()
-            .filter(|_| !call)
-            .find_map(|s| classify(self.lang, s));
-        let rule = Rule(match defines {
+        let rule = Rule(match defines(self.lang, &scopes) {
             Some(kind) => kind as u16,
             None if is_comment(self.lang, &scopes) => COMMENT,
             None => Rule::NONE,
@@ -1393,6 +1426,18 @@ mod tests {
         assert_eq!(found.len(), 3 * CHUNK);
         let last = found.last().unwrap();
         assert_eq!((last.0, last.3.as_str()), (3 * CHUNK as u32, "f12287"));
+    }
+
+    /// [`names_any`] says what each language's lexer does, by all its kinds' scopes (HL-015).
+    #[test]
+    fn languages_that_name_definitions() {
+        for &lang in Lang::ALL {
+            let any = (0..=u16::MAX).any(|k| defines(lang, &lang.scopes(k)).is_some());
+            assert_eq!(names_any(lang), any, "{lang:?}");
+        }
+        // the program a line is from is no definition's name
+        let log = "Dec 23 10:00:00 host sshd[1]: Accepted publickey for a\n";
+        assert_eq!(names("log", log), []);
     }
 
     #[test]

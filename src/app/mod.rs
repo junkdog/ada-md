@@ -1030,16 +1030,21 @@ impl Document {
         }
     }
 
-    /// A diff's files and commits; none for any other document. Text in its own colors is read
-    /// without its escapes, on its first `n` or `o`.
+    /// The text a file that isn't a note shows, its block's: stdin's without its escapes and
+    /// what was struck over, not read out of `text` again (PGR-016). Empty for a note.
+    fn shown(&self) -> &str {
+        match self.doc.blocks.first().map(|b| &b.kind) {
+            Some(BlockKind::Code(code)) if code.whole_file => &code.text,
+            _ => "",
+        }
+    }
+
+    /// A diff's files and commits, read on its first `n` or `o`; none for any other document.
     pub(super) fn diff_files(&self) -> &[diffs::DiffFile] {
         match self.filetype {
-            FileType::DIFF => self.diff_files.get_or_init(|| {
-                diffs::files(&self.filetype.shown_text(self.source.as_path(), &self.text))
-            }),
-            FileType::ANSI => self
-                .diff_files
-                .get_or_init(|| diffs::files(&crate::stdin::strip(&self.text))),
+            FileType::DIFF | FileType::ANSI => {
+                self.diff_files.get_or_init(|| diffs::files(self.shown()))
+            }
             _ => &[],
         }
     }
@@ -1059,9 +1064,8 @@ impl Document {
         if !self.is_man_page() {
             return &[];
         }
-        self.chapters.get_or_init(|| {
-            manpage::chapters(&self.filetype.shown_text(self.source.as_path(), &self.text))
-        })
+        self.chapters
+            .get_or_init(|| manpage::chapters(self.shown()))
     }
 
     /// The language of a source file whose definitions `o` lists (FEAT-034): code in one of
@@ -1080,17 +1084,15 @@ impl Document {
         self.source_lang().is_some()
     }
 
-    /// A source file's definitions; none for any other document.
+    /// A source file's definitions; none for any other document, nor, unread, for one in a
+    /// language that names none (HL-015).
     pub(super) fn symbols(&self) -> &[symbols::Symbol] {
-        let Some(lang) = self.source_lang() else {
-            return &[];
-        };
-        self.symbols.get_or_init(|| {
-            symbols::symbols(
-                lang,
-                &self.filetype.shown_text(self.source.as_path(), &self.text),
-            )
-        })
+        match self.source_lang().filter(|&l| symbols::names_any(l)) {
+            Some(lang) => self
+                .symbols
+                .get_or_init(|| symbols::symbols(lang, self.shown())),
+            None => &[],
+        }
     }
 
     /// The searchable text, built if it isn't yet.
