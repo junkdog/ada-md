@@ -1056,8 +1056,8 @@ fn lay_out_extent(b: &mut Builder<'_>, from: usize, extent: Extent<'_>) -> Optio
     let (to, plan) = match extent {
         Extent::Head(rows) => return lay_out_blocks(b, from, len, Some(rows)),
         Extent::Alone | Extent::InOrder => return lay_out_blocks(b, from, len, None),
-        Extent::Whole => (len, plan(b.doc, from..len, PIECE_WEIGHT, crate::cores())),
-        Extent::To(to) => (to, plan(b.doc, from..to, PIECE_WEIGHT, crate::cores())),
+        Extent::Whole => (len, plan(b.doc, from..len, PIECE_WEIGHT, crate::cores)),
+        Extent::To(to) => (to, plan(b.doc, from..to, PIECE_WEIGHT, crate::cores)),
         Extent::Cut(cuts, to) => {
             let threads = (cuts.len() + 1).min(3);
             (
@@ -1170,7 +1170,7 @@ impl<'a> Pieces<'a> {
         if most < 2 * PRINT_WEIGHT {
             return None;
         }
-        let plan = plan(doc, 0..blocks, PRINT_WEIGHT, crate::cores());
+        let plan = plan(doc, 0..blocks, PRINT_WEIGHT, crate::cores);
         (plan.threads > 1).then(|| Self::of(doc, glyphs, params, &plan.cuts, plan.threads))
     }
 
@@ -1367,7 +1367,7 @@ fn relayout_lines(
 /// time each: below two of them, a layout stays on one thread. Each thread's pieces are copies of
 /// their rows until they're stitched, so a note on threads peaks higher: L's resize took 0.15 →
 /// 0.13 ms on two, for +0.86 MiB at its peak (+9.5%) and +26% CPU on its reload.
-const PIECE_WEIGHT: u64 = 256 << 10;
+pub(crate) const PIECE_WEIGHT: u64 = 256 << 10;
 
 /// [`PIECE_WEIGHT`] for a print's [`Pieces`], painted where they're laid out and never stitched, so
 /// threads pay sooner: L's print −11% at this, its CPU −5%. At a quarter of it, M's −8% for +8% CPU
@@ -1408,14 +1408,15 @@ struct Plan {
 /// shrink as they go, each about a half of an even share of what is left, down to
 /// [`LEAST_PIECE`], so the threads that claim them in order end about together however far a
 /// piece's weight is off its time, or a thread starts late. No cut before block 2, whose gap row
-/// depends on block 0's rows.
-fn plan(doc: &Doc, range: Range<usize>, each: u64, cores: usize) -> Plan {
+/// depends on block 0's rows. The cores are asked for only by a range heavy enough for two: the
+/// first look at them opens the cgroup's files, in a small note's first frame (INIT-012).
+fn plan(doc: &Doc, range: Range<usize>, each: u64, cores: impl FnOnce() -> usize) -> Plan {
     let (blocks, from) = (&doc.blocks[..range.end], range.start);
     let one = Plan {
         threads: 1,
         cuts: Vec::new(),
     };
-    if cores < 2 || blocks.len() < from.max(2) + 1 {
+    if blocks.len() < from.max(2) + 1 {
         return one;
     }
     // the weight before each block, from `from` on
@@ -1428,7 +1429,10 @@ fn plan(doc: &Doc, range: Range<usize>, each: u64, cores: usize) -> Plan {
         weights.push(total);
         last = next;
     }
-    let threads = (total / each).min(cores as u64);
+    let threads = match total / each {
+        0 | 1 => return one,
+        parts => parts.min(cores() as u64),
+    };
     if threads < 2 {
         return one;
     }

@@ -302,7 +302,7 @@ fn a_large_note_is_planned_in_shrinking_pieces() {
     let md: String = (0..2000).map(|i| format!("# h{i}\n\n{para}\n\n")).collect();
     let doc = parse(&md);
     let n = doc.blocks.len();
-    let plan_of = |doc, range, cores| super::plan(doc, range, super::PIECE_WEIGHT, cores);
+    let plan_of = |doc, range, cores| super::plan(doc, range, super::PIECE_WEIGHT, || cores);
     let one = plan_of(&doc, 0..n, 1);
     assert!(one.threads == 1 && one.cuts.is_empty(), "one core: {one:?}");
     let plan = plan_of(&doc, 0..n, 4);
@@ -327,7 +327,8 @@ fn a_large_note_is_planned_in_shrinking_pieces() {
     let rest = plan_of(&doc, n - 3..n, 8);
     assert!(rest.threads == 1 && rest.cuts.is_empty(), "light: {rest:?}");
     let small = parse("# a\n\nb\n\nc\n\nd\n");
-    let small = plan_of(&small, 0..small.blocks.len(), 8);
+    let unasked = || -> usize { panic!("a small note asks for the cores (INIT-012)") };
+    let small = super::plan(&small, 0..small.blocks.len(), super::PIECE_WEIGHT, unasked);
     assert!(small.threads == 1 && small.cuts.is_empty());
 }
 

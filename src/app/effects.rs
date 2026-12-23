@@ -15,6 +15,7 @@ use ada_tlv::utf16::{self, Decoder};
 
 use super::follow::Compared;
 use super::load;
+use super::spares::Spares;
 use super::{Cmd, Computed, Msg};
 use crate::config;
 use crate::doc::{Vault, embed};
@@ -36,29 +37,27 @@ pub struct Effects {
     stdin: Stdin,
     /// The rest of stdin, read on a thread once the workers start.
     rest: Option<StdinRest>,
-    /// The highlight worker's queue; without a worker, highlighting runs inline.
+    /// Where the workers, started as they're first needed, post their results; without it,
+    /// everything runs inline, documents are parsed in `update`, and nothing is watched.
+    results: Option<Sender<Msg>>,
+    /// The highlight worker's queue, from the first block on.
     highlight: Option<Sender<Request>>,
+    /// The threads git and the lookups of a document's links run on: a vault's first alias lookup
+    /// reads every note's front matter (RLD-001).
+    spares: Spares,
     /// Shared with the loader, which resolves a note's embeds with it (OBS-007).
     resolver: Arc<dyn Resolver + Send + Sync>,
     /// The folder of its worktree git pages from (`$GIT_PREFIX`), whose diff's paths on stdin
     /// may be from there (FEAT-031).
     git_prefix: Option<PathBuf>,
-    /// Where git runs post their results; without it, git runs inline.
-    git: Option<Sender<Msg>>,
-    /// Where a document's links, resolved on a thread of their own, post; without it, they're
-    /// resolved inline. A vault's first alias lookup reads every note's front matter (RLD-001).
-    links: Option<Sender<Msg>>,
     /// The terminal's image support, as the probe found it (or, replaying live, `Msg::Graphics`
     /// gave it). Without it, images are encoded as half-blocks.
     encoder: Option<images::Encoder>,
-    /// The image worker's queue; without a worker, images are decoded inline.
+    /// The image worker's queue, once the probe has answered; without a worker, images are decoded
+    /// inline.
     images: Option<Sender<images::Job>>,
-    /// Where the image worker, started once the probe has answered, posts its results.
-    image_results: Option<Sender<Msg>>,
-    /// Where the loader posts documents, and its watcher the changes to the file on screen;
-    /// without it, documents are read inline and parsed in `update`, and nothing is watched.
-    loads: Option<Sender<Msg>>,
-    /// The loader's queue, from the first watch or navigation on.
+    /// The loader's queue, from the first watch or navigation on. Its watcher posts the changes to
+    /// the file on screen.
     loader: Option<Sender<load::Job>>,
     /// The file watched, and which file its name held then (FEAT-027): a followed file whose name
     /// holds another since, rotated, is read again whole rather than on from its end.
@@ -73,15 +72,13 @@ impl Effects {
                 ..Feed::default()
             })),
             rest: None,
+            results: None,
             highlight: None,
+            spares: Spares::default(),
             resolver: Arc::new(BuiltinResolver),
             git_prefix: None,
-            git: None,
-            links: None,
             encoder: None,
             images: None,
-            image_results: None,
-            loads: None,
             loader: None,
             watched: None,
         }
@@ -108,7 +105,7 @@ impl Effects {
 
     /// Encode images with `encoder`: on a worker, once [`Effects::spawn_workers`] has run.
     pub fn set_encoder(&mut self, encoder: images::Encoder) {
-        if let Some(tx) = &self.image_results {
+        if let Some(tx) = &self.results {
             self.images = Some(images::spawn_worker(encoder, tx.clone()));
         }
         self.encoder = Some(encoder);
@@ -118,16 +115,14 @@ impl Effects {
         self.encoder.get_or_insert_with(images::Encoder::halfblocks)
     }
 
-    /// Start the worker threads, which post their results to `tx`.
+    /// Have worker threads post their results to `tx` from now on. Only what has work already
+    /// starts here: stdin's reader, and the image worker where the encoder is known. The others
+    /// start with their first job, so a note without code has no highlight worker (INIT-006).
     pub fn spawn_workers(&mut self, tx: &Sender<Msg>) {
-        self.highlight = Some(highlight::spawn_worker(tx.clone()));
-        self.git = Some(tx.clone());
-        self.links = Some(tx.clone());
-        self.image_results = Some(tx.clone());
+        self.results = Some(tx.clone());
         if let Some(encoder) = self.encoder.take() {
             self.set_encoder(encoder);
         }
-        self.loads = Some(tx.clone());
         if let Some(rest) = self.rest.take() {
             let (stdin, tx) = (Arc::clone(&self.stdin), tx.clone());
             thread::spawn(move || feed(rest, &stdin, &tx));
@@ -138,7 +133,7 @@ impl Effects {
     /// it. One that panicked is replaced at the next job, so the file is watched again from the
     /// next load on.
     fn hand_over(&mut self, job: load::Job) -> Option<load::Job> {
-        let Some(tx) = &self.loads else {
+        let Some(tx) = &self.results else {
             return Some(job);
         };
         let loader = self.loader.get_or_insert_with(|| {
@@ -167,18 +162,23 @@ impl Effects {
                 };
                 let loaded = load_with(source, &how, &self.stdin, &*self.resolver);
                 // taken once the document is
-                if let (Some(tx), Some(warning)) = (&self.loads, loaded.warning) {
+                if let (Some(tx), Some(warning)) = (&self.results, loaded.warning) {
                     let _ = tx.send(warning);
                 }
                 Some(loaded.msg)
             }
-            Cmd::Highlight(job) => match &self.highlight {
-                Some(worker) if job.first.is_none() => match worker.send(Request::Job(job)) {
-                    Err(mpsc::SendError(Request::Job(job))) => Some(job.run()),
-                    _ => None,
-                },
+            Cmd::Highlight(job) => match &self.results {
+                Some(tx) if job.first.is_none() => {
+                    let worker =
+                        (self.highlight).get_or_insert_with(|| highlight::spawn_worker(tx.clone()));
+                    match worker.send(Request::Job(job)) {
+                        Err(mpsc::SendError(Request::Job(job))) => Some(job.run()),
+                        _ => None,
+                    }
+                }
                 _ => Some(job.run()),
             },
+            // a worker not started yet has nothing to drop: its first job says what's wanted
             Cmd::HighlightOnly(epoch) => {
                 if let Some(worker) = &self.highlight {
                     let _ = worker.send(Request::Only(epoch));
@@ -205,14 +205,7 @@ impl Effects {
                             .collect(),
                     }
                 };
-                match &self.links {
-                    Some(tx) => {
-                        let tx = tx.clone();
-                        thread::spawn(move || tx.send(resolve()));
-                        None
-                    }
-                    None => Some(resolve()),
-                }
+                self.aside(move || Some(resolve()))
             }
             Cmd::OpenWithSystem(target) => {
                 open_with_system(&target).err().map(|e| Msg::OpenFailed {
@@ -220,7 +213,7 @@ impl Effects {
                     error: e.to_string(),
                 })
             }
-            Cmd::RunGit { doc_gen, path } => self.run_git(move || {
+            Cmd::RunGit { doc_gen, path } => self.aside(move || {
                 git::run(&path).map(|d| Msg::GitDiff {
                     doc_gen,
                     untracked: d.untracked,
@@ -232,7 +225,7 @@ impl Effects {
                 doc_gen,
                 path,
                 commit,
-            } => self.run_git(move || {
+            } => self.aside(move || {
                 let diff = git::since(&path, &commit);
                 Some(Msg::GitSince {
                     doc_gen,
@@ -274,7 +267,7 @@ impl Effects {
                 self.hand_over(load::Job::Discard(discarded));
                 None
             }
-            Cmd::TakeStdin => Some(take_stdin(&self.stdin, self.loads.as_ref())),
+            Cmd::TakeStdin => Some(take_stdin(&self.stdin, self.results.as_ref())),
             Cmd::ReadOn { path, text } => {
                 let was = (self.watched.as_ref()).and_then(|(p, id)| (*p == path).then_some(*id));
                 let now = file_id(&path);
@@ -296,7 +289,7 @@ impl Effects {
                     return None;
                 };
                 let (msg, more) = read_on(&path, &text, &mut None);
-                if more && let Some(tx) = &self.loads {
+                if more && let Some(tx) = &self.results {
                     let _ = tx.send(more_of(path));
                 }
                 Some(msg)
@@ -320,12 +313,17 @@ impl Effects {
         }
     }
 
-    /// Run git for the gutter, off the UI thread once the workers have started.
-    fn run_git(&self, diff: impl FnOnce() -> Option<Msg> + Send + 'static) -> Option<Msg> {
-        let Some(tx) = self.git.clone() else {
-            return diff();
+    /// Run `job`, which may take long, off the UI thread, on a thread kept for the next (RLD-006);
+    /// here where there's nowhere to post what it answers.
+    fn aside(&self, job: impl FnOnce() -> Option<Msg> + Send + 'static) -> Option<Msg> {
+        let Some(tx) = self.results.clone() else {
+            return job();
         };
-        thread::spawn(move || diff().map(|msg| tx.send(msg)));
+        self.spares.run(move || {
+            if let Some(msg) = job() {
+                let _ = tx.send(msg);
+            }
+        });
         None
     }
 }
@@ -1155,6 +1153,7 @@ fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
         return Err(too_large());
     }
     let mut bytes = Vec::with_capacity(size as usize);
+    fault_in(&mut bytes);
     read_capped(file, &mut bytes)?;
     let bytes = utf8::from_utf16(bytes);
     // three bytes for two of Chinese
@@ -1163,6 +1162,32 @@ fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+
+/// Have the kernel map all the room of `bytes`, which a file as large is read into next, at once:
+/// malloc maps a large buffer fresh, and the read would fault its pages in one by one, 493 of a 2 MB
+/// note's, before its first frame (INIT-014). Nothing for a small one, from the heap, nor where the
+/// kernel can't (Linux before 5.14).
+#[cfg(all(target_os = "linux", not(miri)))]
+fn fault_in(bytes: &mut Vec<u8>) {
+    use rustix::mm::{Advice, madvise};
+
+    /// A page is as large at most, whatever the system.
+    const PAGE: usize = 64 << 10;
+    let room = bytes.spare_capacity_mut();
+    if room.len() < 8 * PAGE {
+        return;
+    }
+    let start = room.as_ptr().align_offset(PAGE);
+    let len = room.len().saturating_sub(start) / PAGE * PAGE;
+    if let Some(pages) = room.get_mut(start..).filter(|_| len > 0) {
+        // SAFETY: the `len` bytes from `pages` on are this buffer's own room, in whole pages, and
+        // populating them changes none of what they hold.
+        let _ = unsafe { madvise(pages.as_mut_ptr().cast(), len, Advice::LinuxPopulateWrite) };
+    }
+}
+
+#[cfg(not(all(target_os = "linux", not(miri))))]
+fn fault_in(_: &mut Vec<u8>) {}
 
 /// The first `head.bytes` of a file, at most [`MAX_DOC_BYTES`], for [`cut_to_head`] to cut, or as many as tell
 /// whether it shows as a view, and whether it does ([`hexview::takes_start`]). Text in UTF-16 comes in UTF-8.
@@ -1395,7 +1420,7 @@ mod tests {
         let mut effects = Effects::new(None);
         effects.set_resolver(Slow(Mutex::new(wait)));
         let (tx, rx) = mpsc::channel();
-        effects.links = Some(tx);
+        effects.results = Some(tx);
         let cmd = Cmd::ResolveLinks {
             doc_gen: 3,
             targets: vec![("a.md".into(), LocalTarget::Path("b.md".into()))],
@@ -1554,7 +1579,7 @@ mod tests {
         fs::write(&path, line.repeat(TAKE / line.len() + 10)).unwrap();
         let (tx, rx) = mpsc::channel();
         let mut effects = Effects::new(None);
-        effects.loads = Some(tx);
+        effects.results = Some(tx);
         let text = Text::from(line);
         let cmd = Cmd::ReadOn {
             path: path.clone(),

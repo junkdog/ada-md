@@ -214,12 +214,14 @@ fn answer(state: &LinkState) -> Option<Resolved> {
 
 impl Document {
     /// Each local link's state from the answer for its target, `index` its index among the
-    /// local targets; a link `answer_for` has none for stays as it is.
+    /// local targets; a link `answer_for` has none for stays as it is. Whether one shows otherwise
+    /// now: a broken link does, and a diff's path once it leads to a file ([`Document::shows`]).
     fn set_links(
         &mut self,
         index: &[Option<usize>],
         answer_for: impl Fn(usize) -> Option<Resolved>,
-    ) {
+    ) -> bool {
+        let mut otherwise = false;
         for (id, &i) in index.iter().enumerate() {
             let (Some(i), Some(link)) = (i, self.doc.links.get(id)) else {
                 continue;
@@ -234,7 +236,7 @@ impl Document {
             // a diff's path opens in ada but for an image or a file of a kind ada doesn't
             // read, and one without an extension too, which notes' links leave to the system
             let path_link = link.kind == LinkKind::Path;
-            self.links[id] = match answer {
+            let now = match answer {
                 Resolved::Found(path)
                     if FileType::opens_in_ada(&path) || path_link && path.extension().is_none() =>
                 {
@@ -243,7 +245,12 @@ impl Document {
                 Resolved::Found(path) => LinkState::File(path),
                 Resolved::Broken(why) => LinkState::Broken(why),
             };
+            let was = &mut self.links[id];
+            let broken = |s: &LinkState| matches!(s, LinkState::Broken(_));
+            otherwise |= *was != now && (path_link || broken(was) || broken(&now));
+            *was = now;
         }
+        otherwise
     }
 
     /// Start a reloaded document's local links where `old`, the same file as it was, left
@@ -252,7 +259,7 @@ impl Document {
     /// frame shows them all unresolved (a broken link no longer struck through) and the
     /// resolver's answer, on its own thread since RLD-001, makes a second frame. That answer
     /// still comes, and corrects a link whose file came or went meanwhile; when nothing did, it
-    /// changes no cell, and the frame it makes writes nothing.
+    /// takes no frame (RLD-006).
     pub(super) fn keep_links(&mut self, old: &Document) {
         self.keep_answers(old.link_answers());
     }
@@ -344,14 +351,18 @@ pub(super) fn resolve_cmd(doc: &Document) -> Option<Cmd> {
 }
 
 impl State {
+    /// Take the answers for a document's local links, and ask for a frame when one on screen shows
+    /// otherwise with them.
     pub(super) fn links_resolved(&mut self, doc_gen: u64, resolved: &[Resolved]) {
+        let on_screen = (self.doc.as_ref()).is_some_and(|d| d.generation == doc_gen);
         let Some(doc) = self.doc_by_gen_mut(doc_gen) else {
             return;
         };
         // an answer for fewer targets than the document has now is for the document before
         // it grew (FEAT-029): the links it added wait for the answer asked for them
         let (_, index) = local_targets(&doc.doc, doc.source.as_path());
-        doc.set_links(&index, |i| resolved.get(i).cloned());
+        let otherwise = doc.set_links(&index, |i| resolved.get(i).cloned());
+        self.redraw |= on_screen && otherwise;
     }
 
     /// The header rows of a table pinned over the top of the viewport, as the view draws them.

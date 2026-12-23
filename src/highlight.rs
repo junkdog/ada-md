@@ -21,6 +21,7 @@ mod selector;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
+use std::mem;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -2395,10 +2396,11 @@ const KEPT: usize = 2;
 /// another document or theme came along. A long block posts its first lines when 256, 512,
 /// 1,024 … are done, so the top shows highlighted long before the rest (O-05).
 ///
-/// A watcher thread stands by while a block is highlighted. When a lexer gets stuck on a line
-/// (F-06; syntect could, until 1.1), it posts the block as plain and starts a new worker on the
-/// same queue; the stuck thread is left to spin, since a thread can't be stopped from outside,
-/// and quits if it ever gets free. While the worker is idle, so is the watcher.
+/// A watcher thread, started with the first block, stands by while one is highlighted. When a
+/// lexer gets stuck on a line (F-06; syntect could, until 1.1), it posts the block as plain and
+/// starts a new worker on the same queue; the stuck thread is left to spin, since a thread can't
+/// be stopped from outside, and quits if it ever gets free. While the worker is idle, so is the
+/// watcher.
 pub fn spawn_worker(tx: Sender<Msg>) -> Sender<Request> {
     let (requests, rx) = mpsc::channel::<Request>();
     let shared = Arc::new(Worker {
@@ -2408,9 +2410,7 @@ pub fn spawn_worker(tx: Sender<Msg>) -> Sender<Request> {
         changed: Condvar::new(),
         tx,
     });
-    let first = Arc::clone(&shared);
-    thread::spawn(move || first.work(0));
-    thread::spawn(move || shared.watch());
+    thread::spawn(move || shared.work(0));
     requests
 }
 
@@ -2434,6 +2434,8 @@ struct Busy {
     started: u64,
     /// The worker of this generation is the one that counts; an older one got stuck.
     generation: u64,
+    /// The watcher runs: from the first block that takes watching on.
+    watched: bool,
     /// The app is gone.
     done: bool,
 }
@@ -2491,8 +2493,16 @@ impl Worker {
         kept.push_back((key, engine));
     }
 
+    /// Start the watcher, unless it runs.
+    fn watched(self: &Arc<Self>) {
+        if !mem::replace(&mut self.busy().watched, true) {
+            let shared = Arc::clone(self);
+            thread::spawn(move || shared.watch());
+        }
+    }
+
     /// The worker of generation `generation`.
-    fn work(&self, generation: u64) {
+    fn work(self: Arc<Self>, generation: u64) {
         loop {
             let job = {
                 let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2523,6 +2533,7 @@ impl Worker {
             if !self.set_job(generation, Some(&job)) {
                 return;
             }
+            self.watched();
             let (mut h, resumed) = self.highlighter(&job);
             // a block that grew shows its last highlighting meanwhile: no first lines posted
             let mut post_at = if resumed { u32::MAX } else { STEP as u32 };

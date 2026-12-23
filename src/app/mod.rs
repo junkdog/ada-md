@@ -19,6 +19,7 @@ mod save;
 mod selecting;
 mod settings;
 mod sort;
+mod spares;
 mod symbols;
 mod watch;
 
@@ -575,6 +576,26 @@ pub enum Cmd {
     /// Stop the process group with the terminal handed back, and take it again on `SIGCONT`.
     Suspend,
     Quit,
+}
+
+impl Cmd {
+    /// Commands no frame shows anything of: the interactive loop runs them once the frame is out,
+    /// so none waits for a thread to start or wake (INIT-006). Among them any a load asks for that
+    /// the effect runner answers at once: a message ahead of a large document's first frame has all
+    /// of it laid out first (LAY-014), which `FindRepo`'s answer did in every repository, 2 → 8 ms
+    /// for a 2 MB note.
+    pub(super) fn waits_for_frame(&self) -> bool {
+        matches!(
+            self,
+            Cmd::FindRepo { .. }
+                | Cmd::ResolveLinks { .. }
+                | Cmd::RunGit { .. }
+                | Cmd::GitSince { .. }
+                | Cmd::Watch { .. }
+                | Cmd::Unwatch
+                | Cmd::Discard(_)
+        )
+    }
 }
 
 /// Settings fixed for the session: the command line over the config file.
@@ -1429,8 +1450,9 @@ pub struct State {
     head_first: bool,
     /// The rest of a document showed that the frame drawn of its head shows otherwise
     /// ([`Document::read_rest`]), `update` found the rest of a search whose frame showed only
-    /// its screen's matches (SRCH-012), or the file of a cached document on screen had changed
-    /// (RLD-007): the event loop draws another.
+    /// its screen's matches (SRCH-012), the file of a cached document on screen had changed
+    /// (RLD-007), or a link or the gutter shows otherwise by an answer that came (RLD-006): the
+    /// event loop draws another.
     redraw: bool,
 }
 
@@ -1548,15 +1570,18 @@ impl State {
     }
 
     /// Whether the frame drawn of a document's head, or of a search's first matches, is to be drawn
-    /// again, the rest read or found, or that of a cached document, its file changed: once.
+    /// again, the rest read or found, or that of a cached document, its file changed, or of links or
+    /// a gutter that show otherwise since: once.
     pub(super) fn take_redraw(&mut self) -> bool {
         mem::take(&mut self.redraw)
     }
 
     /// Whether `msg` may change what the screen shows: any message but a block's highlighting
     /// that no code on the screen shows, which the worker sends for every block, mostly off it,
-    /// and the read that checks a cached document already on screen (RLD-007), which asks for a
-    /// frame itself when it changed something ([`State::take_redraw`]).
+    /// and those that ask for a frame themselves when they changed something
+    /// ([`State::take_redraw`]): the read that checks a cached document already on screen
+    /// (RLD-007), and what the links lead to and git's changes, which come for every reload and
+    /// mostly say what they did before (RLD-006).
     /// A frame that changes nothing costs as much to build: on L, 2–9 of them a first paint.
     pub(super) fn may_show(&self, msg: &Msg) -> bool {
         if let (Msg::DocLoaded { path, .. }, Some(nav)) = (msg, &self.nav)
@@ -1564,8 +1589,8 @@ impl State {
         {
             return false;
         }
-        // only `a` asks for it
-        if let Msg::InRepo { .. } = msg {
+        // only `a` asks for the repository
+        if let Msg::InRepo { .. } | Msg::LinksResolved { .. } | Msg::GitDiff { .. } = msg {
             return false;
         }
         let (Msg::Highlighted { spans, .. }, Some(doc)) = (msg, &self.doc) else {
@@ -1867,10 +1892,20 @@ impl State {
     }
 
     fn git_diff(&mut self, doc_gen: u64, total: &str, unstaged: &str, untracked: bool) {
+        let on_screen = (self.doc.as_ref()).is_some_and(|d| d.generation == doc_gen);
         // one that shows a commit's change asked for this before it was followed from its diff
-        if let Some(doc) = (self.doc_by_gen_mut(doc_gen)).filter(|d| d.change.is_none()) {
-            doc.marks = Some(LineMarks::new(total, unstaged, untracked));
-        }
+        let doc = (self.doc_by_gen_mut(doc_gen)).filter(|d| d.change.is_none());
+        let Some(doc) = doc else {
+            return;
+        };
+        let marks = LineMarks::new(total, unstaged, untracked);
+        // a file without changes has the gutter it had before git answered
+        let same = match &doc.marks {
+            Some(was) => *was == marks,
+            None => marks.is_empty(),
+        };
+        doc.marks = Some(marks);
+        self.redraw |= on_screen && !same;
     }
 
     fn jump_change(&mut self, dir: Dir) {
@@ -3560,6 +3595,57 @@ mod tests {
             .unwrap()
     }
 
+    /// RLD-006: the resolver's and git's answers, which every reload asks for, take a frame only
+    /// where the document on screen shows otherwise with them.
+    #[test]
+    fn answers_that_say_the_same_take_no_frame() {
+        let mut state = walker();
+        assert!(state.take_redraw(), "a broken link shows as one");
+        let found = |path: &str| Resolved::Found(path.into());
+        let gone = || Resolved::Broken("no such file: gone.md".into());
+        let drawn = |state: &mut State, msg: Msg| {
+            assert!(!state.may_show(&msg), "it asks for its frame itself");
+            update(state, msg);
+            state.take_redraw()
+        };
+        let links = |state: &State, resolved: [Resolved; 2]| Msg::LinksResolved {
+            doc_gen: state.generation,
+            resolved: resolved.into(),
+        };
+        let git = |state: &State, total: &str, untracked: bool| Msg::GitDiff {
+            doc_gen: state.generation,
+            untracked,
+            total: total.into(),
+            unstaged: "".into(),
+        };
+        let msg = links(&state, [found("b.md"), gone()]);
+        assert!(!drawn(&mut state, msg), "as before");
+        let msg = links(&state, [found("sub/b.md"), gone()]);
+        assert!(!drawn(&mut state, msg), "a link that works shows the same");
+        let msg = links(&state, [found("sub/b.md"), found("gone.md")]);
+        assert!(drawn(&mut state, msg), "no longer broken");
+
+        let msg = git(&state, "", false);
+        assert!(!drawn(&mut state, msg), "no changes");
+        let msg = git(&state, "@@ -0,0 +1 @@\n+# A\n", false);
+        assert!(drawn(&mut state, msg.clone()));
+        assert!(!drawn(&mut state, msg), "the same ones");
+        let msg = git(&state, "", true);
+        assert!(drawn(&mut state, msg));
+
+        // the document left meanwhile
+        let left = links(&state, [gone(), gone()]);
+        load_at(&mut state, "b.md", "# B\n");
+        state.take_redraw();
+        assert!(!drawn(&mut state, left));
+
+        // a diff's path shows as a link once it leads to a file
+        load_at(&mut state, "-", &paged_diff());
+        state.take_redraw();
+        let msg = links(&state, [found("src/x.rs"), gone()]);
+        assert!(drawn(&mut state, msg));
+    }
+
     /// RLD-002: a reload starts each link to a target the old document had where the
     /// resolver's answer left it, so its frame shows them as they were; a new target waits,
     /// and the resolver is asked again for every one, to correct a file that came or went.
@@ -4355,6 +4441,8 @@ mod tests {
     #[test]
     fn a_cached_document_comes_back_before_its_file_is_read() {
         let mut state = followed();
+        // the frame `a.md`'s broken link asked for (RLD-006)
+        assert!(state.take_redraw());
         for (key, to, text, stacks) in [
             (Msg::Back, "a.md", linked(), (0, 1)),
             (Msg::Forward, "b.md", b_doc(), (1, 0)),
@@ -6146,6 +6234,31 @@ mod tests {
         let mut fresh = loaded("", 80, 20);
         load_at(&mut fresh, "a.md", &note);
         assert_eq!(layout_of(&state), layout_of(&fresh));
+    }
+
+    /// What a large document's load has run ahead of its frame answers later, on the channel: an
+    /// answer at once would be a message queued before the frame, which lays out all of the document
+    /// first. In a repository, where the look for one answers at once.
+    #[test]
+    fn nothing_ahead_of_a_heads_frame_answers_at_once() {
+        let dir = std::env::temp_dir().join(format!("ada-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        for (name, text) in [("a.md", long_note()), ("a.rs", "let x = 1;\n".repeat(9000))] {
+            let file = dir.join(name);
+            let mut state = loaded("", 80, 20);
+            state.head_first = true;
+            let cmds = load_at(&mut state, file.to_str().unwrap(), &text);
+            let looks = |c: &Cmd| matches!(c, Cmd::FindRepo { .. });
+            assert!(cmds.iter().any(|c| looks(c) && c.waits_for_frame()));
+            let mut effects = Effects::new(None);
+            effects.spawn_workers(&tx);
+            for cmd in cmds.into_iter().filter(|c| !c.waits_for_frame()) {
+                let what = format!("{cmd:?}");
+                assert_eq!(effects.run(cmd), None, "{name}: {what}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The event loop lays out a document to its first frame, draws it, then lays out the rest:

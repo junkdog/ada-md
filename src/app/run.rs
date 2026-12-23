@@ -29,6 +29,7 @@ use crate::config;
 use crate::grid::{Grid, Screen};
 use crate::guard;
 use crate::images;
+use crate::layout::PIECE_WEIGHT;
 use crate::probe::{self, Found};
 use crate::record::Recorder;
 use crate::theme::StyleKey;
@@ -321,8 +322,9 @@ fn event_loop(
     let (tx, rx) = mpsc::channel();
     effects.spawn_workers(&tx);
     let (resume, resumed) = mpsc::channel();
-    let keys = state.config.keys.clone();
-    spawn_input(tx, keys, resumed, plan.map(|p| (p, deadline)));
+    // the input thread starts once the first frame is out, which nothing typed before could change
+    // (INIT-006)
+    let mut input = Some((tx, resumed));
 
     // a document is read and laid out to its first frame, which is drawn before the rest (LAY-014,
     // PAR-027)
@@ -332,6 +334,8 @@ fn event_loop(
     // resizes answer from the document on screen meanwhile, but `Back Back` still goes back
     // twice, and a save during a reload is read once it is in.
     let mut held: VecDeque<Msg> = VecDeque::new();
+    // the commands of the messages applied that no frame waits for, run once it's drawn
+    let mut waiting: Vec<Cmd> = Vec::new();
     // `S` was pressed, and the input thread waits to hear whether the save box opened
     let mut saving = false;
     loop {
@@ -375,7 +379,11 @@ fn event_loop(
             let alone = !matches!(msg, Msg::SearchInput { .. }) || queue.is_empty();
             state.head_first &= alone;
             for cmd in update(state, msg) {
-                results.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
+                if cmd.waits_for_frame() {
+                    waiting.push(cmd);
+                } else {
+                    results.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
+                }
             }
             state.head_first = true;
             if handed {
@@ -414,19 +422,34 @@ fn event_loop(
         if state.take_redraw() || shown {
             draw_frame(terminal, state).map_err(|e| e.to_string())?;
         }
+        if let Some((tx, resumed)) = input.take() {
+            let keys = state.config.keys.clone();
+            spawn_input(tx, keys, resumed, size, plan.map(|p| (p, deadline)));
+        }
+        for cmd in waiting.drain(..) {
+            queue.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
+        }
         // The rest of a document laid out head first, now that its first frame is out (LAY-014):
         // of a note's parse at once (PAR-027; XL's takes ~1.8 ms), then of the layout a slice at a
         // time, each on the cores (LAY-015). After each, the highlighting that frame waits
         // for paints as it comes, and every other message waits for the rest. The first slice is
-        // one core's, as it was: four cores' worth, the crew started for it, held what came after
-        // XL's frame 0.7 ms longer (B2's first paint +4 to +6%).
+        // one core's: four cores' worth, the crew started for it, held what came after XL's frame
+        // 0.7 ms longer (B2's first paint +4 to +6%). The others are heavy enough for two threads:
+        // lighter, up to five cores laid out all of it on this one (LAY-023). With one helper on
+        // four cores XL is ready after 11.6 ms, 14.4 before; with three 10.1, for another 5% of the
+        // start's CPU and 1 MiB of its peak.
         let mut later = Vec::new();
         let mut slice = REST_SLICE;
+        // read for a large note alone (INIT-012)
+        let on_cores = || match crate::cores() {
+            1 => REST_SLICE,
+            cores => (REST_SLICE * cores as u64).max(2 * PIECE_WEIGHT),
+        };
         while state.layout_partial() {
             let cmds = match state.unread() {
                 true => state.read_rest().into_iter().collect(),
                 false => {
-                    let weight = mem::replace(&mut slice, REST_SLICE * crate::cores() as u64);
+                    let weight = mem::replace(&mut slice, on_cores());
                     state.lay_out_more(Some(weight))
                 }
             };
@@ -489,8 +512,8 @@ fn event_loop(
 
 /// The [weight](crate::layout::lay_out_more) of a layout laid out head first that the event loop
 /// lays out for each core between two looks at the highlighting that came for its first frame
-/// (LAY-014): ~0.3 ms of a large note's, about 2,000 of its rows. Laid out on the cores at once
-/// (LAY-015), a slice takes about as long as one core's share did alone.
+/// (LAY-014): ~0.3 ms of a large note's, about 2,000 of its rows. The first slice is one core's; on
+/// more than one, the others are two threads' [`PIECE_WEIGHT`] at least.
 const REST_SLICE: u64 = 96 << 10;
 
 /// The searchable text a search whose frame is out goes on through between two looks for a
@@ -695,17 +718,27 @@ enum Reply {
 }
 
 /// Read the terminal's events into messages: first, when images are on, its answer to the image
-/// probe, by [`ask_terminal`] and until `deadline`; then crossterm's events.
+/// probe, by [`ask_terminal`] and until `deadline`; then crossterm's events. crossterm doesn't
+/// listen for resizes until it reads, so one since the terminal had `size` is sent before.
 fn spawn_input(
     tx: Sender<Msg>,
     keys: Bindings,
     resume: Receiver<Reply>,
+    size: Size,
     images: Option<(images::Plan, Instant)>,
 ) {
     thread::spawn(move || {
         let mut keymap = Keymap::new(keys);
         if let Some((plan, deadline)) = images
             && !ask_terminal(plan, deadline, &tx, &resume, &mut keymap)
+        {
+            return;
+        }
+        let now = terminal_size()
+            .ok()
+            .filter(|&n| n != size && n.w > 0 && n.h > 0);
+        if let Some(size) = now
+            && tx.send(Msg::Resize { size }).is_err()
         {
             return;
         }
@@ -730,8 +763,7 @@ fn spawn_input(
 
 /// Read the terminal's answer to the probe's query, written before the first frame, and send what
 /// it can show as `Graphics` (CS-2). It reads the tty itself, since crossterm would take the
-/// replies for keys; plain keys typed meanwhile go on as they're read. crossterm hasn't started
-/// listening for resizes yet, so a resize meanwhile is sent after. False when the main loop is
+/// replies for keys; plain keys typed meanwhile go on as they're read. False when the main loop is
 /// gone.
 fn ask_terminal(
     plan: images::Plan,
@@ -740,7 +772,6 @@ fn ask_terminal(
     resume: &Receiver<Reply>,
     keymap: &mut Keymap,
 ) -> bool {
-    let before = screen_size().ok();
     let mut gone = false;
     let found = if plan.ask {
         let found = probe::read(deadline, |key| {
@@ -761,14 +792,7 @@ fn ask_terminal(
     let cells = Cells::new(now.0, now.1);
     let env = |name: &str| env::var(name).ok();
     let graphics = images::decide(plan, &found, env, cells, images::winsize_cell());
-    if tx.send(graphics.msg()).is_err() {
-        return false;
-    }
-    if before.is_none_or(|b| b == now) || now == (0, 0) {
-        return true;
-    }
-    let size = Size { w: now.0, h: now.1 };
-    send(Msg::Resize { size }, tx, resume, keymap)
+    tx.send(graphics.msg()).is_ok()
 }
 
 /// Send `msg` to the main loop. After `Edit`, `Suspend`, `SaveConfig`, a change in the settings and
