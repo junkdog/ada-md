@@ -130,6 +130,17 @@ pub fn is_view_of(bytes: &[u8]) -> bool {
 
 /// The document of the view `text`, which its block shares.
 pub fn doc(text: &Text) -> Doc {
+    read(text, true)
+}
+
+/// [`doc`] for a print, which shows neither its links nor its outline: without them (PRN-017). A link takes about
+/// 200 bytes, and a tree of small items has one for every few bytes of its file.
+pub fn printed(text: &Text) -> Doc {
+    read(text, false)
+}
+
+/// The document of the view `text`, its links and its outline too when it's `linked`.
+fn read(text: &Text, linked: bool) -> Doc {
     let header = view::header(text).unwrap_or_default();
     let body = &text[header.len..];
     let mut shown = String::with_capacity(body.len() / 2);
@@ -144,6 +155,11 @@ pub fn doc(text: &Text) -> Doc {
             None => (line, ""),
         };
         let (n, fields) = (i as u32, view::fields(line));
+        shown.push_str(fields.text);
+        shown.push_str(end);
+        if !linked {
+            continue;
+        }
         let mut first = None;
         for link in fields.links() {
             first.get_or_insert(link.start);
@@ -170,8 +186,6 @@ pub fn doc(text: &Text) -> Doc {
                 level,
             });
         }
-        shown.push_str(fields.text);
-        shown.push_str(end);
     }
     let mut doc = crate::doc::file::code_of(shown.into(), Some(LANG));
     if let Some(BlockKind::Code(code)) = doc.blocks.first_mut().map(|b| &mut b.kind) {
@@ -183,23 +197,68 @@ pub fn doc(text: &Text) -> Doc {
     doc
 }
 
-/// Styles a view's lines: the theme's rule for each scope its runs name.
-pub struct Styles(Vec<Rule>);
+/// A view's highlighting: the view, whose lines say what styles them, read a line at a time as they're painted
+/// (HL-018). Read up front, the runs of a file of 8 MB took a print 84 ms on one thread and half its peak.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runs {
+    /// Shared with the document's block.
+    view: Text,
+    /// Where each line starts in the view, and last where one after them would; empty without lines.
+    starts: Box<[u32]>,
+    /// The theme's rule for each scope the runs name.
+    rules: Box<[Rule]>,
+}
 
-impl Styles {
-    /// The styles of the view `text`, and its lines.
-    pub fn new<'a>(text: &'a str, theme: &SyntaxTheme) -> (Styles, &'a str) {
-        let header = view::header(text).unwrap_or_default();
+impl Runs {
+    /// Those of `view`'s lines, as [`crate::doc::code_lines`] splits them.
+    pub fn new(view: &Text, theme: &SyntaxTheme) -> Runs {
+        let header = view::header(view).unwrap_or_default();
         let rules = header.scopes.iter().map(|scope| theme.rule(&[scope]));
-        (Styles(rules.collect()), &text[header.len..])
+        let body = &view[header.len..];
+        let body = body.strip_suffix('\n').unwrap_or(body);
+        let at = |i: usize| (header.len + i) as u32;
+        let starts = match body.is_empty() {
+            true => Box::default(),
+            false => iter::once(at(0))
+                .chain(memchr::memchr_iter(b'\n', body.as_bytes()).map(|i| at(i + 1)))
+                .chain(iter::once(at(body.len() + 1)))
+                .collect(),
+        };
+        Runs {
+            view: view.clone(),
+            starts,
+            rules: rules.collect(),
+        }
     }
 
-    /// The runs of `line`, each its end and its rule.
-    pub fn runs<'a>(&'a self, line: &'a str) -> impl Iterator<Item = (u32, Rule)> + 'a {
-        view::fields(line).runs().map(|(end, scope)| {
-            let rule = scope.and_then(|s| self.0.get(s)).copied();
+    /// How many lines there are.
+    pub fn line_count(&self) -> u32 {
+        self.starts.len().saturating_sub(1) as u32
+    }
+
+    /// Only the first `lines` lines.
+    pub fn first(mut self, lines: u32) -> Runs {
+        if lines < self.line_count() {
+            self.starts = self.starts[..=lines as usize].into();
+        }
+        self
+    }
+
+    /// Line `n`'s runs, each its end and its rule.
+    pub fn line(&self, n: u32) -> Option<impl Iterator<Item = (u32, Rule)>> {
+        let n = n as usize;
+        let (from, next) = (*self.starts.get(n)?, *self.starts.get(n + 1)?);
+        let line = &self.view[from as usize..next as usize - 1];
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        Some(view::fields(line).runs().map(|(end, scope)| {
+            let rule = scope.and_then(|s| self.rules.get(s)).copied();
             (end, rule.unwrap_or(Rule(Rule::NONE)))
-        })
+        }))
+    }
+
+    /// About the bytes it keeps: the view too, which outlives a document that is gone.
+    pub fn heap_bytes(&self) -> usize {
+        self.view.len() + size_of_val(&*self.starts) + size_of_val(&*self.rules)
     }
 }
 
@@ -837,6 +896,9 @@ fn read_view(mut out: impl Read, read: &mut Vec<u8>, lines: Option<usize>) -> io
 pub(crate) mod tests {
     use super::*;
     use crate::doc::code_lines;
+    use crate::layout::{LayoutParams, LineNumbers, TableMode};
+    use crate::print;
+    use crate::theme::Theme;
 
     /// The view of `bytes`, the file `name`, as `ada-hex` writes it.
     pub(crate) fn view_of(name: &str, bytes: &[u8]) -> String {
@@ -875,6 +937,94 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(listed[..2], ["SEQUENCE  2 items", "INTEGER  5"]);
         assert_eq!((listed.len(), listed[3]), (4, "Bytes"));
+    }
+
+    /// HL-018: a line's runs are read when it's painted, whoever asked for the highlighting, and those of
+    /// the first lines alone when only they are wanted.
+    #[test]
+    fn runs_are_read_from_the_view() {
+        use crate::highlight::{highlight, highlight_first, highlight_parallel};
+        let theme = SyntaxTheme::new(&Theme::builtin().syntax);
+        let long: Vec<u8> = (0..20_000_u32).map(|i| ((i * i) >> 7) as u8).collect();
+        let odd = "ada-view 1\nscopes comment;string\n\nab\x1f_b\r\n\na\u{9b}b\x1f3a\nabc\x1fab9a\x1f\x1f1\nabcd\x1f2a2a";
+        for text in [
+            view_of("a.der", &der()),
+            view_of("a.bin", &long),
+            odd.into(),
+            "ada-view 1\n\n".into(),
+        ] {
+            let text = Text::from(text);
+            let doc = doc(&text);
+            let shown: Vec<&str> = doc.code_blocks()[0].lines().collect();
+            let header = view::header(&text).unwrap();
+            let rule = |scope: Option<usize>| match scope.and_then(|s| header.scopes.get(s)) {
+                Some(scope) => theme.rule(&[scope]),
+                None => Rule(Rule::NONE),
+            };
+            let whole = highlight_parallel(7, LANG, &text, &theme);
+            assert_eq!(whole, highlight(7, LANG, &text, &theme));
+            assert!(!whole.partial && whole.line_count() == shown.len() as u32);
+            let lines: Vec<&str> = text[header.len..].lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                let read = whole.line(n as u32);
+                // the rule of each byte, as one run may stand for several
+                let of = |runs: &mut dyn Iterator<Item = (u32, Rule)>| {
+                    let mut rules = Vec::new();
+                    runs.for_each(|(end, rule)| rules.resize(end as usize, rule));
+                    rules
+                };
+                let mut expected = view::fields(line).runs().map(|(end, s)| (end, rule(s)));
+                let rules = of(&mut read.iter().map(|r| (r.end, r.rule)));
+                assert_eq!(rules, of(&mut expected), "{line:?}");
+                assert!(rules.len() <= shown[n].len(), "{line:?}");
+                assert!(read.windows(2).all(|r| r[0].rule != r[1].rule), "{line:?}");
+            }
+            let lines = shown.len() as u32;
+            for n in [0, 1, lines / 2, lines, lines + 9] {
+                let first = highlight_first(7, LANG, &text, &theme, n);
+                assert!(first.partial && first.line_count() == n.min(lines));
+                assert!((0..first.line_count()).all(|n| first.line(n) == whole.line(n)));
+                assert!(first.line(first.line_count()).is_empty());
+            }
+        }
+        // a fence that names the language, of text that is no view
+        assert_eq!(highlight(7, LANG, "a\x1f1a\n", &theme).line_count(), 0);
+    }
+
+    /// PRN-017: a print's document has no links and no outline, and prints the same.
+    #[test]
+    fn a_print_does_without_links() {
+        let theme = Theme::builtin();
+        let text: Text = view_of("a.der", &der()).into();
+        let [doc, printed] = [doc(&text), printed(&text)];
+        assert!(printed.links.is_empty() && printed.code_links.is_empty());
+        let (all, none) = (doc.view.as_ref().unwrap(), printed.view.as_ref().unwrap());
+        assert!(none.to.is_empty() && none.outline.is_empty() && none.bytes == all.bytes);
+        let print = |doc: &Doc, width| {
+            let params = LayoutParams {
+                width,
+                max_width: None,
+                table_mode: TableMode::Auto,
+                properties: Default::default(),
+                code_wrap: true,
+                code_labels: false,
+                bare: true,
+                line_numbers: LineNumbers::Off,
+                glyphs_gen: theme.glyphs.generation(),
+                images: None,
+            };
+            print::render(
+                doc,
+                &theme,
+                FileType::VIEW.params(params),
+                Default::default(),
+            )
+        };
+        for width in [20, 120] {
+            let shown = print(&printed, width);
+            assert_eq!(shown, print(&doc, width));
+            assert!(shown.contains("\x1b["));
+        }
     }
 
     #[test]

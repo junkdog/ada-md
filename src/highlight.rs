@@ -487,9 +487,22 @@ pub struct CodeSpans {
     /// The styles of runs past the theme's rules: text in its own colors (FEAT-022). A grown
     /// block's are the earlier lines' and more.
     palette: Vec<Style>,
+    /// A view's lines, in place of `lines`: each is read when it's asked for (HL-018).
+    view: Option<Box<hexview::Runs>>,
 }
 
 impl CodeSpans {
+    /// The highlighting of `text` when it's a view in a view's block; a fence may name the language
+    /// too, of text that is none and shows plain.
+    fn of_view(key: u64, lang: &str, text: &Text, theme: &SyntaxTheme) -> Option<Self> {
+        (lang == hexview::LANG && hexview::is_view(text)).then(|| Self {
+            key,
+            rules: theme.id,
+            view: Some(Box::new(hexview::Runs::new(text, theme))),
+            ..Self::default()
+        })
+    }
+
     /// The block's own styles, which [`run_style`] looks its runs' rules up in.
     pub fn palette(&self) -> &[Style] {
         &self.palette
@@ -501,13 +514,19 @@ impl CodeSpans {
     }
 
     /// All line `n`'s runs, wherever in the chain they are, in `buf` where they're packed
-    /// ([`LineRuns::line`]).
+    /// ([`LineRuns::line`]) or a view's.
     fn all_runs<'a>(&'a self, n: u32, buf: &'a mut Vec<Run>) -> Option<&'a [Run]> {
         self.read(n, buf).map(|(runs, _)| runs)
     }
 
-    /// [`CodeSpans::all_runs`], and whether they were unpacked into `buf`.
+    /// [`CodeSpans::all_runs`], and whether they were unpacked or read into `buf`.
     fn read<'a>(&'a self, n: u32, buf: &'a mut Vec<Run>) -> Option<(&'a [Run], bool)> {
+        if let Some(view) = &self.view {
+            let runs = view.line(n)?;
+            buf.clear();
+            runs.for_each(|(end, rule)| runs::push(buf, 0, end, rule));
+            return Some((buf, true));
+        }
         let mut spans = self;
         while n < spans.first {
             spans = spans.earlier.as_deref()?;
@@ -541,13 +560,17 @@ impl CodeSpans {
 
     /// How many lines are highlighted.
     pub fn line_count(&self) -> u32 {
-        self.first + self.lines.len() as u32
+        match &self.view {
+            Some(view) => view.line_count(),
+            None => self.first + self.lines.len() as u32,
+        }
     }
 
     /// About the bytes its own lines and styles take on the heap; a grown block's earlier
     /// links are their own spans' (PGR-013).
     fn heap_bytes(&self) -> usize {
-        self.lines.heap_bytes() + self.palette.capacity() * size_of::<Style>()
+        let view = self.view.as_ref().map_or(0, |v| v.heap_bytes());
+        self.lines.heap_bytes() + self.palette.capacity() * size_of::<Style>() + view
     }
 
     /// Spans of a block that grew (FEAT-027): `lines`, those it grew by, after `earlier`'s.
@@ -777,7 +800,8 @@ fn recv_watched<T>(rx: &Receiver<T>) -> Option<T> {
     }
 }
 
-/// Highlight a code block's text. Deterministic, so replays recompute it (ADR-19).
+/// Highlight a code block's text. Deterministic, so replays recompute it (ADR-19). A view's
+/// highlighting holds the view, copied here, as this isn't handed the block's own.
 pub fn highlight(key: u64, lang: &str, text: &str, theme: &SyntaxTheme) -> CodeSpans {
     if let Some(own) = own_of(lang, text)
         && own != Lang::Diff
@@ -785,6 +809,11 @@ pub fn highlight(key: u64, lang: &str, text: &str, theme: &SyntaxTheme) -> CodeS
         && blame::of_name(lang).is_none()
     {
         return highlight_own(key, own, text, theme);
+    }
+    if lang == hexview::LANG
+        && let Some(spans) = CodeSpans::of_view(key, lang, &text.into(), theme)
+    {
+        return spans;
     }
     let mut h = Highlighter::new(key, lang, text, theme);
     while h.step(usize::MAX) {}
@@ -822,6 +851,7 @@ fn highlight_own(key: u64, lang: Lang, text: &str, theme: &SyntaxTheme) -> CodeS
         rules: theme.id,
         partial: false,
         earlier: None,
+        view: None,
         first: 0,
         palette: Vec::new(),
         lines: lines.done(),
@@ -864,10 +894,15 @@ fn parse_lines<'t>(
 pub fn highlight_first(
     key: u64,
     lang: &str,
-    text: &str,
+    text: &Text,
     theme: &SyntaxTheme,
     lines: u32,
 ) -> CodeSpans {
+    if let Some(mut spans) = CodeSpans::of_view(key, lang, text, theme) {
+        spans.view = spans.view.map(|view| Box::new(view.first(lines)));
+        spans.partial = true;
+        return spans;
+    }
     let mut h = Highlighter::new(key, lang, text, theme);
     h.step(lines as usize);
     h.partial()
@@ -1276,6 +1311,7 @@ impl Lexer {
             rules: theme.id,
             partial: false,
             earlier: None,
+            view: None,
             first: 0,
             lines: lines.done(),
             palette: Vec::new(),
@@ -1434,6 +1470,7 @@ impl<'a> Carrier<'a> {
             rules: self.theme.id,
             partial: false,
             earlier: None,
+            view: None,
             first: 0,
             lines: lines.done(),
             palette: Vec::new(),
@@ -1481,8 +1518,6 @@ enum Engine {
     Blame(Box<blame::Blame>, bool),
     /// Text in its own colors, read from its SGR sequences (FEAT-022).
     Ansi(Box<ansi::Ansi>),
-    /// A view's lines, which say what styles them (ACT-006).
-    View(hexview::Styles),
     /// A lexer stuck on a line, for the stall watch's tests (F-06).
     #[cfg(test)]
     Stuck,
@@ -1551,17 +1586,10 @@ impl<'a> Highlighter<'a> {
         let own = own_of(lang, text);
         // `git blame`'s lines (FEAT-026), and the language of their text
         let blamed = blame::of_name(lang);
-        let mut view_lines = None;
         let state = match own {
             #[cfg(test)]
             _ if lang == tests::STUCK => Some(Engine::Stuck),
             _ if lang == ANSI => Some(Engine::Ansi(Box::default())),
-            // a fence may name the language too, of text that is no view and shows plain
-            _ if lang == hexview::LANG && hexview::is_view(text) => {
-                let (styles, lines) = hexview::Styles::new(text, theme);
-                view_lines = Some(lines);
-                Some(Engine::View(styles))
-            }
             _ if blamed.is_some() => Some(Engine::Blame(
                 Box::new(blame::Blame::new(blamed.flatten(), theme, spans)),
                 block_needs_expanding(text),
@@ -1584,10 +1612,10 @@ impl<'a> Highlighter<'a> {
             state,
             theme,
             // text in its own colors: a last line of escapes alone shows as none (PGR-008)
-            rest: Lines::new(match view_lines {
-                Some(lines) => lines,
-                None if lang == ANSI => ansi::lines_of(text),
-                None => text,
+            rest: Lines::new(if lang == ANSI {
+                ansi::lines_of(text)
+            } else {
+                text
             }),
             lines,
             buf,
@@ -1661,17 +1689,6 @@ impl<'a> Highlighter<'a> {
                 }
                 LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
             }
-            Engine::View(styles) => {
-                let done = out.len();
-                for line in self.rest.by_ref().take(n) {
-                    let mut open = out.open_line();
-                    for (end, rule) in styles.runs(line) {
-                        open.push(end, rule);
-                    }
-                    open.end();
-                }
-                LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
-            }
             #[cfg(test)]
             Engine::Stuck => loop {
                 thread::park();
@@ -1713,6 +1730,7 @@ impl<'a> Highlighter<'a> {
             rules: self.rules,
             partial: true,
             earlier: None,
+            view: None,
             first: 0,
             lines: self.lines.clone(),
             palette: self.palette(),
@@ -1725,6 +1743,7 @@ impl<'a> Highlighter<'a> {
             rules: self.rules,
             partial: false,
             earlier: None,
+            view: None,
             first: 0,
             palette: self.palette(),
             lines: self.lines.done(),
@@ -1746,6 +1765,7 @@ impl<'a> Highlighter<'a> {
             rules: self.rules,
             partial: false,
             earlier: None,
+            view: None,
             first: 0,
             palette,
             lines,
@@ -1774,8 +1794,6 @@ impl<'a> Highlighter<'a> {
                 false
             }
             Engine::Ansi(_) => true,
-            // never grown: read again whole
-            Engine::View(_) => false,
             #[cfg(test)]
             Engine::Stuck => false,
         };
@@ -1843,10 +1861,12 @@ const LINES_PER_THREAD: usize = 1024;
 /// don't depend on each other (`Lang::line_by_line`, or JSON without a `/* */`) is cut into a
 /// chunk of lines per thread, 1,024 (`LINES_PER_THREAD`) at least. Any other block goes on one
 /// thread: ada's lexers run at hundreds of MB/s, and the chunks that guessed a state and met
-/// the true one were syntect's, gone with it (ADR-43). The result is [`highlight`]'s.
-pub fn highlight_parallel(key: u64, lang: &str, text: &str, theme: &SyntaxTheme) -> CodeSpans {
+/// the true one were syntect's, gone with it (ADR-43). The result is [`highlight`]'s, a view's
+/// sharing `text`.
+pub fn highlight_parallel(key: u64, lang: &str, text: &Text, theme: &SyntaxTheme) -> CodeSpans {
     let Some(own) = own(lang) else {
-        return highlight(key, lang, text, theme);
+        let view = CodeSpans::of_view(key, lang, text, theme);
+        return view.unwrap_or_else(|| highlight(key, lang, text, theme));
     };
     let lines = newlines(text);
     if text.len() < PARALLEL_BYTES && lines < PARALLEL_LINES {
@@ -1944,6 +1964,7 @@ fn lines_on(
         rules: theme.id,
         partial: false,
         earlier: None,
+        view: None,
         first: 0,
         lines: lines.done(),
         palette: Vec::new(),
@@ -2307,18 +2328,28 @@ impl Job {
     pub fn run(&self) -> Msg {
         let spans = match self.first {
             Some(n) => highlight_first(self.key, &self.lang, &self.text, &self.theme, n),
-            // as the worker's, a step at a time and sealed
-            None => {
+            None => self.of_view().unwrap_or_else(|| {
+                // as the worker's, a step at a time and sealed
                 let h = Highlighter::new(self.key, &self.lang, &self.text, &self.theme);
                 let mut h = h.sealing();
                 while h.step(STEP) {}
                 h.finish()
-            }
+            }),
         };
+        self.done(self.first, spans)
+    }
+
+    /// The whole result at once, when the block is a view's.
+    fn of_view(&self) -> Option<CodeSpans> {
+        CodeSpans::of_view(self.key, &self.lang, &self.text, &self.theme)
+    }
+
+    /// What tells the app of `spans`, of the block's first `lines` lines or of all.
+    fn done(&self, lines: Option<u32>, spans: CodeSpans) -> Msg {
         Msg::Highlighted {
             doc_gen: self.doc_gen,
             block: self.block,
-            lines: self.first,
+            lines,
             spans: Computed(Some(Arc::new(spans))),
         }
     }
@@ -2482,6 +2513,13 @@ impl Worker {
             let Some(job) = job else {
                 continue;
             };
+            // nothing to step through, nor to watch: no lexer reads it
+            if let Some(spans) = job.of_view() {
+                if !self.post(generation, job.done(None, spans)) {
+                    return;
+                }
+                continue;
+            }
             if !self.set_job(generation, Some(&job)) {
                 return;
             }
@@ -2503,12 +2541,7 @@ impl Worker {
                 drop(inbox);
                 if h.line_count() >= post_at {
                     post_at = h.line_count() * 2;
-                    let msg = Msg::Highlighted {
-                        doc_gen: job.doc_gen,
-                        block: job.block,
-                        lines: Some(h.line_count()),
-                        spans: Computed(Some(Arc::new(h.partial()))),
-                    };
+                    let msg = job.done(Some(h.line_count()), h.partial());
                     if !self.post(generation, msg) {
                         return;
                     }
@@ -2530,13 +2563,7 @@ impl Worker {
                 }
                 None => h.finish(),
             };
-            let msg = Msg::Highlighted {
-                doc_gen: job.doc_gen,
-                block: job.block,
-                lines: None,
-                spans: Computed(Some(Arc::new(spans))),
-            };
-            if !self.post(generation, msg) {
+            if !self.post(generation, job.done(None, spans)) {
                 return;
             }
         }
@@ -2571,12 +2598,7 @@ impl Worker {
             };
             busy.generation += 1;
             let generation = busy.generation;
-            let msg = Msg::Highlighted {
-                doc_gen: job.doc_gen,
-                block: job.block,
-                lines: None,
-                spans: Computed(Some(Arc::new(CodeSpans::plain(job.key, job.theme.id)))),
-            };
+            let msg = job.done(None, CodeSpans::plain(job.key, job.theme.id));
             if self.tx.send(msg).is_err() {
                 return;
             }
@@ -4167,7 +4189,7 @@ mod tests {
     fn partial_results_stand_in() {
         let theme = SyntaxTheme::new(&Theme::builtin().syntax);
         let text = "fn a() {}\n".repeat(10);
-        let first = Arc::new(highlight_first(9, "rust", &text, &theme, 4));
+        let first = Arc::new(highlight_first(9, "rust", &text.as_str().into(), &theme, 4));
         let whole = Arc::new(highlight(9, "rust", &text, &theme));
         assert!(first.partial && first.line_count() == 4 && whole.line_count() == 10);
         let mut h = Highlights::default();

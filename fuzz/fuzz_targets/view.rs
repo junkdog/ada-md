@@ -47,6 +47,7 @@ use ada::highlight::{SyntaxTheme, highlight};
 use ada::layout::{LayoutParams, LineNumbers, TableMode};
 use ada::print::{self, Options};
 use ada::search::{self, SearchMap};
+use ada::text::Text;
 use ada::theme::Theme;
 use ada_hex::ansi::Ansi;
 use ada_hex::view::{self, To, Writer};
@@ -567,9 +568,10 @@ fn taken(input: &[u8], sure: Option<&[&str]>) {
     }
 }
 
-/// The view `text` printed, wrapped and cut, at a width of its own.
+/// The view `text` printed, wrapped and cut, at a width of its own: the same without its links (PRN-017).
 fn printed(text: &str, theme: &Theme) {
-    let doc = hexview::doc(&text.into());
+    let text: Text = text.into();
+    let [doc, unlinked] = [hexview::doc(&text), hexview::printed(&text)];
     for code_wrap in [true, false] {
         let params = LayoutParams {
             width: (text.len() % 160) as u16 + 1,
@@ -592,6 +594,7 @@ fn printed(text: &str, theme: &Theme) {
         };
         let out = print::render(&doc, theme, FileType::VIEW.params(params), opts);
         assert!(!out.contains('\u{fffd}') || text.contains('\u{fffd}'));
+        assert!(out == print::render(&unlinked, theme, FileType::VIEW.params(params), opts));
     }
 }
 
@@ -626,7 +629,9 @@ fn in_utf16(text: &str) {
         Some(read) => assert_eq!(read, text),
         None => assert!(text.contains(['\0', '\u{fffe}', '\u{ffff}']), "{text:?}"),
     }
-    let [plain, wide] = [text.as_bytes(), &bytes].map(to_base64);
+    // its UTF-8 would lose a mark that starts it, as UTF-16's own is lost (PAR-029)
+    let text = text.trim_start_matches('\u{feff}');
+    let [plain, wide] = [text.as_bytes(), &to_utf16(text)].map(to_base64);
     let [plain, wide] = [&plain, &wide].map(|text| encoded::decode(text));
     let (Some(plain), Some(wide)) = (plain, wide) else {
         return;

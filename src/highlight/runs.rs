@@ -12,6 +12,8 @@
 //! painting it, so its lines stay as written. A block of fewer runs than a chunk, nearly every one
 //! in a note, is never packed either: its lines are read where they lie. A packed line is unpacked
 //! into its reader's buffer ([`CodeSpans::line_spans_in`](super::CodeSpans::line_spans_in)).
+//!
+//! A view's runs aren't kept here at all: its lines say them ([`hexview::Runs`](crate::hexview::Runs)).
 
 use std::sync::Arc;
 
@@ -328,15 +330,22 @@ pub(super) struct OpenLine<'a> {
     open: usize,
 }
 
+/// Add a run to the line whose runs are those of `runs` from `open` on, or stretch its last run when
+/// the rule is the same.
+#[inline]
+pub(super) fn push(runs: &mut Vec<Run>, open: usize, end: u32, rule: Rule) {
+    let n = runs.len();
+    if n > open && runs[n - 1].rule == rule {
+        runs[n - 1].end = end;
+    } else {
+        runs.push(Run { end, rule });
+    }
+}
+
 impl OpenLine<'_> {
     /// Add a run, or stretch the line's last run when the rule is the same.
     pub(super) fn push(&mut self, end: u32, rule: Rule) {
-        let n = self.runs.len();
-        if n > self.open && self.runs[n - 1].rule == rule {
-            self.runs[n - 1].end = end;
-        } else {
-            self.runs.push(Run { end, rule });
-        }
+        push(self.runs, self.open, end, rule);
     }
 
     pub(super) fn end(self) {
