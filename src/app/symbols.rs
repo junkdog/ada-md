@@ -266,11 +266,25 @@ fn in_family(scope: &str, family: &str) -> bool {
 /// The rule of a comment's lexemes, after the [`Kind`]s'.
 const COMMENT: u16 = Kind::ALL.len() as u16;
 
+/// The rule of a text's lexemes, a string's or a heredoc's: its lines are indented as it likes, so
+/// none ends a definition ([`Nesting::ends`]).
+const QUOTED: u16 = COMMENT + 1;
+
 /// Whether `scopes` are a comment's. A Python docstring's aren't one here: it's below what it
 /// documents, so a class's would be taken for its first attribute's.
 fn is_comment(lang: Lang, scopes: &[&str]) -> bool {
     let within = |family| scopes.iter().any(|s| in_family(s, family));
     within("comment") && !(lang == Lang::Python && within("comment.block.documentation"))
+}
+
+/// Whether `scopes` are a text's in the code: a string's, a heredoc's and its last line's, a
+/// Python docstring's, SQL's in another language, and what a PHP file has outside its code (its
+/// heredocs' too).
+fn is_quoted(lang: Lang, scopes: &[&str]) -> bool {
+    let any = |f: fn(&str) -> bool| scopes.iter().any(|s| f(s));
+    any(|s| in_family(s, "string") || in_family(s, "comment") || s.contains("heredoc"))
+        || lang != Lang::Sql && any(|s| s.ends_with(".sql"))
+        || lang == Lang::Php && !scopes.contains(&"source.php")
 }
 
 /// What a lexeme of `scopes` defines, if it is a definition's name.
@@ -299,6 +313,7 @@ impl Rules for Definitions {
         let rule = Rule(match defines(self.lang, &scopes) {
             Some(kind) => kind as u16,
             None if is_comment(self.lang, &scopes) => COMMENT,
+            None if is_quoted(self.lang, &scopes) => QUOTED,
             None => Rule::NONE,
         });
         let k = usize::from(kind);
@@ -525,11 +540,18 @@ fn open_brackets(mut depth: usize, line: &str, runs: &[Run]) -> usize {
     depth
 }
 
-/// The definitions a line's runs mark, each with how deep it is nested.
-#[derive(Default)]
+/// The definitions a line's runs mark, each with how deep it is nested, by indentation: under
+/// those less indented since which no code was at their own indentation or left of it. A later
+/// definition ends one so, and so does a line that names none ([`Nesting::ends`]): C's second
+/// `typedef struct {`, whose name comes after its fields, Kotlin's `companion object {` (FEAT-038).
 struct Nesting {
-    /// The definitions still open, by their line's indentation: the outermost first.
-    open: Vec<(usize, Kind)>,
+    lang: Lang,
+    /// The definitions still open, by their line's indentation: the outermost first; `None` a
+    /// block that isn't one's ([`Nesting::blocks`]).
+    open: Vec<(usize, Option<Kind>)>,
+    /// Blocks have locals a lexer marks as it does fields: Kotlin's `init { val x }`, Racket's
+    /// `(let () (define x …))`. Those under a line that names nothing aren't listed.
+    blocks: bool,
     /// The indentation of C++'s `template<…>` header, from its line until the definition it
     /// heads: GNU's style indents the declaration under it, which is no deeper than the header.
     template: Option<usize>,
@@ -541,16 +563,124 @@ struct Nesting {
     continued: bool,
 }
 
+/// Whether a line of `lang`'s that names nothing and starts with `text` goes on with the header of
+/// the definition above it, at its indentation: rustfmt's `where`, Java's `implements`, Kotlin's
+/// `constructor` under its annotations.
+fn runs_on(lang: Lang, text: &str) -> bool {
+    let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+    match lang {
+        Lang::Kotlin => words.any(|w| matches!(w, "where" | "constructor")),
+        Lang::Python | Lang::Ruby | Lang::Elixir => false,
+        // a template's `else:` and `endif;`, among its HTML at any indentation
+        Lang::Php if text.starts_with("else") || text.starts_with("end") => true,
+        _ => words.next().is_some_and(|w| {
+            matches!(
+                w,
+                "where" | "requires" | "extends" | "implements" | "permits" | "throws" | "derives"
+            ) || w == "with" && matches!(lang, Lang::Scala | Lang::Dart)
+        }),
+    }
+}
+
+/// Whether the definitions in the block `text` opens, a line that names nothing, are its
+/// surroundings', in a language whose blocks have locals ([`Nesting::blocks`]).
+fn passes_on(lang: Lang, text: &str) -> bool {
+    let mut words = text
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '{' | ':'))
+        .filter(|w| !w.is_empty());
+    match lang {
+        Lang::Kotlin => words.any(|w| w == "object"),
+        // `private given Ordering[A] with` too
+        Lang::Scala => words.any(|w| matches!(w, "given" | "extension" | "package")),
+        // `module+`, `begin-for-syntax`, `class*`
+        _ => words.next().is_some_and(|w| {
+            ["module", "begin", "class"]
+                .iter()
+                .any(|p| w.starts_with(p))
+                || matches!(w, "library" | "define-library")
+        }),
+    }
+}
+
+/// How far `space` indents in `lang`, for files that mix tabs and spaces: a tab to the next eighth
+/// column where Emacs wrote many of them (Racket's own sources), else to the fourth. C's have
+/// both, and to the eighth lost more of their fields.
+fn columns(lang: Lang, space: &str) -> usize {
+    let tab = if is_lisp(lang) || lang == Lang::Perl {
+        8
+    } else {
+        4
+    };
+    space.bytes().fold(0, |n, b| {
+        if b == b'\t' {
+            (n / tab + 1) * tab
+        } else {
+            n + 1
+        }
+    })
+}
+
+fn is_lisp(lang: Lang) -> bool {
+    matches!(
+        lang,
+        Lang::Lisp | Lang::EmacsLisp | Lang::Scheme | Lang::Clojure | Lang::Racket
+    )
+}
+
 impl Nesting {
     fn new(lang: Lang) -> Self {
         Nesting {
+            lang,
+            open: Vec::new(),
+            template: None,
             values: lang == Lang::Scala,
             continued: matches!(
                 lang,
                 Lang::C | Lang::Cpp | Lang::ObjC | Lang::ObjCpp | Lang::Dart
             ),
-            ..Nesting::default()
+            blocks: matches!(
+                lang,
+                Lang::Kotlin | Lang::Scala | Lang::Racket | Lang::Scheme
+            ),
         }
+    }
+
+    /// Close the definitions and blocks at `indent` and deeper, for a line there: a definition's,
+    /// or, where it isn't `named`, other code. A namespace holds the code at its own indentation.
+    fn close(&mut self, indent: usize, named: bool) {
+        let flat = matches!(
+            self.lang,
+            Lang::C | Lang::Cpp | Lang::ObjC | Lang::ObjCpp | Lang::CSharp | Lang::Php
+        );
+        while self.open.last().is_some_and(|&(i, kind)| {
+            i > indent || i == indent && (named || !flat || kind != Some(Kind::Module))
+        }) {
+            self.open.pop();
+        }
+    }
+
+    /// Whether `text`, a line that names nothing, is code that ends the definitions at its
+    /// indentation and deeper. Not a bracket's nor an operator's, which goes on with what's above
+    /// it, a preprocessor's, an annotation's, a label's (C++'s `public:`), nor a text's.
+    fn ends(&self, text: &str, quoted: bool) -> bool {
+        // a `$` starts a value in a heredoc's line too, and its scopes don't say which
+        let shell = matches!(
+            self.lang,
+            Lang::Php | Lang::Perl | Lang::Bash | Lang::PowerShell
+        );
+        let code = |c: char| match c {
+            '$' => !shell,
+            '(' | '[' => is_lisp(self.lang),
+            _ => c.is_alphanumeric() || c == '_',
+        };
+        let label = || {
+            !matches!(self.lang, Lang::Python | Lang::Scala)
+                && text.trim_end().strip_suffix(':').is_some_and(|t| {
+                    t.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b' '))
+                })
+        };
+        !quoted && text.starts_with(code) && !label() && !runs_on(self.lang, text)
     }
 
     /// `at` is the line's number and its definitions' [`Symbol::doc`].
@@ -576,7 +706,8 @@ impl Nesting {
             start = end;
         }
         let text = line.trim_start();
-        let mut indent = line.len() - text.len();
+        let space = line.len() - text.len();
+        let mut indent = columns(self.lang, &line[..space]);
         // a header's next definition takes it; a statement's end drops it
         let open = names.is_empty() && !text.contains([';', '{', '}']);
         if let Some(header) = self.template.take() {
@@ -589,6 +720,17 @@ impl Nesting {
         if open && text.starts_with("template") {
             self.template = Some(indent);
         }
+        let closes = self.open.last().is_some_and(|&(i, _)| i >= indent);
+        if names.is_empty() && (closes || self.blocks) {
+            let first = runs.iter().find(|r| r.end as usize > space);
+            let quoted = first.is_some_and(|r| matches!(r.rule.0, COMMENT | QUOTED));
+            if self.ends(text, quoted) {
+                self.close(indent, false);
+                if self.blocks && !passes_on(self.lang, text) {
+                    self.open.push((indent, None));
+                }
+            }
+        }
         let mut first: Option<(u8, Kind)> = None;
         for (kind, s, e) in names {
             let Some(name) = line.get(s..e).map(str::trim).filter(|n| !n.is_empty()) else {
@@ -596,13 +738,12 @@ impl Nesting {
             };
             let level = match first {
                 None => {
-                    while self.open.last().is_some_and(|&(i, _)| i >= indent) {
-                        self.open.pop();
-                    }
-                    let parent = self.open.last().map(|&(_, k)| k);
-                    if kind.is_member() && parent == Some(Kind::Function) {
-                        continue;
-                    }
+                    self.close(indent, true);
+                    let parent = match self.open.last() {
+                        Some((_, None | Some(Kind::Function))) if kind.is_member() => continue,
+                        Some(&(_, kind)) => kind,
+                        None => None,
+                    };
                     if kind.is_member() && parent.is_some_and(Kind::is_member) {
                         if self.values {
                             continue;
@@ -614,10 +755,10 @@ impl Nesting {
                     }
                     // a parameter's line, under its constructor's: beside it
                     let beside = kind == Kind::Promoted && parent == Some(Kind::Function);
-                    let depth = self.open.len() + usize::from(!beside);
-                    let level = u8::try_from(depth).unwrap_or(u8::MAX);
+                    let within = self.open.iter().filter(|(_, kind)| kind.is_some()).count();
+                    let level = u8::try_from(within + usize::from(!beside)).unwrap_or(u8::MAX);
                     if !beside {
-                        self.open.push((indent, kind));
+                        self.open.push((indent, Some(kind)));
                     }
                     first = Some((level, kind));
                     level
@@ -973,6 +1114,110 @@ mod tests {
             .into_iter()
             .chain(own(&[(1, "fn", "main")]))
             .collect::<Vec<_>>()
+        );
+    }
+
+    /// Code that names nothing closes the definitions at its indentation: a second and a third
+    /// unnamed struct's fields are its own, after a type and after a function (FEAT-038).
+    #[test]
+    fn unnamed_structs_after_other_definitions() {
+        let text = "typedef struct {\n    int a;\n} a_t;\n\ntypedef struct {\n    int b;\n} b_t;\n\n\
+                    int f(void)\n{\n    int local;\nout:\n    return local;\n}\n\n\
+                    typedef struct\n{\n    int c;\n#ifdef X\n    int d;\n#endif\n} c_t;\n\
+                    static struct { int e; } one;\n";
+        assert_eq!(
+            names("c", text),
+            own(&[
+                (1, "field", "a"),
+                (1, "type", "a_t"),
+                (1, "field", "b"),
+                (1, "type", "b_t"),
+                (1, "fn", "f"),
+                (1, "field", "c"),
+                (1, "field", "d"),
+                (1, "type", "c_t"),
+                (1, "field", "e"),
+            ])
+        );
+        let go = "type A struct {\n\tX int\n}\n\nvar b = struct {\n\tY int\n}{1}\n\n\
+                  func f() {\n\tt := []struct {\n\t\tz int\n\t}{}\n}\n";
+        assert_eq!(
+            names("go", go),
+            own(&[
+                (1, "type", "A"),
+                (2, "field", "X"),
+                (1, "field", "Y"),
+                (1, "fn", "f"),
+            ])
+        );
+    }
+
+    /// What goes on with a definition at its own indentation doesn't close it: a label, a
+    /// preprocessor's line, a header's next line, a comment, and the lines of a string and a
+    /// heredoc. A C++ namespace holds the code at its indentation.
+    #[test]
+    fn lines_that_close_no_definition() {
+        let cpp = "namespace n {\nNS_BEGIN\n    class A\n    : public B\n    {\n    public:\n    // c\n#if 1\n        \
+                   int a;\n#endif\n    };\n}\n";
+        assert_eq!(
+            names("cpp", cpp),
+            own(&[(1, "mod", "n"), (2, "class", "A"), (3, "field", "a")])
+        );
+        let rust = "impl<T> A<T>\nwhere\n    T: B,\n{\n    fn f() {\n        let s = \"\nx\n\";\n    }\n\n    \
+                    fn g() {}\n}\n";
+        assert_eq!(
+            names("rs", rust),
+            own(&[(1, "impl", "A"), (2, "fn", "f"), (2, "fn", "g")])
+        );
+        let php = "<?php\nclass A\n{\n    function f() {\n        $a = <<<HTML\nplain <b>$b</b>\n$c and\nHTML;\n        \
+                   ?>\n<script>\nfoo(1);\n</script>\n<?php\n    }\n    private $p;\n}\n";
+        assert_eq!(
+            names("php", php),
+            own(&[(1, "class", "A"), (2, "fn", "f"), (2, "field", "p")])
+        );
+        let py = "class A:\n    def f(self):\n        \"\"\"Doc.\n\ntext at the left\n        \"\"\"\n        \
+                  q = \"\"\"\nSELECT 1\n\"\"\"\n    x = 1\n";
+        assert_eq!(
+            names("py", py),
+            own(&[(1, "class", "A"), (2, "fn", "f"), (2, "field", "x")])
+        );
+        let kt = "class A\n@Inject\nconstructor(\n    x: Int,\n) : B {\n    fun f() {}\n}\n";
+        assert_eq!(names("kt", kt), own(&[(1, "class", "A"), (2, "fn", "f")]));
+    }
+
+    /// Where a lexer marks a block's locals as it does fields, those under a line that names
+    /// nothing aren't listed, before a function as after it; a `companion object`'s and a
+    /// module's are.
+    #[test]
+    fn a_blocks_locals_are_not_listed() {
+        let kt = "class A {\n    init {\n        val a = 1\n    }\n    fun f() {\n        val b = 1\n    }\n    \
+                  init {\n        val c = 1\n    }\n    companion object {\n        const val D = 1\n    }\n}\n";
+        assert_eq!(
+            names("kt", kt),
+            own(&[(1, "class", "A"), (2, "fn", "f"), (2, "field", "D")])
+        );
+        let rkt = "(define (f x)\n  (define a 1)\n  a)\n(let ()\n  (define b 2)\n  b)\n\
+                   (module+ test\n  (define c 3)\n  (define (g) c))\n";
+        assert_eq!(
+            names("rkt", rkt),
+            own(&[(1, "fn", "f"), (1, "var", "c"), (1, "fn", "g")])
+        );
+        let scala = "test(\"t\"):\n  val a = 1\nprivate given B[C] with\n  val d = 1\n";
+        assert_eq!(names("scala", scala), own(&[(1, "field", "d")]));
+    }
+
+    /// Tabs and spaces mixed: Racket's sources have a tab for eight spaces.
+    #[test]
+    fn tabs_indent_as_spaces_do() {
+        let rkt = "(define (f x)\n        (define (g)\n\t  (define (h) 1)\n\t  (h))\n\t(g))\n";
+        assert_eq!(
+            names("rkt", rkt),
+            own(&[(1, "fn", "f"), (2, "fn", "g"), (3, "fn", "h")])
+        );
+        let swift = "struct A {\n    func f() {\n\t}\n\tvar x: Int\n}\n";
+        assert_eq!(
+            names("swift", swift),
+            own(&[(1, "struct", "A"), (2, "fn", "f"), (2, "field", "x")])
         );
     }
 
