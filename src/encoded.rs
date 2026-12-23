@@ -1977,7 +1977,7 @@ pub(crate) mod tests {
     /// Long texts of what nearly is any of them are read in time to their length.
     #[test]
     fn hostile_text_is_quick() {
-        // scaled to the build: CI's runners take over 20 s for all of it unoptimized
+        // scaled to the build: unoptimized, all of it takes far longer
         let size = if cfg!(debug_assertions) {
             512 << 10
         } else {
@@ -2054,8 +2054,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        // CI's Windows runners take four times a desktop's time, 24 s for all of it
-        let limit = if cfg!(windows) { 60 } else { 20 };
-        assert!(start.elapsed().as_secs() < limit, "{:?}", start.elapsed());
+        // CI's slowest runners take four times a desktop's time, 22 to 24 s for all of it
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     }
 }
