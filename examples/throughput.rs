@@ -1,551 +1,372 @@
-//! Throughput in source bytes a second (BEN-009; ada-throughput in the vault): markdown as a
-//! whole (B2's documents, and the vault's notes as CommonMark and in Obsidian's dialect), each
-//! syntax on its own (generated documents or notes, 1.2's in the dialect that has them: BEN-019),
-//! and ada's own lexers, stage by stage, each beside the ceiling kernels for that input. Every cell is the median of
-//! its samples of this thread's CPU time, wall time, cycles and instructions, a JSON line on
-//! stdout; progress goes to stderr. Linux only: the counters are `perf_event_open(2)`'s, and
-//! `perf_event_paranoid` must be 1.
-//!
-//! Pinned to one CPU, so print paints on one thread; `bench/throughput/run.zsh` runs it under the
-//! bench profile and keeps the records.
+//! What ada takes for a byte of source, for every lexer and every markdown construct, in seconds
+//! (BEN-009; ada-throughput in the vault): the instructions, against `bench/throughput.tsv`, and
+//! the MB/s beside them.
 //!
 //! ```zsh
-//! cargo build --release --example throughput
-//! taskset -c 2 target/release/examples/throughput ~/b2/corpus > cells.jsonl
-//! taskset -c 2 target/release/examples/throughput ~/b2/corpus --only xl,prose --samples 5
-//! taskset -c 2 target/release/examples/throughput ~/b2/corpus --vault ~/opt/birb-vault --only vault,vault-obsidian
-//! # one stage alone, to profile it
-//! taskset -c 2 target/release/examples/throughput ~/b2/corpus --only tables --stages layout --samples 100
+//! cargo build --release --locked --example throughput   # first, so that no compile is in the run
+//! cargo throughput                 # every cell; exits 1 when one is over its limit
+//! cargo throughput python go       # an input's cells, or those whose name has the word (`md`)
+//! cargo throughput "c: lex"        # one cell; `lex`, a stage's
+//! cargo throughput --save [WORD…]  # what they take now becomes the baseline
+//! cargo throughput --ceilings "md xl"  # with the ceiling kernels and pulldown-cmark, MB/s alone
 //! ```
+//!
+//! Every cell runs whatever the words, which choose what is shown, checked and saved: a few cells
+//! alone find the caches, the branch predictor and the heap in another state (a 12 KB note's print
+//! at 4% fewer instructions and 35% more MB/s).
+//!
+//! - **A lexer's cells** are `lex`, `ada_parse::lex` a line, and `highlight`, ada's whole path. Its
+//!   input is the frozen files of `corpus/lex/LANG` under B2's root (`bench/throughput/corpus.zsh`
+//!   makes one), up to about 1 MB. Every [`Lang`] has to have one.
+//! - **Markdown's** are `parse`, `layout` and `print` at 100 columns, over B2's documents, the
+//!   frozen notes and a generated document a construct (`throughput/generate.rs`). Its code blocks
+//!   aren't highlighted: that is the lexers'.
+//!
+//! The instructions are the check: they repeat from process to process, beside other jobs too. The
+//! MB/s are only shown, and need a quiet machine (`work-lock bench --cpus 2`); `--save` keeps them
+//! for the next run to show its own against. Three things make them steady: the cells run in turn,
+//! a pass each a round, since a branch predictor learns a small input repeated back to back; a
+//! process works until the core's clock is up before it counts; and the best pass of
+//! [`PROCESSES`] processes is taken, as where a process's memory lies moves some cells by a tenth.
+//! An input under [`ROUGH`] bytes is over too soon to time well, and its MB/s has a `~`.
 
-#[cfg(target_os = "linux")]
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::hint::black_box;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+use std::{env, fs, io};
+
+use ada::doc::{Block, BlockKind, Doc};
+use ada::highlight::{self, SyntaxTheme};
+use ada::layout::{self, LayoutParams, TableMode};
+use ada::print;
+use ada::theme::Theme;
+use ada_parse::{Lang, State};
+use counter::{Counter, made_on};
+use generate::Read;
+
 #[path = "throughput/ceilings.rs"]
 mod ceilings;
-#[cfg(target_os = "linux")]
-mod common;
-#[cfg(target_os = "linux")]
-#[path = "throughput/counters.rs"]
-mod counters;
-#[cfg(target_os = "linux")]
+#[path = "common/counter.rs"]
+mod counter;
 #[path = "throughput/generate.rs"]
 mod generate;
 
-#[cfg(target_os = "linux")]
-fn main() {
-    linux::main();
+/// Processes a run takes the best of, and the rounds each counts, after one it doesn't.
+const PROCESSES: usize = 3;
+const ROUNDS: usize = 3;
+/// How long a process works before it counts: the clock took ~300 ms to come up (1.4× slow till then).
+const WARM: Duration = Duration::from_millis(300);
+/// Over the baseline's instructions by this share and by this many is a regression.
+const LIMIT: f64 = 0.01;
+const FEWEST: u64 = 2_000;
+/// An input smaller than this is timed roughly.
+const ROUGH: usize = 200_000;
+/// B2's print width.
+const WIDTH: u16 = 100;
+
+const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bench/throughput.tsv");
+
+const LEXER: [&str; 2] = ["lex", "highlight"];
+const MARKDOWN: [&str; 3] = ["parse", "layout", "print"];
+/// The kernels beside them, for `--ceilings` (`throughput/ceilings.rs`): C0, C1 for each stage, and
+/// pulldown-cmark's events and HTML.
+const CEILINGS: [&str; 7] = [
+    "c0",
+    "c1 lex",
+    "c1 parse",
+    "c1 layout",
+    "c1 print",
+    "pulldown",
+    "pulldown html",
+];
+
+/// B2's documents in its corpus, then the frozen notes as CommonMark and as Obsidian's dialect.
+const DOCUMENTS: [&str; 4] = ["s", "m", "l", "xl"];
+static NOTES: [(&str, Read); 2] = [
+    ("notes", Read::COMMONMARK),
+    ("notes-obsidian", Read::OBSIDIAN),
+];
+static COMMONMARK: Read = Read::COMMONMARK;
+/// The generated ones, by [`generate::by_id`]'s names.
+const GENERATED: [&str; 21] = [
+    "prose",
+    "unicode",
+    "emphasis",
+    "code-span",
+    "links",
+    "footnotes",
+    "headings",
+    "lists",
+    "quotes",
+    "tables",
+    "table-wide",
+    "fences",
+    "html",
+    "long-lines",
+    "math",
+    "prices",
+    "properties",
+    "tags",
+    "highlights",
+    "comments",
+    "embeds",
+];
+
+/// The lexers with a set of their own for C1.
+const SETS: [(Lang, &[u8]); 4] = [
+    (Lang::Log, ceilings::LOG),
+    (Lang::Json, ceilings::JSON),
+    (Lang::Makefile, ceilings::MAKE),
+    (Lang::Bash, ceilings::BASH),
+];
+
+/// A lexer's name here, as `fuzz/lang.zsh` has it: `python`, `x86asm`.
+fn name(lang: Lang) -> String {
+    format!("{lang:?}").to_ascii_lowercase()
 }
 
-#[cfg(not(target_os = "linux"))]
-fn main() {
-    eprintln!("throughput: Linux only (perf_event_open)");
-    std::process::exit(2);
+/// A markdown input's: `md xl`, `md tables`.
+fn md(id: &str) -> String {
+    format!("md {id}")
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
-    use std::fmt::Write as _;
-    use std::hint::black_box;
-    use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
-    use std::{env, fs, process, thread};
+struct Args {
+    save: bool,
+    ceilings: bool,
+    /// This process's own rounds, a line a cell: what a run reads from its processes. With words,
+    /// their cells alone, which a profile wants (`bench/throughput/profile.zsh`).
+    raw: bool,
+    rounds: usize,
+    words: Vec<String>,
+    /// Every input's name.
+    names: Vec<String>,
+}
 
-    use ada::doc::{Block, BlockKind, Doc};
-    use ada::highlight::{self, SyntaxTheme};
-    use ada::layout::{self, LayoutParams, TableMode};
-    use ada::print;
-    use ada::theme::Theme;
-    use syntect::parsing::ParseState;
-    use syntect::util::LinesWithEndings;
-
-    use crate::ceilings::{self, Set};
-    use crate::common::cpu;
-    use crate::counters::{self, Counters};
-    use crate::generate::{self, Read};
-
-    /// Samples a cell; each sample repeats the call until it takes about [`SAMPLE`].
-    const SAMPLES: usize = 15;
-    /// syntect's, a reference that takes seconds a call on the lexers' inputs (90 s on the
-    /// one-line JSON): one sample, no warm-up.
-    const SYNTECT_SAMPLES: usize = 1;
-    const SAMPLE: Duration = Duration::from_millis(5);
-    /// A drop sample's untimed makes take about this long at most: filling [`SAMPLE`] with drops
-    /// alone, a drop 200× faster than its parse made a second of documents a sample (BEN-013).
-    const MAKE_BUDGET: Duration = Duration::from_millis(50);
-    /// ...unless a sample's drops would take less than this, where starting and stopping the
-    /// counters starts to show.
-    const DROP_FLOOR: Duration = Duration::from_micros(200);
-    /// B2's print width.
-    const WIDTH: u16 = 100;
-
-    /// The markdown inputs: B2's documents, then the generated ones, 1.2's last (BEN-019). The
-    /// vault, when given, comes after them, as CommonMark and then in Obsidian's dialect.
-    const MARKDOWN: [(&str, Option<&str>); 25] = [
-        ("s", Some("s.md")),
-        ("m", Some("m.md")),
-        ("l", Some("l.md")),
-        ("xl", Some("xl.md")),
-        ("prose", None),
-        ("unicode", None),
-        ("emphasis", None),
-        ("code-span", None),
-        ("links", None),
-        ("footnotes", None),
-        ("headings", None),
-        ("lists", None),
-        ("quotes", None),
-        ("tables", None),
-        ("table-wide", None),
-        ("fences", None),
-        ("html", None),
-        ("long-lines", None),
-        ("math", None),
-        ("prices", None),
-        ("properties", None),
-        ("tags", None),
-        ("highlights", None),
-        ("comments", None),
-        ("embeds", None),
-    ];
-
-    /// ada's own lexers: id, input file, language, the format's set for C1.
-    const LEXERS: [(&str, &str, &str, &[u8]); 6] = [
-        ("log", "log.log", "log", ceilings::LOG),
-        ("json", "huge.json", "json", ceilings::JSON),
-        ("make", "linux.mk", "make", ceilings::MAKE),
-        ("make-4m", "kernel-4m.mk", "make", ceilings::MAKE),
-        ("bash", "ltmain.sh", "bash", ceilings::BASH),
-        ("bash-4m", "scripts-4m.sh", "bash", ceilings::BASH),
-    ];
-
-    struct Args {
-        corpus: PathBuf,
-        vault: Option<PathBuf>,
-        only: Option<Vec<String>>,
-        /// The stages to run, all when `None`: one alone is what a profile wants.
-        stages: Option<Vec<String>>,
-        samples: usize,
-    }
-
-    impl Args {
-        fn stage(&self, stage: &str) -> bool {
-            self.stages
-                .as_ref()
-                .is_none_or(|s| s.iter().any(|w| w == stage))
-        }
-    }
-
-    fn usage() -> ! {
-        eprintln!(
-            "usage: throughput CORPUS_DIR [--vault DIR] [--only ID,ID…] [--stages STAGE,…] [--samples N]"
-        );
-        process::exit(2);
-    }
-
-    fn args() -> Args {
-        let mut corpus = None;
-        let mut vault = None;
-        let mut only = None;
-        let mut stages = None;
-        let mut samples = SAMPLES;
-        let mut args = env::args().skip(1);
-        while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "--only" => {
-                    let ids = args.next().unwrap_or_else(|| usage());
-                    only = Some(ids.split(',').map(str::to_owned).collect());
-                }
-                "--stages" => {
-                    let ids = args.next().unwrap_or_else(|| usage());
-                    stages = Some(ids.split(',').map(str::to_owned).collect());
-                }
-                "--vault" => vault = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
-                "--samples" => {
-                    samples = args
-                        .next()
-                        .and_then(|n| n.parse().ok())
-                        .unwrap_or_else(|| usage());
-                }
-                _ if arg.starts_with('-') => usage(),
-                _ => corpus = Some(PathBuf::from(arg)),
-            }
-        }
-        Args {
-            corpus: corpus.unwrap_or_else(|| usage()),
-            vault,
-            only,
-            stages,
-            samples,
-        }
-    }
-
-    fn fail(msg: &str) -> ! {
-        eprintln!("throughput: {msg}");
-        process::exit(1);
-    }
-
-    /// One cell's medians, per call.
-    struct Sample {
-        reps: usize,
-        cpu_ns: f64,
-        wall_ns: f64,
-        cycles: f64,
-        instructions: f64,
-    }
-
-    fn median(mut v: Vec<f64>) -> f64 {
-        v.sort_by(f64::total_cmp);
-        let n = v.len();
-        if n % 2 == 1 {
-            v[n / 2]
-        } else {
-            (v[n / 2 - 1] + v[n / 2]) / 2.0
-        }
-    }
-
-    /// Time `f`: one call to warm up and size the samples, then `samples` samples of `reps`
-    /// calls each. What the calls return is kept until a sample's counters stop, so freeing it
-    /// isn't timed.
-    fn measure<T>(counters: &Counters, samples: usize, mut f: impl FnMut() -> T) -> Sample {
-        let t = Instant::now();
-        black_box(f());
-        let once = t.elapsed().max(Duration::from_nanos(1));
-        let reps = (SAMPLE.as_nanos() / once.as_nanos()).clamp(1, 10_000) as usize;
-        sample(counters, samples, reps, f)
-    }
-
-    /// Time freeing what `make` returns: two to warm up and size the samples, then `samples`
-    /// samples, each making `reps` of them untimed and freeing them under the counters. `reps`
-    /// fills [`SAMPLE`] with drops, but no more than [`MAKE_BUDGET`] with makes unless that
-    /// leaves a sample's drops under [`DROP_FLOOR`] (BEN-013); the bool says a sample's drops
-    /// took less than the floor anyway.
-    fn measure_drop<T>(
-        counters: &Counters,
-        samples: usize,
-        mut make: impl FnMut() -> T,
-    ) -> (Sample, bool) {
-        let first = make();
-        let t = Instant::now();
-        let second = make();
-        let make_once = t.elapsed().max(Duration::from_nanos(1));
-        let t = Instant::now();
-        drop(black_box(first));
-        let once = t.elapsed().max(Duration::from_nanos(1));
-        drop(second);
-        let by_drop = SAMPLE.as_nanos() / once.as_nanos();
-        let by_make = MAKE_BUDGET.as_nanos() / make_once.as_nanos();
-        let floor = DROP_FLOOR.as_nanos().div_ceil(once.as_nanos());
-        let reps = by_drop.min(by_make.max(floor)).clamp(1, 10_000) as usize;
-        let (mut cpus, mut walls, mut cycles, mut instructions) = (vec![], vec![], vec![], vec![]);
-        for _ in 0..samples {
-            let keep: Vec<T> = (0..reps).map(|_| make()).collect();
-            counters.start();
-            let (c, w) = (cpu(), Instant::now());
-            drop(black_box(keep));
-            let (w, c) = (w.elapsed(), cpu() - c);
-            let count = counters.stop();
-            let per = reps as f64;
-            cpus.push(c.as_nanos() as f64 / per);
-            walls.push(w.as_nanos() as f64 / per);
-            cycles.push(count.cycles as f64 / per);
-            instructions.push(count.instructions as f64 / per);
-        }
-        let s = Sample {
-            reps,
-            cpu_ns: median(cpus),
-            wall_ns: median(walls),
-            cycles: median(cycles),
-            instructions: median(instructions),
+impl Args {
+    fn new() -> Result<Self, String> {
+        let markdown = (DOCUMENTS.into_iter())
+            .chain(NOTES.iter().map(|n| n.0))
+            .chain(GENERATED);
+        let mut args = Args {
+            save: false,
+            ceilings: false,
+            raw: false,
+            rounds: ROUNDS,
+            words: Vec::new(),
+            names: (Lang::ALL.iter().map(|&l| name(l)))
+                .chain(markdown.map(md))
+                .collect(),
         };
-        let short = s.cpu_ns * (reps as f64) < DROP_FLOOR.as_nanos() as f64;
-        (s, short)
-    }
-
-    /// [`measure`] without the warm-up: one call a sample, for a reference that takes seconds.
-    fn measure_cold<T>(counters: &Counters, samples: usize, f: impl FnMut() -> T) -> Sample {
-        sample(counters, samples, 1, f)
-    }
-
-    fn sample<T>(
-        counters: &Counters,
-        samples: usize,
-        reps: usize,
-        mut f: impl FnMut() -> T,
-    ) -> Sample {
-        let (mut cpus, mut walls, mut cycles, mut instructions) = (vec![], vec![], vec![], vec![]);
-        for _ in 0..samples {
-            let mut keep = Vec::with_capacity(reps);
-            counters.start();
-            let (c, w) = (cpu(), Instant::now());
-            for _ in 0..reps {
-                keep.push(f());
-            }
-            let (w, c) = (w.elapsed(), cpu() - c);
-            let count = counters.stop();
-            drop(black_box(keep));
-            let per = reps as f64;
-            cpus.push(c.as_nanos() as f64 / per);
-            walls.push(w.as_nanos() as f64 / per);
-            cycles.push(count.cycles as f64 / per);
-            instructions.push(count.instructions as f64 / per);
-        }
-        Sample {
-            reps,
-            cpu_ns: median(cpus),
-            wall_ns: median(walls),
-            cycles: median(cycles),
-            instructions: median(instructions),
-        }
-    }
-
-    /// Where a cell came from, for its JSON line.
-    struct Input<'a> {
-        id: &'a str,
-        group: &'a str,
-        bytes: usize,
-        /// The generator's version, for a generated input.
-        version: Option<u32>,
-        /// How many notes, for the vault and generated notes.
-        notes: Option<usize>,
-        /// The dialect a markdown input's texts are read in; empty for a lexer's.
-        dialect: &'a str,
-        hash: u64,
-    }
-
-    fn emit(input: &Input, stage: &str, s: &Sample, extra: &str) {
-        let mut line = format!(
-            "{{\"input\":\"{}\",\"group\":\"{}\",\"stage\":\"{stage}\",\"bytes\":{},\"hash\":\"{:016x}\"",
-            input.id, input.group, input.bytes, input.hash
-        );
-        if let Some(v) = input.version {
-            write!(line, ",\"gen\":{v}").unwrap();
-        }
-        if let Some(n) = input.notes {
-            write!(line, ",\"notes\":{n}").unwrap();
-        }
-        if !input.dialect.is_empty() {
-            write!(line, ",\"dialect\":\"{}\"", input.dialect).unwrap();
-        }
-        write!(
-            line,
-            ",\"reps\":{},\"cpu_ns\":{:.1},\"wall_ns\":{:.1},\"cycles\":{:.1},\"instructions\":{:.1}{extra}}}",
-            s.reps, s.cpu_ns, s.wall_ns, s.cycles, s.instructions
-        )
-        .unwrap();
-        println!("{line}");
-        eprintln!(
-            "  {:<8} {:<10} {:>9.1} MB/s  {:>6.2} cyc/B  {:>6.2} ins/B",
-            input.id,
-            stage,
-            input.bytes as f64 / s.cpu_ns * 1e3,
-            s.cycles / input.bytes as f64,
-            s.instructions / input.bytes as f64
-        );
-    }
-
-    /// The code blocks as `txt`, so print doesn't highlight: highlighting is the lexers' and
-    /// ada-highlighting's, and runs on a thread of its own the counters don't see. Front
-    /// matter's source too: print highlights it though it shows the rows at the commits before
-    /// PRN-006, which `run.zsh` measures with this harness, so every commit's cell is the same.
-    fn plain(doc: &mut Doc) {
-        fn walk(blocks: &mut [Block]) {
-            for block in blocks {
-                match &mut block.kind {
-                    BlockKind::Code(code) => code.lang = Some("txt".into()),
-                    BlockKind::Properties(p) => p.source.lang = Some("txt".into()),
-                    BlockKind::List(list) => {
-                        list.items.iter_mut().for_each(|i| walk(&mut i.blocks));
-                    }
-                    BlockKind::Quote { blocks, .. } => walk(blocks),
-                    BlockKind::Embed(e) => walk(&mut e.blocks),
-                    _ => {}
+        let mut rest = env::args().skip(1);
+        while let Some(arg) = rest.next() {
+            match arg.as_str() {
+                "--save" => args.save = true,
+                "--ceilings" => args.ceilings = true,
+                "--raw" => args.raw = true,
+                "--rounds" => {
+                    let n = rest.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0);
+                    args.rounds = n.ok_or("--rounds: a number above 0")?;
                 }
+                _ if arg.starts_with('-') => return Err(format!("{arg}: unknown")),
+                _ => args.words.push(arg),
             }
         }
-        walk(&mut doc.blocks);
-        for note in &mut doc.footnotes {
-            walk(&mut note.blocks);
-        }
-        assert!(
-            doc.code_blocks()
-                .iter()
-                .all(|b| highlight::key(b).is_none())
-        );
+        Ok(args)
     }
 
-    fn read(corpus: &Path, file: &str) -> String {
-        let path = corpus.join(file);
-        fs::read_to_string(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())))
-    }
-
-    /// Every note under `dir`, `*.md` outside hidden directories, in path order.
-    fn notes(dir: &Path) -> Vec<String> {
-        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-            let entries = fs::read_dir(dir)
-                .unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())))
-                .filter_map(Result::ok);
-            for entry in entries {
-                let path = entry.path();
-                if entry.file_name().to_string_lossy().starts_with('.') {
-                    continue;
-                }
-                match entry.file_type() {
-                    Ok(t) if t.is_dir() => walk(&path, out),
-                    Ok(t) if t.is_file() && path.extension().is_some_and(|e| e == "md") => {
-                        out.push(path);
-                    }
-                    _ => {}
-                }
-            }
+    /// Whether the cell of `input` and `stage` is wanted: a word is an input's whole name (`c` is
+    /// not `css`), a stage's, a cell's, or a part of cells' names.
+    fn takes(&self, input: &str, stage: &str) -> bool {
+        if CEILINGS.contains(&stage) && !self.ceilings {
+            return false;
         }
-        let mut paths = Vec::new();
-        walk(dir, &mut paths);
-        paths.sort();
-        paths
-            .iter()
-            .map(|p| match fs::read(p) {
-                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                Err(e) => fail(&format!("{}: {e}", p.display())),
+        let is_input = |w: &str| self.names.iter().any(|n| n == w);
+        let is_stage = |w: &str| LEXER.contains(&w) || MARKDOWN.contains(&w);
+        self.words.is_empty()
+            || self.words.iter().any(|w| match w.split_once(": ") {
+                _ if is_input(w) => w == input,
+                _ if is_stage(w) => w == stage,
+                Some((i, s)) if is_input(i) => i == input && s == stage,
+                _ => format!("{input}: {stage}").contains(w.as_str()),
             })
-            .collect()
     }
 
-    /// What every markdown input's cells share.
-    struct Markdown<'a> {
-        counters: &'a Counters,
-        samples: usize,
-        theme: &'a Theme,
-        set: &'a Set,
-        args: &'a Args,
+    fn takes_any(&self, input: &str, stages: &[&str]) -> bool {
+        stages.iter().any(|s| self.takes(input, s))
     }
+}
 
-    impl Markdown<'_> {
-        /// Measure `f` as `input`'s `stage` and emit it, unless `--stages` leaves it out.
-        fn cell<T>(&self, input: &Input, stage: &str, extra: &str, f: impl FnMut() -> T) {
-            if self.args.stage(stage) {
-                emit(
-                    input,
-                    stage,
-                    &measure(self.counters, self.samples, f),
-                    extra,
-                );
-            }
+/// What a pass took.
+#[derive(Clone, Copy)]
+struct Took {
+    instructions: Option<u64>,
+    ns: u64,
+}
+
+impl Took {
+    /// The least of both.
+    fn min(self, other: Took) -> Took {
+        let instructions = self.instructions.into_iter().chain(other.instructions);
+        Took {
+            instructions: instructions.min(),
+            ns: self.ns.min(other.ns),
         }
+    }
+}
 
-        /// An input's cells over each of `texts` in turn, one document or notes, each read as
-        /// `read` says: the ceilings, pulldown-cmark's HTML renderer, and ada's stages. A call's
-        /// result is the results for every text, freed after the sample.
-        fn cells(&self, input: &Input, texts: &[&str], read: &Read, params: LayoutParams) {
-            let theme = self.theme;
-            let bytes = || texts.iter().map(|t| t.as_bytes());
-            let parse = || {
-                (texts.iter().enumerate())
-                    .map(|(i, t)| read.parse(i, t))
-                    .collect::<Vec<_>>()
-            };
-            self.cell(input, "c0", "", || {
-                bytes().map(ceilings::read).fold(0, u64::wrapping_add)
-            });
-            self.cell(input, "c1-parse", "", || {
-                bytes()
-                    .map(|b| self.set.classify(b))
-                    .fold((0, 0), |a, c| (a.0 + c.0, a.1 + c.1))
-            });
-            self.cell(input, "c2", "", || {
-                texts.iter().map(|t| ceilings::events(t)).sum::<usize>()
-            });
-            self.cell(input, "html", "", || {
-                texts.iter().map(|t| ceilings::html(t)).collect::<Vec<_>>()
-            });
-            self.cell(input, "parse", "", parse);
-            if self.args.stage("drop") {
-                let (s, short) = measure_drop(self.counters, self.samples, parse);
-                if short {
-                    eprintln!(
-                        "  {}: a drop sample under {} µs ({} reps)",
-                        input.id,
-                        DROP_FLOOR.as_micros(),
-                        s.reps
-                    );
+struct Meter(Option<Counter>);
+
+impl Meter {
+    /// `f` counted and timed; what it returns is freed after.
+    fn take<T>(&self, f: impl FnOnce() -> T) -> Took {
+        let from = self.0.as_ref().map(Counter::read);
+        let start = Instant::now();
+        let out = black_box(f());
+        let ns = start.elapsed().as_nanos() as u64;
+        let to = self.0.as_ref().map(Counter::read);
+        drop(out);
+        Took {
+            instructions: from.zip(to).map(|(from, to)| to - from),
+            ns,
+        }
+    }
+}
+
+/// An input, there for as long as the process.
+#[derive(Clone, Copy)]
+struct Input {
+    name: &'static str,
+    bytes: usize,
+    hash: u64,
+}
+
+impl Input {
+    fn new(name: String, texts: &[impl AsRef<str>]) -> Self {
+        let whole: String = texts.iter().map(AsRef::as_ref).collect();
+        Input {
+            name: name.leak(),
+            bytes: whole.len(),
+            hash: generate::fnv1a(whole.as_bytes()),
+        }
+    }
+}
+
+type Pass = Box<dyn FnMut(&Meter) -> Took>;
+
+/// The cells of this process, made as they're wanted.
+struct Bench<'a> {
+    args: &'a Args,
+    corpus: PathBuf,
+    cells: Vec<(Input, &'static str, Pass)>,
+}
+
+impl Bench<'_> {
+    /// `f` as `input`'s `stage`, if it's wanted.
+    fn cell<T>(&mut self, input: Input, stage: &'static str, mut f: impl FnMut() -> T + 'static) {
+        if self.args.takes(input.name, stage) {
+            let pass = Box::new(move |m: &Meter| m.take(&mut f));
+            self.cells.push((input, stage, pass));
+        }
+    }
+
+    fn lexers(&mut self, theme: &'static SyntaxTheme) -> Result<(), String> {
+        let stages = [&LEXER[..], &["c0", "c1 lex"]].concat();
+        let langs = Lang::ALL.iter().map(|&l| (l, name(l)));
+        let langs: Vec<_> = langs
+            .filter(|(_, n)| self.args.takes_any(n, &stages))
+            .collect();
+        let dir = self.corpus.join("lex");
+        let without: Vec<&str> = (langs.iter())
+            .filter(|(_, n)| !dir.join(n).is_dir())
+            .map(|(_, n)| n.as_str())
+            .collect();
+        if !without.is_empty() {
+            return Err(format!(
+                "no input in {} for {} (bench/throughput/corpus.zsh makes one)",
+                dir.display(),
+                without.join(", ")
+            ));
+        }
+        for (lang, name) in langs {
+            let texts: &'static [String] = files(&dir.join(&name))?.leak();
+            let input = Input::new(name, texts);
+            // split before the timing, for the lexer alone (X-051)
+            let lines: Vec<Vec<&str>> = texts.iter().map(|t| t.lines().collect()).collect();
+            let mut spans = Vec::new();
+            self.cell(input, "lex", move || {
+                for file in &lines {
+                    let mut state = State::default();
+                    for line in file {
+                        ada_parse::lex(lang, line, &mut state, &mut spans);
+                        black_box(&spans);
+                    }
                 }
-                emit(
-                    input,
-                    "drop",
-                    &s,
-                    if short { ",\"short\":true" } else { "" },
-                );
-            }
-            if !["c1-layout", "layout", "c1-print", "print"]
-                .iter()
-                .any(|s| self.args.stage(s))
-            {
-                return;
-            }
-
-            let docs = parse();
-            let runs: Vec<&str> = docs.iter().flat_map(ceilings::text_of).collect();
-            let words = ceilings::Text::new(&runs);
-            let extra = format!(",\"text_bytes\":{}", words.len());
-            self.cell(input, "c1-layout", &extra, || ceilings::widths(&words));
-            let lay = || {
-                docs.iter()
-                    .map(|d| layout::layout(d, &theme.glyphs, params))
-                    .collect::<Vec<_>>()
-            };
-            if self.args.stage("layout") {
-                let rows: usize = lay().iter().map(|l| l.row_count() as usize).sum();
-                let extra = format!(",\"rows\":{rows}");
-                self.cell(input, "layout", &extra, lay);
-            }
-            if !self.args.stage("c1-print") && !self.args.stage("print") {
-                return;
-            }
-
-            let mut docs = parse();
-            docs.iter_mut().for_each(plain);
-            let render = || {
-                docs.iter()
-                    .map(|d| print::render(d, theme, params, print::Options::default()))
-                    .collect::<Vec<_>>()
-            };
-            let out = render().concat();
-            let extra = format!(",\"out_bytes\":{}", out.len());
-            let mut into = vec![0u8; out.len()];
-            self.cell(input, "c1-print", &extra, || {
-                ceilings::write(out.as_bytes(), &mut into);
             });
-            // as `ada -p` prints: `print::write`, without `render`'s UTF-8 check and copy (6-7% of
-            // the stage, BEN-010), into one buffer already as big as the output, as C1's
-            self.cell(input, "print", &extra, || {
-                into.clear();
-                for d in &docs {
-                    print::write(d, theme, params, print::Options::default(), &mut into)
-                        .expect("writing to a Vec");
+            let label = lang.label();
+            assert_eq!(Lang::from_token(label), Some(lang), "{label}");
+            self.cell(input, "highlight", move || {
+                for text in texts {
+                    black_box(highlight::highlight(1, label, text, theme));
                 }
-                into.len()
             });
+            if let Some(&(_, set)) = SETS.iter().find(|(l, _)| *l == lang) {
+                let set = ceilings::Set::new(set);
+                self.cell(input, "c0", move || total(texts, ceilings::read));
+                self.cell(input, "c1 lex", move || classify(&set, texts));
+            }
         }
+        Ok(())
     }
 
-    pub fn main() {
-        let args = args();
-        counters::check_paranoid().unwrap_or_else(|e| fail(&e));
-        if thread::available_parallelism().map_or(0, std::num::NonZero::get) != 1 {
-            fail("pin it to one CPU (taskset -c 2), so print paints on one thread");
+    fn markdown(&mut self, theme: &'static Theme) -> Result<(), String> {
+        let stages = [&MARKDOWN[..], &CEILINGS].concat();
+        for id in DOCUMENTS {
+            if self.args.takes_any(&md(id), &stages) {
+                let text = read(&self.corpus.join(format!("{id}.md")))?;
+                self.document(id, vec![text], &COMMONMARK, theme);
+            }
         }
-        let counters = Counters::new().unwrap_or_else(|e| fail(&format!("perf_event_open: {e}")));
-        let wanted = |id: &str| args.only.as_ref().is_none_or(|o| o.iter().any(|w| w == id));
-        let n = args.samples;
-        println!(
-            "{{\"meta\":{{\"classifier\":\"{}\",\"samples\":{n},\"sample_ms\":{},\"width\":{WIDTH}}}}}",
-            ceilings::classifier(),
-            SAMPLE.as_millis()
-        );
+        for (id, how) in &NOTES {
+            if self.args.takes_any(&md(id), &stages) {
+                self.document(id, files(&self.corpus.join("notes"))?, how, theme);
+            }
+        }
+        for id in GENERATED {
+            if self.args.takes_any(&md(id), &stages) {
+                let made = Box::leak(Box::new(generate::by_id(id).expect("a generator")));
+                let texts = made.texts().into_iter().map(str::to_owned).collect();
+                let docs = self.document(id, texts, &made.read, theme);
+                made.check(&docs).map_err(|e| format!("{id}: {e}"))?;
+            }
+        }
+        Ok(())
+    }
 
-        let theme = Theme::builtin();
+    /// The cells of a document or of notes, and their parses.
+    fn document(
+        &mut self,
+        id: &'static str,
+        texts: Vec<String>,
+        how: &'static Read,
+        theme: &'static Theme,
+    ) -> Vec<Doc> {
+        let texts: &'static [String] = texts.leak();
+        let input = Input::new(md(id), texts);
+        let parse = move || -> Vec<Doc> {
+            let texts = texts.iter().enumerate();
+            texts.map(|(i, t)| how.parse(i, t)).collect()
+        };
         let params = LayoutParams {
             width: WIDTH,
             max_width: None,
-            table_mode: Default::default(),
+            // the widths shared out under pressure: a grid however wide, not record cards
+            table_mode: match id {
+                "table-wide" => TableMode::Grid,
+                _ => Default::default(),
+            },
             code_wrap: true,
             code_labels: true,
             bare: false,
@@ -554,157 +375,422 @@ mod linux {
             properties: Default::default(),
             images: None,
         };
-        let set = Set::new(ceilings::MARKDOWN);
-        let markdown = Markdown {
-            counters: &counters,
-            samples: n,
-            theme: &theme,
-            set: &set,
-            args: &args,
+        self.cell(input, "parse", parse);
+        let docs = parse();
+        self.cell(input, "layout", move || {
+            let docs = docs.iter();
+            docs.map(|d| layout::layout(d, &theme.glyphs, params))
+                .collect::<Vec<_>>()
+        });
+        let mut docs = parse();
+        docs.iter_mut().for_each(plain);
+        // into one buffer, as big as the output from the first round on
+        let mut out = Vec::new();
+        let mut print = move || {
+            out.clear();
+            for d in &docs {
+                print::write(d, theme, params, print::Options::default(), &mut out)
+                    .expect("writing to a Vec");
+            }
+            out.len()
         };
-
-        for (id, file) in MARKDOWN.into_iter().filter(|(id, _)| wanted(id)) {
-            let g = match file {
-                Some(_) => None,
-                None => {
-                    let g = generate::by_id(id).expect("a generator");
-                    let texts = g.texts();
-                    let docs: Vec<Doc> = (texts.iter().enumerate())
-                        .map(|(i, t)| g.read.parse(i, t))
-                        .collect();
-                    g.check(&docs)
-                        .unwrap_or_else(|e| fail(&format!("generator {id}: {e}")));
-                    Some(g)
-                }
-            };
-            let whole;
-            let (text, texts, reader, group, version) = match &g {
-                Some(g) => (&g.text, g.texts(), &g.read, "syntax", Some(g.version)),
-                None => {
-                    whole = read(&args.corpus, file.expect("a file"));
-                    (
-                        &whole,
-                        vec![whole.as_str()],
-                        &Read::COMMONMARK,
-                        "whole",
-                        None,
-                    )
-                }
-            };
-            let input = Input {
-                id,
-                group,
-                bytes: text.len(),
-                version,
-                notes: (texts.len() > 1).then_some(texts.len()),
-                dialect: reader.dialect(),
-                hash: generate::fnv1a(text.as_bytes()),
-            };
-            match input.notes {
-                Some(n) => eprintln!("{id}: {n} notes, {} bytes", text.len()),
-                None => eprintln!("{id}: {} bytes", text.len()),
-            }
-            // the distribution under pressure: a grid however wide, not record cards
-            let params = match id {
-                "table-wide" => LayoutParams {
-                    table_mode: TableMode::Grid,
-                    ..params
-                },
-                _ => params,
-            };
-            markdown.cells(&input, &texts, reader, params);
+        let docs = parse();
+        if self.args.ceilings {
+            let set = ceilings::Set::new(ceilings::MARKDOWN);
+            self.cell(input, "c0", move || total(texts, ceilings::read));
+            self.cell(input, "c1 parse", move || classify(&set, texts));
+            let runs: Vec<&str> = docs.iter().flat_map(ceilings::text_of).collect();
+            let words = ceilings::Text::new(&runs);
+            self.cell(input, "c1 layout", move || ceilings::widths(&words));
+            let printed = vec![b'x'; print()];
+            let mut into = printed.clone();
+            self.cell(input, "c1 print", move || {
+                ceilings::write(&printed, &mut into);
+            });
+            self.cell(input, "pulldown", move || {
+                texts.iter().map(|t| ceilings::events(t)).sum::<usize>()
+            });
+            self.cell(input, "pulldown html", move || {
+                texts.iter().map(|t| ceilings::html(t)).collect::<Vec<_>>()
+            });
         }
+        self.cell(input, "print", print);
+        docs
+    }
 
-        // the vault as CommonMark, the series since BEN-009, then as a vault of Obsidian's
-        // reads it (its embeds links: transcluding is the embeds row's)
-        let vaults = [
-            ("vault", Read::COMMONMARK),
-            ("vault-obsidian", Read::OBSIDIAN),
-        ];
-        let vaults: Vec<_> = vaults.into_iter().filter(|(id, _)| wanted(id)).collect();
-        if let Some(dir) = args.vault.as_deref().filter(|_| !vaults.is_empty()) {
-            let texts = notes(dir);
-            let all = texts.concat();
-            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-            for (id, reader) in &vaults {
-                let input = Input {
-                    id,
-                    group: "whole",
-                    bytes: all.len(),
-                    version: None,
-                    notes: Some(texts.len()),
-                    dialect: reader.dialect(),
-                    hash: generate::fnv1a(all.as_bytes()),
-                };
-                eprintln!("{id}: {} notes, {} bytes", texts.len(), all.len());
-                markdown.cells(&input, &texts, reader, params);
+    /// This process's rounds: a line a cell, for [`Row::parse`].
+    fn run(mut self, start: Instant) {
+        // a stage at a time over every input, so that no input's two passes follow each other
+        let order = |stage: &str| {
+            let mut stages = LEXER.iter().chain(&MARKDOWN).chain(&CEILINGS);
+            stages.position(|s| *s == stage)
+        };
+        self.cells.sort_by_key(|(_, stage, _)| order(stage));
+        let meter = Meter(Counter::new());
+        while start.elapsed() < WARM {
+            black_box(generate::fnv1a(&[1; 4096]));
+        }
+        let mut best: Vec<Option<Took>> = vec![None; self.cells.len()];
+        for round in 0..=self.args.rounds {
+            for ((.., pass), best) in self.cells.iter_mut().zip(&mut best) {
+                let took = pass(&meter);
+                if round > 0 {
+                    *best = Some(best.map_or(took, |b| b.min(took)));
+                }
             }
         }
+        for ((input, stage, _), took) in self.cells.iter().zip(best) {
+            let took = took.expect("a round");
+            println!(
+                "{}\t{stage}\t{}\t{:016x}\t{}\t{}",
+                input.name,
+                input.bytes,
+                input.hash,
+                or_dash(took.instructions),
+                took.ns
+            );
+        }
+    }
+}
 
-        let syntax_theme = SyntaxTheme::new(&theme.syntax);
-        // bat's whole set, syntect's reference since it left ada (ADR-43)
-        let syntaxes = &two_face::syntax::extra_newlines();
-        for (id, file, lang, set) in LEXERS.into_iter().filter(|(id, ..)| wanted(id)) {
-            let text = read(&args.corpus, file);
-            let input = Input {
-                id,
-                group: "lexer",
-                bytes: text.len(),
-                version: None,
-                notes: None,
-                dialect: "",
-                hash: generate::fnv1a(text.as_bytes()),
-            };
-            eprintln!("{id}: {} bytes", text.len());
-            let set = Set::new(set);
-            if args.stage("c0") {
-                let s = measure(&counters, n, || ceilings::read(text.as_bytes()));
-                emit(&input, "c0", &s, "");
-            }
-            if args.stage("c1-lex") {
-                let s = measure(&counters, n, || set.classify(text.as_bytes()));
-                emit(&input, "c1-lex", &s, "");
-            }
-            let tokens = || {
-                let mut count = 0;
-                let lang = match lang {
-                    "log" => ada_parse::Lang::Log,
-                    "json" => ada_parse::Lang::Json,
-                    "make" => ada_parse::Lang::Makefile,
-                    _ => ada_parse::Lang::Bash,
-                };
-                let (mut spans, mut state) = (Vec::new(), ada_parse::State::default());
-                text.lines().for_each(|line| {
-                    ada_parse::lex(lang, line, &mut state, &mut spans);
-                    count += spans.len();
-                });
-                count
-            };
-            if args.stage("tokens") {
-                emit(&input, "tokens", &measure(&counters, n, tokens), "");
-            }
-            if args.stage("highlight") {
-                let s = measure(&counters, n, || {
-                    highlight::highlight(1, lang, &text, &syntax_theme)
-                });
-                emit(&input, "highlight", &s, "");
-            }
-            let syntax =
-                highlight::find_syntax(lang).and_then(|s| syntaxes.find_syntax_by_name(s.name()));
-            if let Some(syntax) = syntax.filter(|_| args.stage("syntect")) {
-                let s = measure_cold(&counters, SYNTECT_SAMPLES.min(n), || {
-                    let mut state = ParseState::new(syntax);
-                    LinesWithEndings::from(&text)
-                        .map(|line| state.parse_line(line, syntaxes).map_or(0, |ops| ops.len()))
-                        .sum::<usize>()
-                });
-                emit(
-                    &input,
-                    "syntect",
-                    &s,
-                    &format!(",\"syntax\":\"{}\"", syntax.name),
-                );
+fn total(texts: &[String], f: impl Fn(&[u8]) -> u64) -> u64 {
+    let sums = texts.iter().map(|t| f(t.as_bytes()));
+    sums.fold(0, u64::wrapping_add)
+}
+
+fn classify(set: &ceilings::Set, texts: &[String]) -> usize {
+    let counts = texts.iter().map(|t| set.classify(t.as_bytes()));
+    counts.map(|(marks, lines)| marks + lines).sum()
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `dir`'s files in the order of their names.
+fn files(dir: &Path) -> Result<Vec<String>, String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    paths.iter().map(|p| read(p)).collect()
+}
+
+/// The code blocks as `txt`, so that print doesn't highlight them: that is the lexers' cells', and
+/// is done on a thread of its own.
+fn plain(doc: &mut Doc) {
+    fn walk(blocks: &mut [Block]) {
+        for block in blocks {
+            match &mut block.kind {
+                BlockKind::Code(code) => code.lang = Some("txt".into()),
+                BlockKind::Properties(p) => p.source.lang = Some("txt".into()),
+                BlockKind::List(list) => {
+                    list.items.iter_mut().for_each(|i| walk(&mut i.blocks));
+                }
+                BlockKind::Quote { blocks, .. } => walk(blocks),
+                BlockKind::Embed(e) => walk(&mut e.blocks),
+                _ => {}
             }
         }
     }
+    walk(&mut doc.blocks);
+    for note in &mut doc.footnotes {
+        walk(&mut note.blocks);
+    }
+    let blocks = doc.code_blocks();
+    assert!(blocks.iter().all(|b| highlight::key(b).is_none()));
+}
+
+/// A cell as a run shows it: the best of its processes.
+struct Row {
+    input: String,
+    stage: String,
+    bytes: usize,
+    hash: String,
+    took: Took,
+}
+
+impl Row {
+    fn parse(line: &str) -> Option<Row> {
+        let mut f = line.split('\t');
+        Some(Row {
+            input: f.next()?.to_owned(),
+            stage: f.next()?.to_owned(),
+            bytes: f.next()?.parse().ok()?,
+            hash: f.next()?.to_owned(),
+            took: Took {
+                instructions: f.next()?.parse().ok(),
+                ns: f.next()?.parse().ok()?,
+            },
+        })
+    }
+
+    fn name(&self) -> String {
+        format!("{}: {}", self.input, self.stage)
+    }
+
+    fn mbs(&self) -> f64 {
+        self.bytes as f64 * 1e3 / self.took.ns.max(1) as f64
+    }
+}
+
+/// What a cell took when the baseline was saved.
+struct Was {
+    bytes: usize,
+    hash: String,
+    instructions: Option<u64>,
+    mbs: f64,
+}
+
+/// `bench/throughput.tsv`: what it was made on, and each cell.
+fn read_baseline() -> (String, BTreeMap<String, Was>) {
+    let text = fs::read_to_string(BASELINE).unwrap_or_default();
+    let on = text.lines().find_map(|l| l.strip_prefix("# on "));
+    let was = |l: &str| {
+        let mut f = l.split('\t');
+        let name = f.next()?.to_owned();
+        let was = Was {
+            bytes: f.next()?.parse().ok()?,
+            hash: f.next()?.to_owned(),
+            instructions: f.next()?.parse().ok(),
+            mbs: f.next()?.parse().ok()?,
+        };
+        Some((name, was))
+    };
+    let cells = text.lines().filter(|l| !l.starts_with('#'));
+    (
+        on.unwrap_or_default().to_owned(),
+        cells.filter_map(was).collect(),
+    )
+}
+
+fn save(cells: &BTreeMap<String, Was>) -> io::Result<()> {
+    let mut out = format!(
+        "# Each cell of examples/throughput.rs: its input's bytes and hash, the instructions of a pass over it,\n\
+         # and the MB/s, which are only for the eye. Written by `cargo throughput --save`.\n# on {}\n",
+        made_on()
+    );
+    for (name, c) in cells {
+        let (bytes, hash, instructions) = (c.bytes, &c.hash, or_dash(c.instructions));
+        writeln!(out, "{name}\t{bytes}\t{hash}\t{instructions}\t{:.1}", c.mbs).expect("a string");
+    }
+    fs::write(BASELINE, out)
+}
+
+/// What wasn't counted is a dash.
+fn or_dash(n: Option<u64>) -> String {
+    n.map_or("-".into(), |n| n.to_string())
+}
+
+/// The cells of `stages`, a line an input: instructions a byte and MB/s, each with how far it is
+/// from the baseline's.
+fn table(title: &str, stages: &[&str], rows: &[Row], baseline: &BTreeMap<String, Was>) {
+    let mut lines: Vec<(&str, usize, Vec<Option<&Row>>)> = Vec::new();
+    for row in rows {
+        let Some(at) = stages.iter().position(|s| *s == row.stage) else {
+            continue;
+        };
+        let i = lines.iter().position(|l| l.0 == row.input);
+        let i = i.unwrap_or_else(|| {
+            lines.push((&row.input, row.bytes, vec![None; stages.len()]));
+            lines.len() - 1
+        });
+        lines[i].2[at] = Some(row);
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let kernels = stages == CEILINGS;
+    let mut out = format!("{title:<18} {:>6}", "KB");
+    for stage in stages {
+        match kernels {
+            true => write!(out, " {stage:>13}"),
+            false => write!(
+                out,
+                "  {:>16} {:>6} {:>7} {:>5}",
+                format!("{stage} ins/B"),
+                "",
+                "MB/s",
+                ""
+            ),
+        }
+        .expect("a string");
+    }
+    for (input, bytes, cells) in lines {
+        write!(out, "\n{input:<18} {:>6.0}", bytes as f64 / 1e3).expect("a string");
+        for row in cells {
+            let Some(row) = row else {
+                let width = if kernels { 14 } else { 39 };
+                write!(out, "{:width$}", "").expect("a string");
+                continue;
+            };
+            let rough = if bytes < ROUGH { "~" } else { "" };
+            let mbs = format!("{rough}{:.0}", row.mbs());
+            if kernels {
+                write!(out, " {mbs:>13}").expect("a string");
+                continue;
+            }
+            let was = baseline.get(&row.name()).filter(|w| w.hash == row.hash);
+            let now = row.took.instructions;
+            let share = now.zip(was.and_then(|w| w.instructions));
+            let share = share.map(|(now, was)| now as f64 / was.max(1) as f64 - 1.0);
+            let speed = was.map(|w| row.mbs() / w.mbs - 1.0);
+            write!(
+                out,
+                "  {:>16} {:>6} {mbs:>7} {:>5}",
+                now.map_or("-".into(), |n| format!("{:.2}", n as f64 / bytes as f64)),
+                share.map_or(String::new(), |s| format!("{:+.1}%", s * 100.0)),
+                speed.map_or(String::new(), |s| format!("{:+.0}%", s * 100.0)),
+            )
+            .expect("a string");
+        }
+    }
+    println!("{out}\n");
+}
+
+/// The wanted cells, each the best of [`PROCESSES`] processes', which run every cell: a few alone
+/// read otherwise.
+fn measure(args: &Args) -> Result<Vec<Row>, String> {
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let mut rows: Vec<Row> = Vec::new();
+    for _ in 0..PROCESSES {
+        let mut process = Command::new(&exe);
+        process.args(["--raw", "--rounds", &args.rounds.to_string()]);
+        if args.ceilings {
+            process.arg("--ceilings");
+        }
+        let done = process.stderr(Stdio::inherit()).output();
+        let done = done.map_err(|e| format!("{}: {e}", exe.display()))?;
+        if !done.status.success() {
+            return Err("a process of the run failed".into());
+        }
+        let out = String::from_utf8_lossy(&done.stdout);
+        let these: Vec<Row> = out.lines().filter_map(Row::parse).collect();
+        if rows.is_empty() {
+            rows = these;
+            continue;
+        }
+        assert_eq!(rows.len(), these.len(), "the processes' cells");
+        for (row, this) in rows.iter_mut().zip(these) {
+            assert_eq!((row.name(), &row.hash), (this.name(), &this.hash));
+            row.took = row.took.min(this.took);
+        }
+    }
+    rows.retain(|r| args.takes(&r.input, &r.stage));
+    Ok(rows)
+}
+
+fn main() -> ExitCode {
+    let start = Instant::now();
+    counter::one_cpu();
+    match Args::new().and_then(|args| run(&args, start)) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("throughput: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(args: &Args, start: Instant) -> Result<ExitCode, String> {
+    if args.raw {
+        let theme: &Theme = Box::leak(Box::new(Theme::builtin()));
+        let root = env::var_os("B2_ROOT").map(PathBuf::from);
+        let root =
+            root.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/b2/root"));
+        let mut b = Bench {
+            args,
+            corpus: root.join("corpus"),
+            cells: Vec::new(),
+        };
+        b.lexers(Box::leak(Box::new(SyntaxTheme::new(&theme.syntax))))?;
+        b.markdown(theme)?;
+        b.run(start);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let rows = measure(args)?;
+    if rows.is_empty() {
+        return Err(format!("no cell of {}", args.words.join(", ")));
+    }
+    let (on, mut baseline) = read_baseline();
+    if rows.iter().all(|r| r.took.instructions.is_none()) {
+        println!(
+            "no instructions counted here (Linux, perf_event_paranoid ≤ 2): nothing to check\n"
+        );
+    }
+    if !baseline.is_empty() && on != made_on() {
+        println!(
+            "the baseline is from another setup: {on}\nthis one: {}\n",
+            made_on()
+        );
+    }
+    table("lexer", &LEXER, &rows, &baseline);
+    table("markdown", &MARKDOWN, &rows, &baseline);
+    table("ceilings, MB/s", &CEILINGS, &rows, &baseline);
+
+    let cells: Vec<&Row> = (rows.iter())
+        .filter(|r| !CEILINGS.contains(&r.stage.as_str()))
+        .collect();
+    let (mut worse, mut better, mut new) = (0, 0, 0);
+    for row in &cells {
+        let name = row.name();
+        let Some(was) = baseline.get(&name) else {
+            new += 1;
+            continue;
+        };
+        if was.hash != row.hash {
+            println!("{name}: another input than the baseline's");
+            new += 1;
+            continue;
+        }
+        let Some((now, was)) = row.took.instructions.zip(was.instructions) else {
+            continue;
+        };
+        let share = now as f64 / was.max(1) as f64 - 1.0;
+        if share.abs() <= LIMIT || now.abs_diff(was) <= FEWEST {
+            continue;
+        }
+        let said = if now > was { "WORSE " } else { "better" };
+        *(if now > was { &mut worse } else { &mut better }) += 1;
+        println!(
+            "{said} {name}: {:+.1}%, {was} → {now} instructions",
+            share * 100.0
+        );
+    }
+    let gone = baseline.keys().filter(|cell| {
+        let (input, stage) = cell.split_once(": ").unwrap_or((cell, ""));
+        args.takes(input, stage) && !cells.iter().any(|r| r.name() == **cell)
+    });
+    for name in gone {
+        println!("{name}: in the baseline, but no cell any more");
+    }
+    println!(
+        "{} cells in {:.1} s: {worse} worse, {better} better, {new} new",
+        cells.len(),
+        start.elapsed().as_secs_f64()
+    );
+    if args.save {
+        if args.words.is_empty() {
+            baseline.clear();
+        }
+        baseline.extend(cells.iter().map(|r| {
+            let was = Was {
+                bytes: r.bytes,
+                hash: r.hash.clone(),
+                instructions: r.took.instructions,
+                mbs: r.mbs(),
+            };
+            (r.name(), was)
+        }));
+        save(&baseline).map_err(|e| format!("{BASELINE}: {e}"))?;
+        println!("saved in {BASELINE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if better + new > 0 {
+        println!("once it's meant to stay so: cargo throughput --save");
+    }
+    Ok(match worse {
+        0 => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    })
 }

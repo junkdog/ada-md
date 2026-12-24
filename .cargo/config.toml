@@ -8,3 +8,6 @@ quick-test = "test --profile quick --workspace --no-fail-fast"
 # what the paths made cheap take now, against bench/regress.tsv (examples/regress.rs, BEN-027):
 # `cargo regress [--save] [WORD...]`
 regress = "run -q --profile quick --locked --example regress --"
+# every lexer and markdown construct: instructions a byte against bench/throughput.tsv, and MB/s
+# (examples/throughput.rs, BEN-009): `cargo throughput [--save] [WORD...]`
+throughput = "run -q --release --locked --example throughput --"

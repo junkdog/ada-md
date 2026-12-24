@@ -111,15 +111,6 @@ impl Set {
     }
 }
 
-/// Which classifier [`Set::classify`] runs here, for the results.
-pub fn classifier() -> &'static str {
-    #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("avx2") {
-        return "avx2";
-    }
-    "scalar"
-}
-
 /// The text a layout wraps: every run's and code block's, in order.
 pub fn text_of(doc: &Doc) -> Vec<&str> {
     fn inlines<'a>(doc: &'a Doc, i: &'a Inlines, out: &mut Vec<&'a str>) {
@@ -183,10 +174,6 @@ impl Text {
             })
             .collect();
         Self { text, runs }
-    }
-
-    pub fn len(&self) -> usize {
-        self.text.len()
     }
 }
 

@@ -4,10 +4,12 @@
 //! `str::lines` inside the loop was 11–19% of a lexer's time and doubled its branch misses where
 //! lines are short (X-051); `SPLIT=in` times the old loop, the split in it. `$ADA_PARSE_LISTS` is
 //! the directory of lists (`<lang>.txt`, one path a line); `$ONLY` picks one language, for a
-//! profile. Run pinned, in release:
+//! profile. For an A/B on a corpus of its own: a corpus repeated back to back is learned by the
+//! branch predictor, so a small one reads high, and every language's standing figure is
+//! `cargo throughput`'s (ada's `examples/throughput.rs`). Run pinned, in release:
 //!
 //! ```zsh
-//! ADA_PARSE_LISTS=bench/b2/root/build/syntect-probe/lists taskset -c 2 \
+//! ADA_PARSE_LISTS=bench/b2/root/build/bar-1.2/lists taskset -c 2 \
 //!   cargo test -p ada-parse --release --test lexer_speed -- --ignored --nocapture
 //! ```
 

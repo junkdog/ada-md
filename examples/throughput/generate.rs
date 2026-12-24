@@ -1,7 +1,7 @@
 //! The generated documents, one construct each (BEN-009; ada-throughput in the vault). Each is about
 //! [`SIZE`] bytes from a fixed seed, so every run and every commit sees the same bytes, and comes
 //! with a check that the parsed `Doc` holds what was generated. A change to a generator's output
-//! bumps its version: the version starts a new series in the results. Most are one document read
+//! shows as another hash in the baseline (`bench/throughput.tsv`). Most are one document read
 //! as CommonMark; those of 1.2's paths that live in a note's own parts (front matter, embeds, the
 //! math passes) are many notes, some read in Obsidian's dialect ([`Read`], BEN-019).
 
@@ -13,8 +13,9 @@ use ada::doc::embed::{self, Note};
 use ada::doc::{self, Block, BlockKind, Dialect, Doc, Embeds, InlineStyle, LinkKind, Run, RunKind};
 use ada::text::Text;
 
-/// About 4 MB: past every cache but L3, and long enough that a sample isn't a handful of calls.
-pub const SIZE: usize = 4_000_000;
+/// About 1 MB: enough of a construct that its branches aren't learned by heart, and the whole run
+/// stays at seconds.
+pub const SIZE: usize = 1_000_000;
 
 /// SplitMix64 (Steele, Lea and Flood, 2014): well spread in every bit, which xorshift's low bits
 /// aren't, for drawing small ranges.
@@ -146,19 +147,10 @@ impl Read {
             }
         }
     }
-
-    /// The dialect's name, for the results.
-    pub fn dialect(&self) -> &'static str {
-        match self {
-            Read::As(Dialect::CommonMark) => "commonmark",
-            _ => "obsidian",
-        }
-    }
 }
 
 /// A generated document, or notes, and what their parse must hold.
 pub struct Generated {
-    pub version: u32,
     /// The document, or the notes end to end.
     pub text: String,
     /// Where each note after the first starts in [`Generated::text`]; empty for one document.
@@ -180,9 +172,8 @@ enum Expect {
 
 impl Generated {
     /// One document read as CommonMark.
-    fn one(version: u32, text: String, check: Expect) -> Self {
+    fn one(text: String, check: Expect) -> Self {
         Generated {
-            version,
             text,
             starts: Vec::new(),
             read: Read::COMMONMARK,
@@ -338,7 +329,7 @@ fn prose() -> Generated {
         text.push_str("\n\n");
         paragraphs += 1;
     }
-    Generated::one(1, text, Expect::Paragraphs(paragraphs))
+    Generated::one(text, Expect::Paragraphs(paragraphs))
 }
 
 /// Tables of 4 to 8 columns and 10 to 40 rows, cells of 1 to 4 words, now and then bold or code,
@@ -384,7 +375,7 @@ fn tables() -> Generated {
         text.push('\n');
         columns.push(cols);
     }
-    Generated::one(1, text, Expect::Tables(columns))
+    Generated::one(text, Expect::Tables(columns))
 }
 
 /// Paragraphs where about one word in five is a link: inline, reference (defined after the
@@ -435,7 +426,7 @@ fn links() -> Generated {
             text.push('\n');
         }
     }
-    Generated::one(1, text, Expect::Links(kinds))
+    Generated::one(text, Expect::Links(kinds))
 }
 
 /// What a parse holds, counted by name: blocks by kind, wherever they're nested (`h1` to `h6`
@@ -635,7 +626,7 @@ fn unicode() -> Generated {
         text.push_str(".\n\n");
         paragraphs += 1;
     }
-    Generated::one(1, text, Expect::Paragraphs(paragraphs))
+    Generated::one(text, Expect::Paragraphs(paragraphs))
 }
 
 /// Paragraphs where about one token in three is emphasized: `*em*` and `_em_`, `**strong**`
@@ -694,7 +685,6 @@ fn emphasis() -> Generated {
         paragraphs += 1;
     }
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("paragraph", paragraphs),
@@ -750,7 +740,6 @@ fn code_spans() -> Generated {
         paragraphs += 1;
     }
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("paragraph", paragraphs),
@@ -798,7 +787,6 @@ fn footnotes() -> Generated {
         }
     }
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("paragraph", paragraphs),
@@ -844,7 +832,6 @@ fn headings() -> Generated {
     }
     let headings = levels.iter().sum();
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("heading", headings),
@@ -925,7 +912,6 @@ fn lists() -> Generated {
         text.push('\n');
     }
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("list", n.lists),
@@ -974,7 +960,6 @@ fn quotes() -> Generated {
         text.push('\n');
     }
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("quote", n[0]),
@@ -1023,7 +1008,7 @@ fn table_wide() -> Generated {
         text.push('\n');
         columns.push(cols);
     }
-    Generated::one(1, text, Expect::Tables(columns))
+    Generated::one(text, Expect::Tables(columns))
 }
 
 /// A line of code-like text: statements, calls, comments, blank lines, and argument lists long
@@ -1082,7 +1067,6 @@ fn fences() -> Generated {
         blocks += 1;
     }
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("code", blocks),
@@ -1172,7 +1156,6 @@ fn html() -> Generated {
         }
     }
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("html", blocks),
@@ -1216,7 +1199,6 @@ fn long_lines() -> Generated {
         paragraphs += 1;
     }
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("paragraph", paragraphs),
@@ -1282,7 +1264,6 @@ fn math() -> Generated {
         }
     }
     Generated::one(
-        1,
         text,
         Expect::Census(vec![
             ("paragraph", paragraphs),
@@ -1353,7 +1334,6 @@ fn prices() -> Generated {
         }
     }
     Generated {
-        version: 1,
         text,
         starts,
         read: Read::COMMONMARK,
@@ -1420,7 +1400,6 @@ fn properties() -> Generated {
         }
     }
     Generated {
-        version: 1,
         text,
         starts,
         read: Read::OBSIDIAN,
@@ -1462,7 +1441,6 @@ fn tags() -> Generated {
         paragraphs += 1;
     }
     Generated {
-        version: 1,
         text,
         starts: Vec::new(),
         read: Read::OBSIDIAN,
@@ -1504,7 +1482,6 @@ fn highlights() -> Generated {
         paragraphs += 1;
     }
     Generated {
-        version: 1,
         text,
         starts: Vec::new(),
         read: Read::OBSIDIAN,
@@ -1555,7 +1532,6 @@ fn comments() -> Generated {
         }
     }
     Generated {
-        version: 1,
         text,
         starts: Vec::new(),
         read: Read::OBSIDIAN,
@@ -1656,7 +1632,6 @@ fn embeds() -> Generated {
         text.push_str(note);
     }
     Generated {
-        version: 1,
         text,
         starts,
         read: Read::Embedding(read),
@@ -1665,8 +1640,7 @@ fn embeds() -> Generated {
     }
 }
 
-/// FNV-1a over the bytes: what the results record, so a changed output shows even when a
-/// version wasn't bumped.
+/// FNV-1a over the bytes: what the baseline records, so that a changed input shows as one.
 pub fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
