@@ -35,7 +35,7 @@ use ada::layout::{LayoutParams, LineNumbers};
 use ada::links::Resolved;
 use ada::text::{Tail, Text};
 use ada::theme::Theme;
-use ada::{filetype::FileType, print, ui};
+use ada::{filetype::FileType, hexview, print, ui};
 use counter::Counter;
 
 /// Each cell runs this often, and its fewest instructions and bytes count: a hash map's seed and an
@@ -753,6 +753,17 @@ fn logs(b: &mut Bench) {
 
 /// `ada-hex`'s view of CBOR (ACT-006).
 fn views(b: &mut Bench) {
+    // what each start asks of a file before anything else; a note's answer is `is_binary`'s
+    let text = note(10);
+    b.cell(
+        "note, 12 KB: whether it's a view",
+        &mut (),
+        |()| (),
+        |()| {
+            let view = hexview::takes(Path::new("a.md"), text.as_bytes(), None);
+            assert!(!hint::black_box(view), "a note");
+        },
+    );
     let bytes = records(4_000);
     let show = || {
         let mut out = Vec::new();

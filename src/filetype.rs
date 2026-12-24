@@ -563,9 +563,10 @@ fn is_mermaid(name: &str) -> bool {
 /// How many bytes [`is_binary`] looks at.
 pub const BINARY_SAMPLE: usize = 8192;
 
-/// Whether `bytes` look like a binary file: a NUL among the first 8 KiB, as git and grep judge.
+/// Whether `bytes` look like a binary file: a NUL among the first 8 KiB, as git and grep judge. By memchr, as every
+/// start asks it: byte by byte it was 5% of the instructions of a small note's print.
 pub fn is_binary(bytes: &[u8]) -> bool {
-    bytes.iter().take(BINARY_SAMPLE).any(|&b| b == 0)
+    memchr::memchr(0, &bytes[..bytes.len().min(BINARY_SAMPLE)]).is_some()
 }
 
 /// How many bytes [`image_ext`] looks at.
@@ -1181,5 +1182,12 @@ mod tests {
     fn binaries_have_nul_bytes() {
         assert!(is_binary(b"\x89PNG\r\n\x1a\n\0\0"));
         assert!(!is_binary("plain ✓ text".as_bytes()));
+        assert!(!is_binary(b""));
+        // only the sample is looked at, to its last byte
+        let mut long = vec![b'a'; BINARY_SAMPLE + 1];
+        long[BINARY_SAMPLE] = 0;
+        assert!(!is_binary(&long));
+        long[BINARY_SAMPLE - 1] = 0;
+        assert!(is_binary(&long));
     }
 }

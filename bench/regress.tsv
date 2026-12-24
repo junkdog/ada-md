@@ -32,6 +32,7 @@ note, 1 MB: resize	41581321	39616
 note, 1 MB: search	24475287	630581
 note, 12 KB: back and forward	797860	2882
 note, 12 KB: open	1406518	264040
+note, 12 KB: whether it's a view	1507	0
 print: a diff, 300 KB	69633476	-
 print: a man page, struck over, 300 KB	32754757	-
 print: a note, 1 MB	89199042	-
