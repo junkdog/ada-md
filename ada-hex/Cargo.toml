@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 description = "Shows binary files as a tree and hex: ASN.1 (DER, PEM), CBOR and COSE. ada's hex view, and a hex dumper alone"
-license.workspace = true
+# the code is MIT; the others are the lists' in assets/, which the binary holds too (NOTICE)
+license = "MIT AND Apache-2.0 AND BSD-2-Clause AND CC0-1.0 AND OLDAP-2.8"
 repository.workspace = true
 readme = "README.md"
 keywords = ["hex", "asn1", "cbor", "cose", "viewer"]

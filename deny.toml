@@ -13,9 +13,11 @@ ignore = [
 
 [licenses]
 # What today's tree needs, and no more: every crate offers MIT or Apache-2.0, alongside
-# unicode-ident's Unicode data (Unicode-3.0), but foldhash, which is Zlib alone.
+# unicode-ident's Unicode data (Unicode-3.0), but foldhash, which is Zlib alone, and ada-hex.
 version = 2
 allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Zlib"]
+# ada's own: its lists of object identifiers' names are under their sources' licenses (ada-hex/NOTICE)
+exceptions = [{ crate = "ada-hex", allow = ["BSD-2-Clause", "CC0-1.0", "OLDAP-2.8"] }]
 confidence-threshold = 0.93
 
 [bans]
