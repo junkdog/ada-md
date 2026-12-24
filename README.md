@@ -35,10 +35,12 @@ More of it, one feature at a time, on [the site](https://junkdog.github.io/ada-m
 - **Wiki links that survive moves:** a `[[link]]` is found by name anywhere in the vault, as in
   Obsidian.
 - **Search that sees through markup:** a regex `foo bar` finds `**foo** _bar_`.
-- **A git pager:** diffs and `git blame` in each file's language, changed words marked, the
-  outline to jump between commits and files, and paths that open their files at the change.
-- **One previewer for fzf:** notes, code, logs, JSON and images, in place of both `bat` and
-  `kitten icat`.
+- **Certificates, keys and CBOR as a tree:** with the hex bytes below, and links to jump between an
+  item and its bytes, both ways. Any other binary file opens as hex.
+- **Decodes what's inside text:** `a` picks out the JSON, base64, hex, PEM and JWTs in a log, a
+  note, code or a pipe, and opens them decoded.
+- **Pager for git and man, previewer for fzf:** diffs and `git blame` in each file's language, man
+  pages with an outline of their sections, and previews of notes, code, logs and images.
 
 Also: inline images over kitty, sixel or iTerm2, a git gutter, live reload, following a growing
 log as `tail -f` does, `o` over a source file's definitions, callouts and footnotes, fourteen
@@ -224,14 +226,14 @@ the screen, and JSON escaped inside a string too. Its view is a document like an
 and copy from; `BS` goes back to the line. A click on the JSON opens the same menu, and with text
 selected, `a` opens it for the JSON in the selection, one written over several lines included.
 
-Encoded data goes the same way. Base64 is found when it holds text (UTF-16 too, as `powershell -enc`
-takes it), JSON, ASN.1 or CBOR, hex from 8 bytes on, in one word or apart (`30 82`, `3082 010a`,
-`30:82`, `30-82`, `0x30, 0x82`, `\x30\x82`, Python's `b'0\x82'`), and a PEM block over all its lines, those of a program's
-strings (`"…\n"`) too. Base64 and PEM in a JSON string are read over the `\n` written between
-their lines, and base64 and JWTs after a name, `key_…` or `base64-…`. Base64 over several lines of a
-file is found by selecting it, the key over it (`ca: |`) included or not. Text and JSON show decoded, a
-JWT as its header and payload, and a certificate (in a Kubernetes secret, PEM in base64) or other bytes
-as [`ada-hex`](#other-files) shows them, when it's installed.
+Encoded data goes the same way:
+
+- **Base64** that holds text, JSON, ASN.1 or CBOR. One over several lines is found by selecting it.
+- **Hex** from 8 bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`, `\x30\x82`).
+- **PEM** blocks, in a program's or a JSON string too, and **JWTs**.
+
+Text and JSON show decoded, a JWT as its header and payload, and a certificate (in a Kubernetes
+secret, PEM in base64) or other bytes as [`ada-hex`](#other-files) shows them, when it's installed.
 [`examples/encoded`](examples/encoded) has some of each to try.
 
 ## Configuration
@@ -367,30 +369,28 @@ are reported with the file, line and column.
 Code and config files (`main.rs`, `Cargo.lock`, `Makefile`, `.zshrc`, or a `#!` first line) are
 highlighted, with the git gutter, search, `e` and `--line` working on their lines, and `o` lists a
 source file's types, functions and fields: `Enter` lands on one with its doc comment above. ada's
-own lexers cover 80 languages, and lex SQL and regexes inside other languages' strings too; the
+own lexers cover 83 languages, and lex SQL and regexes inside other languages' strings too; the
 other languages bat knows open plain, as does other text. The lexers are a library on
 crates.io, [ada-parse](https://crates.io/crates/ada-parse), versioned with ada.
 
-Binary files show as hex, with a second binary, `ada-hex`, installed (`cargo install --locked ada-hex`).
-Certificates, requests, CRLs, keys, PKCS#7 and PKCS#12 (ASN.1, as DER or PEM) and CBOR with COSE show as a
-tree of their items first: `Enter` on an item marks its bytes and `y` copies them as hex, a byte that starts an
-item leads back to it, and `o` lists the tree. A search for bytes (`c0 a0`, `c0:a0`, or four or more in a word,
-`c0a00201`) finds them wherever the rows break. ASN.1's object identifiers show their names, 6,200 of them,
-or the organization a number belongs to (their sources and licenses: `ada-hex/NOTICE`). `-l hex`, `-l asn1`,
-`-l cbor` and `-l cwt` (CBOR as a web token or its claims) ask for a view of any file, all but the first of
-the bytes that a text of hex or base64 writes, cut ones too; `-l txt` asks for the text. `ada-hex cert.pem`
-prints the same alone, and `-s` and `-n` pick a part of a file: ada shows the first 8 MB or so of a large one,
-`ada-hex --view -s 0x800000 big.bin | ada` what comes after.
+Binary files show as hex, with a second binary, `ada-hex`, installed: it's in the release archives,
+or `cargo install --locked ada-hex`. Certificates, requests, CRLs, keys, PKCS#7 and PKCS#12 (ASN.1,
+as DER or PEM) and CBOR with COSE show as a tree of their items first:
 
-Text in UTF-16 with a byte order mark, as Windows' tools write it, opens as the text it is. A binary file named
-`.md` shows as hex too, but a note with a stray NUL in it as a note.
+- Each item is a link: `Tab` to it, and `Enter` goes to its bytes and marks them, or `y` copies them
+  as hex. A byte that starts an item leads back to it, and `o` lists the tree.
+- A search for bytes (`c0 a0`, `c0:a0`, or `c0a00201`) finds them wherever the rows break.
+- Object identifiers show their names, 6,200 of them, or the organization a number belongs to
+  (their sources and licenses: [`ada-hex/NOTICE`](ada-hex/NOTICE)).
+- `-l hex`, `-l asn1`, `-l cbor` and `-l cwt` (a CBOR web token) ask for a view of any file, and
+  `-l txt` for its text.
+- ada shows the first 8 MB or so of a large file; `ada-hex --view -s 0x800000 big.bin | ada` shows
+  what comes after.
 
-They are told by what they hold, on stdin too, so a certificate or CBOR as base64 or hex, and nothing else,
-shows as its tree. So does PEM after other text, as `openssl x509 -text` and `openssl s_client` write it, in a
-file named as certificates are (`.pem`, `.crt`, `.key`) or in text of no other type; in a log, a note or code
-the block stays a part of the text, for `a` to pick. A block that is broken shows as far as it can be read, and
-why it stops: the line that isn't base64, or that nothing ends it. PEM of something else (an OpenSSH key, an SSH
-signature, an age file) stays text.
+They are told by what they hold, on stdin too, and as base64 or hex where that's all there is. PEM after other
+text, as `openssl x509 -text` writes it, opens as its tree; in a log, a note or code it stays a part
+of the text, for `a` to pick. A broken block shows as far as it can be read, and why it stops. PEM of
+something else (an OpenSSH key, an age file) stays text, and so does UTF-16 with a byte order mark.
 
 Stdin and files with no extension are judged by their first 8 KB: a diff, `git blame`, a mermaid
 diagram, JSON, YAML, TOML, HTML, a log, a config file, code, or markdown. Other piped text is shown

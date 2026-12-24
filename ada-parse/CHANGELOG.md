@@ -5,6 +5,34 @@ The important changes in each release of ada-parse, newest first. ada-parse is v
 [changelog](https://github.com/junkdog/ada-md/blob/main/CHANGELOG.md). Items under `#[doc(hidden)]` are ada's and may
 change in any release.
 
+## [1.5.0](https://github.com/junkdog/ada-md/compare/v1.4.0..v1.5.0) (unreleased)
+
+83 languages, up from 80: GraphQL, Fish and batch files.
+
+### Languages
+
+- GraphQL, also inside JavaScript and TypeScript templates and HTTP bodies.
+- Fish, with regexes in its `string` commands.
+- Batch files (`.bat`, `.cmd`).
+
+### Behavior
+
+- `from_file_name` recognizes more names, such as `.csproj`, `.plist`, `Dockerfile.dev` and `.mdx`.
+- `from_file_name` returns nginx for a `.conf` only if `nginx` is in the name, otherwise `None`.
+- `from_token` recognizes more fence tags, such as `golang`, `python3` and `postgresql`.
+- Field declarations have their own scopes in the C family, Scala, Dart, Swift, PHP and Groovy.
+- Rust: `async`, `await`, `impl`, `dyn` and `union` have scopes instead of being plain text.
+- Swift: `async`, `await` and `some` have scopes too, and `1.5` is one number instead of two.
+- Dockerfile: instructions are recognized without a `FROM` before them, as in a diff.
+- JSX: a lone `&` is text; the `invalid.illegal.bad-ampersand` scopes are gone.
+- `.env`: an apostrophe inside a value no longer starts a string.
+- Kind numbers changed in the C family, Dart, Groovy, JavaScript, PHP, Rust, Scala, Swift and TypeScript, and in
+  languages that embed them. Look kinds up with `Lang::scopes` instead of storing their numbers.
+
+### API
+
+- `Lang::GraphQL`, `Lang::Fish` and `Lang::Batch`.
+
 ## [1.4.0](https://github.com/junkdog/ada-md/compare/v1.3.0..v1.4.0) (2026-12-20)
 
 80 languages, up from 75: Protocol Buffers and its text format, Vue, Svelte and HTTP.

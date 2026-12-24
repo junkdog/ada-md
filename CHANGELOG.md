@@ -3,6 +3,67 @@
 The important changes in each release of ada, newest first. A release includes the changes of the pre-releases
 before it.
 
+## [1.5.0](https://github.com/junkdog/ada-md/compare/v1.4.0..v1.5.0) (unreleased)
+
+ada 1.5 opens binary files: certificates, keys and CBOR as a tree, anything else as hex. The new `a` key finds JSON,
+base64 and JWTs inside a log or a note and shows them decoded. GraphQL, Fish and batch files are highlighted, 83
+languages in all, and colored output, big diffs and man pages open several times faster from a pipe.
+
+### Binary files
+
+- Certificates, keys and CBOR open as a tree, each item a link to its bytes (`Tab`, then `Enter`).
+- Any other binary file opens as hex.
+- Binary files need a second program, `ada-hex`: in the release archives, or `cargo install --locked ada-hex`.
+- UTF-16 text files open as text.
+
+### Encoded data and commits
+
+- `a` labels the JSON, base64, hex, PEM and JWTs on screen; pick one to view it decoded, or copy it.
+- `a` also labels commit hashes, and shows the diff of the one you pick.
+- A file opened from a commit's diff has that commit's changes marked in the gutter.
+
+### Highlighting
+
+- New languages: GraphQL, Fish and batch files.
+- More file names are recognized: `.csproj`, `.plist`, systemd units, `Dockerfile.dev`, `justfile`.
+- `.mdx` files render as markdown.
+- The outline (`o`) works in Dart and Swift, and lists fields in C, C++, Scala, PHP and Groovy.
+
+### Performance
+
+- Printing a colored `git log --graph` from a pipe: 12.8 → 1.3 ms.
+- Opening a 49 MB colored diff from a pipe: a quarter of the CPU time, 257 → 86 MiB of memory.
+- Opening a long man page (`man zshall`): 32.9 → 12.1 ms.
+- First matches of a search in a 2 MB note: 7.6 → 0.5 ms.
+- fzf preview of a match in a 2 MB note: 13.9 → 3.7 ms.
+- Moving between files in a diff (`n`, `N`) no longer gets slower the bigger the diff.
+- The binary is 0.8 MB larger.
+
+### Changes
+
+- Dragging a selection to the edge of the screen no longer scrolls; turn the wheel while dragging instead.
+- `.conf` files are no longer all highlighted as nginx's, but by their path and content.
+
+### Fixes
+
+- Following a log (`-f`) shows new lines even when the log is written to nonstop.
+- Following a file that is rewritten in place no longer mixes its old and new text.
+- `--color-only` removes escape sequences hidden in a diff, such as one that sets the clipboard.
+- A sequence diagram with a very long name no longer uses gigabytes of memory.
+- Piped markdown stays markdown when a few of its lines are colored.
+- Front matter is recognized in files that start with a byte order mark.
+- A no-break space in code no longer shifts the colors after it.
+- `C-w` after a no-break space in a prompt no longer crashes.
+- The outline no longer lists fields under the wrong type.
+- `-l` is no longer ignored for paths like `./notes.txt`.
+- Rust's `async`, `await`, `impl` and `dyn`, and Swift's `async`, `await` and `some`, are now highlighted.
+- Dockerfile changes are highlighted in diffs.
+- An `&` in JSX text, or an apostrophe in `.env`, no longer miscolors the lines after it.
+
+### Library
+
+- Pin the library with `=1.5.0`.
+
 ## [1.4.0](https://github.com/junkdog/ada-md/compare/v1.3.0..v1.4.0) (2026-12-20)
 
 ada 1.4 reads markdown with a parser of its own. Parsing was the largest part of opening or printing a large note,
