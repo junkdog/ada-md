@@ -851,11 +851,17 @@ fn cells_in<const FROM_FIRST: bool>(
             hit_cells(map, matches, links, layout, &mut cells);
         }
     }
+    sort_by_row(&mut cells);
+    cells
+}
+
+/// Sort `cells` by row and column, where they aren't yet. Out of [`cells_in`], whose two kinds would each have a
+/// sort of their own (5 KB).
+fn sort_by_row(cells: &mut [Cells]) {
     let by = |c: &Cells| (c.row, c.cols.start);
     if !cells.is_sorted_by_key(by) {
         cells.sort_by_key(by);
     }
-    cells
 }
 
 /// Add `next` to `cells`: one stretch for each row of a match, covering decoration inside it, such

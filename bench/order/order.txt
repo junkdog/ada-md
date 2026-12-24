@@ -61,12 +61,10 @@ std::sys::pal::unix::stack_overflow::thread_info::set_current_info
 <std::thread::spawnhook::ChildSpawnHooks>::inherit_and_run
 std::sys::thread_local::native::eager::destroy::<core::cell::Cell<std::thread::spawnhook::SpawnHooks>>
 <std::thread::spawnhook::SpawnHooks as core::ops::drop::Drop>::drop
-<std::sys::stdio::unix::Stdout as core::io::write::Write>::write_all
 <std::fs::OpenOptions>::_open
 std::panicking::set_hook
 std::io::stdio::_print
 <std::sync::once_lock::OnceLock<std::sync::reentrant_lock::ReentrantLock<core::cell::RefCell<alloc::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>>>>>::initialize::<<std::sync::once_lock::OnceLock<std::sync::reentrant_lock::ReentrantLock<core::cell::RefCell<alloc::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>>>>>::get_or_init<std::io::stdio::stdout::{closure#0}>::{closure#0}, !>
-<std::io::stdio::StdoutLock as core::io::write::Write>::write_all
 <std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<std::sync::reentrant_lock::ReentrantLock<core::cell::RefCell<alloc::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>>>>>::initialize<<std::sync::once_lock::OnceLock<std::sync::reentrant_lock::ReentrantLock<core::cell::RefCell<alloc::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>>>>>::get_or_init<std::io::stdio::stdout::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
 std::sys::fs::canonicalize
 std::thread::spawnhook::run_spawn_hooks
@@ -315,7 +313,6 @@ ada::layout::lay_out_blocks
 <ada::layout::Builder>::with
 ada::layout::lay_out_extent
 <hashbrown::map::HashMap<u64, (), core::hash::BuildHasherDefault<ada::highlight::KeyHash>>>::insert
-<ada::doc::Doc>::each_block::walk::<<ada::doc::Doc>::shown_code<ada::print::write_with::{closure#2}>::{closure#2}>
 memchr::arch::x86_64::memchr::memchr2_raw::detect
 <ada::text::Text as core::convert::From<&str>>::from
 <alloc::raw_vec::RawVec<ada_parse::emit::Run>>::grow_one
@@ -371,10 +368,8 @@ ada::utf8::x86::avx2
 <ada::doc::Doc as core::default::Default>::default
 ada::utf8::lossy
 <ada::layout::code::Columns>::of
-<ada_parse::lang::Lang>::alias
 <ada::layout::file::Reader as core::iter::traits::iterator::Iterator>::next
 <ada::layout::file::ReadRow>::shown
-<ada::layout::Pieces>::plan
 <alloc::raw_vec::RawVec<alloc::vec::Vec<core::ops::range::Range<u32>>>>::grow_one
 <alloc::borrow::Cow<str> as core::fmt::Display>::fmt
 <ada::highlight::SyntaxTheme>::rule
@@ -424,6 +419,12 @@ ada::filetype::conf_by_text
 ada::app::effects::read_whole
 <ada_tlv::utf16::Decoder>::of
 ada_tlv::utf16::decode
+<ada::doc::Doc>::each_block::walk::<<ada::doc::Doc>::shown_code<ada::print::write_with::{closure#4}>::{closure#2}>
+ada::print::run_past
+<ada::print::Past<std::io::stdio::StdoutLock> as core::io::write::Write>::write_all
+<ada_parse::lang::Lang>::by_stem
+<std::io::stdio::StdoutLock as core::io::write::Write>::write
+<std::io::stdio::StdoutLock as core::io::write::Write>::write_all
 <alloc::string::String as core::fmt::Display>::fmt
 <std::path::Components as core::iter::traits::iterator::Iterator>::next
 <std::path::Component as core::cmp::PartialEq>::eq
@@ -1015,11 +1016,16 @@ ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
 <ada::app::effects::Effects>::run::{closure#2}
 <<ada::app::effects::Effects>::aside<<ada::app::effects::Effects>::run::{closure#2}>::{closure#0} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
-<ada::app::nav::LinkState as core::cmp::PartialEq>::eq
 <alloc::collections::vec_deque::VecDeque<crossterm::event::InternalEvent>>::grow
 <alloc::raw_vec::RawVec<crossterm::event::InternalEvent>>::grow_one
 crossterm::event::sys::unix::parse::parse_csi_modifier_key_code
 crossterm::event::sys::unix::parse::parse_csi_primary_device_attributes
+std::sys::backtrace::__rust_begin_short_backtrace::<<ada::app::spares::Spares>::run<<ada::app::effects::Effects>::aside<<ada::app::effects::Effects>::run::{closure#2}>::{closure#0}>::{closure#0}, ()>
+ada::doc::parse::parse_head
+<ada::layout::Measure>::of_head
+<std::thread::lifecycle::spawn_unchecked<<ada::app::spares::Spares>::run<<ada::app::effects::Effects>::aside<<ada::app::effects::Effects>::run::{closure#2}>::{closure#0}>::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+<ada::app::Document>::set_link
+<ada_parse::lang::Lang>::alias
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
 ada::layout::wrap::hard_cut
@@ -1070,9 +1076,6 @@ ada_parse::java::regex_string
 ada_parse::java::scopes
 <ada::doc::parse::out::Out>::highlight
 <alloc::vec::Vec<ada::doc::LinkRef> as alloc::vec::spec_extend::SpecExtend<ada::doc::LinkRef, &mut core::iter::adapters::map::Map<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<ada::doc::LinkRef>>, ada::doc::reparse::apply::{closure#8}>>>::spec_extend
-core::ptr::drop_glue::<ada::app::keymap::Keymap>
-core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::run::Reply>>
-core::ptr::drop_glue::<std::sync::mpmc::counter::Counter<std::sync::mpmc::list::Channel<ada::app::run::Reply>>>
 <alloc::raw_vec::RawVec<usize>>::grow_one
 <ada::crew::Crew>::finish
 core::ptr::drop_glue::<ada::layout::Kept>
@@ -1081,13 +1084,16 @@ std::sys::backtrace::__rust_begin_short_backtrace::<ada::print::write_pieces::{c
 ada::print::paint_pieces
 <std::thread::lifecycle::spawn_unchecked<ada::print::write_pieces::{closure#2}::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
 ada::print::paint_pieces::{closure#5}
-ada::print::paint_pieces::{closure#1}
 ada::print::paint_pieces::{closure#2}
-std::sys::backtrace::__rust_begin_short_backtrace::<<ada::crew::Crew>::with_help<core::result::Result<(), core::io::error::Error>, ada::print::paint_pieces::{closure#5}>::{closure#0}, ()>
 <ada::crew::Crew>::serve
-<std::thread::lifecycle::spawn_unchecked<<ada::crew::Crew>::with_help<core::result::Result<(), core::io::error::Error>, ada::print::paint_pieces::{closure#5}>::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
 ada::print::paint_pieces::{closure#4}
 ada::print::paint_pieces::{closure#3}
+<ada::app::effects::Effects>::run::{closure#5}
+std::sys::backtrace::__rust_begin_short_backtrace::<<ada::crew::Crew>::with_help<core::result::Result<core::option::Option<ada::print::Wrote>, core::io::error::Error>, ada::print::paint_pieces::{closure#6}>::{closure#0}, ()>
+ada::print::paint_pieces::{closure#6}
+core::ptr::drop_glue::<std::sync::poison::mutex::Mutex<ada::print::Turns>>
+ada::print::paint_pieces::{closure#6}::{closure#1}
+<std::thread::lifecycle::spawn_unchecked<<ada::crew::Crew>::with_help<core::result::Result<core::option::Option<ada::print::Wrote>, core::io::error::Error>, ada::print::paint_pieces::{closure#6}>::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
 <alloc::raw_vec::RawVec<ada::links::LocalTarget>>::grow_one
 ada::ui::paint::slice
 ada::ui::paint::drop_column
@@ -1342,6 +1348,9 @@ ada_tlv::asn1::starts
 ada_tlv::hex::decode
 ada_tlv::pem::starts_der
 core::slice::memchr::memchr_aligned
+<std::sync::mpmc::array::Channel<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>::recv::{closure#1}
+core::ptr::drop_glue::<alloc::vec::Vec<std::sync::mpsc::Receiver<alloc::vec::Vec<u8>>>>
+std::thread::current::current_or_unnamed
 ada_parse::lines_scanned
 <ada_parse::scanner<false>::{closure#2} as core::ops::function::FnOnce<(&str, &mut ada_parse::State, &mut alloc::vec::Vec<ada_parse::Span>)>>::call_once
 ada_parse::logs::datetime
@@ -1358,6 +1367,7 @@ ada::hexview::tell_start
 ada::hexview::may_take_text
 <ada_tlv::Format>::of_start
 <std::fs::File>::metadata
+<ada::print::Pictures>::find
 ada_parse::bash::makefile::scopes
 ada::layout::code::expand_block
 ada_parse::lines_run::<ada_parse::bash::makefile::RunLine>
@@ -1472,7 +1482,6 @@ png::filter::filter_internal
 <png::encoder::EncodingError as core::fmt::Display>::fmt
 simd_adler32::imp::avx2::imp::update
 simd_adler32::imp::avx2::imp::update_imp
-<alloc::io::buffered::bufwriter::BufWriter<std::io::stdio::StdoutRaw>>::write_all_cold
 <ada::kitty::Chunks<dyn core::io::write::Write> as core::io::write::Write>::write_all
 <ada::kitty::Chunks<dyn core::io::write::Write>>::send
 png::encoder::write_chunk::<&mut &mut ada::kitty::Chunks<dyn core::io::write::Write>>
@@ -1486,6 +1495,7 @@ core::ptr::drop_glue::<png::encoder::StreamWriter<&mut ada::kitty::Chunks<dyn co
 <fdeflate::compress::Compressor<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>>::finish
 <png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>> as core::io::write::Write>::write_all
 <fdeflate::compress::Compressor<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>>::write_run
+<alloc::io::buffered::bufwriter::BufWriter<std::io::stdio::StdoutRaw>>::write_cold
 <fdeflate::decompress::Decompressor>::new
 <png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::next_interlaced_row
 <png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::read_until_image_data

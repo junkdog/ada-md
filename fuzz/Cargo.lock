@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "ada-hex"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ada-tlv",
 ]
 
 [[package]]
 name = "ada-md"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ada-hex",
  "ada-parse",
@@ -55,11 +55,11 @@ dependencies = [
 
 [[package]]
 name = "ada-parse"
-version = "1.4.0"
+version = "1.5.0"
 
 [[package]]
 name = "ada-tlv"
-version = "1.4.0"
+version = "1.5.0"
 
 [[package]]
 name = "adler2"

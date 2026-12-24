@@ -351,12 +351,17 @@ impl Target {
     }
 }
 
-/// A length as the status line says it.
+/// A length as the status line says it. The tenths of a MB are counted in integers: a float's `Display`, which
+/// nothing else in ada needs, is 16 KB of the binary.
 pub(super) fn size(bytes: usize) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
         1024..0x10_0000 => format!("{} KB", bytes.div_ceil(1024)),
-        _ => format!("{:.1} MB", bytes as f64 / f64::from(1 << 20)),
+        _ => {
+            let (whole, rest) = (bytes >> 20, bytes & 0xf_ffff);
+            let tenths = (rest * 10 + (1 << 19)) >> 20;
+            format!("{}.{} MB", whole + tenths / 10, tenths % 10)
+        }
     }
 }
 
@@ -1704,6 +1709,21 @@ mod tests {
         load(&mut state, &cmds);
         update(&mut state, Msg::Back);
         assert_eq!(state.scroll, top + 2);
+    }
+
+    #[test]
+    fn a_size_is_said_in_bytes_kilobytes_and_tenths_of_a_megabyte() {
+        const MB: usize = 1 << 20;
+        for (bytes, said) in [
+            (1023, "1023 B"),
+            (1025, "2 KB"),
+            (MB, "1.0 MB"),
+            (MB + MB / 2, "1.5 MB"),
+            (2 * MB - 1, "2.0 MB"),
+            (83 * MB + MB / 4 + 1, "83.3 MB"),
+        ] {
+            assert_eq!(size(bytes), said);
+        }
     }
 
     #[test]
