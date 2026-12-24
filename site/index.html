@@ -60,9 +60,56 @@
 
 <section id="features" class="features">
 
+  <!-- the groups below and their cards, in the page's order -->
+  <nav class="overview wrap" aria-label="features">
+    <div>
+      <a class="name" href="#notes">Your notes, drawn properly</a>
+      <ul>
+        <li><a href="#tables">Tables</a></li>
+        <li><a href="#diagrams">Mermaid</a></li>
+        <li><a href="#gantt">Gantt charts</a></li>
+        <li><a href="#math">Math</a></li>
+        <li><a href="#images">Images</a></li>
+      </ul>
+    </div>
+    <div>
+      <a class="name" href="#navigate">Finding your way</a>
+      <ul>
+        <li><a href="#links">Links and wiki links</a></li>
+        <li><a href="#search">Search</a></li>
+        <li><a href="#code-outline">Code outline</a></li>
+      </ul>
+    </div>
+    <div>
+      <a class="name" href="#pager">A pager for everything else</a>
+      <ul>
+        <li><a href="#git-pager">git</a></li>
+        <li><a href="#gutter">Git gutter</a></li>
+        <li><a href="#man-pager">man</a></li>
+        <li><a href="#follow">Growing logs</a></li>
+        <li><a href="#preview">fzf</a></li>
+        <li><a href="#binary">Binary files</a></li>
+        <li><a href="#encoded">Encoded data</a></li>
+      </ul>
+    </div>
+    <div>
+      <a class="name" href="#yours">Make it yours</a>
+      <ul>
+        <li><a href="#themes">Themes</a></li>
+        <li><a href="#keys">Keys</a></li>
+        <li><a href="#also">And more</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <div id="notes" class="group wrap">
+    <h2>Your notes, drawn properly <a class="anchor" href="#notes" aria-label="link to this section">#</a></h2>
+    <p>Everything markdown can hold, laid out for the terminal you have.</p>
+  </div>
+
   <article id="tables" class="card">
     <div class="text">
-      <h2>Tables you can work with <a class="anchor" href="#tables" aria-label="link to this section">#</a></h2>
+      <h3>Tables you can work with <a class="anchor" href="#tables" aria-label="link to this section">#</a></h3>
       <p><strong>Sorting knows its units:</strong> <code>350 µs</code>, <code>12 ms</code>, <code>1.2 s</code>,
         <code>1m 30s</code> and <code>6 days</code> sort as the durations they are, <code>1,440</code> as a
         number and <code>€420</code> as money. In a long table, <strong>the header row stays on screen</strong>
@@ -86,7 +133,7 @@
       </figure>
     </div>
     <div class="text">
-      <h3 id="resize">At any width <a class="anchor" href="#resize" aria-label="link to this section">#</a></h3>
+      <h4 id="resize">At any width <a class="anchor" href="#resize" aria-label="link to this section">#</a></h4>
       <p>Prose rewraps and tables re-lay out the moment the terminal changes size. A table too wide to fit
         <strong>turns into records</strong>, a card per row; widen the terminal and the grid comes back.</p>
     </div>
@@ -99,9 +146,81 @@
     </figure>
   </article>
 
+  <div class="pair">
+    <article id="diagrams" class="card">
+      <div class="text">
+        <h3>Mermaid, drawn as text <a class="anchor" href="#diagrams" aria-label="link to this section">#</a></h3>
+        <p>Sequence diagrams, flowcharts, state and class diagrams in a <code>```mermaid</code> block are <strong>drawn in
+          the note</strong>, in your theme's colors, in any terminal and in <code>--print</code>. A sequence
+          diagram's cast stays on top as you scroll.
+          <!-- flowchart:begin --><a href="#mermaid-perf">A 120-node flowchart draws in 5.7 ms, where md-tui's renderer takes 17 s.</a><!-- flowchart:end --></p>
+        <p class="keys"><kbd>←</kbd> <kbd>→</kbd> scroll a wide diagram</p>
+      </div>
+      <figure>
+        <a class="term" href="#zoom-diagrams">
+          <div class="term-bar"><i></i><i></i><i></i><span>ada diagrams.md</span></div>
+          <img src="media/diagrams.webp" width="680" height="420" loading="lazy" alt="scrolling through a sequence diagram whose participants stay on top, then a flowchart with a subgraph and a state diagram with a composite state">
+        </a>
+      </figure>
+    </article>
+
+    <article id="gantt" class="card">
+      <div class="text">
+        <h3>Mermaid gantt charts <a class="anchor" href="#gantt" aria-label="link to this section">#</a></h3>
+        <p>A <code>gantt</code> chart in a <code>```mermaid</code> block draws its tasks as bars on a date axis that
+          <strong>fits the width</strong>, colored by their tags: done, active, critical, milestones.
+          <code>after</code>, durations and excluded days work as in Mermaid.</p>
+      </div>
+      <figure>
+        <a class="term" href="#zoom-gantt">
+          <div class="term-bar"><i></i><i></i><i></i><span>ada week.md</span></div>
+          <img src="media/gantt.png" width="680" height="420" loading="lazy" alt="a gantt chart of a cat's week in two sections, with done, active and critical tasks and a milestone">
+        </a>
+      </figure>
+    </article>
+  </div>
+
+  <article id="math" class="card side flip">
+    <figure>
+      <a class="term" href="#zoom-math">
+        <div class="term-bar"><i></i><i></i><i></i><span>ada math.md</span></div>
+        <img src="media/math.png" width="680" height="420" loading="lazy" alt="a note whose math is typeset in Unicode: inline Greek letters, a ceiling and scripts, a cases expression with a tall brace, and a rotation written with matrices in tall parentheses">
+      </a>
+    </figure>
+    <div class="text">
+      <h3>Math, typeset as text <a class="anchor" href="#math" aria-label="link to this section">#</a></h3>
+      <p><code>$…$</code> and <code>$$…$$</code> are set in Unicode, <strong>in any terminal and in
+        <code>--print</code></strong>: Greek, scripts, roots and fractions on the line, and in display math,
+        matrices, <code>cases</code> and aligned rows drawn tall.</p>
+      <p>TeX it can't read stays as written, and search still finds the TeX behind the math.</p>
+    </div>
+  </article>
+
+  <article id="images" class="card side">
+    <figure>
+      <a class="term" href="#zoom-images">
+        <div class="term-bar"><i></i><i></i><i></i><span>ada ada.md</span></div>
+        <img src="img/kitty-images.png" width="680" height="420" loading="lazy" alt="a note with a photo of Ada shown inline, in kitty">
+      </a>
+      <figcaption>In kitty.</figcaption>
+    </figure>
+    <div class="text">
+      <h3>Images <a class="anchor" href="#images" aria-label="link to this section">#</a></h3>
+      <p>png, jpeg and gif (its first frame), <strong>right in the note</strong>, over kitty, sixel or iTerm2, with half-blocks as the
+        fallback, and inside tmux. A link to an image opens it full screen.</p>
+      <p><strong>Piped straight in:</strong> ada tells an image by its first bytes, so
+        <code>curl -s …/cat.png | ada --print</code> draws it right in the terminal, no format to name.</p>
+    </div>
+  </article>
+
+  <div id="navigate" class="group wrap">
+    <h2>Finding your way <a class="anchor" href="#navigate" aria-label="link to this section">#</a></h2>
+    <p>From note to note, to a heading, a match or a definition, and back to where you were.</p>
+  </div>
+
   <article id="links" class="card">
     <div class="text">
-      <h2>Links you can walk <a class="anchor" href="#links" aria-label="link to this section">#</a></h2>
+      <h3>Links you can walk <a class="anchor" href="#links" aria-label="link to this section">#</a></h3>
       <p>Relative paths, <code>[[wiki links]]</code>, anchors and <code>src/main.rs#L42</code>. <strong>Back
         returns to the same spot</strong>, with the same link focused.</p>
       <p><strong>Links that survive moves:</strong> a wiki link is found by name anywhere in the vault, as in
@@ -129,24 +248,9 @@
   </article>
 
   <div class="pair">
-    <article id="gutter" class="card">
-      <div class="text">
-        <h2>A git gutter <a class="anchor" href="#gutter" aria-label="link to this section">#</a></h2>
-        <p>The gutter marks what git says changed in the rendered note: <strong>added and modified lines, staged
-          and unstaged</strong>, each in its own color.</p>
-        <p class="keys"><kbd>]c</kbd> <kbd>[c</kbd> next, previous change</p>
-      </div>
-      <figure>
-        <a class="term" href="#zoom-gutter">
-          <div class="term-bar"><i></i><i></i><i></i><span>ada index.md</span></div>
-          <img src="media/gutter.png" width="680" height="420" loading="lazy" alt="a note with change marks in the left gutter beside a staged new task, an unstaged edited task and an unstaged new task">
-        </a>
-      </figure>
-    </article>
-
     <article id="search" class="card">
       <div class="text">
-        <h2>Search that sees through markup <a class="anchor" href="#search" aria-label="link to this section">#</a></h2>
+        <h3>Search that sees through markup <a class="anchor" href="#search" aria-label="link to this section">#</a></h3>
         <p>A regex matches the text as you read it, <strong>across bold, italic and plain</strong>, as you type.
           Link targets match too, and it's smart-case.</p>
         <p class="keys"><kbd>/</kbd> search <kbd>n</kbd> <kbd>N</kbd> next, previous</p>
@@ -158,79 +262,37 @@
         </a>
       </figure>
     </article>
-  </div>
 
-  <div class="pair">
-    <article id="diagrams" class="card">
+    <article id="code-outline" class="card">
       <div class="text">
-        <h2>Mermaid, drawn as text <a class="anchor" href="#diagrams" aria-label="link to this section">#</a></h2>
-        <p>Sequence diagrams, flowcharts, state and class diagrams in a <code>```mermaid</code> block are <strong>drawn in
-          the note</strong>, in your theme's colors, in any terminal and in <code>--print</code>. A sequence
-          diagram's cast stays on top as you scroll.
-          <!-- flowchart:begin --><a href="#mermaid-perf">A 120-node flowchart draws in 5.7 ms, where md-tui's renderer takes 17 s.</a><!-- flowchart:end --></p>
-        <p class="keys"><kbd>←</kbd> <kbd>→</kbd> scroll a wide diagram</p>
+        <h3>An outline for code <a class="anchor" href="#code-outline" aria-label="link to this section">#</a></h3>
+        <p>In a source file, <kbd>o</kbd> lists its <strong>types, functions and fields</strong>, read from
+          what the highlighter already knows of them. Type to filter; <kbd>Enter</kbd> lands on one with its
+          doc comment above it.</p>
+        <p class="keys"><kbd>o</kbd> definitions <kbd>BS</kbd> back</p>
       </div>
       <figure>
-        <a class="term" href="#zoom-diagrams">
-          <div class="term-bar"><i></i><i></i><i></i><span>ada diagrams.md</span></div>
-          <img src="media/diagrams.webp" width="680" height="420" loading="lazy" alt="scrolling through a sequence diagram whose participants stay on top, then a flowchart with a subgraph and a state diagram with a composite state">
-        </a>
-      </figure>
-    </article>
-
-    <article id="gantt" class="card">
-      <div class="text">
-        <h2>Mermaid gantt charts <a class="anchor" href="#gantt" aria-label="link to this section">#</a></h2>
-        <p>A <code>gantt</code> chart in a <code>```mermaid</code> block draws its tasks as bars on a date axis that
-          <strong>fits the width</strong>, colored by their tags: done, active, critical, milestones.
-          <code>after</code>, durations and excluded days work as in Mermaid.</p>
-      </div>
-      <figure>
-        <a class="term" href="#zoom-gantt">
-          <div class="term-bar"><i></i><i></i><i></i><span>ada week.md</span></div>
-          <img src="media/gantt.png" width="680" height="420" loading="lazy" alt="a gantt chart of a cat's week in two sections, with done, active and critical tasks and a milestone">
+        <a class="term" href="#zoom-code-outline">
+          <div class="term-bar"><i></i><i></i><i></i><span>ada feeder/src/motor.rs</span></div>
+          <img src="media/code-outline.webp" width="680" height="420" loading="lazy" alt="the feeder's motor driver in ada: the outline lists its types, functions and fields; a jump to a method lands with its doc comment above, then a filter finds the stall fault">
         </a>
       </figure>
     </article>
   </div>
 
-  <article id="math" class="card side flip">
-    <figure>
-      <a class="term" href="#zoom-math">
-        <div class="term-bar"><i></i><i></i><i></i><span>ada math.md</span></div>
-        <img src="media/math.png" width="680" height="420" loading="lazy" alt="a note whose math is typeset in Unicode: inline Greek letters, a ceiling and scripts, a cases expression with a tall brace, and a rotation written with matrices in tall parentheses">
-      </a>
-    </figure>
-    <div class="text">
-      <h2>Math, typeset as text <a class="anchor" href="#math" aria-label="link to this section">#</a></h2>
-      <p><code>$…$</code> and <code>$$…$$</code> are set in Unicode, <strong>in any terminal and in
-        <code>--print</code></strong>: Greek, scripts, roots and fractions on the line, and in display math,
-        matrices, <code>cases</code> and aligned rows drawn tall.</p>
-      <p>TeX it can't read stays as written, and search still finds the TeX behind the math.</p>
-    </div>
-  </article>
-
-  <article id="images" class="card side">
-    <figure>
-      <a class="term" href="#zoom-images">
-        <div class="term-bar"><i></i><i></i><i></i><span>ada ada.md</span></div>
-        <img src="img/kitty-images.png" width="680" height="420" loading="lazy" alt="a note with a photo of Ada shown inline, in kitty">
-      </a>
-      <figcaption>In kitty.</figcaption>
-    </figure>
-    <div class="text">
-      <h2>Images <a class="anchor" href="#images" aria-label="link to this section">#</a></h2>
-      <p>png, jpeg and gif (its first frame), <strong>right in the note</strong>, over kitty, sixel or iTerm2, with half-blocks as the
-        fallback, and inside tmux. A link to an image opens it full screen.</p>
-      <p><strong>Piped straight in:</strong> ada tells an image by its first bytes, so
-        <code>curl -s …/cat.png | ada --print</code> draws it right in the terminal, no format to name.</p>
-    </div>
-  </article>
+  <div id="pager" class="group wrap">
+    <h2>A pager for everything else <a class="anchor" href="#pager" aria-label="link to this section">#</a></h2>
+    <p id="other-files"><strong>Not only markdown:</strong> code, config, logs and JSON open highlighted, in 83
+      languages by lexers of ada's own, and other text opens plain. <code>main.rs#L24</code> lands on line 24,
+      <kbd>w</kbd> wraps code or scrolls it sideways, <kbd>#</kbd> shows line numbers.</p>
+    <p id="pipes"><strong>From a pipe,</strong> ada tells markdown, code, JSON, YAML, diffs and logs apart by what they
+      hold: <code>journalctl -b | ada</code>. <code>-l json</code> names the language when the guess is wrong.</p>
+  </div>
 
   <div class="pair">
     <article id="git-pager" class="card">
       <div class="text">
-        <h2>git's pager <a class="anchor" href="#git-pager" aria-label="link to this section">#</a></h2>
+        <h3>git's pager <a class="anchor" href="#git-pager" aria-label="link to this section">#</a></h3>
         <p>Diffs and <code>git blame</code> in <strong>their files' languages</strong>, the changed words picked
           out. The outline lists the commits and their files, each with how it changed, and
           <strong>a file's path opens the file</strong> at its first change; <kbd>BS</kbd> comes back. As
@@ -248,9 +310,26 @@ git config --global interactive.diffFilter \
       </figure>
     </article>
 
+    <article id="gutter" class="card">
+      <div class="text">
+        <h3>A git gutter <a class="anchor" href="#gutter" aria-label="link to this section">#</a></h3>
+        <p>The gutter marks what git says changed, in a rendered note as in code: <strong>added and modified lines,
+          staged and unstaged</strong>, each in its own color.</p>
+        <p class="keys"><kbd>]c</kbd> <kbd>[c</kbd> next, previous change</p>
+      </div>
+      <figure>
+        <a class="term" href="#zoom-gutter">
+          <div class="term-bar"><i></i><i></i><i></i><span>ada index.md</span></div>
+          <img src="media/gutter.png" width="680" height="420" loading="lazy" alt="a note with change marks in the left gutter beside a staged new task, an unstaged edited task and an unstaged new task">
+        </a>
+      </figure>
+    </article>
+  </div>
+
+  <div class="pair">
     <article id="man-pager" class="card">
       <div class="text">
-        <h2>man's pager <a class="anchor" href="#man-pager" aria-label="link to this section">#</a></h2>
+        <h3>man's pager <a class="anchor" href="#man-pager" aria-label="link to this section">#</a></h3>
         <p>A man page is highlighted from <code>man</code>'s own output: <strong>options and their
           parameters</strong>, the synopsis, commands, environment variables and references to other pages.
           The outline lists its sections and subsections.</p>
@@ -264,12 +343,10 @@ git config --global interactive.diffFilter \
         </a>
       </figure>
     </article>
-  </div>
 
-  <div class="pair">
     <article id="follow" class="card">
       <div class="text">
-        <h2>Follows as it grows <a class="anchor" href="#follow" aria-label="link to this section">#</a></h2>
+        <h3>Follows as it grows <a class="anchor" href="#follow" aria-label="link to this section">#</a></h3>
         <p>A pipe shows its lines as they come, and <code>-f</code> or <kbd>F</kbd> keeps the view on the end
           as a log grows, as <code>tail -f</code> does, <strong>highlighted as it arrives</strong>. Scroll up
           and the status bar counts what comes in below; a file rotated under it is read again from its start.</p>
@@ -284,27 +361,11 @@ ada -f /var/log/app.log</code></pre>
         </a>
       </figure>
     </article>
-
-    <article id="code-outline" class="card">
-      <div class="text">
-        <h2>An outline for code <a class="anchor" href="#code-outline" aria-label="link to this section">#</a></h2>
-        <p>In a source file, <kbd>o</kbd> lists its <strong>types, functions and fields</strong>, read from
-          what the highlighter already knows of them. Type to filter; <kbd>Enter</kbd> lands on one with its
-          doc comment above it.</p>
-        <p class="keys"><kbd>o</kbd> definitions <kbd>BS</kbd> back</p>
-      </div>
-      <figure>
-        <a class="term" href="#zoom-code-outline">
-          <div class="term-bar"><i></i><i></i><i></i><span>ada feeder/src/motor.rs</span></div>
-          <img src="media/code-outline.webp" width="680" height="420" loading="lazy" alt="the feeder's motor driver in ada: the outline lists its types, functions and fields; a jump to a method lands with its doc comment above, then a filter finds the stall fault">
-        </a>
-      </figure>
-    </article>
   </div>
 
   <article id="preview" class="card">
     <div class="text">
-      <h2>One previewer for fzf <a class="anchor" href="#preview" aria-label="link to this section">#</a></h2>
+      <h3>One previewer for fzf <a class="anchor" href="#preview" aria-label="link to this section">#</a></h3>
       <p><strong>One tool in place of <code>bat</code> and <code>kitten icat</code>.</strong>
         <code>ada --print</code> fills the pane at its size: notes rendered, tables and all, code, logs and JSON
         highlighted, and images, in kitty's graphics protocol in kitty and Ghostty and in half-blocks elsewhere.</p>
@@ -324,9 +385,50 @@ rg -n . | fzf -d : --preview-window '+{2}-/2' \
     </figure>
   </article>
 
+  <div class="pair">
+    <article id="binary" class="card">
+      <div class="text">
+        <h3>Certificates, keys and CBOR <a class="anchor" href="#binary" aria-label="link to this section">#</a></h3>
+        <p>Open a certificate and see its issuer, dates and names <strong>as a readable tree</strong>, with the raw
+          bytes in hex below. Each field is a link to its bytes. Keys and CBOR data work the same way, and any
+          other binary file opens as plain hex. This needs <code>ada-hex</code>, a second program included in
+          the release downloads.</p>
+        <p class="keys"><kbd>Tab</kbd> next field <kbd>Enter</kbd> its bytes <kbd>BS</kbd> back <kbd>y</kbd> copy the bytes <kbd>o</kbd> outline</p>
+      </div>
+      <figure>
+        <a class="term" href="#zoom-binary">
+          <div class="term-bar"><i></i><i></i><i></i><span>ada cert.pem</span></div>
+          <img src="media/binary.webp" width="680" height="420" loading="lazy" alt="a certificate in ada as a tree of its items; the outline filtered to the issuer's name lands on it, and Enter goes to its bytes, marked in the hex below, then back">
+        </a>
+      </figure>
+    </article>
+
+    <article id="encoded" class="card">
+      <div class="text">
+        <h3>Reads what's encoded <a class="anchor" href="#encoded" aria-label="link to this section">#</a></h3>
+        <p><kbd>a</kbd> labels the <strong>JSON, base64, hex, PEM and JWTs</strong> on screen, in a log's line
+          or a Kubernetes secret. Pick one by its letter or a click to view it: JSON pretty-printed, a token's
+          payload, a certificate as its tree. In a repository it labels commits' hashes too, and shows their
+          diffs.</p>
+        <p class="keys"><kbd>a</kbd> pick what's on screen <kbd>BS</kbd> back</p>
+      </div>
+      <figure>
+        <a class="term" href="#zoom-encoded">
+          <div class="term-bar"><i></i><i></i><i></i><span>ada secret.yaml</span></div>
+          <img src="media/encoded.webp" width="680" height="420" loading="lazy" alt="a Kubernetes secret in ada: letters label its three base64 values; the certificate opens as a tree of its fields, then the settings as pretty-printed JSON">
+        </a>
+      </figure>
+    </article>
+  </div>
+
+  <div id="yours" class="group wrap">
+    <h2>Make it yours <a class="anchor" href="#yours" aria-label="link to this section">#</a></h2>
+    <p><kbd>,</kbd> opens the settings: each change shows behind the popup at once, and <kbd>s</kbd> saves it.</p>
+  </div>
+
   <article id="themes" class="card">
     <div class="text">
-      <h2>Fourteen themes, and yours <a class="anchor" href="#themes" aria-label="link to this section">#</a></h2>
+      <h3>Fourteen themes, and yours <a class="anchor" href="#themes" aria-label="link to this section">#</a></h3>
       <p>The ten dark ones are below; <strong>the light ones</strong> are <code>gruvbox-light</code>,
         <code>catppuccin-latte</code>, <code>tokyonight-day</code> and <code>rose-pine-dawn</code>.
         <kbd>T</kbd> previews each as you move through the list, and <kbd>C-←</kbd> <kbd>C-→</kbd> switch between dark
@@ -347,21 +449,16 @@ rg -n . | fzf -d : --preview-window '+{2}-/2' \
   </article>
 
   <div class="wrap">
-    <h2 id="also" class="also-title">Also <a class="anchor" href="#also" aria-label="link to this section">#</a></h2>
+    <h3 id="also" class="also-title">Also <a class="anchor" href="#also" aria-label="link to this section">#</a></h3>
     <ul class="also">
-      <li id="other-files"><h3>Not only markdown <a class="anchor" href="#other-files" aria-label="link to this section">#</a></h3><p>Code, config and other text files open whole, highlighted in 80 languages by
-        lexers of ada's own, logs and JSON among them (colored however long their lines), and plain in the rest; <code>main.rs#L24</code> lands on line 24. <kbd>w</kbd>
-        wraps code or scrolls it sideways, <kbd>#</kbd> shows line numbers.</p></li>
-      <li id="callouts"><h3>Callouts, footnotes, task lists <a class="anchor" href="#callouts" aria-label="link to this section">#</a></h3><p>GitHub's and Obsidian's callouts, every kind with its
+      <li id="keys"><h4>Your keys <a class="anchor" href="#keys" aria-label="link to this section">#</a></h4><p>Remap any action, including two-key sequences like <code>"g g"</code>, in
+        <code>config.toml</code>.</p></li>
+      <li id="live-reload"><h4>Live reload <a class="anchor" href="#live-reload" aria-label="link to this section">#</a></h4><p>Reads the file again the moment it changes, keeping its place, or with <code>live_reload = "notify"</code> marks the change until <kbd>r</kbd>. <kbd>e</kbd> opens
+        <code>$EDITOR</code> at the line on screen.</p></li>
+      <li id="callouts"><h4>Callouts, footnotes, task lists <a class="anchor" href="#callouts" aria-label="link to this section">#</a></h4><p>GitHub's and Obsidian's callouts, every kind with its
         icon and title, footnotes you can follow, and checkboxes, Obsidian's <code>[/]</code> in progress and
         its other task statuses too.</p></li>
-      <li id="live-reload"><h3>Live reload <a class="anchor" href="#live-reload" aria-label="link to this section">#</a></h3><p>Reads the file again the moment it changes, keeping its place, or with <code>live_reload = "notify"</code> marks the change until <kbd>r</kbd>. <kbd>e</kbd> opens
-        <code>$EDITOR</code> at the line on screen.</p></li>
-      <li id="pipes"><h3>From a pipe <a class="anchor" href="#pipes" aria-label="link to this section">#</a></h3><p>ada tells markdown, code, JSON, YAML, diffs and logs apart by what they hold:
-        <code>journalctl -b | ada</code>. <code>-l json</code> names the language when the guess is wrong.</p></li>
-      <li id="keys"><h3>Your keys <a class="anchor" href="#keys" aria-label="link to this section">#</a></h3><p>Remap any action, including two-key sequences like <code>"g g"</code>, in
-        <code>config.toml</code>.</p></li>
-      <li id="record"><h3>Record and replay <a class="anchor" href="#record" aria-label="link to this section">#</a></h3><p><code>--record</code> a session and <code>--replay</code> it to the same
+      <li id="record"><h4>Record and replay <a class="anchor" href="#record" aria-label="link to this section">#</a></h4><p><code>--record</code> a session and <code>--replay</code> it to the same
         frames: a bug report that reproduces.</p></li>
     </ul>
   </div>
@@ -1416,7 +1513,9 @@ rg -n . | fzf -d : --preview-window '+{2}-/2' \
     <code>xattr -d com.apple.quarantine ada</code> first. Or build it from
     <a href="https://crates.io/crates/ada-md">crates.io</a>:</p>
   <pre><code>cargo install --locked ada-md</code></pre>
-  <p>or the latest from git: <code>cargo install --locked --git https://github.com/junkdog/ada-md ada-md</code>.</p>
+  <p>or the latest from git: <code>cargo install --locked --git https://github.com/junkdog/ada-md ada-md</code>.
+    The archives hold <code>ada-hex</code> too, which shows binary files; with cargo, it's
+    <code>cargo install --locked ada-hex</code>.</p>
   <p>The release binaries are linked with the code a typical run needs first, so a run takes up to about 1 MiB less
     memory on Linux, and less than half that on macOS. That takes two links, which <code>cargo install</code> can't
     do. To build ada the way the releases are, on Linux (x86_64 and aarch64) and macOS, from a clone:</p>
@@ -1467,6 +1566,8 @@ fzf --preview 'ada --print {}'</code></pre>
 <div class="zoom" id="zoom-man"><a href="#man-pager" aria-label="close"></a><img src="media/man.webp" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-follow"><a href="#follow" aria-label="close"></a><img src="media/follow.webp" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-code-outline"><a href="#code-outline" aria-label="close"></a><img src="media/code-outline.webp" loading="lazy" alt=""></div>
+<div class="zoom" id="zoom-binary"><a href="#binary" aria-label="close"></a><img src="media/binary.webp" loading="lazy" alt=""></div>
+<div class="zoom" id="zoom-encoded"><a href="#encoded" aria-label="close"></a><img src="media/encoded.webp" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-theme-gruvbox-dark"><a href="#themes" aria-label="close"></a><img src="media/theme-gruvbox-dark.png" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-theme-catppuccin-mocha"><a href="#themes" aria-label="close"></a><img src="media/theme-catppuccin-mocha.png" loading="lazy" alt=""></div>
 <div class="zoom" id="zoom-theme-catppuccin-macchiato"><a href="#themes" aria-label="close"></a><img src="media/theme-catppuccin-macchiato.png" loading="lazy" alt=""></div>

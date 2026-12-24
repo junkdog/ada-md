@@ -1,12 +1,14 @@
 #!/usr/bin/env zsh
 # The notes the site's clips read: demo/setup.zsh's scratch repository (notes/, with staged and
 # unstaged changes, for the gutter clip only); clean/, a clone of its last commit, which has no
-# changes and so no gutter, for every other clip; and log/, the feeder firmware's own repository,
-# four commits of Rust and TOML, for the git pager's `git log -p`. Prints the scratch directory.
+# changes and so no gutter, for every other clip; encoded/, a copy of examples/encoded, outside any
+# repository; and log/, the feeder firmware's own repository, four commits of Rust and TOML, for the
+# git pager's `git log -p`. Prints the scratch directory.
 set -euo pipefail
 
 base=$(${0:A:h:h:h}/demo/setup.zsh)
 git clone -q $base/notes $base/clean
+cp -r ${0:A:h:h:h}/examples/encoded $base/encoded
 
 # log/: the firmware first, then its schedule, a shorter jam timeout with a stop for a paw on the
 # lid, and a smaller lunch with a test for the paw; each commit on a fixed date, so the hashes are

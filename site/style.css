@@ -30,14 +30,14 @@ html { scroll-behavior: smooth; scroll-padding-top: 4rem; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
 a { color: var(--link); text-underline-offset: .2em; }
-h1, h2, h3 { font-family: var(--mono); line-height: 1.2; font-weight: 700; }
+h1, h2, h3, h4 { font-family: var(--mono); line-height: 1.2; font-weight: 700; }
 h2 { font-size: 1.6rem; margin: 0 0 .75rem; }
 /* a heading's # link, to share the card or section: shown on hover, always (dimmed) on touch screens */
 .anchor { color: var(--muted); font-weight: 400; text-decoration: none; opacity: 0; transition: opacity .15s; }
-:is(h2, h3):hover .anchor, .anchor:focus-visible { opacity: 1; }
+:is(h2, h3, h4):hover .anchor, .anchor:focus-visible { opacity: 1; }
 .anchor:hover { color: var(--accent); }
 @media (hover: none) { .anchor { opacity: .5; } }
-h3 { font-size: 1.15rem; margin: 0 0 .5rem; }
+h3, h4 { font-size: 1.15rem; margin: 0 0 .5rem; }
 strong { color: var(--strong); font-weight: 600; }
 code, kbd, pre { font-family: var(--mono); font-size: .88em; }
 code { background: var(--surface-2); padding: .1em .35em; border-radius: 4px; }
@@ -96,6 +96,21 @@ figcaption { margin-top: .5rem; font-size: .88rem; color: var(--muted); }
 
 /* features: cards whose clips sit at their native 680 px, two to a row where they fit */
 .features { padding-block: 3rem; }
+/* the groups' names and their cards, before the first group */
+.overview { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.5rem 2rem; margin-bottom: 5rem; }
+@media (max-width: 1200px) { .overview { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 640px) { .overview { grid-template-columns: 1fr; } }
+.overview > div { border-left: 3px solid var(--accent); padding-left: 1rem; }
+.overview .name { font: 700 1rem/1.3 var(--mono); color: var(--fg); text-decoration: none; }
+.overview ul { list-style: none; display: flex; flex-wrap: wrap; gap: .1rem .9rem; margin: .4rem 0 0; padding: 0; font-size: .95rem; }
+.overview ul a { color: var(--muted); text-decoration: none; }
+.overview a:hover { color: var(--accent); }
+/* a group's heading, over its cards' */
+.group { margin-bottom: 3rem; }
+.group::before { content: ""; display: block; border-top: 1px solid var(--line); margin-bottom: 3rem; }
+.group h2 { font-size: clamp(1.7rem, 5vw, 2.3rem); }
+.group p { color: var(--muted); font-size: 1.1rem; max-width: 46rem; margin: 0 0 .75rem; }
+.card h3 { font-size: 1.6rem; margin-bottom: .75rem; }
 .card, .pair { max-width: calc(2 * var(--clip) + var(--gap) + 32px); margin: 0 auto 5rem; padding-inline: 16px; }
 .card .text { max-width: 46rem; margin-bottom: 1.5rem; }
 .card .text p { color: var(--muted); margin: 0 0 1rem; }
@@ -112,7 +127,7 @@ figcaption { margin-top: .5rem; font-size: .88rem; color: var(--muted); }
 .side.flip figure { order: 1; }
 @media (max-width: 1424px) {
   .media-2, .pair, .side, .side.flip { grid-template-columns: minmax(0, var(--clip)); }
-  .card, .pair { max-width: calc(var(--clip) + 32px); }
+  .card, .pair, .group { max-width: calc(var(--clip) + 32px); }
   .side .text { order: -1; }
   .pair { row-gap: 5rem; }
 }
@@ -123,10 +138,10 @@ figcaption { margin-top: .5rem; font-size: .88rem; color: var(--muted); }
 .gallery code { display: block; margin-top: .4rem; background: none; padding: 0; font-size: .8rem; color: var(--muted); }
 @media (max-width: 1424px) { .gallery { grid-template-columns: repeat(2, 1fr); } }
 
-.also-title { margin-top: 1rem; }
-.also { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 1rem; }
+.also-title { font-size: 1.6rem; margin: 1rem 0 .75rem; }
+.also { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1rem; }
 .also li { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.25rem; }
-.also h3 { font-size: 1rem; margin: 0 0 .4rem; }
+.also h4 { font-size: 1rem; margin: 0 0 .4rem; }
 .also p { margin: 0; color: var(--muted); font-size: .95rem; }
 
 /* performance */
