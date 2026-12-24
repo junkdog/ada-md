@@ -26,7 +26,7 @@
 //!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
 //!     and a broken block hides none of those around it
 //!   - a start of what ada takes, CBOR too, never says that it is text (`hexview::tell_start`), and lacks no more
-//!     of an item than there is (`cbor::lacks`)
+//!     of an item than there is (`Format::may_be_cbor`)
 //!   - some of the input's bytes, searched as hex, are found over the gaps and ends of the view's rows, and copied
 //!     from it as they are (ACT-027)
 //!   - a view prints, and `ada-hex` alone writes the same text without its colors
@@ -52,7 +52,7 @@ use ada::theme::Theme;
 use ada_hex::ansi::Ansi;
 use ada_hex::view::{self, To, Writer};
 use ada_hex::{As, show};
-use ada_tlv::{Format, Item, MAX_DEPTH, base64, cbor, hex, pem, utf16};
+use ada_tlv::{Format, Item, MAX_DEPTH, base64, hex, pem, utf16};
 use libfuzzer_sys::fuzz_target;
 
 fn tree(input: &[u8], format: Format) {
@@ -286,7 +286,10 @@ fn named(bytes: &[u8], format: Format) {
         }
         let digits: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let letters = Some(to_base64(bytes)).filter(|t| hex::decode(t.as_bytes()).is_none());
-        let wanted = Some(As::Format(format));
+        let wanted = Some(match format {
+            Format::Asn1 => As::Asn1,
+            Format::Cbor => As::Cbor,
+        });
         let view_as = |bytes: &[u8], wanted| unwritten(view_as(bytes, wanted));
         let view = view_as(bytes, wanted);
         for text in [Some(&digits), letters.as_ref()].into_iter().flatten() {
@@ -350,7 +353,7 @@ fn written(bytes: &[u8]) {
     let holds = match format {
         Format::Asn1 => Holds::Asn1,
         // fewer are as often a digest
-        Format::Cbor if cbor::read(bytes).items.len() > 2 => Holds::Cbor,
+        Format::Cbor if format.read(bytes).items.len() > 2 => Holds::Cbor,
         Format::Cbor => return,
     };
     // what a digest's length says of CBOR in a file (`encoded::is_items`)
@@ -545,7 +548,7 @@ fn taken(input: &[u8], sure: Option<&[&str]>) {
             assert!(hexview::may_take_text(path, input, None), "{name}");
         }
         // its start never says that it is text, when it is written so or CBOR (ACT-025)
-        let is_cbor = matches!(input, [0x81..=0xdb, ..]) && cbor::is_one(input);
+        let is_cbor = matches!(input, [0x81..=0xdb, ..]) && Format::Cbor.is_one(input);
         let items = takes && encoded::may_be_items(input);
         if items || !starts && is_cbor && hexview::takes(path, input, None) {
             let size = Some(input.len() as u64);
@@ -702,16 +705,19 @@ fuzz_target!(|data: &[u8]| {
         tree(data, format);
     }
     // the items kept, and not: one, whose text is UTF-8, and as much of it lacking as was cut
-    if cbor::is_one(data) {
-        let read = cbor::read(data);
+    if Format::Cbor.is_one(data) {
+        let read = Format::Cbor.read(data);
         assert!(read.error.is_none() && read.items.iter().filter(|i| i.depth == 0).count() == 1);
-        for end in [0, data.len() / 3, data.len() / 2, data.len() - 1] {
-            let left = (data.len() - end) as u64;
-            let lacks = cbor::lacks(&data[..end]);
-            assert!(
-                lacks.is_some_and(|n| (1..=left).contains(&n)),
-                "{lacks:?} at {end}"
-            );
+        // an array's, a map's or a tag's: what is told by its start
+        if matches!(data, [0x81..=0xdb, ..]) {
+            let size = Some(data.len() as u64);
+            for end in [data.len() / 3, data.len() / 2, data.len() - 1] {
+                let start = &data[..end];
+                assert!(
+                    start.is_empty() || Format::may_be_cbor(start, size),
+                    "at {end}"
+                );
+            }
         }
     }
     // what recognizes them, and the texts they are kept as

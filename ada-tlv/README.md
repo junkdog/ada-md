@@ -5,8 +5,11 @@ the input can be read. The decoders of [ada](https://github.com/junkdog/ada-md)'
 No dependencies, no `unsafe`.
 
 ```rust
+use ada_tlv::Format;
+
 let der = [0x30, 0x06, 0x02, 0x01, 0x05, 0x04, 0x01, 0xff];
-let tree = ada_tlv::asn1::read(&der);
+assert_eq!(Format::detect(&der), Some(Format::Asn1));
+let tree = Format::Asn1.read(&der);
 assert!(tree.error.is_none());
 for item in &tree.items {
     let indent = "  ".repeat(item.depth.into());
@@ -23,4 +26,20 @@ for item in &tree.items {
   aren't tried: a bignum's, a UUID's or an address's, by CBOR's tag, and a part of a CBOR string in parts.
 - **Bounded:** 64 levels, time in the input's length, no allocation by a length the input only claims.
 
-`pem`, `base64` and `hex` read the texts such bytes are kept as, and `utf16` the text of Windows' tools.
+**To look at, not to trust:** it reads BER where DER is asked for, checks no signature and knows no
+certificate's fields. To verify or parse certificates, use a crate made for that.
+
+## What is in it
+
+- `Format` is the way in: `read` gives a `Tree` of `Item`s, and `detect` and its siblings tell a format by a
+  file's bytes and extension.
+- `asn1` and `cbor` have what an item's tag or head says; `asn1` reads the values of the universal types too.
+- `pem`, `base64` and `hex` read the texts such bytes are kept as, and `utf16` the text of Windows' tools.
+
+## Stability
+
+It is made for ada and `ada-hex`, released with them under one version, and **follows no semver**: its API
+may change in any release. Pin an exact version (`ada-tlv = "=X.Y.Z"`) to use it. The library of ada's with a
+stable API is [ada-parse](https://crates.io/crates/ada-parse).
+
+MSRV 1.95. MIT licensed.

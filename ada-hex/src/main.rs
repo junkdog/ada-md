@@ -233,12 +233,11 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ada_tlv::Format;
 
     #[test]
     fn arguments() {
         let args = |list: &[&str]| parse(list.iter().map(OsString::from));
-        let cbor = Some(As::Format(Format::Cbor));
+        let cbor = Some(As::Cbor);
         let got = args(&["--view", "-f", "cbor", "--", "-x"]).unwrap();
         assert_eq!(
             (got.view, got.format, got.file),

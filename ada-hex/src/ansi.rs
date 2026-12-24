@@ -4,6 +4,7 @@ use std::io::{self, Write};
 
 use crate::view::{Geometry, Line, Sink, Style};
 
+/// Writes a view for a terminal, or in plain text without `color`.
 pub struct Ansi<W> {
     out: W,
     color: bool,

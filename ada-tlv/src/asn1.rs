@@ -112,12 +112,12 @@ impl Tag {
 }
 
 /// The items of `input`, one after another to its end.
-pub fn read(input: &[u8]) -> Tree {
+pub(crate) fn read(input: &[u8]) -> Tree {
     Reader::new(input, false).all(Reader::asn1)
 }
 
 /// Whether `input` is one item whose values are what their tags say.
-pub fn is_one(input: &[u8]) -> bool {
+pub(crate) fn is_one(input: &[u8]) -> bool {
     Reader::new(input, true).reads_one(Reader::asn1)
 }
 

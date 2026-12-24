@@ -20,7 +20,7 @@ pub enum Head {
 }
 
 /// The tag of a byte string that holds CBOR.
-pub const ENCODED: u64 = 24;
+const ENCODED: u64 = 24;
 
 /// Whether a byte string under `tag` is a value itself, which holds no item (IANA's CBOR tags): a bignum, a
 /// UUID, a MAC or an IP address, a typed array of numbers (RFC 8746), an object identifier (RFC 9090).
@@ -29,18 +29,18 @@ fn is_value(tag: u64) -> bool {
 }
 
 /// The items of `input`, one after another to its end (a CBOR sequence, RFC 8742).
-pub fn read(input: &[u8]) -> Tree {
+pub(crate) fn read(input: &[u8]) -> Tree {
     Reader::new(input, false).all(Reader::cbor)
 }
 
 /// Whether `input` is one item, its text UTF-8.
-pub fn is_one(input: &[u8]) -> bool {
+pub(crate) fn is_one(input: &[u8]) -> bool {
     lacks(input) == Some(0)
 }
 
 /// How many bytes at least `input` lacks of the one item it starts, its text UTF-8: none when it is all of it.
 /// `None` when it starts none, or goes on after one. Keeps no items, so it takes no memory by the input's length.
-pub fn lacks(input: &[u8]) -> Option<u64> {
+pub(crate) fn lacks(input: &[u8]) -> Option<u64> {
     // the containers around the item at `at`, under them the input, which holds one
     let mut open = vec![Open::Items(1)];
     let mut at = 0;

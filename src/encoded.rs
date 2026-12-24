@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use ada_tlv::cbor::Head;
-use ada_tlv::{Format, What, base64, cbor, hex, pem, without_bom};
+use ada_tlv::{Format, What, base64, hex, pem, without_bom};
 use memchr::memmem;
 
 use crate::{json, stdin};
@@ -87,7 +87,7 @@ impl Holds {
         match Format::detect(bytes) {
             Some(Format::Asn1) => return Holds::Asn1,
             // a tag or an array of one string is what one digest in 2,500 reads as
-            Some(Format::Cbor) if cbor::read(bytes).items.len() > 2 => return Holds::Cbor,
+            Some(cbor @ Format::Cbor) if cbor.read(bytes).items.len() > 2 => return Holds::Cbor,
             _ => {}
         }
         match text_of(bytes) {
@@ -221,7 +221,7 @@ impl Decoded {
         // but for what a byte string holds, which is as often chance; a COSE message has one beside it
         let has_map = |bytes| {
             let mut read = 0;
-            cbor::read(bytes).items.iter().any(|item| {
+            Format::Cbor.read(bytes).items.iter().any(|item| {
                 let within = item.start < read;
                 if !within && matches!(item.what, What::Cbor(Head::Bytes(_))) {
                     read = item.end();

@@ -89,8 +89,6 @@ pub enum Why {
     Stray,
     /// Deeper than [`MAX_DEPTH`].
     Deep,
-    /// What a string holds isn't one whole item: never of a [`Tree`], only of what a string is tried as.
-    NotOne,
 }
 
 impl fmt::Display for Error {
@@ -106,7 +104,6 @@ impl fmt::Display for Error {
             Why::Invalid => write!(f, "no item at offset {at}"),
             Why::Stray => write!(f, "an end mark at offset {at} ends nothing"),
             Why::Deep => write!(f, "nested over {MAX_DEPTH} levels at offset {at}"),
-            Why::NotOne => write!(f, "more than one item at offset {at}"),
         }
     }
 }

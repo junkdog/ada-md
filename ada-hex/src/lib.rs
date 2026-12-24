@@ -24,8 +24,10 @@ pub const TREE_MAX: usize = 1 << 20;
 /// What `-f` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum As {
-    /// Items of the format: the input's, or those of the bytes it writes as hex, base64 or PEM.
-    Format(Format),
+    /// ASN.1's items: the input's, or those of the bytes it writes as hex, base64 or PEM.
+    Asn1,
+    /// CBOR's: the input's, or those of the bytes it writes as hex or base64.
+    Cbor,
     /// CBOR that is a CWT, or a CWT's claims.
     Cwt,
     /// Hex alone, the bytes as they are.
@@ -33,10 +35,11 @@ pub enum As {
 }
 
 impl As {
+    /// The one `-f` calls `name`, in any case.
     pub fn named(name: &str) -> Option<As> {
         match name.to_ascii_lowercase().as_str() {
-            "asn1" | "asn.1" | "der" | "ber" | "pem" => Some(As::Format(Format::Asn1)),
-            "cbor" | "cose" => Some(As::Format(Format::Cbor)),
+            "asn1" | "asn.1" | "der" | "ber" | "pem" => Some(As::Asn1),
+            "cbor" | "cose" => Some(As::Cbor),
             "cwt" => Some(As::Cwt),
             "hex" => Some(As::Hex),
             _ => None,
@@ -289,8 +292,8 @@ impl<'a> Decoded<'a> {
 fn decode<'a>(input: &'a [u8], extension: Option<&str>, wanted: Option<As>) -> Decoded<'a> {
     let wanted = match wanted {
         Some(As::Hex) => return Decoded::whole(input, None),
-        Some(As::Format(format)) => Some(format),
-        Some(As::Cwt) => Some(Format::Cbor),
+        Some(As::Asn1) => Some(Format::Asn1),
+        Some(As::Cbor | As::Cwt) => Some(Format::Cbor),
         None => None,
     };
     let told = |bytes: &[u8]| match wanted {

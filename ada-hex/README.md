@@ -5,6 +5,10 @@ byte as hex under it, colored by what it is. It is the hex view of
 [ada](https://github.com/junkdog/ada-md), the terminal viewer, and prints the same view alone.
 
 ```zsh
+cargo install ada-hex                 # ada's release archives have it too, beside ada
+```
+
+```zsh
 ada cert.der                          # in ada: the tree and the hex linked both ways
 ada-hex cert.pem                      # alone, in the terminal's colors
 openssl x509 -in cert.pem -outform der | ada-hex
@@ -26,9 +30,18 @@ ada-hex --view -s 0x800000 firmware.bin | ada             # past the first 8 MB 
   that are cut or broken show as far as they go too.
 - **Anything else** as hex, colored by the kind of byte.
 
-ada finds `ada-hex` beside its own binary, or else on `$PATH`.
+Up to 1 MB of input shows as a tree; more is hex alone. It shows what is there and verifies none of it: no
+signature, no chain, no expiry. ada finds `ada-hex` beside its own binary, or else on `$PATH`.
 
-The object identifiers' names are Peter Gutmann's, from
+## The library
+
+The crate's library is ada's: the format of a view, which `ada-hex --view` writes and ada reads (`view`), and
+what writes one (`show`). It **follows no semver** and may change in any release, so a crate that uses it pins an
+exact version (`ada-hex = "=X.Y.Z"`). The command line is what is meant to be used.
+
+## Licenses
+
+MIT. The object identifiers' names are Peter Gutmann's, from
 [dumpasn1](https://github.com/cryptlib/dumpasn1), then those of [IANA](https://www.iana.org/protocols)'s
 registries, [OpenSSL](https://github.com/openssl/openssl) and [OpenLDAP](https://www.openldap.org). `NOTICE` has
-their licenses.
+their licenses. MSRV 1.95.

@@ -173,28 +173,24 @@ pub fn shown(text: &str) -> String {
 /// One line, as it's made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Line {
-    pub text: String,
+    pub(crate) text: String,
     /// Each run's style and end, in order.
-    pub runs: Vec<(Style, u32)>,
-    pub links: Vec<Link>,
+    pub(crate) runs: Vec<(Style, u32)>,
+    pub(crate) links: Vec<Link>,
     /// Its level in the outline, if it's in it.
-    pub level: Option<u16>,
+    pub(crate) level: Option<u16>,
 }
 
 impl Line {
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.text.clear();
         self.runs.clear();
         self.links.clear();
         self.level = None;
     }
 
-    pub fn len(&self) -> u32 {
+    pub(crate) fn len(&self) -> u32 {
         self.text.len() as u32
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
     }
 
     /// Add `text`, without control characters, in `style`.
@@ -204,12 +200,12 @@ impl Line {
     }
 
     /// The text added since the last run is `style`.
-    pub fn styled(&mut self, style: Style) {
+    pub(crate) fn styled(&mut self, style: Style) {
         self.run_to(style, self.len());
     }
 
     /// The text from the last run to `end` is `style`.
-    pub fn run_to(&mut self, style: Style, end: u32) {
+    pub(crate) fn run_to(&mut self, style: Style, end: u32) {
         match self.runs.last_mut() {
             Some((last, to)) if *last == style => *to = end,
             Some((_, to)) if *to == end => {}
@@ -219,7 +215,7 @@ impl Line {
     }
 
     /// The text from `start` on leads to `to`.
-    pub fn link(&mut self, start: u32, to: To) {
+    pub(crate) fn link(&mut self, start: u32, to: To) {
         let end = self.len();
         self.links.push(Link { start, end, to });
     }
