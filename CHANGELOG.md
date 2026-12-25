@@ -3,7 +3,7 @@
 The important changes in each release of ada, newest first. A release includes the changes of the pre-releases
 before it.
 
-## [1.5.0](https://github.com/junkdog/ada-md/compare/v1.4.0..v1.5.0) (unreleased)
+## [1.5.0](https://github.com/junkdog/ada-md/compare/v1.4.0..v1.5.0) (2026-12-25)
 
 ada 1.5 opens binary files: certificates, keys and CBOR as a tree, anything else as hex. The new `a` key finds JSON,
 base64 and JWTs inside a log or a note and shows them decoded. GraphQL, Fish and batch files are highlighted, 83

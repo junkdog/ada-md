@@ -5,7 +5,7 @@ The important changes in each release of ada-parse, newest first. ada-parse is v
 [changelog](https://github.com/junkdog/ada-md/blob/main/CHANGELOG.md). Items under `#[doc(hidden)]` are ada's and may
 change in any release.
 
-## [1.5.0](https://github.com/junkdog/ada-md/compare/v1.4.0..v1.5.0) (unreleased)
+## [1.5.0](https://github.com/junkdog/ada-md/compare/v1.4.0..v1.5.0) (2026-12-25)
 
 83 languages, up from 80: GraphQL, Fish and batch files.
 
