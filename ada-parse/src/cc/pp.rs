@@ -45,7 +45,7 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             _ => {}
         }
         match w {
-            b"include" | b"include_next" | b"import" => {
+            b"include" | b"include_next" | b"import" | b"embed" => {
                 // Objective-C's `#import` its own (bat's), C's and C++'s an include's
                 let leaf = if O && w == b"import" {
                     IMPORT_IMPORT
@@ -89,8 +89,9 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                     && b.get(d).is_none_or(|&c| CC[usize::from(c)] & NW == 0)
                 {
                     self.put::<true>(t, d, DEC);
+                    let decided = decided(b, d, b[t] == b'0');
                     self.pp_rest(d);
-                    if self.pp == PP_NONE && self.mode == M_CODE {
+                    if decided && self.pp == PP_NONE && self.mode == M_CODE {
                         if b[t] == b'0' {
                             (self.mode, self.aux) = (M_DISABLED, 0);
                         } else if self.one == 0 {
@@ -236,8 +237,8 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
         q
     }
 
-    /// A directive's rest from `p`, [`Scan::pp`] what it is: plain but for comments, `defined`,
-    /// and in a message (`#error`'s) its strings and words; a `\` at the line's end continues it.
+    /// A directive's rest from `p`, [`Scan::pp`] what it is: plain but for comments, strings,
+    /// `defined`, and a message's (`#error`'s) words; a `\` at the line's end continues it.
     #[inline(never)]
     pub(super) fn pp_rest(&mut self, mut p: usize) {
         let b = self.b;
@@ -263,7 +264,8 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                     self.put::<true>(p, p + 1, CONT);
                     p += 1;
                 }
-                b'"' if message => p = self.dq::<true>(p),
+                // `#error "…"`, `#pragma message("https://…")`
+                b'"' => p = self.dq::<true>(p),
                 _ if message => {
                     // a word of the message, to a blank, a quote or a comment
                     let mut e = p + 1;
@@ -400,6 +402,17 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             self.k.merge(&mut self.out, 0, b.len(), IF_BRANCH);
         }
     }
+}
+
+/// Whether an `#if 0`'s (`zero`) or `#if 1`'s number alone decides its branch, the rest of its
+/// line at `d`: nothing or a comment after it, or `0 && …`; not `#if 0 || X`.
+#[cold]
+fn decided(b: &[u8], d: usize, zero: bool) -> bool {
+    let rest = &b[skip_blanks(b, d)..];
+    rest.is_empty()
+        || rest.starts_with(b"//")
+        || rest.starts_with(b"/*")
+        || zero && rest.starts_with(b"&&") && !rest.windows(2).any(|w| w == b"||")
 }
 
 /// Where the blanks at `p` end.

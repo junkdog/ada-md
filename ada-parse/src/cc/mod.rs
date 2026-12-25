@@ -280,6 +280,8 @@ leaves! {
     QUARTZ_TYPE = ["support.type.quartz"],
     COCOA_FUNCTION = ["support.function.cocoa"],
     COCOA_FUNCTION_LEOPARD = ["support.function.cocoa.leopard"],
+    // after the rest, so that they keep their numbers
+    CONCEPT_NAME = ["entity.name.type.concept"],
 }
 
 /// Cocoa's first and last leaves ([`cocoa::Cocoa`]'s order).
@@ -456,8 +458,9 @@ const E_OPERATOR: u8 = 7;
 const E_TEMPLATE: u8 = 8;
 /// A cast's word (`static_cast`): a `<` next opens its type.
 const E_CAST: u8 = 9;
+const E_CONCEPT: u8 = 10;
 /// Each entity's leaf for the name it names.
-const ENTITY_LEAF: [u16; 10] = [
+const ENTITY_LEAF: [u16; 11] = [
     PLAIN,
     CLASS_NAME,
     STRUCT_NAME,
@@ -468,6 +471,7 @@ const ENTITY_LEAF: [u16; 10] = [
     FUNC_DEF,
     PLAIN,
     PLAIN,
+    CONCEPT_NAME,
 ];
 
 // [`State::arg`]'s bits.

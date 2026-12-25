@@ -559,7 +559,8 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             AT_PROPERTY_ID => {
                 // a property's declaration: no function's name before a macro's `(`
                 self.decl = D_DONE;
-                return self.property::<PP>(e);
+                let q = self.property::<PP>(e);
+                return self.property_name::<PP>(q);
             }
             AT_SELECTOR => return self.selector::<PP>(e),
             _ => {}
@@ -676,6 +677,31 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
         q
     }
 
+    /// `@property`'s declaration from `q`, past its attributes: the code before its name, then the
+    /// name, a field's; where it ended (`q` where the line has no name).
+    #[cold]
+    fn property_name<const PP: bool>(&mut self, q: usize) -> usize {
+        let b = self.b;
+        let Some((s, e)) = declared_property(b, q) else {
+            return q;
+        };
+        let mut q = skip_blanks(b, q);
+        let w = word_end(b, q);
+        if matches!(&b[q..w], b"struct" | b"enum" | b"union") {
+            // the type's name after it names nothing here
+            self.put::<PP>(q, w, STORAGE_TYPE);
+            self.prev = P_OTHER;
+            q = w;
+        }
+        // the line cut at the name
+        self.b = &b[..s];
+        self.code::<PP>(q);
+        self.b = b;
+        self.put::<PP>(s, e, FIELD);
+        self.prev = P_OTHER;
+        e
+    }
+
     /// `@selector`'s rest from `e`: `(name:part:)`, its name one token.
     #[cold]
     fn selector<const PP: bool>(&mut self, e: usize) -> usize {
@@ -730,6 +756,48 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
         debug_assert!(leaf >> ACT == 0);
         leaf
     }
+}
+
+/// The name `@property`'s declaration at `q` declares, before its `;` on the line and near: a
+/// block's (`void (^name)(int)`), else the last name outside brackets, a macro after it
+/// (`NS_DEPRECATED_IOS(…)`, `UI_APPEARANCE_SELECTOR`) passed over.
+#[cold]
+fn declared_property(b: &[u8], mut q: usize) -> Option<(usize, usize)> {
+    /// How far its `;` is looked for.
+    const LOOK: usize = 256;
+    let b = &b[..b.len().min(q + LOOK)];
+    let (mut depth, mut name) = (0u32, None);
+    while q < b.len() {
+        match b[q] {
+            b';' => return name,
+            b'@' | b'{' | b'"' | b'/' => return None,
+            b'(' if b.get(q + 1) == Some(&b'^') => {
+                // the last word in its parentheses: `(^_Nullable name)`
+                let close = q + b[q..].iter().position(|&c| c == b')')?;
+                let e = b[..close].trim_ascii_end().len();
+                let mut s = e;
+                while CC[usize::from(b[s - 1])] & NW != 0 {
+                    s -= 1;
+                }
+                return (s < e && CC[usize::from(b[s])] & NS0 != 0).then_some((s, e));
+            }
+            b'(' | b'<' | b'[' => depth += 1,
+            b')' | b'>' | b']' => depth = depth.saturating_sub(1),
+            c if CC[usize::from(c)] & NS0 != 0 => {
+                let e = word_end(b, q);
+                let w = &b[q..e];
+                let mac = w.contains(&b'_') && !w.iter().any(u8::is_ascii_lowercase);
+                if depth == 0 && !mac && !w.starts_with(b"__") {
+                    name = Some((q, e));
+                }
+                q = e;
+                continue;
+            }
+            _ => {}
+        }
+        q += 1;
+    }
+    None
 }
 
 /// Whether Objective-C's generic at `lt` closes on its line: names, blanks, `*`, `,` and nested

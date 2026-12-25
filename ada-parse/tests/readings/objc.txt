@@ -88,6 +88,7 @@
        "*" keyword.operator.objc
        ">" punctuation.section.scope.end.objc
        "*" keyword.operator.objc
+       "names" variable.other.member.declaration.objc
        ";" punctuation.terminator.objc
   15 | @property (class, readonly) void (^handler)(NSError * _Nullable error);
        "@" keyword.other.property.objc punctuation.definition.keyword.objc
@@ -100,6 +101,7 @@
        "void" storage.type.objc
        "(" punctuation.section.group.begin.objc
        "^" keyword.operator.arithmetic.objc
+       "handler" variable.other.member.declaration.objc
        ")" punctuation.section.group.end.objc
        "(" punctuation.section.group.begin.objc
        "NSError" support.class.cocoa.objc
@@ -542,3 +544,45 @@
        "@" storage.type.objc punctuation.definition.storage.type.objc
        "end" storage.type.objc
   54 | NS_ASSUME_NONNULL_END
+  55 | typedef NS_ENUM(NSInteger, Mode) { ModeA, ModeB };
+       "typedef" storage.type.objc
+       "NS_ENUM" variable.function.objc
+       "(" punctuation.section.group.begin.objc
+       "NSInteger" support.type.cocoa.leopard.objc
+       "," punctuation.separator.objc
+       "Mode" entity.name.type.typedef.objc
+       ")" punctuation.section.group.end.objc
+       "{" punctuation.section.block.begin.objc
+       "," punctuation.separator.objc
+       "}" punctuation.section.block.end.objc
+       ";" punctuation.terminator.objc
+  56 | @property (atomic) enum Mode mode; @property id<Runner> runner NS_AVAILABLE_IOS(7_0);
+       "@" keyword.other.property.objc punctuation.definition.keyword.objc
+       "property" keyword.other.property.objc
+       "(" punctuation.section.scope.begin.objc
+       "atomic" keyword.other.property.attribute.objc
+       ")" punctuation.section.scope.end.objc
+       "enum" storage.type.objc
+       "mode" variable.other.member.declaration.objc
+       ";" punctuation.terminator.objc
+       "@" keyword.other.property.objc punctuation.definition.keyword.objc
+       "property" keyword.other.property.objc
+       "id" storage.type.id.objc
+       "<" punctuation.section.scope.begin.objc
+       ">" punctuation.section.scope.end.objc
+       "runner" variable.other.member.declaration.objc
+       "NS_AVAILABLE_IOS" variable.function.objc
+       "(" punctuation.section.group.begin.objc
+       "7" constant.numeric.integer.decimal.objc
+       "_0" constant.numeric.integer.decimal.objc storage.type.numeric.objc
+       ")" punctuation.section.group.end.objc
+       ";" punctuation.terminator.objc
+  57 | __weak __typeof(self) weakSelf = self;
+       "__weak" storage.modifier.objc
+       "__typeof" storage.type.objc
+       "(" punctuation.section.group.begin.objc
+       "self" variable.language.objc
+       ")" punctuation.section.group.end.objc
+       "=" keyword.operator.assignment.objc
+       "self" variable.language.objc
+       ";" punctuation.terminator.objc

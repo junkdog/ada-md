@@ -5,9 +5,9 @@
 
 use super::pp::skip_blanks;
 use super::words::{
-    A_ACCESS, A_C99, A_CASE, A_CAST, A_CLASS, A_DELETE, A_ENUM, A_ID, A_LEAF, A_NAMESPACE, A_NS,
-    A_OPERATOR, A_REGEX, A_SQL, A_STRUCT, A_TEMPLATE, A_TYPEDEF, A_TYPENAME, A_UNION, A_USING, ACT,
-    WORDS,
+    A_ACCESS, A_C99, A_CASE, A_CAST, A_CLASS, A_CONCEPT, A_DELETE, A_ENUM, A_ID, A_LEAF, A_MODULE,
+    A_NAMESPACE, A_NS, A_OPERATOR, A_REGEX, A_SQL, A_STRUCT, A_TEMPLATE, A_TYPEDEF, A_TYPENAME,
+    A_UNION, A_USING, ACT, WORDS,
 };
 use super::*;
 use crate::prim;
@@ -180,60 +180,11 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                 (self.prev, self.kw) = (P_OTHER, true);
                 return e;
             }
-            A_TEMPLATE => {
-                self.put::<PP>(p, e, leaf);
-                self.kw |= self.paren == 0;
-                // `a.template get<0>()` keeps the member
-                if self.prev != P_ACCESSOR {
-                    (self.prev, self.entity) = (P_ENTITY, E_TEMPLATE);
-                }
-                return e;
-            }
-            A_CAST => {
-                self.put::<PP>(p, e, leaf);
-                (self.prev, self.entity) = (P_ENTITY, E_CAST);
-                return e;
-            }
-            A_CLASS | A_STRUCT | A_UNION | A_ENUM => {
-                let act = info >> ACT;
-                // `enum class` stays an enum's
-                self.pending = if act == A_ENUM { PEND_INIT } else { PEND_CLASS };
-                self.put::<PP>(p, e, leaf);
-                self.kw |= self.paren == 0;
-                // a `typedef`'s struct leaves its name plain, as bat does, and a friend's names
-                // nothing (`friend class Other;`)
-                if self.decl == D_TYPEDEF || act != A_ENUM && after_friend(self.b, p) {
-                    self.prev = P_OTHER;
-                } else {
-                    self.prev = P_ENTITY;
-                    self.entity = match act {
-                        A_CLASS => E_CLASS,
-                        A_STRUCT => E_STRUCT,
-                        A_UNION => E_UNION,
-                        _ => E_ENUM,
-                    };
-                }
-                return e;
-            }
-            // C++'s `extern "C" {` a namespace's level; C's a block of code, as bat has it
-            A_NS if !self.c => self.pending = PEND_NS,
-            A_NAMESPACE => {
-                self.pending = PEND_NS;
-                self.put::<PP>(p, e, leaf);
-                (self.prev, self.entity) = (P_ENTITY, E_NAMESPACE);
-                return e;
-            }
-            A_USING => {
-                self.put::<PP>(p, e, leaf);
-                (self.prev, self.entity) = (P_ENTITY, E_USING);
-                return e;
-            }
-            A_TYPEDEF => {
-                self.put::<PP>(p, e, leaf);
-                self.prev = P_OTHER;
-                (self.decl, self.td) = (D_TYPEDEF, self.depth.saturating_add(1));
-                return e;
-            }
+            // `extern "C" {` a namespace's level, in a C header too (bat's C: a block of code,
+            // so that its prototypes were calls)
+            A_NS => self.pending = PEND_NS,
+            A_CLASS | A_STRUCT | A_UNION | A_ENUM | A_TEMPLATE | A_CAST | A_CONCEPT | A_MODULE
+            | A_NAMESPACE | A_USING | A_TYPEDEF => return self.declares::<PP>(p, e, info),
             A_OPERATOR if !PP && self.may_define() => return self.operator(p, e, leaf),
             _ => {}
         }
@@ -244,6 +195,78 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             self.prev = P_OTHER;
         }
         e
+    }
+
+    /// The word `p..e` that says what the name after it is: `struct`, `template`, `typedef`…
+    /// Out of the loop, whose code its calls would make dearer.
+    #[inline(never)]
+    fn declares<const PP: bool>(&mut self, p: usize, e: usize, info: u16) -> usize {
+        let leaf = info & ((1 << ACT) - 1);
+        let act = info >> ACT;
+        match act {
+            A_TEMPLATE => {
+                self.put::<PP>(p, e, leaf);
+                self.kw |= self.paren == 0;
+                // `a.template get<0>()` keeps the member
+                if self.prev != P_ACCESSOR {
+                    (self.prev, self.entity) = (P_ENTITY, E_TEMPLATE);
+                }
+                e
+            }
+            A_CAST => {
+                self.put::<PP>(p, e, leaf);
+                (self.prev, self.entity) = (P_ENTITY, E_CAST);
+                e
+            }
+            A_CLASS | A_STRUCT | A_UNION | A_ENUM => {
+                // `enum class` stays an enum's
+                self.pending = if act == A_ENUM { PEND_INIT } else { PEND_CLASS };
+                self.put::<PP>(p, e, leaf);
+                self.kw |= self.paren == 0;
+                // a `typedef`'s struct leaves its name plain, as bat does, and a friend's names
+                // nothing (`friend class Other;`)
+                if self.decl == D_TYPEDEF || act != A_ENUM && after_friend(self.b, p) {
+                    self.prev = P_OTHER;
+                    return self.attributes::<PP>(e);
+                }
+                self.prev = P_ENTITY;
+                self.entity = match act {
+                    A_CLASS => E_CLASS,
+                    A_STRUCT => E_STRUCT,
+                    A_UNION => E_UNION,
+                    _ => E_ENUM,
+                };
+                // those in parentheses are [`Scan::entity_word`]'s to pass over
+                if self.b[e..].starts_with(b" [[") {
+                    return self.attributes::<PP>(e);
+                }
+                e
+            }
+            A_CONCEPT => {
+                self.put::<PP>(p, e, leaf);
+                (self.prev, self.entity) = (P_ENTITY, E_CONCEPT);
+                e
+            }
+            A_MODULE => self.module::<PP>(p, e, leaf),
+            A_NAMESPACE => {
+                self.pending = PEND_NS;
+                self.put::<PP>(p, e, leaf);
+                (self.prev, self.entity) = (P_ENTITY, E_NAMESPACE);
+                e
+            }
+            A_USING => {
+                self.put::<PP>(p, e, leaf);
+                (self.prev, self.entity) = (P_ENTITY, E_USING);
+                e
+            }
+            // `typedef`
+            _ => {
+                self.put::<PP>(p, e, leaf);
+                self.prev = P_OTHER;
+                (self.decl, self.td) = (D_TYPEDEF, self.depth.saturating_add(1));
+                e
+            }
+        }
     }
 
     /// The word `p..e` where a declaration's state rules it: after a word that names what
@@ -260,6 +283,8 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                 self.rx |= RX_SQL;
                 0
             }
+            // `class module {`
+            A_MODULE => 0,
             _ => info,
         };
         let b = self.b;
@@ -269,18 +294,17 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             return self.entity_word::<PP>(p, e, info, q, next);
         }
         if self.decl == D_PARAMS {
-            // the word before a `,`, `)`, `[` or `=` is the parameter, a type's word too, but
-            // `void`
+            // the word before a `,`, `)`, `[` or `=` is the parameter
             if self.angle == 0
                 && self.paren == 1
                 && matches!(next, b',' | b')' | b'[' | b'=')
-                && (info == 0 || &b[p..e] != b"void")
+                && (info == 0 || names_parameter(&b[..p], info))
             {
                 self.put::<PP>(p, e, PARAMETER);
                 self.prev = P_OTHER;
                 return e;
             }
-        } else if next == b';' && self.paren == 0 && info == 0 {
+        } else if self.angle == 0 && (info == 0 || library(info)) && self.typedefs(p, q, next) {
             // a `typedef`'s name
             self.put::<PP>(p, e, TYPEDEF_NAME);
             self.prev = P_OTHER;
@@ -289,11 +313,147 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
         self.word_on::<PP>(p, e, info)
     }
 
+    /// Whether the name at `p` is one its `typedef` declares, `next` the byte at `q`, after it
+    /// and its blanks: `… name;`, `… *a, b[4];`, before `__attribute__`; a pointer's to a
+    /// function (`(*name)(`), a function's (`int name(int);`), a macro's last argument before a
+    /// body (`NS_ENUM(NSInteger, name) {`).
+    fn typedefs(&self, p: usize, q: usize, next: u8) -> bool {
+        let b = self.b;
+        match self.paren {
+            0 => match next {
+                b';' | b',' | b'[' => true,
+                // not a macro's call: `typedef int x_t NS_SWIFT_NAME(X);`
+                b'(' => {
+                    !points(b, q)
+                        && b[p..q].iter().any(u8::is_ascii_lowercase)
+                        && enclosed(b, q).is_some_and(|x| next_byte(b, skip_blanks(b, x)) == b';')
+                }
+                _ => word_at(b, q, b"__attribute__"),
+            },
+            1 if next == b')' => match (
+                b[..p].trim_ascii_end().last(),
+                next_byte(b, skip_blanks(b, q + 1)),
+            ) {
+                (Some(b'*' | b'^'), b'(' | b'[') => true,
+                // `typedef NS_ENUM(NSInteger, Name) {`
+                (Some(b','), b'{') => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The attributes at `p`, past its blanks, between `struct`, `class` or `enum` and the name:
+    /// `[[…]]`, and a word with its parentheses before more of the head (`alignas(16)`,
+    /// `__attribute__((packed))`, `EXPORT(3)`). Read as code, the declaration's state as it was
+    /// after them; where they end (`p` where there are none).
+    #[cold]
+    #[inline(never)]
+    fn attributes<const PP: bool>(&mut self, mut p: usize) -> usize {
+        let b = self.b;
+        loop {
+            let s = skip_blanks(b, p);
+            let mut open = s;
+            while open < b.len() && CC[usize::from(b[open])] & NW != 0 {
+                open += 1;
+            }
+            if open > s {
+                if CC[usize::from(b[s])] & NS0 == 0 {
+                    return p;
+                }
+                open = skip_blanks(b, open);
+            }
+            let end = match b.get(open) {
+                Some(b'(') if open > s && !points(b, open) => enclosed(b, open),
+                Some(b'[') if open == s && b.get(open + 1) == Some(&b'[') => enclosed(b, open),
+                _ => None,
+            };
+            let Some(end) = end else { return p };
+            let next = next_byte(b, skip_blanks(b, end));
+            if CC[usize::from(next)] & NS0 == 0 && !matches!(next, b'{' | b':' | b'[' | b'\n') {
+                return p;
+            }
+            let kept = self.kept();
+            (self.prev, self.decl) = (P_OTHER, D_DONE);
+            // the line cut after them: `enclosed` keeps them short, so nesting stays shallow
+            self.b = &b[..end];
+            self.code::<PP>(s);
+            self.b = b;
+            self.restore(kept);
+            p = end;
+        }
+    }
+
+    /// `module` or `import` at `p..e` (`leaf` its keyword's): C++20's where one starts a line at
+    /// the top level, `export` before it or not, and a module's name, a partition's `:`, a
+    /// header or the `;` follows (`export module a.b:part;`, `import <vector>;`); else a name.
+    #[cold]
+    #[inline(never)]
+    fn module<const PP: bool>(&mut self, p: usize, e: usize, leaf: u16) -> usize {
+        let b = self.b;
+        let q = skip_blanks(b, e);
+        let import = b[p] == b'i';
+        // first, so that the line is read on once at most
+        let starts = !PP
+            && self.prev == P_STMT
+            && self.depth == 0
+            && self.may_define()
+            && matches!(b[..p].trim_ascii(), b"" | b"export");
+        if !starts {
+            return self.name::<PP>(p, e, false);
+        }
+        // its name: dotted, a partition after `:`
+        let mut n = q;
+        while n < b.len()
+            && (CC[usize::from(b[n])] & NW != 0
+                || matches!(b[n], b'.' | b':') && b.get(n + 1) != Some(&b':') && b[n - 1] != b':')
+        {
+            n += 1;
+        }
+        let after = skip_blanks(b, n);
+        let named = matches!(next_byte(b, after), b';') || b[after..].starts_with(b"[[");
+        let header = match b.get(q) {
+            Some(b'<') if import => Some((b'>', INC_LT_BEGIN, INC_LT, INC_LT_END)),
+            Some(b'"') if import => Some((b'"', INC_DQ_BEGIN, INC_DQ, INC_DQ_END)),
+            _ => None,
+        };
+        let end = header.and_then(|(close, ..)| {
+            b[q + 1..]
+                .iter()
+                .position(|&c| c == close)
+                .map(|i| q + 1 + i)
+        });
+        // `module` alone may start the global fragment, `import` alone nothing
+        if !(named && (n > q || !import) || end.is_some()) {
+            return self.name::<PP>(p, e, false);
+        }
+        self.put::<PP>(p, e, leaf);
+        (self.prev, self.decl, self.kw) = (P_OTHER, D_DONE, true);
+        if let (Some((_, begin, text, close)), Some(end)) = (header, end) {
+            self.put::<PP>(q, q + 1, begin);
+            if end > q + 1 {
+                self.put::<PP>(q + 1, end, text);
+            }
+            self.put::<PP>(end, end + 1, close);
+            return end + 1;
+        }
+        if b[q] == b':' {
+            // a partition: `import :part;`, `module :private;`
+            self.put::<PP>(q, q + 1, SEPARATOR);
+            return q + 1;
+        }
+        if !import && n > q {
+            self.put::<PP>(q, n, NAMESPACE_NAME);
+            return n;
+        }
+        e
+    }
+
     /// The word `p..e` after one that names what follows ([`Scan::entity`]), `next` the byte at
-    /// `q`, after its blanks: a namespace's name (and its path), an alias's before `=`, a
-    /// class's, a struct's, a union's or an enum's before `{`, `:`, `;`, `<`, `final` or the
-    /// line's end (a macro in upper case before the name passed over), `operator`'s word before
-    /// `(`.
+    /// `q`, after its blanks: a namespace's name (and its path), an alias's or a concept's before
+    /// `=`, a class's, a struct's, a union's or an enum's before `{`, `:`, `;`, `<`, `final` or
+    /// the line's end (attributes and a macro before the name passed over, a path's names before
+    /// its last: `class Foo::Impl {`), `operator`'s word before `(`.
     fn entity_word<const PP: bool>(
         &mut self,
         p: usize,
@@ -305,19 +465,26 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
         let b = self.b;
         let kind = self.entity;
         let leaf = ENTITY_LEAF[usize::from(kind)];
+        if next == b'(' && matches!(kind, E_CLASS..=E_ENUM) {
+            let end = self.attributes::<PP>(p);
+            if end > p {
+                return end;
+            }
+        }
+        let own = info == 0 || library(info);
         match kind {
-            E_NAMESPACE if info == 0 => {
+            E_NAMESPACE if own => {
                 // the prev stays, for a path's `::` and its next name
                 self.put::<PP>(p, e, leaf);
                 return e;
             }
-            E_USING if info != 0 => {
+            E_USING if !own => {
                 // `using namespace std;`: no namespace's name
                 self.put::<PP>(p, e, info & ((1 << ACT) - 1));
                 self.prev = P_OTHER;
                 return e;
             }
-            E_USING if next == b'=' && b.get(q + 1) != Some(&b'=') => {
+            E_USING | E_CONCEPT if next == b'=' && b.get(q + 1) != Some(&b'=') => {
                 self.put::<PP>(p, e, leaf);
                 self.prev = P_OTHER;
                 return e;
@@ -328,7 +495,7 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                 (self.decl, self.angle) = (D_PARAMS, 0);
                 return e;
             }
-            E_CLASS..=E_ENUM if info == 0 => {
+            E_CLASS..=E_ENUM if own => {
                 let ends = match next {
                     b'{' | b';' | b'<' | b'\n' => true,
                     b':' => b.get(q + 1) != Some(&b':'),
@@ -340,21 +507,110 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                     self.prev = P_OTHER;
                     return e;
                 }
-                if CC[usize::from(next)] & NS0 != 0 && upper(&b[p..e]) {
+                if next == b':'
+                    && let Some(last) = self.path_end(q)
+                {
+                    // `class Foo::Impl {`: the path as a definition's, the name next
+                    let mut s = q;
+                    while s < last {
+                        if b[s] == b':' {
+                            self.put::<PP>(s, s + 2, DOUBLE_COLON);
+                            s += 2;
+                        } else {
+                            s += 1;
+                        }
+                    }
+                    return last;
+                }
+                if CC[usize::from(next)] & NS0 != 0 && self.macro_before(&b[p..e], q) {
                     // `class EXPORT Foo`: the macro plain, the name next
                     return e;
                 }
+                if b[q..].starts_with(b"[[") && upper(&b[p..e]) {
+                    // `class EXPORT [[nodiscard]] Foo`
+                    return self.attributes::<PP>(e);
+                }
             }
-            E_ENUM if info >> ACT == A_CLASS => {
+            E_ENUM if matches!(info >> ACT, A_CLASS | A_STRUCT) => {
                 // `enum class`, `enum struct`: one token with `enum`, its blanks too (bat's)
                 let s = b[..p].trim_ascii_end().len();
                 self.put::<PP>(s, e, info & ((1 << ACT) - 1));
+                if b[e..].starts_with(b" [[") {
+                    return self.attributes::<PP>(e);
+                }
                 return e;
             }
             _ => {}
         }
         self.prev = P_OTHER;
         self.word_on::<PP>(p, e, info)
+    }
+
+    /// Where the last name of a path starts, its first `::` at `q`, where a class's head goes on
+    /// after it (`class Foo::Impl {`, `struct std::hash<Foo> {`); not where the path is a type
+    /// (`struct Foo::Bar x;`).
+    #[cold]
+    fn path_end(&self, mut q: usize) -> Option<usize> {
+        let b = self.b;
+        let mut last = q;
+        while b.get(q..q + 2) == Some(b"::") {
+            last = skip_blanks(b, q + 2);
+            q = last;
+            if CC[usize::from(next_byte(b, q))] & NS0 == 0 {
+                return None;
+            }
+            while q < b.len() && CC[usize::from(b[q])] & NW != 0 {
+                q += 1;
+            }
+            q = skip_blanks(b, q);
+        }
+        if b.get(q) == Some(&b'<') {
+            match generic_end(b, q) {
+                Some(x) => q = skip_blanks(b, x + 1),
+                // `struct std::hash<Foo *> {`: a specialization at a declaration's level
+                None => {
+                    return (self.may_define() && b.trim_ascii_end().ends_with(b"{"))
+                        .then_some(last);
+                }
+            }
+        }
+        let ends = match next_byte(b, q) {
+            b'{' | b'\n' => true,
+            b':' => b.get(q + 1) != Some(&b':'),
+            _ => word_at(b, q, b"final"),
+        };
+        ends.then_some(last)
+    }
+
+    /// Whether `w`, after `struct` or the like, is a macro before the name at `q`: in upper case
+    /// (`class EXPORT Foo`), or any where a body or a base list follows the name
+    /// (`struct __packed foo {`). Not a type before a variable: `struct RECT r;`.
+    #[cold]
+    fn macro_before(&self, w: &[u8], q: usize) -> bool {
+        let b = self.b;
+        let mut e = q;
+        while e < b.len() && CC[usize::from(b[e])] & NW != 0 {
+            e += 1;
+        }
+        let s = skip_blanks(b, e);
+        match next_byte(b, s) {
+            // C++'s `struct Foo x{1};`, but not `struct foo_api Bar {`
+            b'{' => self.c || upper(w) || self.level() <= CLASS && s > e,
+            // `class EXPORT Foo::Impl {`
+            b':' if b.get(s + 1) == Some(&b':') => upper(w) && self.path_end(s).is_some(),
+            // not a bit-field, `enum kind k : 2;`
+            b':' => {
+                !next_byte(b, skip_blanks(b, s + 1)).is_ascii_digit()
+                    && (upper(w) || self.level() <= CLASS)
+            }
+            b';' => upper(w) && !self.c && (self.entity == E_CLASS || self.level() == NS),
+            // another macro (`class API DEPRECATED("x") Foo`), not a function: `struct X f(void)`
+            b'(' => {
+                let w2 = &b[q..e];
+                upper(w) && (upper(w2) || w2.starts_with(b"__") || w2 == b"alignas")
+            }
+            _ => upper(w),
+        }
     }
 
     /// Whether the innermost open `<` is a template's parameters'.
@@ -425,10 +681,16 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             // not an Objective-C dictionary's key (`@{ Key: value }`)
             Some(b':')
                 if !PP
-                    && prev == P_STMT
+                    && matches!(prev, P_STMT | P_ACCESS)
                     && b.get(e + 1) != Some(&b':')
                     && !(O && self.level() == INIT) =>
             {
+                if prev == P_ACCESS || !self.c && self.level() == CLASS {
+                    // Qt's sections, `public slots:`, `signals:`: the `:` an access label's
+                    self.put::<PP>(p, e, MODIFIER);
+                    self.prev = P_ACCESS;
+                    return e;
+                }
                 self.put::<PP>(p, e, LABEL);
                 self.put::<PP>(e, e + 1, SEPARATOR);
                 self.prev = P_STMT;
@@ -598,7 +860,8 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
                 && (self.angle > 0
                     || !PP
                         && self.level() <= CLASS
-                        && (self.decl == D_NONE && self.paren == 0 || self.decl == D_PARAMS));
+                        && (matches!(self.decl, D_NONE | D_TYPEDEF) && self.paren == 0
+                            || self.decl == D_PARAMS));
             if !lenient {
                 let leaf = self.value_leaf(p, e, prev);
                 if leaf != PLAIN {
@@ -1154,10 +1417,12 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             return self.suffix::<PP>(q, HEX_FLOAT_SUFFIX, FLOAT_BAD_SUFFIX, true);
         }
         self.put::<PP>(p, p + 2, HEX_BASE);
+        let mut ok = HEX_BAD_SUFFIX;
         if e > p + 2 {
             self.put::<PP>(p + 2, e, HEX);
+            ok = HEX_SUFFIX;
         }
-        self.suffix::<PP>(e, HEX_SUFFIX, HEX_BAD_SUFFIX, false)
+        self.suffix::<PP>(e, ok, HEX_BAD_SUFFIX, false)
     }
 
     /// A number's suffix at `e`, a name's bytes: `ok` where it is one (`u`, `ll`, `f`…), else
@@ -1171,11 +1436,13 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
         }
         if s > e {
             let w = &b[e..s];
+            // in a macro or an argument it needn't be a number yet: `ID(5f,2a)`, `FN(8tap_w)`
             let good = if float {
                 float_suffix(w)
             } else {
                 int_suffix(w)
-            };
+            } || PP
+                || self.paren > 0;
             self.put::<PP>(e, s, if good { ok } else { bad });
         }
         s
@@ -1797,6 +2064,46 @@ pub(super) enum Embed {
     Sql(u8),
 }
 
+/// Where the group whose `(` or `[` is at `p` ends, past its bracket: on the line and near, its
+/// strings passed over; `None` where a `{`, a `;`, a comment or a raw string comes before.
+#[cold]
+fn enclosed(b: &[u8], p: usize) -> Option<usize> {
+    /// How far its end is looked for: it bounds how deep attributes nest too.
+    const LOOK: usize = 256;
+    let b = &b[..b.len().min(p + LOOK)];
+    let (open, close) = if b[p] == b'(' {
+        (b'(', b')')
+    } else {
+        (b'[', b']')
+    };
+    let (mut depth, mut i) = (0usize, p);
+    while i < b.len() {
+        match b[i] {
+            c if c == open => depth += 1,
+            c if c == close => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            c @ (b'"' | b'\'') => {
+                if i > 0 && b[i - 1] == b'R' {
+                    return None;
+                }
+                i += 1;
+                while i < b.len() && b[i] != c {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'{' | b'}' | b';' => return None,
+            b'/' if matches!(b.get(i + 1), Some(b'/' | b'*')) => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// The byte at `q`, `\n` at the line's end.
 #[inline(always)]
 fn next_byte(b: &[u8], q: usize) -> u8 {
@@ -1804,13 +2111,17 @@ fn next_byte(b: &[u8], q: usize) -> u8 {
 }
 
 /// Where a generic's `>` is, its `<` at `lt`, on bat's shape: names, blanks, `,`, `::` and the
-/// like (no byte of `(){}&;*^%=<>-`), with one nested generic (itself with one) before at most
-/// one parenthesized group: `<(?:T+(?:<(?:T+(?:<T*>)?)?\s*>)?)?T*(?:\(T*\))?T*>`. A comparison
-/// (`a < b;`, `i < n)`) has no such end.
+/// like (no byte of `(){}&;*^%=<>-?`, no `||`), with one nested generic (itself with one) before
+/// at most one parenthesized group: `<(?:T+(?:<(?:T+(?:<T*>)?)?\s*>)?)?T*(?:\(T*\))?T*>`. A
+/// comparison (`a < b;`, `i < n)`, `a < 0 || b > 9`) has no such end.
 #[inline(always)]
 pub(super) fn generic_end(b: &[u8], lt: usize) -> Option<usize> {
     let run = |mut i: usize| {
-        while i < b.len() && GT[usize::from(b[i])] {
+        while i < b.len() {
+            // `Flags<A | B>`, but not `a < 0 || b > 9`
+            if !GT[usize::from(b[i])] && !(b[i] == b'|' && b.get(i + 1) != Some(&b'|')) {
+                break;
+            }
             i += 1;
         }
         i
@@ -1844,7 +2155,7 @@ pub(super) fn generic_end(b: &[u8], lt: usize) -> Option<usize> {
 /// The bytes a generic's text takes ([`generic_end`]).
 static GT: [bool; 256] = {
     let mut t = [true; 256];
-    let x = b"(){}&;*^%=<>-";
+    let x = b"(){}&;*^%=<>-?|";
     let mut i = 0;
     while i < x.len() {
         t[x[i] as usize] = false;
@@ -1867,14 +2178,48 @@ fn after_friend(b: &[u8], p: usize) -> bool {
     s.ends_with(b"friend") && (s.len() == 6 || CC[usize::from(s[s.len() - 7])] & NW == 0)
 }
 
+/// Whether a listed word (`info`, [`words::INFO`]'s) that ends a parameter, `before` the line up
+/// to it, is its name: not a type's word or a modifier (`int f(char *restrict, unsigned)`), and a
+/// type of a library's only after its own type (`HANDLE Handle`, not `f(size_t, const pid_t)`).
+#[cold]
+#[inline(never)]
+fn names_parameter(before: &[u8], info: u16) -> bool {
+    let leaf = info & ((1 << ACT) - 1);
+    let before = before.trim_ascii_end();
+    let last = before.last().copied().unwrap_or(b' ');
+    match leaf {
+        MODIFIER => false,
+        // Objective-C's words in C++: `Decl *Class`
+        STORAGE_TYPE | MICROSOFT_TYPE => matches!(last, b'*' | b'&'),
+        _ if info >> ACT != A_ID && (info >> ACT == A_C99 || !library(info)) => true,
+        _ if CC[usize::from(last)] & NW != 0 => !matches!(
+            last_word(before),
+            b"const" | b"volatile" | b"struct" | b"register"
+        ),
+        _ => matches!(last, b'*' | b'&' | b'>'),
+    }
+}
+
+/// Whether `info` is a library's word, C99's functions, the support types or Cocoa's: a program may
+/// declare its own (`class Duration {`, `struct log {`).
+fn library(info: u16) -> bool {
+    let leaf = info & ((1 << ACT) - 1);
+    info >> ACT == A_C99
+        || (SYS_TYPE..=MAC_TYPE).contains(&leaf)
+        || (COCOA_FIRST..=COCOA_LAST).contains(&leaf)
+}
+
+/// The name's bytes `b` ends in.
+fn last_word(b: &[u8]) -> &[u8] {
+    b.iter()
+        .rposition(|&c| CC[usize::from(c)] & NW == 0)
+        .map_or(b, |i| &b[i + 1..])
+}
+
 /// Whether the last word of `before` names what follows it as a type (`friend class Foo;`).
 fn names_type(before: &[u8]) -> bool {
-    let word = before
-        .iter()
-        .rposition(|&c| CC[usize::from(c)] & NW == 0)
-        .map_or(before, |i| &before[i + 1..]);
     matches!(
-        word,
+        last_word(before),
         b"class" | b"struct" | b"union" | b"enum" | b"typename" | b"friend"
     )
 }
@@ -1943,8 +2288,75 @@ fn exp_end(b: &[u8], e: usize) -> Option<usize> {
     (d > x).then_some(d)
 }
 
-/// An integer's suffix: `u`, `l`, `ll`, `z` and their pairs, either case.
+/// A suffix integers and floats both take: a program's own (`10_km`), the standard library's
+/// (`100ms`, `1h`), GNU's imaginary `i` and `j`, a fixed-point number's (`0.5hr`, `1uk`).
+#[cold]
+fn literal_suffix(w: &[u8]) -> bool {
+    matches!(
+        w,
+        [b'_', ..]
+            | b"h"
+            | b"min"
+            | b"s"
+            | b"ms"
+            | b"us"
+            | b"ns"
+            | b"i"
+            | b"j"
+            | b"if"
+            | b"iF"
+            | b"il"
+            | b"iL"
+            | b"r"
+            | b"hr"
+            | b"lr"
+            | b"ur"
+            | b"uhr"
+            | b"ulr"
+            | b"k"
+            | b"hk"
+            | b"lk"
+            | b"uk"
+            | b"uhk"
+            | b"ulk"
+    )
+}
+
+/// An integer's suffix: `u`, `l`, `ll`, `z`, C23's `wb` and their pairs, either case,
+/// Microsoft's `i64` and `ui64`, a calendar's `d` and `y`, and [`literal_suffix`]'s.
 fn int_suffix(w: &[u8]) -> bool {
+    plain_int_suffix(w)
+        || literal_suffix(w)
+        || matches!(
+            w,
+            b"wb"
+                | b"WB"
+                | b"uwb"
+                | b"uWB"
+                | b"Uwb"
+                | b"UWB"
+                | b"wbu"
+                | b"wbU"
+                | b"WBu"
+                | b"WBU"
+                | b"i8"
+                | b"i16"
+                | b"i32"
+                | b"i64"
+                | b"I64"
+                | b"ui8"
+                | b"ui16"
+                | b"ui32"
+                | b"ui64"
+                | b"UI64"
+                | b"d"
+                | b"y"
+        )
+}
+
+/// `u`, `l`, `ll`, `z` and their pairs, either case.
+#[inline(always)]
+fn plain_int_suffix(w: &[u8]) -> bool {
     let mut u = false;
     let mut rest = w;
     if let [c, r @ ..] = rest
@@ -1967,30 +2379,43 @@ fn int_suffix(w: &[u8]) -> bool {
     rest.is_empty()
 }
 
-/// A float's suffix: `f`, `l`, `f16`…`bf16`, either case.
+/// A float's suffix: `f`, `l`, `f16`…`bf16`, either case, GNU's `q`, `w` and `f32x`, and
+/// [`literal_suffix`]'s.
 fn float_suffix(w: &[u8]) -> bool {
-    matches!(
-        w,
-        b"f" | b"F"
-            | b"l"
-            | b"L"
-            | b"f16"
-            | b"f32"
-            | b"f64"
-            | b"f128"
-            | b"F16"
-            | b"F32"
-            | b"F64"
-            | b"F128"
-            | b"bf16"
-            | b"BF16"
-            | b"df"
-            | b"dd"
-            | b"dl"
-            | b"DF"
-            | b"DD"
-            | b"DL"
-    )
+    literal_suffix(w)
+        || matches!(
+            w,
+            b"f" | b"F"
+                | b"l"
+                | b"L"
+                | b"f16"
+                | b"f32"
+                | b"f64"
+                | b"f128"
+                | b"F16"
+                | b"F32"
+                | b"F64"
+                | b"F128"
+                | b"bf16"
+                | b"BF16"
+                | b"df"
+                | b"dd"
+                | b"dl"
+                | b"DF"
+                | b"DD"
+                | b"DL"
+                | b"q"
+                | b"Q"
+                | b"w"
+                | b"W"
+                | b"f32x"
+                | b"F32x"
+                | b"f64x"
+                | b"F64x"
+                | b"d32"
+                | b"d64"
+                | b"d128"
+        )
 }
 
 /// An escape at `q` (its `\`, not the line's last byte): where it ends.

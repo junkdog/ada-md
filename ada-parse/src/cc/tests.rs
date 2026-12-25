@@ -291,9 +291,10 @@ fn definitions_and_parameters() {
     for f in ["foo", "get", "~Foo", "operator==", "f2"] {
         has(false, &l, f, "entity.name.function.c++");
     }
-    for v in ["ssl", "name", "n", "arr", "m", "unsigned", "a", "b"] {
+    for v in ["ssl", "name", "n", "arr", "m", "a", "b"] {
         has(false, &l, v, "variable.parameter.c++");
     }
+    has(false, &l, "unsigned", "storage.type.c++");
     for c in ["bar", "g", "FOO", "make"] {
         has(false, &l, c, "variable.function.c++");
     }
@@ -316,10 +317,21 @@ fn definitions_and_parameters() {
     has(false, &l, "bool", "entity.name.function.c++");
     has(false, &l, "run", "entity.name.function.c++");
     has(false, &l, "go", "variable.function.c++");
-    // C: `void` alone isn't a parameter, `restrict` before `)` is one
-    let l = ["int f(void);", "int g(char *restrict);"];
+    // C: a type alone isn't a parameter, nor is `restrict`; a name after its type is, one of a
+    // library's too
+    let l = [
+        "int f(void);",
+        "int g(char *restrict, size_t, const pid_t, unsigned __int64);",
+        "int h(HANDLE Handle, unsigned Size, time_t clock);",
+    ];
     has(true, &l, "void", "storage.type.c");
-    has(true, &l, "restrict", "variable.parameter.c");
+    has(true, &l, "restrict", "storage.modifier.c");
+    has(true, &l, "size_t", "support.type.sys-types.c");
+    has(true, &l, "pid_t", "support.type.sys-types.c");
+    has(true, &l, "__int64", "support.type.microsoft.c");
+    for v in ["Handle", "Size", "clock"] {
+        has(true, &l, v, "variable.parameter.c");
+    }
     has(true, &l, "g", "entity.name.function.c");
 }
 
@@ -354,11 +366,10 @@ fn entity_names() {
     plain(false, &l, "st");
     has(false, &l, "E", "entity.name.enum.c++");
     has(false, &l, "U", "entity.name.union.c++");
-    for t in ["node_t", "anon_t"] {
+    for t in ["node_t", "anon_t", "cb_t"] {
         has(false, &l, t, "entity.name.type.typedef.c++");
     }
     plain(false, &l, "node");
-    plain(false, &l, "cb_t");
     has(false, &l, "x", "variable.other.member.declaration.c++");
     has(false, &l, "Alias", "entity.name.type.using.c++");
     plain(false, &l, "std");
@@ -391,10 +402,295 @@ fn bodies_after_branches_and_parameters() {
     has(true, &l, "go", "variable.function.c");
     has(true, &l, "m", "entity.name.function.c");
     has(true, &l, "c", "variable.parameter.c");
-    // C's `extern "C" {` is a block of code; C++'s a namespace's level
+    // `extern "C" {` a namespace's level, in a C header as in C++
     let l = ["extern \"C\" {", "int f(int a);", "}"];
-    has(true, &l, "f", "variable.function.c");
+    has(true, &l, "f", "entity.name.function.c");
+    has(true, &l, "a", "variable.parameter.c");
     has(false, &l, "f", "entity.name.function.c++");
+}
+
+/// What the audit of 2026-12-22 found (X-232): attributes, macros and a path before a type's name
+/// leave it the type's, and its body a class's (`x` a field, `go` a definition).
+#[test]
+fn names_after_attributes_and_paths() {
+    for (head, name, kind) in [
+        ("struct alignas(16) Vec {", "Vec", "struct"),
+        ("struct __attribute__((packed)) Vec {", "Vec", "struct"),
+        ("struct __declspec(align(16)) Vec {", "Vec", "struct"),
+        ("class EXPORT(3) Foo : public Bar {", "Foo", "class"),
+        ("class API OLD(\"use (B)\") Foo final {", "Foo", "class"),
+        ("class API alignas(T) Foo {", "Foo", "class"),
+        ("struct [[nodiscard]] Res {", "Res", "struct"),
+        ("class API [[nodiscard]] Res {", "Res", "class"),
+        (
+            "struct [[a]] alignas(8) [[b(\"x\")]] Three {",
+            "Three",
+            "struct",
+        ),
+        ("struct __packed foo_t {", "foo_t", "struct"),
+        ("class Foo::Impl {", "Impl", "class"),
+        ("class API Foo::Impl final : public A::B {", "Impl", "class"),
+        ("template <> struct std::hash<Foo> {", "hash", "struct"),
+        ("template <> struct std::hash<Foo *> {", "hash", "struct"),
+        // a library's word is the program's own here
+        ("class Duration {", "Duration", "class"),
+        ("struct log : Base {", "log", "struct"),
+    ] {
+        let l = [
+            head,
+            "  int x;",
+            "  void go(int a);",
+            "};",
+            "int after(int b);",
+        ];
+        has(false, &l, name, &format!("entity.name.{kind}.c++"));
+        has(false, &l, "x", "variable.other.member.declaration.c++");
+        for f in ["go", "after"] {
+            has(false, &l, f, "entity.name.function.c++");
+        }
+    }
+    let l = [
+        "enum struct K { A = 1 };",
+        "enum class [[gnu::packed]] Tiny : uint8_t { B };",
+        "struct S {",
+        "  enum kind k : 2;",
+        "  struct RECT r;",
+        "};",
+        "struct X make(void);",
+        "void f() { struct A::B c; struct Foo b{1}; struct std::pair<int, int> p; }",
+    ];
+    has(false, &l, "enum struct", "storage.type.c++");
+    has(false, &l, "K", "entity.name.enum.c++");
+    has(false, &l, "Tiny", "entity.name.enum.c++");
+    for v in ["k", "r"] {
+        has(false, &l, v, "variable.other.member.declaration.c++");
+    }
+    has(false, &l, "make", "entity.name.function.c++");
+    for t in ["kind", "RECT", "X", "B", "c", "Foo", "b", "pair", "p"] {
+        plain(false, &l, t);
+    }
+    // attributes in attributes, and one that doesn't close
+    let deep = "struct A(".repeat(4000);
+    lexed(false, &[&deep, &")".repeat(4000)]);
+    lexed(false, &["struct alignas(16", ") Vec { int x; };"]);
+}
+
+#[test]
+fn typedefs_names() {
+    let l = [
+        "typedef struct __attribute__((packed)) { int a; } pk_t;",
+        "typedef struct { int b; } al_t __attribute__((aligned(8)));",
+        "typedef void (*cb_t)(int *c, int d);",
+        "typedef void (WINAPI *win_t)(void);",
+        "typedef int fn_t(int e);",
+        "typedef int arr_t[4];",
+        "typedef struct x X, *PX;",
+        "typedef enum tag { ONE, TWO } en_t;",
+        "typedef int plain_t NAMED(Other);",
+        "typedef MACRO(int, Kind) { THREE };",
+    ];
+    for t in [
+        "pk_t", "al_t", "cb_t", "win_t", "fn_t", "arr_t", "X", "PX", "en_t", "Kind",
+    ] {
+        has(true, &l, t, "entity.name.type.typedef.c");
+    }
+    for f in ["a", "b"] {
+        has(true, &l, f, "variable.other.member.declaration.c");
+    }
+    for t in ["c", "d", "e", "x", "tag", "Other"] {
+        plain(true, &l, t);
+    }
+}
+
+#[test]
+fn qts_sections() {
+    let l = [
+        "class W : public QObject {",
+        "public slots:",
+        "  void one(int a);",
+        "private Q_SLOTS:",
+        "  void two();",
+        "signals:",
+        "  void three();",
+        "};",
+        "void f() {",
+        "out:",
+        "  go();",
+        "}",
+    ];
+    for f in ["one", "two", "three"] {
+        has(false, &l, f, "entity.name.function.c++");
+    }
+    for w in ["slots", "Q_SLOTS", "signals"] {
+        has(false, &l, w, "storage.modifier.c++");
+    }
+    has(false, &l, ":", "punctuation.section.class.c++");
+    has(false, &l, "out", "entity.name.label.c++");
+}
+
+#[test]
+fn suffixes() {
+    let good =
+        "x = 100ms + 1s + 1.0i + 10_km + 1.5_x + 0x1f_u8 + 3wb + 3uwb + 5i64 + 1.0q + 0.5uhr;";
+    for c in [false, true] {
+        for l in [
+            good,
+            "ID(5f, 2a, 8x16, 441593e0da922dfe);",
+            "#define N ID(5f) base##3x",
+        ] {
+            let got = lexed(c, &[l]);
+            assert!(!got.iter().any(|(_, s)| s.contains("invalid")), "{got:#?}");
+        }
+        let got = lexed(c, &["x = 12qq + 1.0zz;"]);
+        assert_eq!(
+            got.iter().filter(|(_, s)| s.contains("invalid")).count(),
+            2,
+            "{got:#?}"
+        );
+    }
+}
+
+#[test]
+fn comparisons_are_no_template_arguments() {
+    for l in [
+        "bool b = x < 0 || x > 9;",
+        "int c = x < 0 ? y : z > 3;",
+        "f(x < 0 || x > 9);",
+    ] {
+        has(false, &[l], "<", "keyword.operator.comparison.c++");
+        has(false, &[l], ">", "keyword.operator.comparison.c++");
+    }
+    let l = ["auto d = f<A | B>(x);"];
+    has(false, &l, "<", "punctuation.section.generic.begin.c++");
+}
+
+#[test]
+fn cs_own_words() {
+    let l = [
+        "_Static_assert(sizeof(int) == 4, \"x\");",
+        "static _Noreturn void die(void);",
+        "static __inline__ int fast(int a);",
+        "constexpr int k = 3; thread_local int t; _BitInt(3) bi;",
+        "typeof(k) *p = nullptr; _Atomic(int) at; wchar_t w;",
+        "int last(void) { return alignof(int); }",
+    ];
+    for (w, s) in [
+        ("_Static_assert", "keyword.operator.word.c"),
+        ("alignof", "keyword.operator.word.c"),
+        ("_Noreturn", "storage.modifier.c"),
+        ("__inline__", "storage.modifier.c"),
+        ("constexpr", "storage.modifier.c"),
+        ("thread_local", "storage.modifier.c"),
+        ("_Atomic", "storage.modifier.c"),
+        ("_BitInt", "storage.type.c"),
+        ("typeof", "storage.type.c"),
+        ("wchar_t", "storage.type.c"),
+        ("nullptr", "constant.language.c"),
+        ("die", "entity.name.function.c"),
+        ("fast", "entity.name.function.c"),
+        ("last", "entity.name.function.c"),
+    ] {
+        has(true, &l, w, s);
+    }
+}
+
+#[test]
+fn modules_and_concepts() {
+    let l = [
+        "module;",
+        "export module foo.bar:part;",
+        "import <vector>;",
+        "import \"x.h\";",
+        "export import std;",
+        "import :other;",
+        "template <class T> concept Num = std::is_arithmetic_v<T>;",
+        "class module { int import; };",
+        "int f() { return 1; }",
+    ];
+    has(false, &l, "module", "keyword.control.c++");
+    has(false, &l, "import", "keyword.control.import.import.c++");
+    has(false, &l, "foo.bar:part", "entity.name.namespace.c++");
+    has(false, &l, "vector", "string.quoted.other.lt-gt.include.c++");
+    has(false, &l, "x.h", "string.quoted.double.include.c++");
+    has(false, &l, ":", "punctuation.separator.c++");
+    has(false, &l, "Num", "entity.name.type.concept.c++");
+    has(false, &l, "module", "entity.name.class.c++");
+    has(false, &l, "f", "entity.name.function.c++");
+    // names elsewhere
+    for l in [
+        "x = module + import;",
+        "module.run(); import(x);",
+        "module::go();",
+    ] {
+        plain(false, &[l], "module");
+        assert!(
+            !lexed(false, &[l])
+                .iter()
+                .any(|(_, s)| s.contains("control")),
+            "{l}"
+        );
+    }
+    plain(true, &["module foo;"], "module");
+}
+
+/// The lookaheads for attributes, paths, macros and names stay short, or are taken once a line.
+#[test]
+fn long_lines_are_linear() {
+    for unit in [
+        "struct A(",
+        "struct A(x) ",
+        "struct [[a]] ",
+        "class a::",
+        "struct A::B<",
+        "struct A B(",
+        "enum class [[",
+        "typedef a(",
+        "typedef a<b, ",
+        "x<0|",
+        "import <",
+        "module a:",
+        "public a:",
+        "f(int, ",
+        "@property a b, ",
+        "@property (^",
+    ] {
+        for lang in [crate::Lang::Cpp, crate::Lang::ObjCpp] {
+            let run = |n: usize| {
+                let line = unit.repeat(n);
+                move || {
+                    let (mut state, mut spans) = (State::default(), Vec::new());
+                    crate::lex(lang, &line, &mut state, &mut spans);
+                }
+            };
+            crate::tests::assert_linear(unit, run(2_000), run(8_000));
+        }
+    }
+}
+
+#[test]
+fn directives_strings_and_branches() {
+    let l = [
+        "#pragma message(\"https://x.org\") // note",
+        "int f(int a);",
+    ];
+    has(false, &l, "https://x.org", "string.quoted.double.c++");
+    has(false, &l, " note", "comment.line.double-slash.c++");
+    has(false, &l, "f", "entity.name.function.c++");
+    let l = ["#embed \"a//b.bin\" limit(3)"];
+    has(true, &l, "a//b.bin", "string.quoted.double.include.c");
+    const OFF: &str = "comment.block.preprocessor.if-branch.c";
+    for (cond, off) in [
+        ("#if 0", true),
+        ("#if 0 // no", true),
+        ("#if 0 && X", true),
+        ("#if 0 || X", false),
+        ("#if 0 == X", false),
+    ] {
+        let got = lexed(true, &[cond, "int x;", "#endif", "int y;"]);
+        assert_eq!(got.iter().any(|(_, s)| s == OFF), off, "{cond}");
+    }
+    let l = ["#if 1 && X", "int a;", "#else", "int b;", "#endif"];
+    assert!(!lexed(true, &l).iter().any(|(_, s)| s == OFF));
 }
 
 #[test]

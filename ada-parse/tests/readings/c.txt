@@ -319,3 +319,114 @@
        "\\" punctuation.separator.continuation.c
   43 |           OTHER_NAME
        "          OTHER_NAME" meta.preprocessor.c
+  44 | 
+  45 | extern "C" {
+       "extern" storage.modifier.c
+       "\"" string.quoted.double.c punctuation.definition.string.begin.c
+       "C" string.quoted.double.c
+       "\"" string.quoted.double.c punctuation.definition.string.end.c
+       "{" punctuation.section.block.begin.c
+  46 | int proto(int, const char *restrict s, size_t);
+       "int" storage.type.c
+       "proto" entity.name.function.c
+       "(" punctuation.section.group.begin.c
+       "int" storage.type.c
+       "," punctuation.separator.c
+       "const" storage.modifier.c
+       "char" storage.type.c
+       "*" keyword.operator.c
+       "restrict" storage.modifier.c
+       "s" variable.parameter.c
+       "," punctuation.separator.c
+       "size_t" support.type.sys-types.c
+       ")" punctuation.section.group.end.c
+       ";" punctuation.terminator.c
+  47 | }
+       "}" punctuation.section.block.end.c
+  48 | typedef struct __attribute__((packed)) { int a; } pk_t;
+       "typedef" storage.type.c
+       "struct" storage.type.c
+       "__attribute__" storage.modifier.c
+       "((" punctuation.section.group.begin.c
+       "))" punctuation.section.group.end.c
+       "{" punctuation.section.block.begin.c
+       "int" storage.type.c
+       "a" variable.other.member.declaration.c
+       ";" punctuation.terminator.c
+       "}" punctuation.section.block.end.c
+       "pk_t" entity.name.type.typedef.c
+       ";" punctuation.terminator.c
+  49 | typedef void (*cb_t)(int *a);
+       "typedef" storage.type.c
+       "void" storage.type.c
+       "(" punctuation.section.group.begin.c
+       "*" keyword.operator.c
+       "cb_t" entity.name.type.typedef.c
+       ")" punctuation.section.group.end.c
+       "(" punctuation.section.group.begin.c
+       "int" storage.type.c
+       "*" keyword.operator.c
+       ")" punctuation.section.group.end.c
+       ";" punctuation.terminator.c
+  50 | typedef struct x X, *PX;
+       "typedef" storage.type.c
+       "struct" storage.type.c
+       "X" entity.name.type.typedef.c
+       "," punctuation.separator.c
+       "*" keyword.operator.c
+       "PX" entity.name.type.typedef.c
+       ";" punctuation.terminator.c
+  51 | _Static_assert(sizeof(int) == 4, "x"); static _Noreturn void die(void);
+       "_Static_assert" keyword.operator.word.c
+       "(" punctuation.section.group.begin.c
+       "sizeof" keyword.operator.word.c
+       "(" punctuation.section.group.begin.c
+       "int" storage.type.c
+       ")" punctuation.section.group.end.c
+       "==" keyword.operator.comparison.c
+       "4" constant.numeric.integer.decimal.c
+       "," punctuation.separator.c
+       "\"" string.quoted.double.c punctuation.definition.string.begin.c
+       "x" string.quoted.double.c
+       "\"" string.quoted.double.c punctuation.definition.string.end.c
+       ")" punctuation.section.group.end.c
+       ";" punctuation.terminator.c
+       "static" storage.modifier.c
+       "_Noreturn" storage.modifier.c
+       "void" storage.type.c
+       "die" entity.name.function.c
+       "(" punctuation.section.group.begin.c
+       "void" storage.type.c
+       ")" punctuation.section.group.end.c
+       ";" punctuation.terminator.c
+  52 | constexpr _BitInt(3) k = 3wb; typeof(k) *p = nullptr;
+       "constexpr" storage.modifier.c
+       "_BitInt" storage.type.c
+       "(" punctuation.section.group.begin.c
+       "3" constant.numeric.integer.decimal.c
+       ")" punctuation.section.group.end.c
+       "=" keyword.operator.assignment.c
+       "3" constant.numeric.integer.decimal.c
+       "wb" constant.numeric.integer.decimal.c storage.type.numeric.c
+       ";" punctuation.terminator.c
+       "typeof" storage.type.c
+       "(" punctuation.section.group.begin.c
+       ")" punctuation.section.group.end.c
+       "*" keyword.operator.c
+       "=" keyword.operator.assignment.c
+       "nullptr" constant.language.c
+       ";" punctuation.terminator.c
+  53 | struct S { enum kind k : 2; struct RECT r; };
+       "struct" storage.type.c
+       "S" entity.name.struct.c
+       "{" punctuation.section.block.begin.c
+       "enum" storage.type.c
+       "k" variable.other.member.declaration.c
+       ":" punctuation.separator.c
+       "2" constant.numeric.integer.decimal.c
+       ";" punctuation.terminator.c
+       "struct" storage.type.c
+       "r" variable.other.member.declaration.c
+       ";" punctuation.terminator.c
+       "}" punctuation.section.block.end.c
+       ";" punctuation.terminator.c

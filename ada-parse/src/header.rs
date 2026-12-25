@@ -2,7 +2,7 @@
 //! claimant after C++, C and Objective-C++, so the name says nothing of it. The head of the file
 //! (its first [`HEAD`] bytes) is read past comments, strings, characters and directives' lines,
 //! and its words decide: Objective-C where an `@` keyword of Objective-C's, `#import` or a word of
-//! Foundation's stands; C++ where a word only C++ has, or `::`, stands outside an
+//! Foundation's stands; C++ where a word only C++ has, or a scope's `::`, stands outside an
 //! `#if … __cplusplus` block (a C header's C++ wrapper), `class` as a message aside (`[x class]`,
 //! `self.class`); Objective-C++ where both; else C. Stdin's sniffer reads C-family source with
 //! it too (FEAT-020).
@@ -203,7 +203,14 @@ pub(crate) fn language(text: &[u8]) -> Lang {
             }
             b':' if b.get(i + 1) == Some(&b':') => {
                 line_start = false;
-                cpp |= in_cpp == 0;
+                // a scope's, a name right after it, or right before where its line ends; not an
+                // `asm`'s empty operands (`"" ::: "memory"`, `"nop" :: "r"(x)`)
+                cpp |= in_cpp == 0
+                    && match b.get(i + 2) {
+                        Some(b'\n' | b'\r') => i > 0 && word_byte(b[i - 1]),
+                        Some(&c) => word_start(c) || matches!(c, b'~' | b'*'),
+                        None => false,
+                    };
                 i += 2;
             }
             _ if word_start(c) => {
@@ -281,6 +288,13 @@ mod tests {
         let alt = b"#ifdef __cplusplus\n#else\nclass X;\n#endif\n";
         assert_eq!(language(alt), Lang::Cpp);
         assert_eq!(language(b""), Lang::C);
+        // an `asm`'s empty operands are no scope's `::`
+        let asm =
+            b"#define B() __asm volatile ( \"\" ::: \"memory\" )\nstatic inline void f(int x) {\n\
+                    asm(\"nop\" :: \"r\"(x));\nasm(\"dsb\"\n  ::\n  );\n}\n";
+        assert_eq!(language(asm), Lang::C);
+        assert_eq!(language(b"int a::b;\n"), Lang::Cpp);
+        assert_eq!(language(b"SCOPE::\nf() {}\n"), Lang::Cpp);
         // a directive's continued line is the directive's
         assert_eq!(language(b"#define X \\\n  class\nint y;\n"), Lang::C);
     }

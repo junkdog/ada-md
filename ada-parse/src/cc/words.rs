@@ -52,6 +52,10 @@ pub(super) const A_ID: u16 = 18;
 /// A SQL call's name ([`super::sql_calls::SQL_NAMES`]): a plain name, but a string after it on
 /// its line may be SQL.
 pub(super) const A_SQL: u16 = 19;
+/// `concept`: the name before its `=` is the concept's.
+pub(super) const A_CONCEPT: u16 = 20;
+/// `module`, `import` (C++20): keywords only where a module's line starts, else plain names.
+pub(super) const A_MODULE: u16 = 21;
 
 /// Where an [`INFO`] entry's action starts.
 pub(super) const ACT: u16 = 8;
@@ -63,7 +67,7 @@ const CXX: u8 = 1;
 const OBJC: u8 = 4;
 
 /// The keywords: word, leaf, action, the languages that have it.
-const KEYWORDS: [(&[u8], u16, u16, u8); 118] = [
+const KEYWORDS: [(&[u8], u16, u16, u8); 168] = [
     // C's `storage.type` words, `typedef` among them
     (b"asm", STORAGE_TYPE, A_LEAF, BOTH),
     (b"__asm__", STORAGE_TYPE, A_LEAF, BOTH),
@@ -112,9 +116,66 @@ const KEYWORDS: [(&[u8], u16, u16, u8); 118] = [
     (b"switch", CONTROL, A_LEAF, BOTH),
     (b"while", CONTROL, A_LEAF, BOTH),
     (b"sizeof", WORD_OP, A_LEAF, BOTH),
+    // C11's and C23's, the second spelling C++'s too
+    (b"_Static_assert", WORD_OP, A_LEAF, BOTH),
+    (b"static_assert", WORD_OP, A_LEAF, BOTH),
+    (b"_Alignof", WORD_OP, A_LEAF, BOTH),
+    (b"alignof", WORD_OP, A_LEAF, BOTH),
+    (b"_Generic", WORD_OP, A_LEAF, BOTH),
+    (b"_Alignas", MODIFIER, A_LEAF, BOTH),
+    (b"alignas", MODIFIER, A_LEAF, BOTH),
+    (b"_Thread_local", MODIFIER, A_LEAF, BOTH),
+    (b"thread_local", MODIFIER, A_LEAF, BOTH),
+    (b"_Noreturn", MODIFIER, A_LEAF, BOTH),
+    (b"_Atomic", MODIFIER, A_LEAF, BOTH),
+    (b"constexpr", MODIFIER, A_LEAF, BOTH),
+    (b"_BitInt", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"_Decimal32", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"_Decimal64", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"_Decimal128", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"typeof", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"typeof_unqual", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"wchar_t", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"char8_t", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"char16_t", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"char32_t", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"nullptr_t", STORAGE_TYPE, A_LEAF, BOTH),
+    // the compilers' own spellings and types (GNU's, Microsoft's)
+    (b"__inline__", MODIFIER, A_LEAF, BOTH),
+    (b"__inline", MODIFIER, A_LEAF, BOTH),
+    (b"__forceinline", MODIFIER, A_LEAF, BOTH),
+    (b"__const__", MODIFIER, A_LEAF, BOTH),
+    (b"__const", MODIFIER, A_LEAF, BOTH),
+    (b"__volatile__", MODIFIER, A_LEAF, BOTH),
+    (b"__volatile", MODIFIER, A_LEAF, BOTH),
+    (b"__extension__", MODIFIER, A_LEAF, BOTH),
+    (b"__attribute", MODIFIER, A_LEAF, BOTH),
+    (b"__thread", MODIFIER, A_LEAF, BOTH),
+    (b"__cdecl", MODIFIER, A_LEAF, BOTH),
+    (b"__stdcall", MODIFIER, A_LEAF, BOTH),
+    (b"__fastcall", MODIFIER, A_LEAF, BOTH),
+    (b"__thiscall", MODIFIER, A_LEAF, BOTH),
+    (b"__vectorcall", MODIFIER, A_LEAF, BOTH),
+    (b"__alignof__", WORD_OP, A_LEAF, BOTH),
+    (b"__alignof", WORD_OP, A_LEAF, BOTH),
+    (b"__asm", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"__typeof__", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"__typeof", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"__signed__", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"__int128", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"__float128", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"_Float16", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"_Float32", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"_Float64", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"_Float128", STORAGE_TYPE, A_LEAF, BOTH),
+    (b"__try", CONTROL, A_LEAF, BOTH),
+    (b"__except", CONTROL, A_LEAF, BOTH),
+    (b"__finally", CONTROL, A_LEAF, BOTH),
+    (b"__leave", CONTROL, A_LEAF, BOTH),
     // C's values
     (b"__func__", LANGUAGE, A_LEAF, BOTH),
     (b"NULL", LANGUAGE, A_LEAF, BOTH),
+    (b"nullptr", LANGUAGE, A_LEAF, BOTH),
     (b"true", LANGUAGE, A_LEAF, BOTH),
     (b"false", LANGUAGE, A_LEAF, BOTH),
     (b"TRUE", LANGUAGE, A_LEAF, BOTH),
@@ -122,12 +183,16 @@ const KEYWORDS: [(&[u8], u16, u16, u8); 118] = [
     (b"__FILE__", SUPPORT_CONSTANT, A_LEAF, BOTH),
     (b"__FUNCTION__", SUPPORT_CONSTANT, A_LEAF, BOTH),
     (b"__LINE__", SUPPORT_CONSTANT, A_LEAF, BOTH),
+    (b"__DATE__", SUPPORT_CONSTANT, A_LEAF, BOTH),
+    (b"__TIME__", SUPPORT_CONSTANT, A_LEAF, BOTH),
+    (b"__COUNTER__", SUPPORT_CONSTANT, A_LEAF, BOTH),
+    (b"__PRETTY_FUNCTION__", SUPPORT_CONSTANT, A_LEAF, BOTH),
     (b"noErr", MAC_SUPPORT_CONSTANT, A_LEAF, BOTH),
     // C++'s own
     (b"class", STORAGE_TYPE, A_CLASS, CXX),
     (b"typename", MODIFIER, A_TYPENAME, CXX),
     (b"template", TEMPLATE_KW, A_TEMPLATE, CXX),
-    (b"concept", STORAGE_TYPE, A_LEAF, CXX),
+    (b"concept", STORAGE_TYPE, A_CONCEPT, CXX),
     (b"namespace", CONTROL, A_NAMESPACE, CXX),
     (b"using", CONTROL, A_USING, CXX),
     (b"new", CONTROL, A_LEAF, CXX),
@@ -140,12 +205,6 @@ const KEYWORDS: [(&[u8], u16, u16, u8); 118] = [
     (b"co_return", RETURN_KW, A_LEAF, CXX),
     (b"co_yield", RETURN_KW, A_LEAF, CXX),
     (b"this", VAR_LANGUAGE, A_LEAF, CXX),
-    (b"nullptr", LANGUAGE, A_LEAF, CXX),
-    (b"nullptr_t", STORAGE_TYPE, A_LEAF, CXX),
-    (b"wchar_t", STORAGE_TYPE, A_LEAF, CXX),
-    (b"char8_t", STORAGE_TYPE, A_LEAF, CXX),
-    (b"char16_t", STORAGE_TYPE, A_LEAF, CXX),
-    (b"char32_t", STORAGE_TYPE, A_LEAF, CXX),
     (b"public", MODIFIER, A_ACCESS, CXX),
     (b"private", MODIFIER, A_ACCESS, CXX),
     (b"protected", MODIFIER, A_ACCESS, CXX),
@@ -153,15 +212,12 @@ const KEYWORDS: [(&[u8], u16, u16, u8); 118] = [
     (b"explicit", MODIFIER, A_LEAF, CXX),
     (b"friend", MODIFIER, A_LEAF, CXX),
     (b"mutable", MODIFIER, A_LEAF, CXX),
-    (b"constexpr", MODIFIER, A_LEAF, CXX),
     (b"consteval", MODIFIER, A_LEAF, CXX),
     (b"constinit", MODIFIER, A_LEAF, CXX),
-    (b"thread_local", MODIFIER, A_LEAF, CXX),
     (b"override", MODIFIER, A_LEAF, CXX),
     (b"final", MODIFIER, A_LEAF, CXX),
     (b"export", MODIFIER, A_LEAF, CXX),
     (b"noexcept", MODIFIER, A_LEAF, CXX),
-    (b"alignas", MODIFIER, A_LEAF, CXX),
     (b"and", WORD_OP, A_LEAF, CXX),
     (b"and_eq", WORD_OP, A_LEAF, CXX),
     (b"or", WORD_OP, A_LEAF, CXX),
@@ -173,15 +229,15 @@ const KEYWORDS: [(&[u8], u16, u16, u8); 118] = [
     (b"bitand", WORD_OP, A_LEAF, CXX),
     (b"bitor", WORD_OP, A_LEAF, CXX),
     (b"compl", WORD_OP, A_LEAF, CXX),
-    (b"alignof", WORD_OP, A_LEAF, CXX),
     (b"typeid", WORD_OP, A_LEAF, CXX),
-    (b"static_assert", WORD_OP, A_LEAF, CXX),
     (b"decltype", STORAGE_TYPE, A_LEAF, CXX),
     (b"co_await", WORD_OP, A_LEAF, CXX),
     (b"const_cast", CAST_KW, A_CAST, CXX),
     (b"dynamic_cast", CAST_KW, A_CAST, CXX),
     (b"reinterpret_cast", CAST_KW, A_CAST, CXX),
     (b"static_cast", CAST_KW, A_CAST, CXX),
+    (b"module", CONTROL, A_MODULE, CXX),
+    (b"import", IMPORT_IMPORT, A_MODULE, CXX),
     // the raw string prefixes, plain but before a quote ([`A_LEAF`] with no leaf)
     (b"R", PLAIN, A_LEAF, CXX),
     (b"LR", PLAIN, A_LEAF, CXX),
@@ -295,7 +351,7 @@ const LIST: [&[u8]; N] = {
 pub(super) static WORDS: Words<2048, N, { text_len(&LIST) }> = Words::new(&LIST);
 
 /// The id of the first raw string prefix: an id from it to the last keyword is one.
-pub(super) const RAW_PREFIX: u16 = 114;
+pub(super) const RAW_PREFIX: u16 = 164;
 const _: () = assert!(
     KEYWORDS[RAW_PREFIX as usize - 1].0.len() == 1
         && KEYWORDS[RAW_PREFIX as usize - 1].0[0] == b'R'

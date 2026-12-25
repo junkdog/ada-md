@@ -214,6 +214,7 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         "entity.name.impl" => Some(Kind::Impl),
         // Zig's error sets the last
         "entity.name.type.alias"
+        | "entity.name.type.concept"
         | "entity.name.type.typedef"
         | "entity.name.type.using"
         | "entity.name.error.set" => Some(Kind::Type),
@@ -1240,6 +1241,50 @@ mod tests {
                 (2, "field", "b_"),
                 (2, "field", "n_"),
                 (2, "fn", "run"),
+            ])
+        );
+    }
+
+    /// Types behind an attribute or a path with what their bodies declare, a concept, a module's
+    /// name (X-232); a C header's prototypes in its `extern "C"`, its functions' types.
+    #[test]
+    fn c_and_cpp_types_behind_attributes() {
+        let text = "export module app.core;\nstruct alignas(16) Vec {\n  float x;\n  \
+                    void go();\n};\nclass API(1) Foo::Impl final : public Base {\npublic slots:\n  \
+                    void clicked();\n};\ntemplate <class T>\nconcept Num = true;\n";
+        assert_eq!(
+            names("cpp", text),
+            own(&[
+                (1, "mod", "app.core"),
+                (1, "struct", "Vec"),
+                (2, "field", "x"),
+                (2, "fn", "go"),
+                (1, "class", "Impl"),
+                (2, "fn", "clicked"),
+                (1, "type", "Num"),
+            ])
+        );
+        let text = "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint proto(int, size_t n);\n\
+                    typedef struct __attribute__((packed)) {\n    int a;\n} pk_t;\n\
+                    typedef void (*cb_t)(int *b);\n#ifdef __cplusplus\n}\n#endif\n";
+        assert_eq!(
+            names("c", text),
+            own(&[
+                (1, "fn", "proto"),
+                (1, "field", "a"),
+                (1, "type", "pk_t"),
+                (1, "type", "cb_t"),
+            ])
+        );
+        let text = "@interface Foo : NSObject\n@property (nonatomic, copy) NSString *title;\n\
+                    @property (copy) void (^done)(BOOL ok);\n- (void)run;\n@end\n";
+        assert_eq!(
+            names("objc", text),
+            own(&[
+                (1, "type", "Foo"),
+                (1, "field", "title"),
+                (1, "field", "done"),
+                (1, "fn", "run"),
             ])
         );
     }

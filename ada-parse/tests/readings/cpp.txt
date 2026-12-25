@@ -515,3 +515,153 @@
        "\"" string.quoted.double.c++ punctuation.definition.string.end.c++
        " " meta.preprocessor.c++
        "here" string.unquoted.c++
+  63 | export module foo.bar:part;
+       "export" storage.modifier.c++
+       "module" keyword.control.c++
+       "foo.bar:part" entity.name.namespace.c++
+       ";" punctuation.terminator.c++
+  64 | import <vector>;
+       "import" keyword.control.import.import.c++
+       "<" string.quoted.other.lt-gt.include.c++ punctuation.definition.string.begin.c++
+       "vector" string.quoted.other.lt-gt.include.c++
+       ">" string.quoted.other.lt-gt.include.c++ punctuation.definition.string.end.c++
+       ";" punctuation.terminator.c++
+  65 | export import std;
+       "export" storage.modifier.c++
+       "import" keyword.control.import.import.c++
+       ";" punctuation.terminator.c++
+  66 | template <class T> concept Num = std::is_arithmetic_v<T>;
+       "template" storage.type.template.c++
+       "<" punctuation.section.generic.begin.c++
+       "class" storage.type.c++
+       ">" punctuation.section.generic.end.c++
+       "concept" storage.type.c++
+       "Num" entity.name.type.concept.c++
+       "=" keyword.operator.assignment.c++
+       "::" punctuation.accessor.double-colon.c++
+       "<" punctuation.section.generic.begin.c++
+       ">" punctuation.section.generic.end.c++
+       ";" punctuation.terminator.c++
+  67 | struct alignas(16) [[nodiscard]] Vec { int x; void go(int, size_t n); };
+       "struct" storage.type.c++
+       "alignas" storage.modifier.c++
+       "(" punctuation.section.group.begin.c++
+       "16" constant.numeric.integer.decimal.c++
+       ")" punctuation.section.group.end.c++
+       "[[" punctuation.section.brackets.begin.c++
+       "]]" punctuation.section.brackets.end.c++
+       "Vec" entity.name.struct.c++
+       "{" punctuation.section.block.begin.c++
+       "int" storage.type.c++
+       "x" variable.other.member.declaration.c++
+       ";" punctuation.terminator.c++
+       "void" storage.type.c++
+       "go" entity.name.function.c++
+       "(" punctuation.section.group.begin.c++
+       "int" storage.type.c++
+       "," punctuation.separator.c++
+       "size_t" support.type.sys-types.c++
+       "n" variable.parameter.c++
+       ")" punctuation.section.group.end.c++
+       ";" punctuation.terminator.c++
+       "}" punctuation.section.block.end.c++
+       ";" punctuation.terminator.c++
+  68 | class EXPORT Foo::Impl final : public Base {
+       "class" storage.type.c++
+       "::" punctuation.accessor.double-colon.c++
+       "Impl" entity.name.class.c++
+       "final" storage.modifier.c++
+       ":" punctuation.separator.c++
+       "public" storage.modifier.c++
+       "{" punctuation.section.block.begin.c++
+  69 | public slots:
+       "public" storage.modifier.c++
+       "slots" storage.modifier.c++
+       ":" punctuation.section.class.c++
+  70 |   void clicked();
+       "void" storage.type.c++
+       "clicked" entity.name.function.c++
+       "(" punctuation.section.group.begin.c++
+       ")" punctuation.section.group.end.c++
+       ";" punctuation.terminator.c++
+  71 | signals:
+       "signals" storage.modifier.c++
+       ":" punctuation.section.class.c++
+  72 |   void changed(int v);
+       "void" storage.type.c++
+       "changed" entity.name.function.c++
+       "(" punctuation.section.group.begin.c++
+       "int" storage.type.c++
+       "v" variable.parameter.c++
+       ")" punctuation.section.group.end.c++
+       ";" punctuation.terminator.c++
+  73 | };
+       "}" punctuation.section.block.end.c++
+       ";" punctuation.terminator.c++
+  74 | template <> struct std::hash<Foo *> {
+       "template" storage.type.template.c++
+       "<" punctuation.section.generic.begin.c++
+       ">" punctuation.section.generic.end.c++
+       "struct" storage.type.c++
+       "::" punctuation.accessor.double-colon.c++
+       "hash" entity.name.struct.c++
+       "<" keyword.operator.comparison.c++
+       "*" keyword.operator.c++
+       ">" keyword.operator.comparison.c++
+       "{" punctuation.section.block.begin.c++
+  75 |   size_t seed = 0;
+       "size_t" support.type.sys-types.c++
+       "seed" variable.other.member.declaration.c++
+       "=" keyword.operator.assignment.c++
+       "0" constant.numeric.integer.decimal.c++
+       ";" punctuation.terminator.c++
+  76 | };
+       "}" punctuation.section.block.end.c++
+       ";" punctuation.terminator.c++
+  77 | enum struct K { A = 1 };
+       "enum struct" storage.type.c++
+       "K" entity.name.enum.c++
+       "{" punctuation.section.block.begin.c++
+       "=" keyword.operator.assignment.c++
+       "1" constant.numeric.integer.decimal.c++
+       "}" punctuation.section.block.end.c++
+       ";" punctuation.terminator.c++
+  78 | bool in = x < 0 || x > 9; auto t = 100ms + 10_km + 12qq;
+       "bool" storage.type.c++
+       "=" keyword.operator.assignment.c++
+       "<" keyword.operator.comparison.c++
+       "0" constant.numeric.integer.decimal.c++
+       "||" keyword.operator.c++
+       ">" keyword.operator.comparison.c++
+       "9" constant.numeric.integer.decimal.c++
+       ";" punctuation.terminator.c++
+       "auto" storage.type.c++
+       "=" keyword.operator.assignment.c++
+       "100" constant.numeric.integer.decimal.c++
+       "ms" constant.numeric.integer.decimal.c++ storage.type.numeric.c++
+       "+" keyword.operator.arithmetic.c++
+       "10" constant.numeric.integer.decimal.c++
+       "_km" constant.numeric.integer.decimal.c++ storage.type.numeric.c++
+       "+" keyword.operator.arithmetic.c++
+       "12" constant.numeric.integer.decimal.c++
+       "qq" constant.numeric.integer.decimal.c++ invalid.illegal.numeric.suffix.c++
+       ";" punctuation.terminator.c++
+  79 | #pragma message("https://example.org") // note
+       "#pragma" keyword.control.import.c++
+       " message(" meta.preprocessor.c++
+       "\"" string.quoted.double.c++ punctuation.definition.string.begin.c++
+       "https://example.org" string.quoted.double.c++
+       "\"" string.quoted.double.c++ punctuation.definition.string.end.c++
+       ") " meta.preprocessor.c++
+       "//" comment.line.double-slash.c++ punctuation.definition.comment.c++
+       " note" comment.line.double-slash.c++
+  80 | #if 0 || X
+       "#if" keyword.control.import.c++
+       " " meta.preprocessor.c++
+       "0" constant.numeric.integer.decimal.c++
+       " || X" meta.preprocessor.c++
+  81 | int on;
+       "int" storage.type.c++
+       ";" punctuation.terminator.c++
+  82 | #endif
+       "#endif" keyword.control.import.c++

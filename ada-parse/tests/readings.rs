@@ -1550,6 +1550,26 @@ fn cpp() {
         "#endif\n",
         "#pragma mark Section\n",
         "#error \"stop\" here\n",
+        "export module foo.bar:part;\n",
+        "import <vector>;\n",
+        "export import std;\n",
+        "template <class T> concept Num = std::is_arithmetic_v<T>;\n",
+        "struct alignas(16) [[nodiscard]] Vec { int x; void go(int, size_t n); };\n",
+        "class EXPORT Foo::Impl final : public Base {\n",
+        "public slots:\n",
+        "  void clicked();\n",
+        "signals:\n",
+        "  void changed(int v);\n",
+        "};\n",
+        "template <> struct std::hash<Foo *> {\n",
+        "  size_t seed = 0;\n",
+        "};\n",
+        "enum struct K { A = 1 };\n",
+        "bool in = x < 0 || x > 9; auto t = 100ms + 10_km + 12qq;\n",
+        "#pragma message(\"https://example.org\") // note\n",
+        "#if 0 || X\n",
+        "int on;\n",
+        "#endif\n",
     );
     readings("cpp", Lang::Cpp, text);
 }
@@ -1604,6 +1624,16 @@ fn c() {
         "#error \"stop\" here\n",
         "#define NAME \\\n",
         "          OTHER_NAME\n",
+        "\n",
+        "extern \"C\" {\n",
+        "int proto(int, const char *restrict s, size_t);\n",
+        "}\n",
+        "typedef struct __attribute__((packed)) { int a; } pk_t;\n",
+        "typedef void (*cb_t)(int *a);\n",
+        "typedef struct x X, *PX;\n",
+        "_Static_assert(sizeof(int) == 4, \"x\"); static _Noreturn void die(void);\n",
+        "constexpr _BitInt(3) k = 3wb; typeof(k) *p = nullptr;\n",
+        "struct S { enum kind k : 2; struct RECT r; };\n",
     );
     readings("c", Lang::C, text);
 }
@@ -1671,6 +1701,9 @@ fn objc() {
         "}\n",
         "@end\n",
         "NS_ASSUME_NONNULL_END\n",
+        "typedef NS_ENUM(NSInteger, Mode) { ModeA, ModeB };\n",
+        "@property (atomic) enum Mode mode; @property id<Runner> runner NS_AVAILABLE_IOS(7_0);\n",
+        "__weak __typeof(self) weakSelf = self;\n",
     );
     readings("objc", Lang::ObjC, text);
 }
