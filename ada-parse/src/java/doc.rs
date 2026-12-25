@@ -24,7 +24,8 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         if self.loop_at == (p, self.depth) {
             return None;
         }
-        if b[p] == b'*' && b.get(p + 1) == Some(&b'/') {
+        // a `///` line's `*/` ends nothing
+        if b[p] == b'*' && b.get(p + 1) == Some(&b'/') && self.doc == 0 {
             return Some(self.leave(p));
         }
         if p == 0 && self.tags > 0 && self.is_tag_line() {
@@ -58,10 +59,11 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         if let Some(r) = self.jd_withs(p) {
             return Some(r);
         }
-        // the prototype, but in `contents`, below the tags and in HTML's contexts
+        // the prototype, but in `contents` and below the tags. bat leaves HTML's contexts out too,
+        // so that `<a href=` at a line's end had the next line's `*` for its value and the URL's
+        // quote marked illegal (X-233)
         if p == 0
             && !matches!(top, JD_CONTENTS | JD_HOLD)
-            && top < H_TAG
             && let Some(e) = self.jd_star()
         {
             return Some(e);
@@ -242,7 +244,83 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         {
             return Some(r);
         }
+        if self.doc != 0
+            && matches!(c, b'`' | b'[')
+            && let Some(r) = self.doc_inline(p, c)
+        {
+            return Some(r);
+        }
         self.html(p, c)
+    }
+
+    /// A Markdown doc comment's line (JEP 467) at `p`, its `///`: Javadoc's text or a block tag,
+    /// which end with the line ([`Scan::end_doc`]). A fence's lines are code, the fence kept from
+    /// one to the next.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn doc_line(&mut self, p: usize) -> usize {
+        let b = self.b;
+        let text = p + 3;
+        self.put(p, text, JD_BEGIN);
+        self.doc = self.depth;
+        let q = skip_spaces(b, text);
+        let ticks = b[q..].starts_with(b"```");
+        if ticks || self.fence {
+            self.fence ^= ticks;
+            self.put(text, b.len(), W_JD | RAW);
+            return b.len();
+        }
+        self.put(text, q, W_JD);
+        if b.get(q) == Some(&b'@') {
+            self.push(q, JD_HOLD);
+            self.push(q, JD_TAGS);
+        } else {
+            self.push(q, JD_TEXT);
+        }
+        q
+    }
+
+    /// The end of a `///` line: its Javadoc closed.
+    #[cold]
+    pub(super) fn end_doc(&mut self) {
+        while self.depth > self.doc {
+            self.pop(self.b.len());
+        }
+        self.doc = 0;
+    }
+
+    /// Markdown's own in a `///` line, at `p`: a code span closed on the line, a link to a class
+    /// or a member (`[List]`, `[the text][String#length()]`).
+    fn doc_inline(&mut self, p: usize, c: u8) -> Option<usize> {
+        let b = self.b;
+        if c == b'`' {
+            let open = next_of(b, p, |c| c != b'`');
+            let mut q = open;
+            loop {
+                q = next_of(b, q, |c| c == b'`');
+                if q == b.len() {
+                    // no span: the run is text
+                    self.fill(open);
+                    return Some(open);
+                }
+                let e = next_of(b, q, |c| c != b'`');
+                if e - q == open - p {
+                    return Some(self.token(p, e - p, W_JD | RAW));
+                }
+                q = e;
+            }
+        }
+        if word_before(b, p) {
+            return None;
+        }
+        let mut e = self.reference(p + 1)?;
+        if b.get(e) == Some(&b'(') {
+            e = next_of(b, e, |c| c == b')') + 1;
+        }
+        (b.get(e) == Some(&b']')).then(|| {
+            self.fill(p + 1);
+            self.token(p + 1, e - p - 1, W_JD | LINK)
+        })
     }
 
     /// `javadoc-inline-tags` at `p`, a `{`.
@@ -374,7 +452,8 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             self.push(p, if custom { H_CUSTOM_NAME } else { H_OTHER_NAME });
             return Some(self.token(p, s - p, W_JD | TAG_OPEN));
         }
-        if rest.first() == Some(&b'>') {
+        // not `new ArrayList<>()`
+        if rest.first() == Some(&b'>') && !word_before(b, p) {
             return Some(self.token(p, 2, W_JD | INCOMPLETE));
         }
         None

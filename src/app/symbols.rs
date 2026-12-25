@@ -1517,6 +1517,33 @@ mod tests {
         );
     }
 
+    /// Java's records with what their bodies declare, not their components; sealed types; a
+    /// record declared in a method; methods without a class around them (Java 25).
+    #[test]
+    fn java_records_and_sealed_types() {
+        let text = "public sealed interface Shape\n    permits Circle, Square {\n    \
+                    record Circle(double r) implements Shape {\n        static int made;\n        \
+                    Circle {\n            made++;\n        }\n        double area() { return r; }\n    \
+                    }\n}\nnon-sealed class Square implements Shape {\n    void f() {\n        \
+                    record Pair(int a, int b) {}\n        int local = 1;\n    }\n    int side;\n}\n\
+                    void main() {\n}\n";
+        assert_eq!(
+            names("java", text),
+            own(&[
+                (1, "class", "Shape"),
+                (2, "class", "Circle"),
+                (3, "field", "made"),
+                (3, "fn", "Circle"),
+                (3, "fn", "area"),
+                (1, "class", "Square"),
+                (2, "fn", "f"),
+                (3, "class", "Pair"),
+                (2, "field", "side"),
+                (1, "fn", "main"),
+            ])
+        );
+    }
+
     /// Python's class attributes, a nested class's among them; a module's name, a method's
     /// local and an instance's `self.x` aren't listed (FEAT-035).
     #[test]

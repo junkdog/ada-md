@@ -331,8 +331,7 @@
        "d" variable.other.member.declaration.java
        "=" keyword.operator.assignment.java
        "'" string.quoted.single.java punctuation.definition.string.begin.java
-       "\\u" string.quoted.single.java constant.character.escape.java
-       "00e9" string.quoted.single.java
+       "\\u00e9" string.quoted.single.java constant.character.escape.java
        "'" string.quoted.single.java punctuation.definition.string.end.java
        ";" punctuation.terminator.java
        "String" support.class.java
@@ -517,18 +516,17 @@
        "break" keyword.control.flow.break.java
        ";" punctuation.terminator.java
        "case" keyword.control.conditional.case.java
-       "FOO" variable.parameter.java
+       "FOO" constant.other.java
        "->" storage.type.function.anonymous.java
        "g" variable.function.java
        "(" punctuation.section.parens.begin.java
        ")" punctuation.section.parens.end.java
        ";" punctuation.terminator.java
-       "default" storage.modifier.java
-       "-" keyword.operator.arithmetic.java
-       ">" keyword.operator.comparison.java
+       "default" keyword.control.conditional.default.java
+       "->" storage.type.function.anonymous.java
        "{" punctuation.section.block.begin.java
        "}" punctuation.section.block.end.java
-       "default" storage.modifier.java
+       "default" keyword.control.conditional.default.java
        ":" keyword.operator.ternary.java
        "continue" keyword.control.flow.continue.java
        ";" punctuation.terminator.java
@@ -701,7 +699,8 @@
   36 |     }
        "}" punctuation.section.block.end.java
   37 |     record P(int x, int y) implements I { }
-       "P" entity.name.function.constructor.java
+       "record" storage.type.java
+       "P" entity.name.class.java
        "(" punctuation.section.parens.begin.java
        "int" storage.type.primitive.java
        "x" variable.parameter.java
@@ -709,16 +708,280 @@
        "int" storage.type.primitive.java
        "y" variable.parameter.java
        ")" punctuation.section.parens.end.java
-       "I" support.class.java
+       "implements" keyword.declaration.implements.java
+       "I" entity.other.inherited-class.java
        "{" punctuation.section.block.begin.java
        "}" punctuation.section.block.end.java
   38 |     x = y %> z;
-       "%" keyword.operator.arithmetic.java
-       ">" keyword.operator.comparison.java
        ";" punctuation.terminator.java
   39 | }
-       "}" invalid.illegal.stray-brace-end
-  40 | /* block /* not nested */ /** doc */ /***/ /**/ // line /* with a block
+       "}" punctuation.section.block.end.java
+  40 | public sealed interface Shape<T> permits Circle, a.b.Square { record Circle(@N double r) implements Shape { Circle { } } }
+       "public" storage.modifier.java
+       "sealed" storage.modifier.java
+       "interface" storage.type.java
+       "Shape" entity.name.class.java
+       "<" punctuation.definition.generic.begin.java
+       "T" variable.parameter.type.java
+       ">" punctuation.definition.generic.end.java
+       "permits" keyword.declaration.permits.java
+       "Circle" support.class.java
+       "," punctuation.separator.comma.java
+       "a" support.type.package.java
+       "." punctuation.accessor.dot.java
+       "b" support.type.package.java
+       "." punctuation.accessor.dot.java
+       "Square" support.class.java
+       "{" punctuation.section.block.begin.java
+       "record" storage.type.java
+       "Circle" entity.name.class.java
+       "(" punctuation.section.parens.begin.java
+       "@" meta.annotation.java punctuation.definition.annotation.java
+       "N" meta.annotation.java variable.annotation.java
+       " " meta.annotation.java
+       "double" storage.type.primitive.java
+       "r" variable.parameter.java
+       ")" punctuation.section.parens.end.java
+       "implements" keyword.declaration.implements.java
+       "Shape" entity.other.inherited-class.java
+       "{" punctuation.section.block.begin.java
+       "Circle" entity.name.function.constructor.java
+       "{" punctuation.section.block.begin.java
+       "}" punctuation.section.block.end.java
+       "}" punctuation.section.block.end.java
+       "}" punctuation.section.block.end.java
+  41 | non-sealed abstract class Square extends Outer<A, B>.Inner { byte @N [] raw; void f(Outer<A>.Inner in, Object @N ... os) { } }
+       "non-sealed" storage.modifier.java
+       "abstract" storage.modifier.java
+       "class" storage.type.java
+       "Square" entity.name.class.java
+       "extends" keyword.declaration.extends.java
+       "Outer" entity.other.inherited-class.java
+       "<" punctuation.definition.generic.begin.java
+       "A" support.class.java
+       "," punctuation.separator.comma.java
+       "B" support.class.java
+       ">" punctuation.definition.generic.end.java
+       "." punctuation.accessor.dot.java
+       "Inner" entity.other.inherited-class.java
+       "{" punctuation.section.block.begin.java
+       "byte" storage.type.primitive.java
+       "@" meta.annotation.java punctuation.definition.annotation.java
+       "N" meta.annotation.java variable.annotation.java
+       "[]" storage.modifier.array.java
+       "raw" variable.other.member.declaration.java
+       ";" punctuation.terminator.java
+       "void" storage.type.void.java
+       "f" entity.name.function.java
+       "(" punctuation.section.parens.begin.java
+       "Outer" support.class.java
+       "<" punctuation.definition.generic.begin.java
+       "A" support.class.java
+       ">" punctuation.definition.generic.end.java
+       "." punctuation.accessor.dot.java
+       "Inner" support.class.java
+       "in" variable.parameter.java
+       "," punctuation.separator.comma.java
+       "Object" support.class.java
+       "@" meta.annotation.java punctuation.definition.annotation.java
+       "N" meta.annotation.java variable.annotation.java
+       "..." keyword.operator.variadic.java
+       "os" variable.parameter.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "}" punctuation.section.block.end.java
+       "}" punctuation.section.block.end.java
+  42 | class Modern { int f() { record Local(int a) { } enum E { ONE } var record = when(yield);
+       "class" storage.type.java
+       "Modern" entity.name.class.java
+       "{" punctuation.section.block.begin.java
+       "int" storage.type.primitive.java
+       "f" entity.name.function.java
+       "(" punctuation.section.parens.begin.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "record" storage.type.java
+       "Local" entity.name.class.java
+       "(" punctuation.section.parens.begin.java
+       "int" storage.type.primitive.java
+       "a" variable.parameter.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "}" punctuation.section.block.end.java
+       "enum" storage.type.java
+       "E" entity.name.class.java
+       "{" punctuation.section.block.begin.java
+       "ONE" constant.other.enum.java
+       "}" punctuation.section.block.end.java
+       "var" storage.type.var.java
+       "=" keyword.operator.assignment.java
+       "when" variable.function.java
+       "(" punctuation.section.parens.begin.java
+       ")" punctuation.section.parens.end.java
+       ";" punctuation.terminator.java
+  43 |         return switch (o) { case 1, 2 -> { yield 3; } case RED, Blue -> 4; case Circle c when c.r() > 1 -> 5; case null, default -> 6;
+       "return" keyword.control.flow.return.java
+       "switch" keyword.control.conditional.switch.java
+       "(" punctuation.section.parens.begin.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "case" keyword.control.conditional.case.java
+       "1" constant.numeric.integer.decimal.java
+       "," punctuation.separator.comma.java
+       "2" constant.numeric.integer.decimal.java
+       "->" storage.type.function.anonymous.java
+       "{" punctuation.section.block.begin.java
+       "yield" keyword.control.flow.yield.java
+       "3" constant.numeric.integer.decimal.java
+       ";" punctuation.terminator.java
+       "}" punctuation.section.block.end.java
+       "case" keyword.control.conditional.case.java
+       "RED" constant.other.java
+       "," punctuation.separator.comma.java
+       "Blue" constant.other.java
+       "->" storage.type.function.anonymous.java
+       "4" constant.numeric.integer.decimal.java
+       ";" punctuation.terminator.java
+       "case" keyword.control.conditional.case.java
+       "Circle" support.class.java
+       "c" variable.parameter.java
+       "when" keyword.control.conditional.when.java
+       "." punctuation.accessor.dot.java
+       "r" variable.function.java
+       "(" punctuation.section.parens.begin.java
+       ")" punctuation.section.parens.end.java
+       ">" keyword.operator.comparison.java
+       "1" constant.numeric.integer.decimal.java
+       "->" storage.type.function.anonymous.java
+       "5" constant.numeric.integer.decimal.java
+       ";" punctuation.terminator.java
+       "case" keyword.control.conditional.case.java
+       "null" constant.language.java
+       "," punctuation.separator.comma.java
+       "default" keyword.control.conditional.default.java
+       "->" storage.type.function.anonymous.java
+       "6" constant.numeric.integer.decimal.java
+       ";" punctuation.terminator.java
+  44 |             case Pair(var a, Pair(int b, _)) when (a > b) -> a; }; }
+       "case" keyword.control.conditional.case.java
+       "Pair" support.class.java
+       "(" punctuation.section.parens.begin.java
+       "var" storage.type.var.java
+       "a" variable.parameter.java
+       "," punctuation.separator.comma.java
+       "Pair" support.class.java
+       "(" punctuation.section.parens.begin.java
+       "int" storage.type.primitive.java
+       "b" variable.parameter.java
+       "," punctuation.separator.comma.java
+       "_" variable.parameter.java
+       "))" punctuation.section.parens.end.java
+       "when" keyword.control.conditional.when.java
+       "(" punctuation.section.parens.begin.java
+       "a" variable.parameter.java
+       "b" variable.parameter.java
+       ")" punctuation.section.parens.end.java
+       "->" storage.type.function.anonymous.java
+       ";" punctuation.terminator.java
+       "}" punctuation.section.block.end.java
+       ";" punctuation.terminator.java
+       "}" punctuation.section.block.end.java
+  45 |     void g() { if (o instanceof Pair(var a, _) && A < b) foo(switch (x) { default -> 1; }, c ? (y) -> y : z); t._1(); } }
+       "void" storage.type.void.java
+       "g" entity.name.function.java
+       "(" punctuation.section.parens.begin.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "if" keyword.control.conditional.if.java
+       "(" punctuation.section.parens.begin.java
+       "instanceof" keyword.operator.word.instanceof.java
+       "Pair" support.class.java
+       "(" punctuation.section.parens.begin.java
+       "var" storage.type.var.java
+       "a" variable.parameter.java
+       "," punctuation.separator.comma.java
+       "_" variable.parameter.java
+       ")" punctuation.section.parens.end.java
+       "&&" keyword.operator.logical.java
+       "A" support.class.java
+       "<" keyword.operator.comparison.java
+       ")" punctuation.section.parens.end.java
+       "foo" variable.function.java
+       "(" punctuation.section.parens.begin.java
+       "switch" keyword.control.conditional.switch.java
+       "(" punctuation.section.parens.begin.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "default" keyword.control.conditional.default.java
+       "->" storage.type.function.anonymous.java
+       "1" constant.numeric.integer.decimal.java
+       ";" punctuation.terminator.java
+       "}" punctuation.section.block.end.java
+       "," punctuation.separator.comma.java
+       "?" keyword.operator.ternary.java
+       "(" punctuation.section.parens.begin.java
+       "y" variable.parameter.java
+       ")" punctuation.section.parens.end.java
+       "->" storage.type.function.anonymous.java
+       ":" keyword.operator.ternary.java
+       ")" punctuation.section.parens.end.java
+       ";" punctuation.terminator.java
+       "." punctuation.accessor.dot.java
+       "_1" variable.function.java
+       "(" punctuation.section.parens.begin.java
+       ")" punctuation.section.parens.end.java
+       ";" punctuation.terminator.java
+       "}" punctuation.section.block.end.java
+       "}" punctuation.section.block.end.java
+  46 | import module java.base;
+       "import" keyword.control.import.java
+       "module" keyword.control.import.module.java
+       "java" support.type.package.java
+       "." punctuation.accessor.dot.java
+       "base" support.type.package.java
+       ";" punctuation.terminator.java
+  47 | /// Markdown `List<String>`, {@code x} and [text][Foo#bar(int)]
+       "///" comment.block.documentation.javadoc punctuation.definition.comment.begin.javadoc
+       " Markdown " comment.block.documentation.javadoc text.html.javadoc
+       "`List<String>`" comment.block.documentation.javadoc text.html.javadoc markup.raw.javadoc
+       ", " comment.block.documentation.javadoc text.html.javadoc
+       "{" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.begin.javadoc
+       "@" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc punctuation.definition.keyword.javadoc
+       "code" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "x" comment.block.documentation.javadoc text.html.javadoc markup.raw.javadoc
+       "}" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.end.javadoc
+       " and [" comment.block.documentation.javadoc text.html.javadoc
+       "text" comment.block.documentation.javadoc text.html.javadoc markup.underline.link.javadoc
+       "][" comment.block.documentation.javadoc text.html.javadoc
+       "Foo#bar(int)" comment.block.documentation.javadoc text.html.javadoc markup.underline.link.javadoc
+       "]" comment.block.documentation.javadoc text.html.javadoc
+  48 | /// @param args the arguments */ and on
+       "///" comment.block.documentation.javadoc punctuation.definition.comment.begin.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "@" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.param.javadoc punctuation.definition.keyword.javadoc
+       "param" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.param.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "args" comment.block.documentation.javadoc text.html.javadoc variable.parameter.javadoc
+       " the arguments */ and on" comment.block.documentation.javadoc text.html.javadoc
+  49 | void main(String[] args) { println("\u0041\101"); }
+       "void" storage.type.void.java
+       "main" entity.name.function.java
+       "(" punctuation.section.parens.begin.java
+       "String" support.class.java
+       "[]" storage.modifier.array.java
+       "args" variable.parameter.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "println" variable.function.java
+       "(" punctuation.section.parens.begin.java
+       "\"" string.quoted.double.java punctuation.definition.string.begin.java
+       "\\u0041\\101" string.quoted.double.java constant.character.escape.java
+       "\"" string.quoted.double.java punctuation.definition.string.end.java
+       ")" punctuation.section.parens.end.java
+       ";" punctuation.terminator.java
+       "}" punctuation.section.block.end.java
+  50 | /* block /* not nested */ /** doc */ /***/ /**/ // line /* with a block
        "/*" comment.block.java punctuation.definition.comment.java
        " block /* not nested " comment.block.java
        "*/" comment.block.java punctuation.definition.comment.java
@@ -730,7 +993,7 @@
        "/**/" comment.block.empty.java punctuation.definition.comment.java
        "//" comment.line.double-slash.java punctuation.definition.comment.java
        " line /* with a block" comment.line.double-slash.java
-  41 | module com.example.mod { requires transitive java.base; exports com.example.api to other.mod; provides a.Spi with a.Impl; }
+  51 | module com.example.mod { requires transitive java.base; exports com.example.api to other.mod; provides a.Spi with a.Impl; }
        "module" storage.type.java
        "com" entity.name.module.java
        "." entity.name.module.java punctuation.accessor.dot.java

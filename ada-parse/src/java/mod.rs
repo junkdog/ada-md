@@ -17,10 +17,17 @@
 //! ([`scopes`]).
 //!
 //! It colors as the grammar does, odd corners included: `@Override`'s line end and the
-//! next line's indentation are the annotation's; `default` is a modifier in a block, and
-//! `default ->` a lambda's parameter; a line comment ends at `%>`, which then empties the stack;
-//! an unknown block tag (`@hidden`) leaves the rest of its Javadoc plain to the next tag;
-//! `List<String>` in Javadoc is an HTML tag. **Not followed:** CSS and JavaScript in Javadoc's
+//! next line's indentation are the annotation's; an unknown block tag (`@hidden`) leaves the rest
+//! of its Javadoc plain to the next tag; `List<String>` in Javadoc is an HTML tag.
+//!
+//! **Java since the grammar's** (X-233), which it marks wrong or leaves plain: records, `sealed`
+//! types and their `permits`, a switch's arrows, patterns, guards and `yield`, `///` comments, a
+//! file's methods without a class, module imports, types declared in a block. `record`, `sealed`,
+//! `yield` and `when` stay names where Java has them so. A `(` starts a lambda's parameters where
+//! its own `)` comes before the `->`, and a `<` a type's arguments where they can be read as
+//! some. bat's rule for JSP, that `%>` ends a comment and the code around it, isn't followed.
+//!
+//! **Not followed** either: CSS and JavaScript in Javadoc's
 //! HTML (`<style>`, `<script>`, `style=`, `onclick=`), whose text is the comment's; past ASCII,
 //! the Unicode classes are `char`'s (`\p{L}` its alphabetic, `\w` its alphanumeric), and `\s`
 //! is ASCII's.
@@ -111,7 +118,7 @@ const METHOD_REF: u8 = 38;
 const RHS: u8 = 39;
 const FRAMES: u8 = 40;
 // bat's contexts, for the rare declarations' headers, with its prototype (comments, `goto`,
-// `const`, `%>`) as all those before `STRING`
+// `const`) as all those before `STRING`
 const CLASS_TYPE: u8 = 40;
 const CLASS_NAME: u8 = 41;
 const CLASS_EXTENDS: u8 = 42;
@@ -168,10 +175,11 @@ const IMPORT_AFTER: u8 = 85;
 const STATIC_IMPORT: u8 = 86;
 const STATIC_PATH: u8 = 87;
 const STATIC_AFTER: u8 = 88;
+/// A record's header past its name and type parameters: its components' `(`.
+const RECORD_HEAD: u8 = 89;
 const STRING: u8 = 94;
 const CHAR: u8 = 95;
 const COMMENT: u8 = 96;
-const LINE_COMMENT: u8 = 97;
 // Javadoc's, by bat's names where one is one of them
 /// `/** … */` around what follows (`#anon_main_0`).
 const JD_MAIN: u8 = 98;
@@ -502,6 +510,11 @@ leaves! {
     // own scope, the deepest, still wins), and ada's outline lists it as a field
     FIELD_NAME = "variable.other.member.declaration.java",
     FIELD_CONSTANT = "variable.other.member.declaration.java entity.name.constant.java",
+    // words since bat's grammar (X-233)
+    YIELD_KW = "keyword.control.flow.yield.java",
+    WHEN_KW = "keyword.control.conditional.when.java",
+    PERMITS_KW = "keyword.declaration.permits.java",
+    IMPORT_MODULE_KW = "keyword.control.import.module.java",
 }
 
 /// The scopes under `source.java` a kind carries, outermost first.
@@ -566,7 +579,6 @@ static CTX: [u16; 256] = {
     t[TEXT_BLOCK as usize] = TB;
     t[CHAR as usize] = SQ;
     t[COMMENT as usize] = BLOCK_TEXT;
-    t[LINE_COMMENT as usize] = LINE_TEXT;
     t[H_OTHER_NAME as usize] = W_JD | NAME_OTHER;
     t[H_CUSTOM_NAME as usize] = W_JD | NAME_CUSTOM;
     t[H_ATTR_NAME as usize] = W_ATTR;
@@ -722,6 +734,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             sql_end: usize::MAX,
             sql_nl: false,
             mark: usize::MAX,
+            label: false,
+            doc: 0,
+            fence: false,
+            refuted: false,
             k,
             out,
         }
@@ -746,11 +762,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.count_in(c);
         }
         self.depth = 1 + n;
-        self.mark = if state.flags() & MARKED != 0 {
-            0
-        } else {
-            usize::MAX
-        };
+        let flags = state.flags();
+        self.mark = if flags & MARKED != 0 { 0 } else { usize::MAX };
+        self.label = flags & LABEL != 0;
+        self.fence = flags & FENCE != 0;
     }
 
     /// What a line starts with, on a scan kept from the line before.
@@ -783,6 +798,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.refresh();
         self.run();
         self.fill(b.len());
+        if self.doc != 0 {
+            self.end_doc();
+        } else {
+            self.fence = false;
+        }
         let marked = self.mark != usize::MAX && sql::marker_holds(b, self.mark, b.len());
         self.mark = if marked { 0 } else { usize::MAX };
     }
@@ -798,14 +818,20 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// The state the scan's last line leaves.
     #[inline(always)]
     fn state(&self) -> State {
-        let flags = if self.mark != usize::MAX { MARKED } else { 0 };
-        State::keep(&self.stack, self.depth, flags)
+        let marked = if self.mark != usize::MAX { MARKED } else { 0 };
+        let label = if self.label { LABEL } else { 0 };
+        let fence = if self.fence { FENCE } else { 0 };
+        State::keep(&self.stack, self.depth, marked | label | fence)
     }
 }
 
 /// [`State::flags`]' bit: a SQL marker (`@Language("SQL")`, `// language=SQL`) waits for its
 /// string.
 const MARKED: u16 = 1;
+/// A `case`'s label goes on over the line's end ([`Scan::label`]).
+const LABEL: u16 = 2;
+/// The last line was a `///` one in a fence of code ([`Scan::fence`]).
+const FENCE: u16 = 4;
 
 struct Scan<'b, 'c, K: Sink> {
     b: &'b [u8],
@@ -852,6 +878,17 @@ struct Scan<'b, 'c, K: Sink> {
     /// `{` or `}` came between ([`sql::marker_holds`], checked there and at the line's end);
     /// `usize::MAX` for none.
     mark: usize,
+    /// In a `case`'s label, from the word to its `:` or `->`: a name before the arrow is a
+    /// constant or a pattern's variable there, no lambda's parameter.
+    label: bool,
+    /// On a `///` line (JEP 467), the depth of the stack under its Javadoc, which ends with the
+    /// line; 0 elsewhere.
+    doc: usize,
+    /// In a fence of code in `///` lines.
+    fence: bool,
+    /// Whether what [`Scan::args_inline`] last gave up on can't be a type's arguments, so its `<`
+    /// compares.
+    refuted: bool,
     /// Where the lexemes go, a line's spans or its runs by theme rule (X-074, X-068's sink).
     k: K,
     /// The spans' vector: the span API's, and where an embedded scan pushes its spans for the
@@ -1175,6 +1212,37 @@ fn type_name(b: &[u8], p: usize) -> Option<usize> {
     is_upper(b, p).then(|| ident_end(b, next(b, p)))
 }
 
+/// Whether a record's declaration starts at `p`: `record`, a name, then its components' `(`, its
+/// type parameters' `<` or the line's end. Elsewhere `record` is a name, as in Java.
+fn record_at(b: &[u8], p: usize) -> bool {
+    if !crate::has_at(b, p, b"record") {
+        return false;
+    }
+    let q = skip_spaces(b, p + 6);
+    q > p + 6
+        && ident(b, q).is_some_and(|e| matches!(b.get(skip_spaces(b, e)), None | Some(b'(' | b'<')))
+}
+
+/// Where the escape at `p`, a `\` with a byte after it, ends: `\u` (any number of `u`s) and its
+/// four digits, an octal one of up to three (`\377`), else the character after the `\`.
+fn escape_end(b: &[u8], p: usize) -> usize {
+    let c = b[p + 1];
+    match c {
+        b'u' => {
+            let q = next_of(b, p + 1, |c| c != b'u');
+            if b.len() >= q + 4 && b[q..q + 4].iter().all(u8::is_ascii_hexdigit) {
+                return q + 4;
+            }
+        }
+        b'0'..=b'7' => {
+            let max = if c < b'4' { 3 } else { 2 };
+            return next_of(b, p + 1, |c| !matches!(c, b'0'..=b'7')).min(p + 1 + max);
+        }
+        _ => {}
+    }
+    next(b, p + 1)
+}
+
 /// Where the first byte from `from` that `stop` takes is, or the end.
 fn next_of(b: &[u8], from: usize, stop: impl Fn(u8) -> bool) -> usize {
     b.get(from..)
@@ -1317,7 +1385,7 @@ fn lookup(w: &[u8]) -> Word {
 
 crate::strs!(static MODIFIERS = bytes MODIFIER_LIST);
 /// The modifiers, in `(?:public|private|…)` without `\b`.
-const MODIFIER_LIST: [&[u8]; 12] = [
+const MODIFIER_LIST: [&[u8]; 14] = [
     b"public",
     b"private",
     b"protected",
@@ -1330,6 +1398,8 @@ const MODIFIER_LIST: [&[u8]; 12] = [
     b"transient",
     b"default",
     b"volatile",
+    b"sealed",
+    b"non-sealed",
 ];
 
 /// A number's parts, each bytes `s..e` of a leaf, the rest the number's base leaf.
@@ -1671,7 +1741,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             STRING | STRING_RE | TEXT_BLOCK => find_any(b, p + 1, *b"\"\\"),
             CHAR => find_any(b, p + 1, *b"'\\"),
             COMMENT | JD_MAIN | JD_HOLD => find_any(b, p + 1, *b"*"),
-            LINE_COMMENT => find_any(b, p + 1, *b"%"),
+            JD_TEXT | JD_TAG if self.doc != 0 => find_any(b, p + 1, *b"{<&}`["),
             JD_TEXT | JD_TAG | JD_LABEL => find_any(b, p + 1, *b"*{<&}"),
             JD_INLINE => find_any(b, p + 1, *b"*}"),
             H_DQ => find_any(b, p + 1, *b"\"&*"),
@@ -1693,7 +1763,9 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     }
 
     /// The first pattern of the top context, one of bat's, that matches at `p`, applied: where
-    /// the scan goes on, or `None` when none does.
+    /// the scan goes on, or `None` when none does. In [`Scan::run`]'s loop with [`Scan::module`]: a
+    /// call each cost ada 2.3% of Java's instructions (X-233).
+    #[inline(always)]
     fn at(&mut self, p: usize) -> Option<usize> {
         let b = self.b;
         let top = self.top();
@@ -1702,7 +1774,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         }
         let c = b[p];
         if top < STRING
-            && matches!(c, b'/' | b'g' | b'c' | b'%')
+            && matches!(c, b'/' | b'g' | b'c')
             && let Some(r) = self.prototype(p, c)
         {
             return Some(r);
@@ -1734,6 +1806,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             GENERIC_ARG => match c {
                 b'?' => Some(self.open(p, 1, GENERIC_BOUNDS, WILDCARD)),
                 b',' => Some(self.token(p, 1, COMMA)),
+                b'@' => self.arg_annotation(p),
                 _ => self
                     .generic_end(p, c)
                     .or_else(|| self.object_and_array_types(p)),
@@ -1761,6 +1834,9 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 _ => self.any_pop(p),
             },
             GENERIC_PARAM => {
+                if c == b'@' {
+                    return self.arg_annotation(p);
+                }
                 if boundary(b, p)
                     && let Some(e) = ident(b, p)
                     && let Some(e) = back_to(b, next(b, p), e, |_| true)
@@ -1776,13 +1852,18 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 .or_else(|| self.obj_array_type(p)),
             OBJ_ARRAY_TYPE => self.obj_array_type(p),
             AFTER_OBJ_ARRAY => match c {
-                b'<' => Some(self.shift(p, &[ARRAY_BRACKETS, GENERIC_INVOCATION])),
+                b'<' => Some(self.shift(p, &[AFTER_OBJ_ARRAY, GENERIC_INVOCATION])),
                 b'.' if b.get(p + 1) != Some(&b'.') => {
                     Some(self.then(p, 1, &[OBJ_ARRAY_TYPE], DOT))
                 }
                 _ => self.array_brackets(p, c),
             },
             TYPE_REF => {
+                if c == b'@'
+                    && let Some(e) = self.arg_annotation(p)
+                {
+                    return Some(e);
+                }
                 if package_ahead(b, p) {
                     return Some(self.shift(p, &[TYPE_REF_PATH]));
                 }
@@ -1793,7 +1874,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 .or_else(|| self.type_ref_name(p)),
             TYPE_REF_NAME => self.type_ref_name(p),
             AFTER_TYPE_REF => match c {
-                b'<' => Some(self.shift(p, &[GENERIC_INVOCATION])),
+                b'<' => Some(self.shift(p, &[AFTER_TYPE_REF, GENERIC_INVOCATION])),
                 b'.' => Some(self.then(p, 1, &[TYPE_REF_NAME], DOT)),
                 _ => self.any_pop(p),
             },
@@ -1801,6 +1882,21 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 if self.word_kind(p) == Word::Modifier {
                     let e = word_end(b, p);
                     return Some(self.token(p, e - p, MODIFIER));
+                }
+                for w in [&b"sealed"[..], b"non-sealed"] {
+                    if crate::has_at(b, p, w) && boundary(b, p + w.len()) {
+                        return Some(self.token(p, w.len(), MODIFIER));
+                    }
+                }
+                if record_at(b, p) {
+                    let cs = [
+                        CLASS_BLOCK,
+                        CLASS_EXTENDS,
+                        RECORD_HEAD,
+                        GENERIC_DECL,
+                        CLASS_NAME,
+                    ];
+                    return Some(self.then(p, 6, &cs, STORAGE_TYPE));
                 }
                 for (kw, cs) in [
                     (&b"class"[..], CLASS_BLOCK),
@@ -1843,8 +1939,18 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                         return Some(e);
                     }
                 }
+                if self.is_word_at(p, b"permits") {
+                    self.put(p, p + 7, PERMITS_KW);
+                    self.push(p + 7, THROWS_LIST);
+                    self.push(p + 7, TYPE_REF);
+                    return Some(p + 7);
+                }
                 self.any_pop(p)
             }
+            RECORD_HEAD => match c {
+                b'(' => Some(self.then(p, 1, &[METHOD_PARAMS], PAREN_BEGIN)),
+                _ => self.any_pop(p),
+            },
             CLASS_SUPERS | PROVIDES_LIST | THROWS_LIST => match c {
                 b',' => {
                     let to = if top == CLASS_SUPERS {
@@ -1857,6 +1963,11 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 _ => self.any_pop(p),
             },
             INHERITED_REF => {
+                if c == b'@'
+                    && let Some(e) = self.arg_annotation(p)
+                {
+                    return Some(e);
+                }
                 if package_ahead(b, p) {
                     return Some(self.shift(p, &[INHERITED_PATH]));
                 }
@@ -1872,8 +1983,9 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 self.inherited_name(p)
             }
             INHERITED_NAME => self.inherited_name(p),
+            // the arguments, then maybe a `.` (`Outer<A, B>.Inner`)
             AFTER_INHERITED => match c {
-                b'<' => Some(self.shift(p, &[GENERIC_INVOCATION])),
+                b'<' => Some(self.shift(p, &[AFTER_INHERITED, GENERIC_INVOCATION])),
                 b'.' => Some(self.then(p, 1, &[INHERITED_NAME], DOT)),
                 _ => self.any_pop(p),
             },
@@ -1910,14 +2022,13 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 }
                 // `\\.`
                 (c == b'\\' && p + 1 < b.len()).then(|| {
-                    let e = next(b, p + 1);
+                    let e = escape_end(b, p);
                     self.token(p, e - p, escape)
                 })
             }
             COMMENT => {
                 (c == b'*' && b.get(p + 1) == Some(&b'/')).then(|| self.close(p, 2, BLOCK_MARK))
             }
-            LINE_COMMENT => (c == b'%' && b.get(p + 1) == Some(&b'>')).then(|| self.leave(p)),
             _ => self.module(p, c, top),
         }
     }
@@ -1926,9 +2037,10 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     fn eol(&mut self, top: u8) -> Option<usize> {
         let n = self.b.len();
         match top {
-            STRING | STRING_RE | CHAR | LINE_COMMENT | DOTTED_NS | DOTTED_MODULE | DOTTED_PKG
-            | DOTTED_SMOD | JD_REF_AFTER | JD_IREF_AFTER | H_OTHER_NAME | H_CUSTOM_NAME
-            | H_ATTR_NAME | H_UNQ => Some(self.leave(n)),
+            STRING | STRING_RE | CHAR | DOTTED_NS | DOTTED_MODULE | DOTTED_PKG | DOTTED_SMOD
+            | JD_REF_AFTER | JD_IREF_AFTER | H_OTHER_NAME | H_CUSTOM_NAME | H_ATTR_NAME | H_UNQ => {
+                Some(self.leave(n))
+            }
             SQL_DQ..=SQL_DQ_LAST => Some(self.leave(n)),
             JD_CONTENTS => Some(self.enter(n, &[JD_TEXT])),
             JD_LINK_LABEL => Some(self.shift(n, &[JD_LABEL])),
@@ -1948,7 +2060,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             return Some(self.close(p, 1, DQ_END));
         }
         if c == b'\\' && p + 1 < b.len() && b[p + 1] != b'\\' {
-            let e = next(b, p + 1);
+            let e = escape_end(b, p);
             return Some(self.token(p, e - p, DQ_ESCAPE));
         }
         let host = regex::Embed {
@@ -2014,7 +2126,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     /// A text block's escape at `p`: `\\.`, or a `\\` that ends its line (which joins the next).
     fn tb_escape(&mut self, p: usize) -> usize {
         let e = if p + 1 < self.b.len() {
-            next(self.b, p + 1)
+            escape_end(self.b, p)
         } else {
             p + 1
         };
@@ -2031,7 +2143,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             b'"' if b[p..].starts_with(b"\"\"\"") => return Some(self.close(p, 3, TB_END)),
             b'\\' if tb => return Some(self.tb_escape(p)),
             b'\\' if p + 1 < b.len() => {
-                let e = next(b, p + 1);
+                let e = escape_end(b, p);
                 return Some(self.token(p, e - p, DQ_ESCAPE));
             }
             _ => {}
@@ -2090,17 +2202,13 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         }
     }
 
-    /// The prototype: comments, `goto` and `const`, `%>`.
+    /// The prototype: comments, `goto` and `const`.
     fn prototype(&mut self, p: usize, c: u8) -> Option<usize> {
-        let b = self.b;
         match c {
             b'/' => self.comment(p),
             b'g' | b'c' if self.word_kind(p) == Word::Illegal => {
                 Some(self.token(p, 4 + usize::from(c == b'c'), ILLEGAL_KEYWORD))
             }
-            // each context pops, down to the top level, where syntect's guard against a loop
-            // leaves the `%` to the patterns after
-            b'%' if b.get(p + 1) == Some(&b'>') && self.depth > 1 => Some(self.leave(p)),
             _ => None,
         }
     }
@@ -2129,10 +2237,19 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 Some(self.open(p, 2, COMMENT, BLOCK_MARK))
             }
             Some(b'/') => {
+                // a Markdown doc comment's line (JEP 467), not a rule of slashes
+                if b.get(p + 2) == Some(&b'/')
+                    && b.get(p + 3) != Some(&b'/')
+                    && skip_spaces(b, 0) == p
+                {
+                    return Some(self.doc_line(p));
+                }
                 if sql::marker_comment(b, p + 2) {
                     self.mark = b.len();
                 }
-                Some(self.open(p, 2, LINE_COMMENT, LINE_MARK))
+                self.put(p, p + 2, LINE_MARK);
+                self.put(p + 2, b.len(), LINE_TEXT);
+                Some(b.len())
             }
             _ => None,
         }
@@ -2157,7 +2274,18 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         // the first bytes of the keywords and the modifiers
         if !matches!(
             b[p],
-            b'c' | b'i' | b'@' | b'e' | b'p' | b's' | b'f' | b'n' | b'a' | b't' | b'd' | b'v'
+            b'c' | b'i'
+                | b'@'
+                | b'e'
+                | b'p'
+                | b's'
+                | b'f'
+                | b'n'
+                | b'a'
+                | b't'
+                | b'd'
+                | b'v'
+                | b'r'
         ) {
             return false;
         }
@@ -2171,6 +2299,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             if [&b"class"[..], b"interface", b"@interface", b"enum"]
                 .iter()
                 .any(|kw| b[q..].starts_with(kw) && boundary(b, q + kw.len()))
+                || (b[q..].starts_with(b"r") && record_at(b, q))
             {
                 break true;
             }
@@ -2307,7 +2436,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     }
 
     /// A context pushed at `e` whose patterns start only at one of `stops` or the prototype's
-    /// (`/`, `%`, `goto`, `const`), else `any_POP`: where it would pop, the first byte past `e`'s
+    /// (`/`, `goto`, `const`), else `any_POP`: where it would pop, the first byte past `e`'s
     /// blanks on the line, if it would there. The caller then skips the push and goes on from
     /// that byte in its own context: the blanks are both contexts' text, and no lookahead's loop
     /// guard can be past `e`.
@@ -2316,7 +2445,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         let r = skip_spaces(b, e);
         let &c = b.get(r)?;
         // near the stack's limit a push drops the bottom context: no shortcut there
-        if self.depth + 4 >= MAX || stops.contains(&c) || matches!(c, b'/' | b'%') {
+        if self.depth + 4 >= MAX || stops.contains(&c) || c == b'/' {
             return None;
         }
         if matches!(c, b'g' | b'c') && self.word_kind(r) == Word::Illegal {
@@ -2370,7 +2499,36 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             }
             last
         });
-        last.is_some_and(|q| q > p)
+        last.is_some_and(|q| q > p) && self.params_at(p)
+    }
+
+    /// Whether the `(` at `p` closes before a `->`: a lambda's parameters. bat takes any `(` with a
+    /// `) ->` later on the line, so `(a ? (x) -> b : c)` lost its `)` to the lambda (X-233). Nothing
+    /// in parameters opens parentheses but an annotation, so a `(` elsewhere ends the search, and
+    /// nested ones aren't read again and again.
+    fn params_at(&self, p: usize) -> bool {
+        let b = self.b;
+        let mut q = p + 1;
+        // the `@` of the last annotation, whose arguments may follow
+        let mut at = false;
+        while let Some(&c) = b.get(q) {
+            match c {
+                b')' => {
+                    let r = skip_spaces(b, q + 1);
+                    return b.get(r) == Some(&b'-') && b.get(r + 1) == Some(&b'>');
+                }
+                b'(' if at && q - p < 512 => {
+                    at = false;
+                    q = next_of(b, q, |c| c == b')');
+                }
+                b'(' | b'{' | b'}' | b';' | b'"' | b'\'' | b'=' => return false,
+                b'@' => at = true,
+                b',' => at = false,
+                _ => {}
+            }
+            q += 1;
+        }
+        false
     }
 
     /// The numbers of `constants-and-special-vars` at `p`, in their order: a hexadecimal
@@ -2560,6 +2718,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     }
 
     /// `module-info.java`'s contexts, and the imports' and the package's.
+    #[inline(always)]
     fn module(&mut self, p: usize, c: u8, top: u8) -> Option<usize> {
         let b = self.b;
         match top {
@@ -2653,6 +2812,10 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             IMPORT_BODY => {
                 if self.is_word_at(p, b"static") {
                     return Some(self.then(p, 6, &[STATIC_IMPORT], STATIC_KW));
+                }
+                // `import module java.base;`; a package may be named `module`
+                if self.is_word_at(p, b"module") && is_ident_start(b, skip_spaces(b, p + 6)) {
+                    return Some(self.token(p, 6, IMPORT_MODULE_KW));
                 }
                 self.import_head(p, IMPORT_PATH)
             }
@@ -2865,6 +3028,278 @@ mod tests {
         has(&l, "run", "entity.name.function.java");
         has(&l, "D", "entity.name.function.constructor.java");
         has(&l, "int", "storage.type.primitive.java");
+    }
+
+    /// Records: the components parameters, the body a class's, the compact constructor; and
+    /// `record` where it is a name.
+    #[test]
+    fn records() {
+        let l = [
+            "public record Range<T extends Number>(@NotNull T lo, int... hi) implements Foo {",
+            "    static final int MAX = 3;",
+            "    Range {",
+            "        check(lo);",
+            "    }",
+            "    record Empty() {}",
+            "    int size() { return 1; }",
+            "    int record;",
+            "}",
+            "class A { void f() { record Local(String s) {} record = 3; record.go(record); } }",
+        ];
+        has(&l, "record", "storage.type.java");
+        for name in ["Range", "Empty", "Local"] {
+            has(&l, name, "entity.name.class.java");
+        }
+        for name in ["lo", "hi", "s"] {
+            has(&l, name, "variable.parameter.java");
+        }
+        has(&l, "Foo", "entity.other.inherited-class.java");
+        has(&l, "Range", "entity.name.function.constructor.java");
+        has(&l, "size", "entity.name.function.java");
+        has(&l, "record", "variable.other.member.declaration.java");
+        let words = of(&l)
+            .iter()
+            .filter(|(t, s)| t == "record" && s == "storage.type.java")
+            .count();
+        assert_eq!(words, 3);
+    }
+
+    #[test]
+    fn sealed_types() {
+        const MODIFIER: &str = "storage.modifier.java";
+        let l = [
+            "public sealed interface Shape permits Circle, a.b.Square {}",
+            "non-sealed class Square extends Outer<A, B>.Inner implements Shape {}",
+            "public sealed",
+            "    abstract class Late {",
+            "    private static non-sealed class In {}",
+            "    int sealed = non - sealed;",
+            "}",
+        ];
+        has(&l, "sealed", MODIFIER);
+        has(&l, "non-sealed", MODIFIER);
+        has(&l, "permits", "keyword.declaration.permits.java");
+        has(&l, "Circle", "support.class.java");
+        has(&l, "Inner", "entity.other.inherited-class.java");
+        for name in ["Shape", "Square", "Late", "In"] {
+            has(&l, name, "entity.name.class.java");
+        }
+        has(&l, "sealed", "variable.other.member.declaration.java");
+    }
+
+    /// A switch's arrows, its labels' constants, patterns and guards, `yield`; the same words as
+    /// names.
+    #[test]
+    fn switches() {
+        const ARROW: &str = "storage.type.function.anonymous.java";
+        const PARAMETER: &str = "variable.parameter.java";
+        let l = [
+            "class A { int f() { return switch (x) {",
+            "  case 3 -> 1;",
+            "  case FOO, Bar -> { yield 2; }",
+            "  case Circle c when c.r() > 3 -> 4;",
+            "  case Point(int px, Pair(var py, _)) -> px;",
+            "  case",
+            "    BAZ -> 5;",
+            "  case null, default -> x;",
+            "}; }",
+            "void g() { yield = when(a).then(b); foo(switch (q) { case Red: h(y -> y); }); } }",
+        ];
+        let got = of(&l);
+        let count =
+            |text: &str, scopes: &str| got.iter().filter(|(t, s)| t == text && s == scopes).count();
+        assert_eq!(count("->", ARROW), 7);
+        for name in ["FOO", "Bar", "BAZ", "Red"] {
+            has(&l, name, "constant.other.java");
+        }
+        for name in ["c", "px", "py", "_", "y"] {
+            has(&l, name, PARAMETER);
+        }
+        for name in ["Circle", "Point", "Pair"] {
+            has(&l, name, "support.class.java");
+        }
+        assert_eq!(count("yield", "keyword.control.flow.yield.java"), 1);
+        assert_eq!(count("when", "keyword.control.conditional.when.java"), 1);
+        has(&l, "when", "variable.function.java");
+        has(&l, "default", "keyword.control.conditional.default.java");
+        has(&l, "{", "punctuation.section.block.begin.java");
+    }
+
+    /// A lambda in parentheses that go on after it, and one whose parameters close on a later line.
+    #[test]
+    fn lambdas_in_parentheses() {
+        let l = [
+            "class A { Object o = (c ? (x) -> a(x) : (y) -> b);",
+            "  void f() { if (d.on()) d.log(() -> \"s\"); given((h).g(any())).will((T) () -> 1);",
+            "    foo((String s,",
+            "      int i) -> {",
+            "        bar(); });",
+            "} }",
+        ];
+        for name in ["x", "y"] {
+            has(&l, name, "variable.parameter.java");
+        }
+        for name in ["on", "g", "bar"] {
+            has(&l, name, "variable.function.java");
+        }
+        has(&l, "->", "storage.type.function.anonymous.java");
+    }
+
+    /// Valid code that bat's grammar marks `invalid`: none is here; what's broken still is.
+    #[test]
+    fn valid_code_is_not_illegal() {
+        let l = [
+            "/** See <a href=",
+            " * \"https://example.com\">it</a>, new ArrayList<>(). */",
+            "class A<@N T extends @N Object> extends @N B {",
+            "  Outer<A, B>.Inner in; byte @Nullable [] raw; List<@N String> l;",
+            "  void f(Outer<A, B>.Inner a, Object @N [] b, String @N ... c, Map<A,",
+            "      B>.Entry d) {",
+            "    boolean t = A < B; if (A < b && c > D) return; if (N <= 3) return;",
+            "    x = t._1 + p._2(); y = new int[n = 3]; z = new @N Object[] { 1 };",
+            "    foo(switch (x) { default -> 1; }, bar(1,",
+            "        2)); // <% %>",
+            "    s = switch (x) {",
+            "      case A a -> { }",
+            "      case B b -> { }",
+            "    };",
+            "  }",
+            "}",
+        ];
+        let got = of(&l);
+        let bad: Vec<_> = got.iter().filter(|(_, s)| s.contains("illegal")).collect();
+        assert!(bad.is_empty(), "{bad:?}");
+        for name in ["in", "raw", "l"] {
+            has(&l, name, "variable.other.member.declaration.java");
+        }
+        for name in ["a", "b", "c", "d"] {
+            has(&l, name, "variable.parameter.java");
+        }
+        has(
+            &l,
+            "https://example.com",
+            "comment.block.documentation.javadoc text.html.javadoc string.quoted.double.html",
+        );
+        has(
+            &["class A { void f() { g(1; } }"],
+            ";",
+            "invalid.illegal.stray-terminator-end",
+        );
+    }
+
+    /// Whatever a form holds, the code after it reads as it does alone.
+    #[test]
+    fn what_follows_a_form_reads_as_alone() {
+        const AFTER: &str =
+            "@A(b = 1) final class X<T> extends Y { int x = f(1); void g(int z) {} } // it";
+        let alone = of(&[AFTER]);
+        for form in [
+            "record R(int a) {}",
+            "record R<T>(\n  int a,\n  int b\n) implements\n  B {\n}",
+            "sealed interface S\n  permits A,\n  B {}",
+            "class A { int[] a = new int[n = 3]; }",
+            "class A { void f() { switch (x) { case A a -> { } case B b -> { } default -> { } } } }",
+            "class A { void f() { foo(switch (x)\n { case 1 -> 2; }); } }",
+            "class A { Object[] o = { (L) t -> new X(), (L) t -> new X(), 1 }; }",
+            "class A { boolean f() { return A < b\n && c > d; } }",
+            "class A { // <% %>\n}",
+            "/// {@link Foo\n/// <a href=\"x\n/// ```\n/// List<String> \"\n/// ```",
+            "/// ```\n/// left open",
+            "/// @param <T> it */ x",
+            "void main() {\n}",
+        ] {
+            let lines: Vec<&str> = form.split('\n').chain([AFTER]).collect();
+            let got = of(&lines);
+            assert!(got.ends_with(&alone), "after {form:?}: {got:#?}");
+        }
+    }
+
+    /// A file without a class (Java 25) and a part of a class: methods are declared, calls aren't.
+    #[test]
+    fn methods_at_the_top_level() {
+        let l = [
+            "import module java.base;",
+            "void main() { println(name()); }",
+            "java.util.List<String> names(int n) { return null; }",
+            "String name() { return \"\"; }",
+            "public Foo(int size) {",
+            "}",
+            "Foo.bar(x); int y = baz(1);",
+        ];
+        has(&l, "module", "keyword.control.import.module.java");
+        has(&l, "void", "storage.type.void.java");
+        for name in ["main", "names", "name"] {
+            has(&l, name, "entity.name.function.java");
+        }
+        has(&l, "Foo", "entity.name.function.constructor.java");
+        for name in ["n", "size"] {
+            has(&l, name, "variable.parameter.java");
+        }
+        for name in ["println", "bar", "baz"] {
+            has(&l, name, "variable.function.java");
+        }
+    }
+
+    #[test]
+    fn markdown_doc_comments() {
+        const DOC: &str = "comment.block.documentation.javadoc text.html.javadoc";
+        let l = [
+            "/// The `List<String>` of {@code x} and [Foo#bar(int)].",
+            "/// ```",
+            "/// Map<A> m;",
+            "/// ```",
+            "/// @param n it",
+            "class A {} /// not one",
+            "//// nor this",
+        ];
+        has(
+            &l,
+            "///",
+            "comment.block.documentation.javadoc punctuation.definition.comment.begin.javadoc",
+        );
+        for code in ["`List<String>`", "x", " Map<A> m;"] {
+            has(&l, code, &format!("{DOC} markup.raw.javadoc"));
+        }
+        has(
+            &l,
+            "Foo#bar(int)",
+            &format!("{DOC} markup.underline.link.javadoc"),
+        );
+        has(&l, "n", &format!("{DOC} variable.parameter.javadoc"));
+        has(&l, "/ not one", "comment.line.double-slash.java");
+        has(&l, "// nor this", "comment.line.double-slash.java");
+    }
+
+    #[test]
+    fn escapes() {
+        let l = [r#"class A { char c = '\u0027', d = '\101'; String s = "\uu00e9A\478\t"; }"#];
+        for (text, quotes) in [
+            (r"\u0027", "single"),
+            (r"\101", "single"),
+            (r"\uu00e9", "double"),
+            (r"\47", "double"),
+            (r"\t", "double"),
+        ] {
+            let scopes = format!("string.quoted.{quotes}.java constant.character.escape.java");
+            has(&l, text, &scopes);
+        }
+    }
+
+    /// Lines of one form over and over take time in proportion to their length.
+    #[test]
+    fn long_lines_stay_linear() {
+        for form in [
+            "(", "(a, ", "(@A(", "A<", "A<b.", "((x) -> ", "case A, ", "@A.b ", "/// `", "sealed ",
+            "record ", "A<@N ",
+        ] {
+            let (short, long) = (form.repeat(4_000), form.repeat(16_000));
+            let lex = |line: &str| {
+                let mut spans = Vec::new();
+                crate::lex(Lang::Java, line, &mut crate::State::default(), &mut spans);
+                std::hint::black_box(spans.len());
+            };
+            crate::tests::assert_linear(form, || lex(&short), || lex(&long));
+        }
     }
 
     #[test]

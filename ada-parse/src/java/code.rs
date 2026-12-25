@@ -36,8 +36,10 @@ const K_CONTROL: u8 = 10;
 const K_CLASS: u8 = 11;
 /// A word a frame asks for by its id.
 const K_OTHER: u8 = 12;
+/// A keyword only where Java reads it as one, else a name (X-233).
+const K_SOFT: u8 = 13;
 
-const N: usize = 59;
+const N: usize = 64;
 
 /// Every word the frames tell apart, its group, and a control keyword's leaf; its id is its
 /// index plus one.
@@ -101,6 +103,12 @@ const KEYWORDS: [(&[u8], u8, u16); N] = [
     (b"UUID", K_OTHER, 0),
     (b"URL", K_OTHER, 0),
     (b"URI", K_OTHER, 0),
+    (b"record", K_SOFT, 0),
+    (b"sealed", K_SOFT, 0),
+    // `non-sealed`
+    (b"non", K_SOFT, 0),
+    (b"yield", K_SOFT, 0),
+    (b"when", K_SOFT, 0),
 ];
 
 // The ids of the words the frames ask for by name.
@@ -113,6 +121,11 @@ const W_OPEN: u8 = 53;
 const W_THROWS: u8 = 54;
 const W_UUID: u8 = 57;
 const W_URI: u8 = 59;
+const W_RECORD: u8 = 60;
+const W_SEALED: u8 = 61;
+const W_NON: u8 = 62;
+const W_YIELD: u8 = 63;
+const W_WHEN: u8 = 64;
 
 const WORD_LIST: [&[u8]; N] = {
     let mut w: [&[u8]; N] = [b""; N];
@@ -176,6 +189,22 @@ fn wide_ident(c: char) -> bool {
     c.is_alphabetic() || c.is_numeric()
 }
 
+/// Whether the word that ends at `e` is `w`.
+fn ends_with_word(b: &[u8], e: usize, w: &[u8]) -> bool {
+    b[..e].ends_with(w) && !word_before(b, e - w.len())
+}
+
+/// The end of the annotation's name at `p`, an `@`: a path of names, no blanks in it.
+fn annotation_end(b: &[u8], p: usize) -> Option<usize> {
+    let mut e = ident(b, p + 1)?;
+    while b.get(e) == Some(&b'.')
+        && let Some(f) = ident(b, e + 1)
+    {
+        e = f;
+    }
+    Some(e)
+}
+
 /// Whether `top` is one of the frames here, not a context on bat's patterns.
 #[inline(always)]
 pub(super) fn is_frame(top: u8) -> bool {
@@ -226,6 +255,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 // `illegal-open-block`'s `\s?(?={)`: the last blank before `{` ends parentheses
                 if b.get(q) == Some(&b'{')
                     && matches!(top, PARENS | PARENS_SQL | CTOR_ARGS | DECL_PARENS_IN)
+                    && (top == DECL_PARENS_IN || !self.body_ahead(q))
                 {
                     p = self.close(q - 1, 1, STRAY_TERMINATOR);
                     continue;
@@ -245,18 +275,11 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     fn step(&mut self, p: usize, top: u8) -> usize {
         let b = self.b;
         let c = b[p];
-        // the prototype: comments, `goto` and `const`, `%>`
-        match c {
-            b'/' => {
-                if let Some(r) = self.comment(p) {
-                    return r;
-                }
-            }
-            b'%' if b.get(p + 1) == Some(&b'>') && self.depth > 1 => {
-                self.pop(p);
-                return p;
-            }
-            _ => {}
+        // the prototype: comments, `goto` and `const`
+        if c == b'/'
+            && let Some(r) = self.comment(p)
+        {
+            return r;
         }
         let k = BYTES[usize::from(c)];
         if (k & (clike::WORD | DOLLAR) != 0 && k & DIGIT == 0)
@@ -274,8 +297,12 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     fn word_step(&mut self, n: Name, top: u8) -> usize {
         match top {
             BLOCK | DECL_PARENS_IN => match n.group() {
+                // no declaration in a block has `default`: a switch's label
+                K_MODIFIER if n.id == W_DEFAULT => self.token(n.p, n.e - n.p, DEFAULT_KW),
                 K_MODIFIER => self.token(n.p, n.e - n.p, MODIFIER),
                 K_VAR => self.token(n.p, n.e - n.p, VAR),
+                // a local class, interface or enum
+                K_CLASS if top == BLOCK => self.enter(n.p, &[CLASS_TYPE]),
                 _ => self.code_word(n),
             },
             TOP => self.top_word(n),
@@ -357,6 +384,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                     return self.close(p, 1, PAREN_END);
                 }
                 b';' => return self.close(p, 1, STRAY_TERMINATOR),
+                b'{' if self.body_ahead(p) => return self.open(p, 1, BLOCK, BLOCK_BEGIN),
                 b'{' => return self.pop_at(p),
                 b',' if top == PARENS_SQL => {
                     self.stack[self.depth - 1] = PARENS;
@@ -407,9 +435,13 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 if matches!(c, b';' | b')' | b'}' | b',') {
                     return self.pop_at(p);
                 }
+                // `new int[size = n]`
+                if c == b']' && self.stack[self.depth - 2] == ARRAY_DEF_IN {
+                    return self.pop_at(p);
+                }
             }
             LAMBDA_BODY => {
-                if matches!(c, b')' | b'}' | b';') {
+                if matches!(c, b')' | b'}' | b';' | b',') {
                     return self.pop_at(p);
                 }
             }
@@ -498,7 +530,15 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                     None => self.pop_at(p),
                 };
             }
-            INSTANTIATION => return self.pop_at(p),
+            INSTANTIATION => {
+                // `new @Nullable Object[3]`
+                if c == b'@'
+                    && let Some(e) = self.arg_annotation(p)
+                {
+                    return e;
+                }
+                return self.pop_at(p);
+            }
             AFTER_NEW_TYPE => return self.after_new(p),
             METHOD_REF => return self.pop_at(p),
             DECL_PARENS | CATCH => {
@@ -551,11 +591,112 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 if self.class_ahead(p) {
                     return self.enter(p, &[CLASS_TYPE]);
                 }
-                return self.token(p, n.e - p, MODIFIER);
+                let q = skip_spaces(self.b, n.e);
+                let leaf = if n.id == W_DEFAULT && matches!(self.b.get(q), Some(b':' | b'-')) {
+                    DEFAULT_KW
+                } else {
+                    MODIFIER
+                };
+                self.put(p, n.e, leaf);
+                // a constructor's, in a part of a class
+                if type_name(self.b, q).is_some() && self.call_ahead(q) {
+                    return self.method(q);
+                }
+                return n.e;
+            }
+            K_VOID => {
+                self.put(p, n.e, VOID);
+                let q = skip_spaces(self.b, n.e);
+                return if self.call_ahead(q) {
+                    self.method(q)
+                } else {
+                    n.e
+                };
+            }
+            K_SOFT => {
+                if let Some(r) = self.soft_member(n) {
+                    return r;
+                }
             }
             _ => {}
         }
-        self.code_word(n)
+        let r = self.code_word(n);
+        // `Type name(` is a method's declaration (Java 25's files without a class, a part of a
+        // class in a diff or a fence); its type is a primitive, a class or a package's class
+        let typed = n.group() == K_PRIMITIVE || r > n.e || !self.b[p].is_ascii_lowercase();
+        if typed && self.top() == TOP && self.b[r - 1] != b'.' {
+            let q = skip_spaces(self.b, r);
+            if self.call_ahead(q) {
+                return self.method(q);
+            }
+        }
+        r
+    }
+
+    /// A method's declaration from its name at `q`, which `(` follows.
+    fn method(&mut self, q: usize) -> usize {
+        self.push(q, METHOD);
+        self.method_name(q).unwrap_or(q)
+    }
+
+    /// `record`, `sealed` and `non-sealed` at `n` where a member or a type may start: a type's
+    /// declaration, a modifier before one on a later line; `None` for a name.
+    #[cold]
+    #[inline(never)]
+    fn soft_member(&mut self, n: Name) -> Option<usize> {
+        let b = self.b;
+        let e = match n.id {
+            W_RECORD | W_SEALED => n.e,
+            W_NON if crate::has_at(b, n.e, b"-sealed") && boundary(b, n.e + 7) => n.e + 7,
+            _ => return None,
+        };
+        if self.class_ahead(n.p) {
+            return Some(self.enter(n.p, &[CLASS_TYPE]));
+        }
+        let q = skip_spaces(b, e);
+        (n.id != W_RECORD && matches!(b.get(q), None | Some(b'@' | b'/')))
+            .then(|| self.token(n.p, e - n.p, MODIFIER))
+    }
+
+    /// `record`, `yield` and `when` at `n` in code, before `q`: a local record's declaration, a
+    /// switch's `yield`, a pattern's guard; `None` for a name.
+    #[cold]
+    #[inline(never)]
+    fn soft_word(&mut self, n: Name, q: usize) -> Option<usize> {
+        let b = self.b;
+        let (p, e) = (n.p, n.e);
+        let before = trim_end(b, 0, p);
+        let last = before.checked_sub(1).map(|i| b[i]);
+        match n.id {
+            W_RECORD if record_at(b, p) => Some(self.enter(p, &[CLASS_TYPE])),
+            W_YIELD => {
+                let starts = matches!(last, None | Some(b'{' | b'}' | b';' | b')' | b':' | b'>'));
+                let value = match b.get(q) {
+                    None => true,
+                    // `yield()`, `Thread`'s from within one
+                    Some(b'(') => b.get(skip_spaces(b, q + 1)) != Some(&b')'),
+                    // `yield++`, `yield -= 1`; `yield -1`
+                    Some(&c @ (b'+' | b'-')) => {
+                        q > e
+                            && !matches!(b.get(q + 1), Some(b' ' | b'='))
+                            && b.get(q + 1) != Some(&c)
+                    }
+                    Some(b'"' | b'\'' | b'!' | b'~' | b'@' | b'0'..=b'9') => true,
+                    Some(_) => is_ident_start(b, q),
+                };
+                (starts && value && self.top() == BLOCK).then(|| self.token(p, e - p, YIELD_KW))
+            }
+            W_WHEN if self.label => {
+                // after a pattern: its variable, or a record pattern's `)`
+                let guard = match last {
+                    None => b.get(q) != Some(&b'('),
+                    Some(b')') => true,
+                    Some(_) => is_word(b, before - 1) && !ends_with_word(b, before, b"case"),
+                };
+                guard.then(|| self.token(p, e - p, WHEN_KW))
+            }
+            _ => None,
+        }
     }
 
     /// `code` at a name.
@@ -572,6 +713,9 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         let after = b.get(q).copied();
         // lambdas, `name ->`
         if after == Some(b'-') && b.get(q + 1) == Some(&b'>') {
+            if self.label {
+                return self.label_end(n, q);
+            }
             self.put(p, e, PARAMETER);
             self.put(q, q + 2, ARROW);
             return self.lambda_body(q + 2);
@@ -584,7 +728,10 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                     CATCH_KW => CATCH,
                     TRY_KW | FOR_KW => DECL_PARENS,
                     ASSERT_KW => ASSERT,
-                    _ => return self.token(p, e - p, leaf),
+                    _ => {
+                        self.label |= leaf == CASE_KW;
+                        return self.token(p, e - p, leaf);
+                    }
                 };
                 if frame != ASSERT && after == Some(b'(') {
                     let to = if frame == CATCH {
@@ -597,6 +744,11 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 }
                 return self.open(p, e - p, frame, leaf);
             }
+            K_SOFT => {
+                if let Some(r) = self.soft_word(n, q) {
+                    return r;
+                }
+            }
             _ => {}
         }
         if n.id == W_DEFAULT {
@@ -604,6 +756,10 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         }
         // method-invocations
         if after == Some(b'(') {
+            if self.label && self.pattern_at(p) {
+                self.put(p, e, CLASS);
+                return self.open(q, 1, CATCH_PARAMS, PAREN_BEGIN);
+            }
             self.put(p, e, FUNCTION_CALL);
             let parens = if sql::jvm_call(b, p, e) {
                 PARENS_SQL
@@ -623,12 +779,23 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                     self.put(p, e, PRIMITIVE);
                     self.array_mods(e)
                 }
-                K_INSTANCEOF => self.token(p, e - p, INSTANCEOF),
+                K_INSTANCEOF => {
+                    self.put(p, e, INSTANCEOF);
+                    self.record_pattern(q)
+                }
                 _ if b.get(e) == Some(&b'.') && self.fqn_ahead(p) => self.code_path(p),
+                _ if self.label => self.label_word(n, q),
                 _ => e,
             };
         }
         if first.is_ascii_uppercase() {
+            // a constant's name alone in a `case`'s label
+            if self.label
+                && (after.is_none() || after == Some(b',') || self.colon_at(q))
+                && matches!(self.top(), BLOCK | TOP)
+            {
+                return self.token(p, e - p, CONSTANT);
+            }
             // `UUID`, `URL`, `URI` and a single capital are types; all capitals a constant
             if (W_UUID..=W_URI).contains(&n.id) || e == p + 1 {
                 self.put(p, e, CLASS);
@@ -648,6 +815,83 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             return self.code_path(p);
         }
         e
+    }
+
+    /// A `:` at `q`, not `::`.
+    fn colon_at(&self, q: usize) -> bool {
+        self.b.get(q) == Some(&b':') && self.b.get(q + 1) != Some(&b':')
+    }
+
+    /// `n` before the `->` at `q` that ends a `case`'s label: a pattern's variable (colored as
+    /// a lambda's parameter), else a constant or a guard's last name.
+    #[cold]
+    #[inline(never)]
+    fn label_end(&mut self, n: Name, q: usize) -> usize {
+        let b = self.b;
+        self.label = false;
+        let before = trim_end(b, 0, n.p);
+        // after a type: its name's last byte, its arguments' `>`, an array's `]`
+        let typed = before > 0
+            && (is_word(b, before - 1) || matches!(b[before - 1], b'>' | b']'))
+            && !ends_with_word(b, before, b"case")
+            && !ends_with_word(b, before, b"when");
+        if typed {
+            self.put(n.p, n.e, PARAMETER);
+        } else if n.id == W_DEFAULT {
+            self.put(n.p, n.e, DEFAULT_KW);
+        } else if type_name(b, n.p).is_some() || n.capitals(b) {
+            self.put(n.p, n.e, CONSTANT);
+        }
+        self.token(q, 2, ARROW)
+    }
+
+    /// `n`, a lower-case name in a `case`'s label before `q`: a pattern's variable before its guard
+    /// (`case Circle c when …`), colored as before an arrow; else plain.
+    #[cold]
+    #[inline(never)]
+    fn label_word(&mut self, n: Name, q: usize) -> usize {
+        let b = self.b;
+        let before = trim_end(b, 0, n.p);
+        if before > 0
+            && (is_word(b, before - 1) || matches!(b[before - 1], b'>' | b']'))
+            && self.word(q) == b"when"
+        {
+            self.put(n.p, n.e, PARAMETER);
+        }
+        n.e
+    }
+
+    /// Whether the name at `p`, before a `(` in a `case`'s label, is a record pattern's type, not
+    /// a guard's call.
+    #[cold]
+    fn pattern_at(&self, p: usize) -> bool {
+        let b = self.b;
+        let q = trim_end(b, 0, p);
+        type_name(b, p).is_some()
+            && matches!(self.top(), BLOCK | TOP)
+            && (q == 0 || b[q - 1] == b',' || ends_with_word(b, q, b"case"))
+    }
+
+    /// After `instanceof`, at `q`: a record pattern's type and its `(` (`o instanceof Point(var
+    /// x, _)`), else nothing taken.
+    fn record_pattern(&mut self, q: usize) -> usize {
+        let b = self.b;
+        if let Some(e) = type_name(b, q) {
+            let r = skip_spaces(b, e);
+            if b.get(r) == Some(&b'(') {
+                self.put(q, e, CLASS);
+                return self.open(r, 1, CATCH_PARAMS, PAREN_BEGIN);
+            }
+        }
+        q
+    }
+
+    /// Whether the `{` at `p` in parentheses opens a switch's body or a lambda's (`f(switch (x) {`,
+    /// `f((a)` with `-> {` on the next line): after a `)`, a `->` or nothing on its line. Else the
+    /// parentheses were left open.
+    fn body_ahead(&self, p: usize) -> bool {
+        let q = trim_end(self.b, 0, p);
+        q == 0 || self.b[q - 1] == b')' || self.b[..q].ends_with(b"->")
     }
 
     /// A package path in code at `p`, which `fqn_ahead` found leads to a type.
@@ -717,8 +961,8 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         let next = b.get(p + 1).copied();
         let (n, leaf) = match c {
             b'.' => {
-                // `(\.)(_*)\d…`
-                if matches!(next, Some(b'0'..=b'9' | b'_'))
+                // `(\.)\d…`; bat's takes `_`s first, so that `t._1` was a number
+                if matches!(next, Some(b'0'..=b'9'))
                     && let Some(r) = self.number(p)
                 {
                     return Some(r);
@@ -737,7 +981,13 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             }
             b'(' => {
                 if self.arrow_after(p) {
-                    return Some(self.open(p, 1, LAMBDA_PARAM_LIST, PAREN_BEGIN));
+                    // a pattern's after its type's arguments: `case Box<String>(var s) ->`
+                    let list = if self.label {
+                        CATCH_PARAMS
+                    } else {
+                        LAMBDA_PARAM_LIST
+                    };
+                    return Some(self.open(p, 1, list, PAREN_BEGIN));
                 }
                 return Some(self.open(p, 1, PARENS, PAREN_BEGIN));
             }
@@ -767,7 +1017,16 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                     None => p + 2,
                 });
             }
-            b'?' | b':' => (1, TERNARY),
+            b'?' => (1, TERNARY),
+            b':' => {
+                self.label = false;
+                (1, TERNARY)
+            }
+            // a switch's, or a lambda's whose parameters closed on a line above
+            b'-' if next == Some(b'>') => {
+                self.label = false;
+                (2, ARROW)
+            }
             b'<' if next == Some(b'<') => (2, BITSHIFT),
             b'>' if next == Some(b'>') => {
                 (if b.get(p + 2) == Some(&b'>') { 3 } else { 2 }, BITSHIFT)
@@ -819,9 +1078,20 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             let q = skip_spaces(b, e);
             match b.get(q) {
                 Some(b'<') => {
-                    let (r, done) = self.type_args(q, &[ARRAY_BRACKETS]);
-                    return if done { self.array_mods(r) } else { r };
+                    let Some(r) = self.try_args(q) else {
+                        // `A < b && …`: the `<` is the code's
+                        if self.refuted {
+                            return e;
+                        }
+                        self.open_args(q, &[AFTER_OBJ_ARRAY]);
+                        return q;
+                    };
+                    if !self.inner_ahead(r) {
+                        return self.array_mods(r);
+                    }
+                    e = r;
                 }
+                Some(b'@') => return self.array_mods(e),
                 Some(b'.') if b.get(q + 1) != Some(&b'.') => {
                     self.put(q, q + 1, DOT);
                     let r = skip_spaces(b, q + 1);
@@ -851,13 +1121,65 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         }
     }
 
-    /// `array-brackets`, each `[\s*]` past `e`'s blanks: where they end, else `e`.
+    /// `array-brackets`, each `[\s*]` past `e`'s blanks: where they end, else `e`. An annotation
+    /// may stand before one (`byte @Nullable [] b`).
     fn array_mods(&mut self, e: usize) -> usize {
+        let b = self.b;
         let mut e = e;
-        while let Some(r) = self.brackets(skip_spaces(self.b, e)) {
-            e = r;
+        loop {
+            let q = skip_spaces(b, e);
+            if let Some(r) = self.brackets(q) {
+                e = r;
+            } else if b.get(q) == Some(&b'@')
+                && let Some(r) = self.annotated_brackets(q)
+            {
+                e = r;
+            } else {
+                return e;
+            }
         }
+    }
+
+    /// A type's annotation at `p`, an `@`, before `[]` or a `...`: where it ends.
+    #[cold]
+    #[inline(never)]
+    fn annotated_brackets(&mut self, p: usize) -> Option<usize> {
+        let b = self.b;
+        let e = annotation_end(b, p)?;
+        let q = skip_spaces(b, e);
+        let array = b.get(q) == Some(&b'[') && b.get(skip_spaces(b, q + 1)) == Some(&b']');
+        (array || crate::has_at(b, q, b"...")).then(|| self.type_annotation(p, e))
+    }
+
+    /// The annotation of a type at `p..e`, without arguments: its `@`, package and name.
+    fn type_annotation(&mut self, p: usize, e: usize) -> usize {
+        let b = self.b;
+        self.annot += 1;
+        self.put(p, p + 1, ANNOT_MARK);
+        let mut q = p + 1;
+        while q < e {
+            let r = ident_end(b, q);
+            let leaf = if is_upper(b, q) {
+                ANNOTATION
+            } else {
+                ANNOTATION_PKG
+            };
+            self.put(q, r, leaf);
+            if r < e {
+                self.put(r, r + 1, DOT);
+            }
+            q = r + 1;
+        }
+        self.annot -= 1;
         e
+    }
+
+    /// Whether `.` and a type's name follow a type's arguments that end at `e`:
+    /// `Outer<A, B>.Inner`.
+    fn inner_ahead(&self, e: usize) -> bool {
+        let b = self.b;
+        let q = skip_spaces(b, e);
+        b.get(q) == Some(&b'.') && is_upper(b, skip_spaces(b, q + 1))
     }
 
     /// `\[\s*\]` at `p`, a `storage.modifier.array`: where it ends.
@@ -897,18 +1219,35 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     /// of bat's grammar for them (`below`, then `generic-type-invocation`) and the rest left to
     /// those. Where the scan goes on, and whether they closed.
     fn type_args(&mut self, q: usize, below: &[u8]) -> (usize, bool) {
-        let (m, at) = (self.k.mark(self.out), self.at);
-        if let Some(r) = self.args_inline(q, 0) {
-            return (r, true);
+        match self.try_args(q) {
+            Some(r) => (r, true),
+            None => {
+                self.open_args(q, below);
+                (q, false)
+            }
         }
-        // undone: the lexemes since `q`
-        self.k.undo(self.out, m);
-        self.at = at;
+    }
+
+    /// A type's arguments at `q`, a `<`, where they close on its line: where they end. Else
+    /// nothing is taken, and [`Scan::refuted`] says whether they can't be arguments.
+    fn try_args(&mut self, q: usize) -> Option<usize> {
+        let (m, at) = (self.k.mark(self.out), self.at);
+        self.refuted = false;
+        let r = self.args_inline(q, 0);
+        if r.is_none() {
+            // undone: the lexemes since `q`
+            self.k.undo(self.out, m);
+            self.at = at;
+        }
+        r
+    }
+
+    /// The contexts of bat's grammar for a type's arguments at `q`, over `below`.
+    fn open_args(&mut self, q: usize, below: &[u8]) {
         for &c in below {
             self.push(q, c);
         }
         self.push(q, GENERIC_INVOCATION);
-        (q, false)
     }
 
     /// `generic-type-invocation` at `q`, a `<`, read on the line: where it ends past its `>`,
@@ -920,9 +1259,14 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         }
         self.put(q, q + 1, GENERIC_BEGIN);
         let mut p = q + 1;
+        // whether the last thing read was a lower-case name alone, no type
+        let mut value = false;
         loop {
             p = skip_spaces(b, p);
-            let &c = b.get(p)?;
+            let Some(&c) = b.get(p) else {
+                self.refuted |= value;
+                return None;
+            };
             match c {
                 b'>' => return Some(self.token(p, 1, GENERIC_END)),
                 b',' => p = self.token(p, 1, COMMA),
@@ -930,13 +1274,33 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                     p = self.token(p, 1, WILDCARD);
                     p = self.bounds_inline(p, depth)?;
                 }
-                b';' | b'{' | b'}' | b'(' | b')' | b'/' | b'%' | b'"' | b'\'' => return None,
+                b'@' => p = self.arg_annotation(p)?,
+                b'/' if matches!(b.get(p + 1), Some(b'/' | b'*')) => return None,
                 _ if c >= 0x80 || c == b'$' || c == b'_' || c.is_ascii_alphabetic() => {
-                    p = self.arg_type(p, depth)?;
+                    let e = self.arg_type(p, depth)?;
+                    value = c.is_ascii_lowercase()
+                        && b[p..e]
+                            .iter()
+                            .all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                        && self.name(p).group() != K_PRIMITIVE;
+                    p = e;
                 }
-                _ => p = next(b, p),
+                b'.' | b'[' | b']' => p += 1,
+                // an operator, a number, a string, a `)` or `;`: `A < b;` compares
+                _ => {
+                    self.refuted = true;
+                    return None;
+                }
             }
         }
+    }
+
+    /// An annotation of a type in a type's arguments at `p`, an `@`: where it ends, `None` with
+    /// arguments of its own or a name cut by the line's end.
+    #[cold]
+    pub(super) fn arg_annotation(&mut self, p: usize) -> Option<usize> {
+        let e = annotation_end(self.b, p)?;
+        (self.b.get(e) != Some(&b'(')).then(|| self.type_annotation(p, e))
     }
 
     /// `object-and-array-types` at `p` in a type's arguments: where it ends.
@@ -992,7 +1356,10 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             match b.get(q) {
                 Some(b'<') => {
                     let r = self.args_inline(q, depth + 1)?;
-                    return Some(self.array_mods(r));
+                    if !self.inner_ahead(r) {
+                        return Some(self.array_mods(r));
+                    }
+                    e = r;
                 }
                 Some(b'.') if b.get(q + 1) != Some(&b'.') => {
                     self.put(q, q + 1, DOT);
@@ -1005,7 +1372,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                         None => return Some(q + 1),
                     }
                 }
-                Some(b'[') => return Some(self.array_mods(e)),
+                Some(b'[' | b'@') => return Some(self.array_mods(e)),
                 None => return None,
                 _ => return Some(e),
             }
@@ -1022,7 +1389,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             match c {
                 b',' => return Some(self.token(p, 1, COMMA)),
                 b'>' => return Some(p),
-                b';' | b'{' | b'}' | b'(' | b')' | b'/' | b'%' | b'"' | b'\'' => return None,
+                b';' | b'{' | b'}' | b'(' | b')' | b'/' | b'"' | b'\'' => return None,
                 b'e' if crate::has_at(b, p, b"extends") && boundary(b, p + 7) => {
                     p = self.token(p, 7, EXTENDS_KW);
                     p = self.ref_inline(p, depth)?;
@@ -1048,7 +1415,10 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     fn ref_inline(&mut self, p: usize, depth: usize) -> Option<usize> {
         let b = self.b;
         let mut q = skip_spaces(b, p);
-        b.get(q)?;
+        while b.get(q)? == &b'@' {
+            let e = self.arg_annotation(q)?;
+            q = skip_spaces(b, e);
+        }
         if package_ahead(b, q) {
             loop {
                 q = skip_spaces(b, q);
@@ -1069,7 +1439,13 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         loop {
             let r = skip_spaces(b, e);
             match b.get(r) {
-                Some(b'<') => return self.args_inline(r, depth + 1),
+                Some(b'<') => {
+                    let a = self.args_inline(r, depth + 1)?;
+                    if !self.inner_ahead(a) {
+                        return Some(a);
+                    }
+                    e = a;
+                }
                 Some(b'.') => {
                     self.put(r, r + 1, DOT);
                     let s = skip_spaces(b, r + 1);
@@ -1097,14 +1473,16 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             match b.get(q) {
                 Some(b'<') => {
                     let (r, done) = match below {
-                        Some(c) => self.type_args(q, &[c, ARRAY_BRACKETS]),
-                        None => self.type_args(q, &[ARRAY_BRACKETS]),
+                        Some(c) => self.type_args(q, &[c, AFTER_OBJ_ARRAY]),
+                        None => self.type_args(q, &[AFTER_OBJ_ARRAY]),
                     };
-                    return if done {
-                        (self.array_mods(r), true)
-                    } else {
-                        (r, false)
-                    };
+                    if !done {
+                        return (r, false);
+                    }
+                    if !self.inner_ahead(r) {
+                        return (self.array_mods(r), true);
+                    }
+                    e = r;
                 }
                 Some(b'.') if b.get(q + 1) != Some(&b'.') => {
                     self.put(q, q + 1, DOT);
@@ -1117,7 +1495,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                         None => return (q + 1, true),
                     }
                 }
-                Some(b'[') => return (self.array_mods(e), true),
+                Some(b'[' | b'@') => return (self.array_mods(e), true),
                 _ => return (e, true),
             }
         }
@@ -1204,6 +1582,8 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 self.set(q, &[ARRAY_DEF]);
                 q
             }
+            // `new Outer<A>.Inner(…)`
+            Some(b'.') if arrays && self.inner_ahead(q) => self.after_new(q),
             None => {
                 self.set(p, &[AFTER_NEW_TYPE]);
                 b.len()
@@ -1243,7 +1623,8 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         loop {
             self.annotation_name(q, e);
             let r = skip_spaces(b, e);
-            if b.get(r) != Some(&b'.') {
+            // not a `String @A ... args`'s
+            if b.get(r) != Some(&b'.') || b.get(r + 1) == Some(&b'.') {
                 break;
             }
             self.put(r, r + 1, DOT);
@@ -1256,7 +1637,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         // `annotation-parameters`
         let r = skip_spaces(b, e);
         match b.get(r) {
-            None | Some(b'/' | b'%') => e,
+            None | Some(b'/') => e,
             Some(b'(') => {
                 let to = if self.top() == ANNOT_PARAMS {
                     ANNOT_ARGS
@@ -1300,6 +1681,11 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
         if g == K_CLASS || (g == K_MODIFIER && self.class_ahead(p)) {
             return self.enter(p, &[CLASS_TYPE]);
         }
+        if g == K_SOFT
+            && let Some(r) = self.soft_member(n)
+        {
+            return r;
+        }
         let q = skip_spaces(b, e);
         let after = b.get(q).copied();
         match g {
@@ -1342,6 +1728,11 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             } else {
                 type_name(b, p).unwrap_or(e)
             };
+            // a record's compact constructor
+            if after == Some(b'{') {
+                self.push(p, METHOD);
+                return self.token(p, t - p, ENTITY_CTOR);
+            }
             self.put(p, t, CLASS);
             return self.member_type(t);
         }
@@ -1376,7 +1767,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             self.push(r, MEMBER);
             return b.len();
         };
-        if matches!(c, b'/' | b'%') {
+        if c == b'/' {
             self.push(r, MEMBER);
             return q;
         }
@@ -1392,7 +1783,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
     fn method_name(&mut self, r: usize) -> Option<usize> {
         let b = self.b;
         let &c = b.get(r)?;
-        if matches!(c, b'/' | b'%') {
+        if c == b'/' {
             return None;
         }
         let e = ident(b, r)?;
@@ -1459,7 +1850,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
                 self.push(q + 1, STATIC_RHS);
                 q + 1
             }
-            Some(b'[') | None | Some(b'/' | b'%') => {
+            Some(b'[' | b'/') | None => {
                 self.push(end, FIELD_NAMED);
                 end
             }
@@ -1488,7 +1879,7 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             b',' => self.token(p, 1, COMMA),
             b';' => self.token(p, 1, TERMINATOR),
             b'<' => self.enter(p, &[GENERIC_DECL]),
-            b'.' => self.number(p).unwrap_or(p + 1),
+            b'.' if b.get(p + 1).is_some_and(u8::is_ascii_digit) => self.number(p).unwrap_or(p + 1),
             b'0'..=b'9' => self.number_or_word(p),
             _ => next(b, p),
         }
@@ -1529,6 +1920,9 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             self.put(p, e, PRIMITIVE);
             return self.array_mods(e);
         }
+        if n.group() == K_VAR {
+            return self.token(p, e - p, VAR);
+        }
         if b[p].is_ascii_lowercase() && b.get(skip_spaces(b, e)) == Some(&b'.') {
             if package_ahead(b, p) {
                 return match self.path(p) {
@@ -1567,6 +1961,11 @@ impl<'b, K: Sink> Scan<'b, '_, K> {
             b'.' if crate::has_at(b, p, b"...") => self.token(p, 3, VARIADIC),
             b',' => self.token(p, 1, COMMA),
             b'|' if top == CATCH_PARAMS => self.token(p, 1, BAR),
+            // a record pattern in one: `Line(Point(var x, _), var q)`
+            b'(' if top == CATCH_PARAMS => self.open(p, 1, CATCH_PARAMS, PAREN_BEGIN),
+            // a type that goes on after a line's end
+            b'.' => self.token(p, 1, DOT),
+            b'[' => self.brackets(p).unwrap_or(p + 1),
             _ if top == METHOD_PARAMS => self.close(p, char_len(c), MISSING_PARAM_END),
             _ => next(b, p),
         }
@@ -1589,6 +1988,11 @@ mod tests {
             (W_THROWS, b"throws"),
             (W_UUID, b"UUID"),
             (W_URI, b"URI"),
+            (W_RECORD, b"record"),
+            (W_SEALED, b"sealed"),
+            (W_NON, b"non"),
+            (W_YIELD, b"yield"),
+            (W_WHEN, b"when"),
         ];
         for (id, w) in ids {
             assert_eq!(KEYWORDS[usize::from(id) - 1].0, w);
