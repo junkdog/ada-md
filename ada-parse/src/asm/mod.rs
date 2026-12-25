@@ -1683,7 +1683,7 @@ impl<'b, 'c, K: Sink, const A: u8> Scan<'b, 'c, K, A> {
                 b'x' | b'h' => return HEX,
                 b'b' | b'y' if k > 2 => return BINARY,
                 b'o' | b'q' if k > 2 => return OCTAL,
-                b'f' | b'd' | b'e' if k > 2 && t[2..].contains(&b'.') => return FLOAT,
+                b'd'..=b'f' if k > 2 && t[2..].contains(&b'.') => return FLOAT,
                 _ => {}
             }
         }

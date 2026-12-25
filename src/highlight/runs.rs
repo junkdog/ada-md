@@ -307,8 +307,8 @@ impl LineRuns {
             std::mem::take(open).shrink()
         } else {
             let done = Flat {
-                runs: open.runs.as_slice().to_vec(),
-                ends: open.ends.as_slice().to_vec(),
+                runs: open.runs.clone(),
+                ends: open.ends.clone(),
             };
             open.clear();
             done
