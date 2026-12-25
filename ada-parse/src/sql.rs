@@ -14,8 +14,8 @@
 //! `\s` takes the line's `\n`, so `CREATE TABLE` at a line's end leaves `identifier_create`
 //! open for the name on the next line, and `ALTER TABLE` and `COMMENT ON … IS` end there.
 //! The stack never holds more than `main` and one context above it, so the state between
-//! lines is that context: a block comment, one of the five strings, a dollar-quoted string, or
-//! `identifier_create`; beside it, a dollar-quoted body's tag ([`line()`]). `\w` past ASCII is a
+//! lines is that context: a block comment (and how many are open in it), one of the five strings,
+//! a dollar-quoted string, a `q'[…]'` (and what closes it), or `identifier_create`; beside it, a dollar-quoted body's tag ([`line()`]). `\w` past ASCII is a
 //! letter or a decimal digit, `\s` Unicode's spaces, `\d` Unicode's decimal digits; `(?i)`
 //! folds ASCII case only (Oniguruma's `ſ` for `s` isn't followed).
 //!
@@ -45,6 +45,15 @@
 //! \gset`) or sqlcmd's `:setvar` (at its start), takes the rest of its line: its quoted
 //! arguments strings, its `:x` and `$(x)` variables. In a host's string, `?`, `:name`, `@name`
 //! and `$name` are the drivers' parameters.
+//!
+//! **What the dialects read differently (X-228),** each settled by what the text shows, as the
+//! dialect isn't known: a `\` before a string's quote escapes it (MySQL, BigQuery, Spark) or is
+//! the string's last character (`'C:\'`, `ESCAPE '\'`: [`Scan::quote_ends`]), in `"…"` as in
+//! `'…'`; `#` starts a comment (MySQL), an operator (PostgreSQL's `#>>`, `#-`, pgvector's `<#>`),
+//! a temporary table (T-SQL) or goes on with a name (Oracle's `serial#`: [`Scan::hash`]); a block
+//! comment in a block comment nests (PostgreSQL, T-SQL, DuckDB), but not after a `DELIMITER` line;
+//! Oracle's `q'[it's]'` is one string ([`Scan::q_quote`]). In a host's string no token runs past
+//! the host's next place, a quoted name's neither.
 
 use crate::heredoc::Label;
 use crate::prim::{WORD, char_len, digit, is_word_starting as is_word, space_len, word_end};
@@ -78,6 +87,8 @@ const DOLLAR: u8 = 10;
 /// Not a context: what `main` returns where a dollar-quoted body opens ([`Scan::opened`]), so
 /// [`line()`] finds its closing tag before the body is read.
 const OPEN_BODY: u8 = 11;
+/// On its own only: Oracle's `q'[…]'` ([`Scan::held`] what closes it).
+const Q_QUOTE: u8 = 12;
 
 // The kinds: an index into [`LEAVES`].
 const DASH: u16 = 1;
@@ -155,9 +166,16 @@ const BRACKET_ESCAPE: u16 = 89;
 /// A client's command (psql's `\set`, sqlcmd's `:setvar`) and the rest of its line.
 const CLIENT: u16 = 90;
 const CLIENT_TEXT: u16 = 91;
+/// [`CREATE_NAME`] by the object `create` names (X-228), for the outline: beside bat's scope one
+/// that says which. The rest, functions and what runs like them, are [`CREATE_NAME`] itself.
+const CREATE_TABLE: u16 = 92;
+const CREATE_VIEW: u16 = 93;
+const CREATE_INDEX: u16 = 94;
+const CREATE_TYPE: u16 = 95;
+const CREATE_SCHEMA: u16 = 96;
 
 /// How many kinds there are.
-pub(crate) const KINDS: usize = 92;
+pub(crate) const KINDS: usize = 97;
 
 /// Each kind's scopes under `source.sql`: bat's for the token, with the meta scope of the
 /// pattern that matched it.
@@ -260,6 +278,11 @@ const LEAF_LIST: [&str; KINDS] = [
     "constant.character.escape.sql",
     "meta.preprocessor.client.sql keyword.other.client.sql",
     "meta.preprocessor.client.sql",
+    "meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.table.sql",
+    "meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.view.sql",
+    "meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.index.sql",
+    "meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.type.sql",
+    "meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.schema.sql",
 ];
 
 crate::strs!(static LEAVES = LEAF_LIST);
@@ -273,7 +296,8 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
 
 // The state between lines on its own, a word: the context in the low bits; a dollar-quoted
 // body open and its tag's label; `as` or `do` ending the line (a dollar quote opening the next
-// is a body); a dollar-quoted string's tag's label.
+// is a body); a dollar-quoted string's tag's label, or in its place a block comment's comments
+// open in it, or a `q'[…]'`'s closing character.
 const CTX_BITS: u64 = 0xf;
 const BODY_OPEN: u64 = 1 << 4;
 const AFTER_AS: u64 = 1 << 5;
@@ -302,6 +326,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     let mut ctx = (w & CTX_BITS) as u8;
     let mut body = (w & BODY_OPEN != 0).then(|| Label::from_bits((w >> BODY_AT) as u32));
     let mut label = Label::from_bits((w >> STRING_AT) as u32);
+    let mut held = (w >> STRING_AT) as u8;
     let mut after_as = w & AFTER_AS != 0;
     let mut mysql = w & MYSQL != 0;
     let mut p = 0;
@@ -321,6 +346,9 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
             after_as,
             opened: None,
             mysql,
+            held,
+            escapes: false,
+            object: CREATE_NAME,
         };
         // a context's lexing up to the region's end, or to where it hands over to another
         loop {
@@ -330,6 +358,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
                 SINGLE..=MODR => s.string(ctx, p),
                 CREATE => s.create(p),
                 DOLLAR => s.dollar(p),
+                Q_QUOTE => s.q_quoted(p),
                 _ => None,
             };
             match next {
@@ -340,7 +369,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
                 break;
             }
         }
-        label = s.label;
+        (label, held) = (s.label, s.held);
         after_as = s.as_before(end);
         mysql = s.mysql;
         if ctx == OPEN_BODY {
@@ -363,9 +392,11 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     if mysql {
         w |= MYSQL;
     }
-    if ctx == DOLLAR {
-        w |= u64::from(label.bits()) << STRING_AT;
-    }
+    w |= match ctx {
+        DOLLAR => u64::from(label.bits()) << STRING_AT,
+        BLOCK | Q_QUOTE => u64::from(held) << STRING_AT,
+        _ => 0,
+    };
     if ctx == MAIN && body.is_none() && copy_from_stdin(b) {
         w |= COPY_DATA;
     }
@@ -473,7 +504,8 @@ fn find_tag(b: &[u8], from: usize, label: Label) -> Option<(usize, usize)> {
 /// The host's patterns (the string's end, its escapes and placeholders) come before SQL's at
 /// every place, as syntect's `with_prototype` and `embed … escape` have them, so the scan hands
 /// each place one of them can start back to the host ([`embedded`]). A SQL token that starts
-/// before such a place may run past it, as syntect's leftmost match does.
+/// before such a place ends at it at the latest: past it stands the host's code, or its
+/// interpolation.
 pub(crate) struct Embed<'t> {
     /// The bytes a pattern of the host's can start on; the line's end is always one.
     pub yields: &'t [bool; 256],
@@ -520,6 +552,9 @@ pub(crate) fn embedded(
         after_as: false,
         opened: None,
         mysql: false,
+        held: 0,
+        escapes: false,
+        object: CREATE_NAME,
     };
     let (mut p, mut ctx) = (p, ctx);
     loop {
@@ -1544,9 +1579,27 @@ const SQLCMD_LIST: &[&[u8]] = &[
 ];
 
 /// The words a T-SQL `#temp` table follows (X-129): there `#` starts a name, not MySQL's
-/// comment.
+/// comment. The cursors' and procedures' words too (X-228).
 const TEMP_BEFORE_LIST: &[&[u8]] = &[
-    b"from", b"into", b"join", b"table", b"update", b"exists", b"insert", b"delete", b"merge",
+    b"from",
+    b"into",
+    b"join",
+    b"table",
+    b"update",
+    b"exists",
+    b"insert",
+    b"delete",
+    b"merge",
+    b"on",
+    b"declare",
+    b"open",
+    b"fetch",
+    b"close",
+    b"deallocate",
+    b"proc",
+    b"procedure",
+    b"exec",
+    b"execute",
 ];
 
 // The lists as the scan reads them, without a pointer in them
@@ -1633,8 +1686,17 @@ struct Scan<'b, 'o, 's, 'e> {
     /// The tag of the body `main` opened ([`OPEN_BODY`]).
     opened: Option<Label>,
     /// On its own: a `DELIMITER` line seen, so the text is a MySQL client's script, where `$`
-    /// quotes nothing.
+    /// quotes nothing and block comments don't nest.
     mysql: bool,
+    /// In [`BLOCK`], the block comments open in the open one (X-228; embedded, only those of the
+    /// text between two of the host's places); in [`Q_QUOTE`], the character that closes it.
+    held: u8,
+    /// A `\` is known to escape in the open string, whatever follows: `E'…'`, and one where it has
+    /// escaped a quote.
+    escapes: bool,
+    /// The kind of the name [`CREATE`] is about to read, by its object. A host's place between
+    /// them loses it: [`CREATE_NAME`] then.
+    object: u16,
 }
 
 impl Scan<'_, '_, '_, '_> {
@@ -1710,6 +1772,7 @@ impl Scan<'_, '_, '_, '_> {
                     && (p == 0 || !is_word_before(b, p))
                 {
                     self.tok(p, p + 2, string_kind(SINGLE, BEGIN));
+                    self.escapes = c | 0x20 == b'e';
                     return Some((p + 2, SINGLE));
                 }
                 match self.word(p) {
@@ -1724,14 +1787,18 @@ impl Scan<'_, '_, '_, '_> {
             let next = b.get(p + 1).copied();
             match c {
                 b'-' if next == Some(b'-') => {
+                    let after_as = self.as_before(p);
                     self.tok(p, p + 2, DASH_MARK);
                     if self.embed.is_some() {
                         return Some((p + 2, DASHES));
                     }
                     self.tok(p + 2, n, DASH);
+                    // `AS -- why` and the body's `$$` on the next line
+                    self.after_as = after_as;
                     return None;
                 }
                 b'#' if let Some(e) = self.temp_table(p) => p = e,
+                b'#' if let Some(e) = self.hash(p) => p = e,
                 b'#' => {
                     self.tok(p, p + 1, HASH_MARK);
                     if self.embed.is_some() {
@@ -1742,15 +1809,17 @@ impl Scan<'_, '_, '_, '_> {
                 }
                 b'/' if next == Some(b'*') => {
                     self.tok(p, p + 2, COMMENT_MARK);
+                    self.held = 0;
                     return Some((p + 2, BLOCK));
                 }
                 b'*' => {
                     self.tok(p, p + 1, STAR);
                     p += 1;
                 }
-                // `<=>|[!<>]?=|<>|<|>`
+                // `<=>|[!<>]?=|<>|<|>`, and pgvector's `<#>`, no comment
                 b'<' | b'>' | b'!' | b'=' => {
                     let e = match (c, next) {
+                        (b'<', Some(b'#')) if b.get(p + 2) == Some(&b'>') => p + 3,
                         (b'<', Some(b'=')) if b.get(p + 2) == Some(&b'>') => p + 3,
                         (b'<' | b'>' | b'!', Some(b'=')) => p + 2,
                         (b'<', Some(b'>')) => p + 2,
@@ -1772,6 +1841,13 @@ impl Scan<'_, '_, '_, '_> {
                     self.tok(p, p + 2, CONCATENATOR);
                     p += 2;
                 }
+                b'\''
+                    if p > 0
+                        && b[p - 1] | 0x20 == b'q'
+                        && let Some(r) = self.q_quote(p) =>
+                {
+                    return Some(r);
+                }
                 b'\'' | b'"' | b'`' => {
                     let ctx = match c {
                         b'\'' => SINGLE,
@@ -1779,9 +1855,10 @@ impl Scan<'_, '_, '_, '_> {
                         _ => BACKTICK,
                     };
                     self.tok(p, p + 1, string_kind(ctx, BEGIN));
+                    self.escapes = false;
                     return Some((p + 1, ctx));
                 }
-                b'%' if next == Some(b'{') => {
+                b'%' if next == Some(b'{') && !self.yields(p + 1) => {
                     self.tok(p, p + 2, string_kind(BRACKETS, BEGIN));
                     return Some((p + 2, BRACKETS));
                 }
@@ -1795,7 +1872,10 @@ impl Scan<'_, '_, '_, '_> {
                     p += 2;
                 }
                 b'$' if p == 0 || !(b[p - 1] == b'$' || is_word_before(b, p)) => {
-                    match tag_end(b, p).filter(|_| !self.mysql) {
+                    // `$$x` in a host's string: the second `$` starts its interpolation
+                    let hosts =
+                        |e: usize| self.yields(e - 1) && (b.get(e) == Some(&b'{') || is_word(b, e));
+                    match tag_end(b, p).filter(|&e| !self.mysql && !hosts(e)) {
                         Some(e) => {
                             if let Some(r) = self.dollar_quote(p, e) {
                                 return Some(r);
@@ -1881,6 +1961,56 @@ impl Scan<'_, '_, '_, '_> {
         }
     }
 
+    /// Oracle's `q'[…]'` (`nq'…'` too) whose quote is at `p`, right after a `q` (X-228): a
+    /// string up to its closing character and a `'`, with no escape. On its own [`Q_QUOTE`]
+    /// reads it; embedded, with no room for the character between the host's places, only one
+    /// that closes before the next. `None` for a quote of another sort.
+    #[cold]
+    #[inline(never)]
+    fn q_quote(&mut self, p: usize) -> Option<(usize, u8)> {
+        let b = self.b;
+        let s = p - 1 - usize::from(p > 1 && b[p - 2] | 0x20 == b'n');
+        // a word that a token took (`t.q`) is no prefix
+        if s < self.mark || (s > 0 && is_word_before(b, s)) {
+            return None;
+        }
+        let open = *b.get(p + 1)?;
+        if !open.is_ascii_graphic() || open == b'\'' || self.yields(p + 1) {
+            return None;
+        }
+        let delim = match open {
+            b'[' => b']',
+            b'(' => b')',
+            b'{' => b'}',
+            b'<' => b'>',
+            c => c,
+        };
+        let begin = string_kind(SINGLE, BEGIN);
+        if self.embed.is_none() {
+            self.tok(s, p + 2, begin);
+            self.held = delim;
+            return Some((p + 2, Q_QUOTE));
+        }
+        let close = q_close(&b[..self.host_next(p + 2)], p + 2, delim)?;
+        self.tok(s, p + 2, begin);
+        self.tok(p + 2, close, string_kind(SINGLE, TEXT));
+        self.tok(close, close + 2, string_kind(SINGLE, END));
+        Some((close + 2, MAIN))
+    }
+
+    /// A `q'[…]'` from `p`: `None` at the region's end, or `main` past its quote.
+    #[cold]
+    #[inline(never)]
+    fn q_quoted(&mut self, p: usize) -> Option<(usize, u8)> {
+        let Some(close) = q_close(self.b, p, self.held) else {
+            self.tok(p, self.b.len(), string_kind(SINGLE, TEXT));
+            return None;
+        };
+        self.tok(p, close, string_kind(SINGLE, TEXT));
+        self.tok(close, close + 2, string_kind(SINGLE, END));
+        Some((close + 2, MAIN))
+    }
+
     /// Embedded, a line comment from `p` (its mark's end): its text up to the host's next
     /// place, or to the line's end, where it pops.
     fn line_comment(&mut self, ctx: u8, p: usize) -> Option<(usize, u8)> {
@@ -1956,12 +2086,12 @@ impl Scan<'_, '_, '_, '_> {
     /// `[` at `p`: T-SQL's (and SQLite's) quoted name, `]]` a `]`, closed on its line before
     /// the host's next place: its brackets and escapes marked, its text plain, as T-SQL and
     /// SSMS read it (a name, not a string; the user, 2026-11-10). Not after a word, `)` or `]` (PostgreSQL's `a[1]`, `ARRAY[…]`), and
-    /// not a list (DuckDB's `[1, 2]`, `['a']`): its text starts with a letter and holds no `,`,
-    /// quote or `[`. Where the scan goes on.
+    /// not a list (DuckDB's `[1, 2]`, `['a']`): its text starts with a letter or a `#` (`[#t]`, a
+    /// temporary table's) and holds no `,`, quote or `[`. Where the scan goes on.
     fn bracket(&mut self, p: usize) -> usize {
         let b = self.b;
         if (p > 0 && (matches!(b[p - 1], b')' | b']') || is_word_before(b, p)))
-            || !is_word(b, p + 1)
+            || !(is_word(b, p + 1) || (b.get(p + 1) == Some(&b'#') && !self.yields(p + 1)))
             || digit(b, p + 1).is_some()
         {
             return p + 1;
@@ -2101,6 +2231,67 @@ impl Scan<'_, '_, '_, '_> {
             .then(|| self.name_end(s))
     }
 
+    /// `#` at `p` where it starts no comment (X-228): where the scan goes on. `None` for MySQL's
+    /// comment.
+    ///
+    /// - Right after a word that isn't a number: the word's (Oracle's `serial#`, T-SQL's `Row#`).
+    /// - PostgreSQL's operators on JSON and hstore, `#>`, `#>>`, `#-`, `#=`, between a value and
+    ///   its operand. At a line's start (`  #>> '{a}'`) and after `#-` only before an operand no
+    ///   comment would start with.
+    /// - A `#temp` table with its column (`#t.id`), not at a line's start.
+    #[cold]
+    #[inline(never)]
+    fn hash(&mut self, p: usize) -> Option<usize> {
+        let b = self.b;
+        let rest = b.get(p + 1..)?;
+        let op = match rest {
+            [b'>', b'>', ..] => 3,
+            [b'>' | b'-' | b'=', ..] => 2,
+            _ => 0,
+        };
+        let e = p + op;
+        // the byte before, past blanks
+        let before = b[..p].iter().rposition(|c| !matches!(c, b' ' | b'\t'));
+        if op > 0 && !matches!(b.get(e), Some(b'<' | b'>' | b'-' | b'=' | b'#')) {
+            let t = (e..b.len()).find(|&q| !matches!(b[q], b' ' | b'\t'));
+            let sure = t.is_some_and(|t| {
+                matches!(b[t], b'\'' | b'$' | b'(' | b':' | b'?' | b'%') || at_ci(b, t, b"array")
+            });
+            let takes = match before {
+                None => sure,
+                Some(q) => {
+                    (matches!(b[q], b')' | b']' | b'}' | b'\'' | b'"') || is_word_at(b, q))
+                        && (sure
+                            || (b[p + 1] != b'-'
+                                && t.map_or(b[p + 1] == b'>', |t| {
+                                    is_word(b, t) || matches!(b[t], b'"' | b'@')
+                                })))
+                }
+            };
+            if takes {
+                let kind = if b[p + 1] == b'-' { MATH } else { COMPARISON };
+                self.tok(p, e, kind);
+                return Some(e);
+            }
+        }
+        if p > 0 && is_word_before(b, p) {
+            let digits = b[..p]
+                .iter()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            let number = digits > 0 && (digits == p || !is_word_before(b, p - digits));
+            return (!number).then(|| self.name_end(p));
+        }
+        before?;
+        let s = p + 1;
+        if !is_word(b, s) || self.yields(s) || digit(b, s).is_some() {
+            return None;
+        }
+        let t = self.name_end(s);
+        (b.get(t) == Some(&b'.') && is_word(b, t + 1)).then_some(t)
+    }
+
     /// A client's command `p..e` (psql's `\set`, sqlcmd's `:setvar`), on its own: the line is
     /// the client's to its end, its quoted arguments strings and its `:x` and `$(x)` variables.
     /// The line's end.
@@ -2219,6 +2410,8 @@ impl Scan<'_, '_, '_, '_> {
             W_CREATE => return self.create_statement(p, e).map(Err),
             W_DROP => return self.drop(p, e).map(Ok),
             W_ALTER => return self.alter(p, e).map(Ok),
+            // Oracle's `serial#`, a name
+            W_TYPE if self.b.get(e) == Some(&b'#') => return None,
             W_TYPE => TYPE,
             W_DOUBLE..=W_TIMESTAMP => return self.sized_type(id, p, e).map(Ok),
             W_KEY => {
@@ -2428,7 +2621,18 @@ impl Scan<'_, '_, '_, '_> {
                 continue;
             };
             let m = self.modifiers(s, &CREATE_MODIFIERS);
-            if let Some(o) = CREATE_OBJECTS.words().find_map(|o| self.keyword_at(m, o)) {
+            let object = CREATE_OBJECTS
+                .words()
+                .find_map(|w| Some((w, self.keyword_at(m, w)?)));
+            if let Some((word, o)) = object {
+                self.object = match word {
+                    b"table" => CREATE_TABLE,
+                    b"view" => CREATE_VIEW,
+                    b"index" => CREATE_INDEX,
+                    b"type" | b"domain" => CREATE_TYPE,
+                    b"schema" | b"database" => CREATE_SCHEMA,
+                    _ => CREATE_NAME,
+                };
                 self.tok(p, c1, CREATE_KEYWORD);
                 self.tok(s, o, CREATE_OBJECT);
                 return Some(self.spaces(o));
@@ -2688,6 +2892,9 @@ impl Scan<'_, '_, '_, '_> {
         // search runs only where one does, so it stops at the first, and the scan stays
         // linear on a line of `comment on`s without one
         let last = self.last_is();
+        // `is` stands before the host's next place, or it is the host's code's
+        let lim = self.host_next(e);
+        let inside = |e: usize| e <= lim || lim == self.b.len();
         for &start in starts.iter().rev() {
             if start >= last {
                 continue;
@@ -2698,10 +2905,11 @@ impl Scan<'_, '_, '_, '_> {
                     .spaces1(q)
                     .filter(|&a| at_ci(&self.b[..self.b.len()], a, b"is"))
                     .and_then(|a| self.spaces1(a + 2))
+                    .filter(|&e| inside(e))
                 {
                     return Some(e);
                 }
-                if q >= self.b.len() {
+                if q >= lim {
                     break;
                 }
                 q += char_len(self.b[q]);
@@ -2803,7 +3011,10 @@ impl Scan<'_, '_, '_, '_> {
         w.iter().any(|&c| c >= 0x80) && digits0(&self.b[..e], p) == e
     }
 
-    /// A block comment from `p`: `None` at the line's end, or `main` past its `*/`.
+    /// A block comment from `p`: `None` at the line's end, or `main` past its `*/`. One in it
+    /// nests (PostgreSQL's, T-SQL's; X-228), though MySQL, Oracle and SQLite end both at the first
+    /// `*/`: of 12,609 files none had a comment in a comment that way. A `/*` after a name is a
+    /// path's (`src/*.sql`).
     fn block(&mut self, mut p: usize) -> Option<(usize, u8)> {
         let (b, n) = (self.b, self.b.len());
         if p == 0 {
@@ -2820,14 +3031,29 @@ impl Scan<'_, '_, '_, '_> {
         }
         // the host's next place: its patterns come first there
         let lim = self.host_next(p);
-        let mut q = p;
+        // `from`: past the last mark read, whose `/` or `*` is no other's
+        let (mut q, mut from) = (p, p);
         while let Some(i) = b[q.min(lim)..lim].iter().position(|&c| c == b'*') {
             let star = q + i;
-            if b.get(star + 1) == Some(&b'/') {
-                self.tok(p, star + 2, COMMENT);
-                return Some((star + 2, MAIN));
-            }
             q = star + 1;
+            if star > from
+                && b[star - 1] == b'/'
+                && !self.mysql
+                && (star - 1 == from
+                    || b.get(q) == Some(&b'/')
+                    || matches!(b[star - 2], b' ' | b'\t' | b'/' | b'*' | b'(' | b';' | b','))
+            {
+                self.held = self.held.saturating_add(1);
+                from = q;
+            } else if b.get(q) == Some(&b'/') {
+                q += 1;
+                from = q;
+                if self.held == 0 {
+                    self.tok(p, q, COMMENT);
+                    return Some((q, MAIN));
+                }
+                self.held -= 1;
+            }
         }
         self.tok(p, lim, COMMENT);
         if lim < n { Some((lim, BLOCK)) } else { None }
@@ -2854,12 +3080,17 @@ impl Scan<'_, '_, '_, '_> {
             BACKTICK => b'`',
             _ => b'}',
         };
-        // `\\.` in `'…'` and `` `…` ``; `#{…}` in the rest
+        // `\\.` in `'…'`, `"…"` and `` `…` ``; `#{…}` in the rest
         let other = match ctx {
-            SINGLE | BACKTICK => b'\\',
+            SINGLE | DOUBLE | BACKTICK => b'\\',
             _ => b'#',
         };
         let mut text = p;
+        if self.embed.is_some() && other == b'\\' && self.escaped_at_place(p, quote) {
+            p += char_len(b[p]);
+            self.tok(text, p, string_kind(ctx, ESCAPE));
+            text = p;
+        }
         // the host's next place (the line's end on its own), where its patterns come first
         let mut lim = self.host_next(p);
         loop {
@@ -2872,7 +3103,8 @@ impl Scan<'_, '_, '_, '_> {
                     self.tok(text, p, string_kind(ctx, TEXT));
                     return Some((p, ctx));
                 }
-                // an escape took the host's place: the next one from here
+                // a doubled or an escaped quote took the host's place (`'''… 'it''s' …'''`, where
+                // the host's pattern is three): the next one from here
                 lim = self.host_next(p);
                 continue;
             }
@@ -2890,20 +3122,16 @@ impl Scan<'_, '_, '_, '_> {
                 return Some((p + 1, MAIN));
             }
             if c == b'\\' {
-                if p + 1 < n {
-                    let e = p + 1 + char_len(b[p + 1]);
-                    self.tok(text, p, string_kind(ctx, TEXT));
-                    self.tok(p, e, string_kind(ctx, ESCAPE));
-                    p = e;
-                    text = p;
-                } else {
-                    p += 1;
+                match self.backslash(ctx, quote, text, p, lim) {
+                    Ok(end) => return Some((end, MAIN)),
+                    Err((q, t)) => (p, text) = (q, t),
                 }
                 continue;
             }
             // `(#\{)([^\}]*)(\})`
             if b.get(p + 1) == Some(&b'{')
-                && let Some(i) = b[p + 2..].iter().position(|&c| c == b'}')
+                && p + 2 <= lim
+                && let Some(i) = b[p + 2..lim].iter().position(|&c| c == b'}')
             {
                 let e = p + 2 + i;
                 self.tok(text, p, string_kind(ctx, TEXT));
@@ -2918,6 +3146,110 @@ impl Scan<'_, '_, '_, '_> {
         }
         self.tok(text, n, string_kind(ctx, TEXT));
         None
+    }
+
+    /// Whether the string's character at `p`, the host's place that its patterns passed over, has
+    /// an escaping `\` before it (`'''… 'it\'s' …'''`).
+    #[inline(never)]
+    fn escaped_at_place(&self, p: usize, quote: u8) -> bool {
+        let b = self.b;
+        self.embed
+            .is_some_and(|host| !host.yields[usize::from(b'\\')])
+            && p < b.len()
+            && p == self.from
+            && b[..p].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
+            && (b[p] != quote || self.escapes || !self.quote_ends(p, quote))
+    }
+
+    /// The `\` at `p` in string `ctx`, whose text so far starts at `text`, before the host's place
+    /// `lim`: `Ok` past the string's end where the quote after it is that ([`Scan::quote_ends`]),
+    /// `Err` where the string and its text go on, past an escape or the `\` alone. Out of
+    /// [`Scan::string`], which every string pays for.
+    #[inline(never)]
+    fn backslash(
+        &mut self,
+        ctx: u8,
+        quote: u8,
+        text: usize,
+        p: usize,
+        lim: usize,
+    ) -> Result<usize, (usize, usize)> {
+        let b = self.b;
+        let q = p + 1;
+        let raw = self
+            .embed
+            .is_some_and(|host| !host.yields[usize::from(b'\\')]);
+        if !(q < lim || (q < b.len() && raw && self.declines(q))) {
+            return Err((q, text));
+        }
+        if b[q] == quote && ctx != BACKTICK {
+            if !self.escapes && !self.mysql && self.quote_ends(q, quote) {
+                self.tok(text, q, string_kind(ctx, TEXT));
+                self.tok(q, q + 1, string_kind(ctx, END));
+                return Ok(q + 1);
+            }
+            self.escapes = true;
+        }
+        // in `"…"`, more often a name, only what the reading needs: `"Drupal\Core"`
+        if ctx == DOUBLE && !matches!(b[q], b'"' | b'\\') {
+            return Err((q, text));
+        }
+        let e = q + char_len(b[q]);
+        self.tok(text, p, string_kind(ctx, TEXT));
+        self.tok(p, e, string_kind(ctx, ESCAPE));
+        Err((e, e))
+    }
+
+    /// Whether the quote at `q`, a `\` before it, ends its string (X-228): standard SQL, T-SQL,
+    /// PostgreSQL and Oracle escape a quote by doubling it, so `'C:\'` is whole; MySQL, BigQuery
+    /// and Spark escape it with the `\`. It ends where what can follow a string follows, and the
+    /// rest of the line closes each string it opens then: after an escaped quote one is left
+    /// over. Past [`ENDS_WITHIN`] bytes (a dump's row) it is taken for escaped, but in `'\'`.
+    #[cold]
+    #[inline(never)]
+    fn quote_ends(&self, q: usize, quote: u8) -> bool {
+        // up to the host's next place, past the quotes a raw string's host declines
+        let within = self.b.len().min(q + 1 + ENDS_WITHIN);
+        let end = (q + 1..within)
+            .find(|&i| self.yields(i) && (self.b[i] != quote || !self.declines(i)))
+            .unwrap_or(within);
+        let cut = end == within && within < self.b.len();
+        let b = &self.b[..end];
+        let mut i = q + 1;
+        while matches!(b.get(i), Some(b' ' | b'\t' | b'\r')) {
+            i += 1;
+        }
+        let whole = q >= 2 && b[q - 2] == quote;
+        let follows = match b.get(i) {
+            None => true,
+            Some(b',' | b')' | b';' | b'+' | b'=' | b'<' | b'>' | b']') => true,
+            Some(b'|') => b.get(i + 1) == Some(&b'|'),
+            Some(b':') => b.get(i + 1) == Some(&b':'),
+            Some(b'-') => b.get(i + 1) == Some(&b'-'),
+            Some(b'/') => b.get(i + 1) == Some(&b'*'),
+            // `ESCAPE '\' AND`, `THEN '\' ELSE`: a word after a blank
+            Some(_) => i > q + 1 && whole && is_word(b, i),
+        };
+        if !follows {
+            return false;
+        }
+        let mut open = false;
+        while i < b.len() {
+            match b[i] {
+                c if c == quote => open = !open,
+                b'-' if !open && b.get(i + 1) == Some(&b'-') => return true,
+                _ => {}
+            }
+            i += 1;
+        }
+        !open && (!cut || whole)
+    }
+
+    /// Whether the host, a raw string's or a `"""…"""`'s, passes over the quote at its place
+    /// `q`: it ends at three of them, or at one and a `#`.
+    fn declines(&self, q: usize) -> bool {
+        let c = self.b[q];
+        matches!(c, b'"' | b'\'') && !matches!(self.b.get(q + 1), Some(&x) if x == c || x == b'#')
     }
 
     /// `identifier_create` from `p`: `main` where it pops. It pops by the line's end at the
@@ -2954,10 +3286,12 @@ impl Scan<'_, '_, '_, '_> {
                 // the first name is the object's (X-124): bat's took a name only before
                 // `{{end_identifier}}`, so the last word before a `(` (`CREATE TYPE x AS ENUM (`
                 // named `ENUM`, `CREATE INDEX i ON t (` named `t`)
-                self.tok(s, e, CREATE_NAME);
+                self.tok(s, e, self.object);
                 return Some((end, MAIN));
             }
-            if self.end_identifier(p) {
+            // a quoted name that doesn't close before the host's place or the line's end
+            // (``CREATE TABLE `{t}` ``): `main` reads it as it does any
+            if self.end_identifier(p) || matches!(b.get(p), Some(b'\'' | b'"' | b'`')) {
                 return Some((p, MAIN));
             }
             // nothing matches here: a character on, or past a run of ` ` and `\t`, where
@@ -2990,18 +3324,24 @@ impl Scan<'_, '_, '_, '_> {
         Some(c)
     }
 
-    /// A name at `p`, `\w+` or one in quotes (T-SQL's `[…]` too, X-129): its text's start and
-    /// end, and its end.
+    /// A name at `p`, `\w+` (with Oracle's and T-SQL's `#` and `$`) or one in quotes (T-SQL's
+    /// `[…]` too, X-129) that closes before the host's next place, or at it where the host passes
+    /// over such quotes, as it did over the opening one (`"""CREATE TABLE "t"…`): its text's start
+    /// and end, and its end.
     fn create_name(&self, p: usize) -> Option<(usize, usize, usize)> {
         let b = &self.b[..self.b.len()];
         match *b.get(p)? {
             quote @ (b'\'' | b'"' | b'`' | b'[') => {
                 let quote = if quote == b'[' { b']' } else { quote };
-                let i = b[p + 1..].iter().position(|&c| c == quote)?;
+                let lim = self.host_next(p + 1);
+                let i = b[p + 1..lim].iter().position(|&c| c == quote).or_else(|| {
+                    (b.get(lim) == Some(&quote) && b[p] == quote && self.declines(lim))
+                        .then_some(lim - p - 1)
+                })?;
                 (i > 0).then_some((p + 1, p + 1 + i, p + 2 + i))
             }
             _ if is_word(b, p) => {
-                let e = word_end(b, p);
+                let e = self.name_end(p);
                 Some((p, e, e))
             }
             _ => None,
@@ -3023,6 +3363,20 @@ impl Scan<'_, '_, '_, '_> {
 /// String `ctx`'s kind at `offset` ([`TEXT`] to [`INTERPOLATION_END`]).
 fn string_kind(ctx: u8, offset: u16) -> u16 {
     STRINGS + 7 * u16::from(ctx - SINGLE) + offset
+}
+
+/// How far [`Scan::quote_ends`] reads on: past any line written by hand.
+const ENDS_WITHIN: usize = 1024;
+
+/// Where `delim` and a `'` stand from `p` on: the end of an Oracle `q'[…]'`.
+fn q_close(b: &[u8], p: usize, delim: u8) -> Option<usize> {
+    let i = b.get(p..)?.windows(2).position(|w| w == [delim, b'\''])?;
+    Some(p + i)
+}
+
+/// Whether the character that byte `p` of `b` is the last of is a word's.
+fn is_word_at(b: &[u8], p: usize) -> bool {
+    is_word_before(b, p + 1)
 }
 
 /// Whether the character before byte `p` of `b` is a word's.
@@ -3069,6 +3423,14 @@ mod tests {
         let (mut state, mut spans) = (State::default(), Vec::new());
         for line in [&comments, &create] {
             crate::lex(Lang::Sql, line, &mut state, &mut spans);
+        }
+        // the lookaheads of X-228, each piece again and again on one line
+        for piece in [
+            r"'a\', ", r"'\', ", r"\', ", "q'[a ", "a# ", "a #> ", "#a.b ", "/* a ", "*/ ", "1# ",
+            r"'\", "as -- ",
+        ] {
+            let line = piece.repeat(120_000 / piece.len());
+            crate::lex(Lang::Sql, &line, &mut State::default(), &mut spans);
         }
         assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
         assert_eq!(
@@ -3161,7 +3523,7 @@ mod tests {
                 ),
                 (
                     "t",
-                    "meta.toc-list.full-identifier.sql entity.name.function.sql"
+                    "meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.table.sql"
                 ),
                 ("CREATE", "meta.create.sql keyword.other.create.sql"),
                 ("TABLE", "meta.create.sql keyword.other.sql"),
@@ -3215,7 +3577,7 @@ mod tests {
                 ("EXISTS", "keyword.operator.logical.sql"),
                 (
                     "t",
-                    "meta.toc-list.full-identifier.sql entity.name.function.sql"
+                    "meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.table.sql"
                 ),
                 ("int4", "storage.type.sql"),
                 ("GENERATED", "keyword.other.sql"),
@@ -3271,18 +3633,34 @@ mod tests {
             ]
         );
         // the first name is the object's (bat's took the last word before a `(`)
-        let name = "meta.toc-list.full-identifier.sql entity.name.function.sql";
-        for (line, want) in [
-            ("CREATE TYPE mood AS ENUM ('a')", "mood"),
-            ("CREATE DOMAIN year AS integer", "year"),
-            ("CREATE INDEX i ON t (a)", "i"),
-            ("CREATE OR ALTER PROCEDURE dbo.p AS", "p"),
+        for (line, want, object) in [
+            (
+                "CREATE TYPE mood AS ENUM ('a')",
+                "mood",
+                "entity.type.type.sql",
+            ),
+            (
+                "CREATE DOMAIN year AS integer",
+                "year",
+                "entity.type.type.sql",
+            ),
+            ("CREATE INDEX i ON t (a)", "i", "entity.type.index.sql"),
+            ("CREATE SCHEMA s", "s", "entity.type.schema.sql"),
+            (
+                "CREATE OR ALTER PROCEDURE dbo.p AS",
+                "p",
+                "entity.name.function.sql",
+            ),
         ] {
             let got = kinds(&[line]);
-            assert_eq!(
-                got.iter().filter(|(_, k)| *k == name).collect::<Vec<_>>(),
-                [&(want, name)],
-                "{line}"
+            let names: Vec<_> = got
+                .iter()
+                .filter(|(_, k)| k.contains("entity.name.function"))
+                .collect();
+            assert_eq!(names.len(), 1, "{line}");
+            assert!(
+                names[0].0 == want && names[0].1.ends_with(object),
+                "{names:?}"
             );
         }
         // a column's name stays plain
@@ -3410,7 +3788,7 @@ mod tests {
                 ),
                 (
                     "Orders",
-                    "meta.toc-list.full-identifier.sql entity.name.function.sql"
+                    "meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.table.sql"
                 ),
                 ("int", "storage.type.sql"),
                 ("SELECT", "keyword.other.DML.sql"),
@@ -3708,5 +4086,109 @@ mod tests {
             assert!(got.contains(&(want, n)), "{want}: {got:?}");
         }
         assert!(!got.iter().any(|(t, _)| t.contains("12")), "{got:?}");
+    }
+
+    /// Forms that had what follows read wrong, or could (X-228): a known line after each reads as
+    /// alone.
+    #[test]
+    fn what_follows_a_form_reads_as_alone() {
+        const AFTER: &str = "SELECT a, 'b', 1.5 FROM t WHERE c = $1; -- it's";
+        let alone = kinds(&[AFTER]);
+        for form in [
+            r"SELECT 'C:\Backup\', 'x' FROM t;",
+            r"SELECT * FROM t WHERE a LIKE 'x\%' ESCAPE '\' AND b = 'c';",
+            r"SELECT replace(replace(a, '\', '\\'), '/', '\/') FROM t;",
+            r"SET @d = 'C:\Backup\'",
+            r"SELECT CASE WHEN a THEN '\' ELSE 'b' END;",
+            r"SELECT 'C:\' + 'x' + 'D:\'; -- it's",
+            r"SELECT 'it\'s', 'the boys\' club', '\'', 'don\'t, x', E'a\', b';",
+            r"INSERT INTO m VALUES ('SET uid=concat(\'tm\',lpad(id,9,\'0\')) WHERE 1;',1,'');",
+            r#"SELECT "Spec\"s 23" LIKE 'Spec\'s%', "a\"", "a\\";"#,
+            "SELECT a#>>'{b,it}', a #> '{b}', a #- '{c}', b.e <#> c.e, h #= hstore('e', '1');",
+            "SELECT a\n  #>> '{b,c}' AS x, pv.Value #>>\n  '{}';",
+            "# a comment it's\n#-- one's\n#> it's\nSELECT 1; # it's\nSELECT 1 # it's",
+            "/* outer /* nested */ it's still a comment */ SELECT 1;",
+            "/* a\nSELECT 1 /* one */ FROM t; -- it's\n/*nest/*/ x */ y */ it's */ SELECT 1;",
+            "/* see src/*.sql, it's */ SELECT 1;",
+            "SELECT q'[it's]', nq'{a'b}', Q'!don't!', q'(\nit's)', 'x';",
+            "CREATE TABLE \"a\nb\" (id int);",
+            "DECLARE #c CURSOR FOR SELECT #t.[it's] FROM #t; OPEN #c; FETCH #c INTO @x;",
+        ] {
+            let lines: Vec<&'static str> = form.split('\n').chain([AFTER]).collect();
+            let got = kinds(&lines);
+            assert!(got.ends_with(&alone), "after {form:?}: {got:#?}");
+        }
+        // a MySQL client's script: comments don't nest there
+        let got = kinds(&["DELIMITER //", "/* a /* b */ SELECT 1;"]);
+        assert!(got.contains(&("1", "constant.numeric.sql")), "{got:#?}");
+    }
+
+    /// `#` after a name, before a column or in brackets is a name's, and an operator with an
+    /// operand; otherwise MySQL's comment (X-228).
+    #[test]
+    fn hashes_and_the_objects_created() {
+        let got = kinds(&[
+            "SELECT sid, serial#, [# Write Pct], #t.id, a #>> '{b}' FROM v$session # it's",
+            "CREATE TABLE tab#1$ (serial# int); CREATE VIEW v AS SELECT 1#c",
+            "CREATE FUNCTION f() RETURNS int AS -- why",
+            "$$ SELECT 1 $$;",
+        ]);
+        let hashes: Vec<_> = got.iter().filter(|(t, _)| t.contains('#')).collect();
+        let mark = "comment.line.number-sign.sql punctuation.definition.comment.sql";
+        let table =
+            "meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.table.sql";
+        assert_eq!(
+            hashes,
+            [
+                &("#>>", "keyword.operator.comparison.sql"),
+                &("#", mark),
+                &("tab#1$", table),
+                &("#", mark),
+            ]
+        );
+        assert!(
+            got.iter()
+                .any(|&(t, k)| t == "v" && k.ends_with("entity.type.view.sql"))
+        );
+        assert!(
+            got.iter()
+                .any(|&(t, k)| t == "f" && k.ends_with("entity.name.function.sql"))
+        );
+        // the body's code, a comment between `as` and its `$$`
+        assert_eq!(got.iter().filter(|(t, _)| *t == "SELECT").count(), 3);
+    }
+
+    /// In a host's string no token runs past its end or over its interpolation (X-228).
+    #[test]
+    fn names_end_with_their_hosts_string() {
+        const AFTER: &str = "$x = f('a', \"b $c\"); // it";
+        let alone = marked(Lang::Php, &["<?php", AFTER]).split_off(1);
+        for form in [
+            "$q = 'CREATE TABLE `' . f($t) . \"` (id int)\";",
+            "$q = 'CREATE TABLE \"' . f($t) . '\" (id int)';",
+            "$q = 'COMMENT ON TABLE ' . $t . ' IS ' . $c;",
+            "$q = \"CREATE TABLE `$t` (a int)\";",
+            "$q = \"DROP TABLE $$t\";",
+        ] {
+            let got = marked(Lang::Php, &["<?php", form, AFTER]);
+            assert!(got.ends_with(&alone), "after {form:?}: {got:#?}");
+        }
+        let got = marked(Lang::Python, &["c.execute(f'CREATE TABLE `{t}` (a int)')"]);
+        assert!(got.iter().any(|(t, _)| *t == "{"), "{got:#?}");
+        // the quotes a `"""` string passes over are SQL's
+        let got = marked(
+            Lang::Python,
+            &["c.execute(\"\"\"CREATE TABLE \"t\" (a int)\"\"\")"],
+        );
+        assert!(
+            got.iter()
+                .any(|&(t, k)| t == "t" && k.contains("entity.name.function")),
+            "{got:#?}"
+        );
+        let got = marked(Lang::Python, &["c.execute('''SELECT 'it''s', 1''')"]);
+        assert!(
+            got.iter().any(|&(t, k)| t == "1" && k.contains("numeric")),
+            "{got:#?}"
+        );
     }
 }

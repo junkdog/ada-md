@@ -2069,6 +2069,9 @@ fn sql() {
         // a fraction or an exponent (`1.5`, `1e3`) reads as one number, bat's as two or
         // none: ada-parse's `decimals_and_exponents` (X-008)
         "SELECT 1 AS one, true, FALSE, 12ab, ٣, x.y.z ASC;\n",
+        // what the dialects read differently (X-228)
+        "SELECT 'C:\\Backup\\', 'it\\'s', \"a\\\"b\", q'[it's]', a #>> '{b}', b <#> c, serial#, [#t].x;\n",
+        "CREATE VIEW v AS /* a /* nested */ comment */ SELECT #t.id FROM #t;\n",
     );
     readings("sql", Lang::Sql, text);
 }

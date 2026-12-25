@@ -427,7 +427,7 @@
        " " string.quoted.double.elixir
        "INDEX" string.quoted.double.elixir meta.create.sql keyword.other.sql
        " " string.quoted.double.elixir
-       "i" string.quoted.double.elixir meta.toc-list.full-identifier.sql entity.name.function.sql
+       "i" string.quoted.double.elixir meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.index.sql
        " " string.quoted.double.elixir
        "ON" string.quoted.double.elixir keyword.other.sql
        " users (" string.quoted.double.elixir

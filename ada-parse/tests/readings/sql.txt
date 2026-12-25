@@ -15,7 +15,7 @@
    5 | create table `t` (id bigint primary key, n varchar(255) not null,
        "create" meta.create.sql keyword.other.create.sql
        "table" meta.create.sql keyword.other.sql
-       "t" meta.toc-list.full-identifier.sql entity.name.function.sql
+       "t" meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.table.sql
        "bigint" storage.type.sql
        "primary key" storage.modifier.sql
        "varchar" storage.type.sql
@@ -132,11 +132,7 @@
        "\"" string.quoted.double.sql punctuation.definition.string.begin.sql
        "a" string.quoted.double.sql
        "\"\"" string.quoted.double.sql constant.character.escape.sql
-       "b " string.quoted.double.sql
-       "#{" string.quoted.double.sql string.interpolated.sql punctuation.definition.string.begin.sql
-       "x" string.quoted.double.sql string.interpolated.sql
-       "}" string.quoted.double.sql string.interpolated.sql punctuation.definition.string.end.sql
-       " c" string.quoted.double.sql
+       "b #{x} c" string.quoted.double.sql
        "\"" string.quoted.double.sql punctuation.definition.string.end.sql
        "%{" string.other.quoted.brackets.sql punctuation.definition.string.begin.sql
        "p " string.other.quoted.brackets.sql
@@ -166,3 +162,39 @@
        "x" constant.other.database-name.sql
        "y" constant.other.table-name.sql
        "ASC" keyword.other.order.sql
+  21 | SELECT 'C:\Backup\', 'it\'s', "a\"b", q'[it's]', a #>> '{b}', b <#> c, serial#, [#t].x;
+       "SELECT" keyword.other.DML.sql
+       "'" string.quoted.single.sql punctuation.definition.string.begin.sql
+       "C:" string.quoted.single.sql
+       "\\B" string.quoted.single.sql constant.character.escape.sql
+       "ackup\\" string.quoted.single.sql
+       "'" string.quoted.single.sql punctuation.definition.string.end.sql
+       "'" string.quoted.single.sql punctuation.definition.string.begin.sql
+       "it" string.quoted.single.sql
+       "\\'" string.quoted.single.sql constant.character.escape.sql
+       "s" string.quoted.single.sql
+       "'" string.quoted.single.sql punctuation.definition.string.end.sql
+       "\"" string.quoted.double.sql punctuation.definition.string.begin.sql
+       "a" string.quoted.double.sql
+       "\\\"" string.quoted.double.sql constant.character.escape.sql
+       "b" string.quoted.double.sql
+       "\"" string.quoted.double.sql punctuation.definition.string.end.sql
+       "q'[" string.quoted.single.sql punctuation.definition.string.begin.sql
+       "it's" string.quoted.single.sql
+       "]'" string.quoted.single.sql punctuation.definition.string.end.sql
+       "#>>" keyword.operator.comparison.sql
+       "'" string.quoted.single.sql punctuation.definition.string.begin.sql
+       "{b}" string.quoted.single.sql
+       "'" string.quoted.single.sql punctuation.definition.string.end.sql
+       "<#>" keyword.operator.comparison.sql
+       "[" punctuation.definition.identifier.begin.sql
+       "]" punctuation.definition.identifier.end.sql
+  22 | CREATE VIEW v AS /* a /* nested */ comment */ SELECT #t.id FROM #t;
+       "CREATE" meta.create.sql keyword.other.create.sql
+       "VIEW" meta.create.sql keyword.other.sql
+       "v" meta.toc-list.full-identifier.sql entity.name.function.sql entity.type.view.sql
+       "AS" keyword.operator.assignment.alias.sql
+       "/*" comment.block.c punctuation.definition.comment.sql
+       " a /* nested */ comment */" comment.block.c
+       "SELECT" keyword.other.DML.sql
+       "FROM" keyword.other.DML.sql

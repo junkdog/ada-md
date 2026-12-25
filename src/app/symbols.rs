@@ -33,10 +33,14 @@ pub enum Kind {
     Var,
     /// A request of a `.http` file (X-200).
     Request,
+    /// What SQL's `create` names, apart from functions, types and schemas (X-228).
+    Table,
+    View,
+    Index,
 }
 
 impl Kind {
-    const ALL: [Kind; 15] = [
+    const ALL: [Kind; 18] = [
         Kind::Module,
         Kind::Class,
         Kind::Struct,
@@ -52,6 +56,9 @@ impl Kind {
         Kind::Promoted,
         Kind::Var,
         Kind::Request,
+        Kind::Table,
+        Kind::View,
+        Kind::Index,
     ];
 
     /// How the outline names it, after the definition's name.
@@ -71,6 +78,9 @@ impl Kind {
             Kind::Field | Kind::Promoted => "field",
             Kind::Var => "var",
             Kind::Request => "request",
+            Kind::Table => "table",
+            Kind::View => "view",
+            Kind::Index => "index",
         }
     }
 
@@ -78,7 +88,15 @@ impl Kind {
     fn holds(self) -> bool {
         !matches!(
             self,
-            Kind::Function | Kind::Macro | Kind::Field | Kind::Promoted | Kind::Var | Kind::Request
+            Kind::Function
+                | Kind::Macro
+                | Kind::Field
+                | Kind::Promoted
+                | Kind::Var
+                | Kind::Request
+                | Kind::Table
+                | Kind::View
+                | Kind::Index
         )
     }
 
@@ -173,6 +191,18 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
             | "entity.name.subscription"
             | "entity.name.fragment" => Some(Kind::Function),
             "entity.name.field.definition" => Some(Kind::Field),
+            _ => None,
+        };
+    }
+    if lang == Lang::Sql {
+        // what `create` names has a scope of ada's own beside bat's, which is a function's (X-228)
+        return match scope.strip_suffix(".sql")? {
+            "entity.type.table" => Some(Kind::Table),
+            "entity.type.view" => Some(Kind::View),
+            "entity.type.index" => Some(Kind::Index),
+            "entity.type.type" => Some(Kind::Type),
+            "entity.type.schema" => Some(Kind::Module),
+            "entity.name.function" => Some(Kind::Function),
             _ => None,
         };
     }
@@ -290,8 +320,12 @@ fn is_quoted(lang: Lang, scopes: &[&str]) -> bool {
 
 /// What a lexeme of `scopes` defines, if it is a definition's name.
 fn defines(lang: Lang, scopes: &[&str]) -> Option<Kind> {
-    // TypeScript's calls are a function's name under a call's scope
-    if scopes.iter().any(|s| in_family(s, "meta.function-call")) {
+    // TypeScript's calls are a function's name under a call's scope, and what SQL's `drop table`
+    // names is one too
+    if scopes
+        .iter()
+        .any(|s| in_family(s, "meta.function-call") || *s == "meta.drop.sql")
+    {
         return None;
     }
     scopes.iter().rev().find_map(|s| classify(lang, s))
@@ -1310,6 +1344,28 @@ mod tests {
         assert_eq!(
             names("php", text),
             own(&[(1, "class", "A"), (2, "fn", "f"), (2, "fn", "g")])
+        );
+    }
+
+    /// SQL's objects by what `create` says they are, and those after a string that ends in a `\`
+    /// (X-228).
+    #[test]
+    fn sql_objects() {
+        let text = "CREATE SCHEMA app;\nSET @d = 'C:\\Backup\\';\nCREATE TABLE IF NOT EXISTS app.users (id int);\n\
+                    create unique index users_id on app.users (id);\nCREATE VIEW \"v 1\" AS SELECT 1;\n\
+                    CREATE TYPE mood AS ENUM ('a');\nCREATE FUNCTION f() RETURNS int AS $$ SELECT 1 $$;\n\
+                    DROP TABLE old;\nCREATE TABLE [dbo].[Orders] ([Id] int)\n";
+        assert_eq!(
+            names("sql", text),
+            own(&[
+                (1, "mod", "app"),
+                (1, "table", "users"),
+                (1, "index", "users_id"),
+                (1, "view", "v 1"),
+                (1, "type", "mood"),
+                (1, "fn", "f"),
+                (1, "table", "Orders"),
+            ])
         );
     }
 
