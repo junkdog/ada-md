@@ -48,6 +48,9 @@ pub enum Tail {
     /// (PHP 7.3's `EOT;`, `EOT)`).
     #[allow(dead_code)] // PHP's closer (X-099)
     NonWord,
+    /// A `)` right after the label (bash's `EOF)` in a `$(…)`), for labels shorter than
+    /// the longest length kept.
+    Paren,
 }
 
 /// Where a closing line's label is.
@@ -136,6 +139,13 @@ impl Label {
                     end -= 1;
                 }
                 if ((end - start) as u32).min(LEN_MAX) != want {
+                    return None;
+                }
+                end
+            }
+            Tail::Paren => {
+                let end = start + want as usize;
+                if want == LEN_MAX || b.get(end) != Some(&b')') {
                     return None;
                 }
                 end
@@ -285,6 +295,10 @@ mod tests {
         assert_eq!(at(b"EOFS", Lead::None, Tail::NonWord), None);
         assert_eq!(at(b"EOF\xc3\xa9", Lead::None, Tail::NonWord), None);
         assert_eq!(at(b"EO", Lead::None, Tail::NonWord), None);
+        // bash in a `$(…)`: the label, then its `)`
+        assert_eq!(at(b"EOF) x", Lead::None, Tail::Paren), Some((0, 3)));
+        assert_eq!(at(b"EOF", Lead::None, Tail::Paren), None);
+        assert_eq!(at(b"EOG)", Lead::None, Tail::Paren), None);
     }
 
     #[test]

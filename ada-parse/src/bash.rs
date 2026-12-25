@@ -380,6 +380,8 @@ const SQ: u8 = 51;
 const ANSI: u8 = 52;
 /// `$"…"`.
 const LOCALE: u8 = 53;
+/// `${x/…/…}`'s replacement: [`PARAMC`], but its quotes are quotes in `"…"` too.
+const PARAMR: u8 = 54;
 /// A here-document's body: `HEREDOC` plus [`HD_TABS`] (`<<-`) and [`HD_RAW`] (a quoted word: no
 /// expansions).
 const HEREDOC: u8 = 56;
@@ -410,7 +412,8 @@ const fn keeps_bt(c: u8) -> bool {
 }
 
 /// Each context's traits, a load: its own fill in the low 16 bits ([`own_fill`]),
-/// [`I_LINE_ENDS`], [`I_KEEPS_BT`].
+/// [`I_LINE_ENDS`], the frame flags it keeps from the level under it (at [`I_KEEPS`]) and those
+/// it sets (at [`I_SETS`]).
 static INFO: [u32; 128] = {
     let mut t = [0u32; 128];
     let mut c = 0;
@@ -420,16 +423,28 @@ static INFO: [u32; 128] = {
         if line_ends(x) {
             v |= I_LINE_ENDS;
         }
+        let mut keeps = TW;
         if keeps_bt(x) {
-            v |= I_KEEPS_BT;
+            keeps |= BT;
         }
-        t[c] = v;
+        if x == PARAM || x == PARAMC {
+            keeps |= QT;
+        }
+        let sets = match x {
+            OPTION => TW,
+            TICK => BT,
+            DQ | LOCALE => QT,
+            _ if x & !3 == HEREDOC => QT,
+            _ => 0,
+        };
+        t[c] = v | (keeps as u32) << I_KEEPS | (sets as u32) << I_SETS;
         c += 1;
     }
     t
 };
 const I_LINE_ENDS: u32 = 1 << 16;
-const I_KEEPS_BT: u32 = 1 << 17;
+const I_KEEPS: u32 = 20;
+const I_SETS: u32 = 24;
 
 /// Whether a line's end pops `c` ([`line_ends`], from [`INFO`]); a here-document's levels
 /// never.
@@ -462,6 +477,8 @@ const fn own_fill(c: u8) -> u16 {
 const BT: u8 = 1;
 /// Inside an option: `variable.*` kinds take their twins.
 const TW: u8 = 2;
+/// In `"…"` or a here-document, or a `${x:-…}` right in one: a `'` is text.
+const QT: u8 = 4;
 
 /// A command's name: [`k::COMMAND`], or bat's `variable.function` where ada-parse is built with
 /// `ADA_PARSE_X093_BAT_CMD` set, for parity runs that measure the scan apart from that departure.
@@ -942,6 +959,10 @@ struct Scan<'b, 'c, K: Sink> {
 /// store nothing.
 const ASSIGNS_KEPT: usize = 32;
 
+/// How far [`Scan::arithmetic`] looks for a `((`'s end: a bound, as each `((` of a line of many
+/// looks for its own.
+const ARITH_LOOK: usize = 256;
+
 impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// A scan of `b`, built in place; the state is [`Scan::load`]'s.
     #[inline(always)]
@@ -1193,7 +1214,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 ARRAYVAL | ARRAYIDX => self.array(p),
                 CASEWORD | CASEBODY | CASEPAT | PATPARENS => self.case(p),
                 DTEST | REGEX => self.dtest(p),
-                PARAM | PARAMC | PARAMPAT | PARAMX => self.param(p),
+                PARAM | PARAMC | PARAMR | PARAMPAT | PARAMX => self.param(p),
                 EXTGLOB | SET | BRACEX => self.pattern(p),
                 DQ | LOCALE => self.dq(p),
                 SQ => self.sq(p),
@@ -1224,13 +1245,22 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
 
     // --- shared pieces ---
 
-    /// The prototype's pieces at `p`: a comment (`#` at the line's start or after a blank), a
-    /// continuation or an escape; `None` where none starts.
+    /// The prototype's pieces at `p`: a comment (`#` at the line's start, after a blank or after
+    /// one of the operators `ops`, none escaped: a word's start), a continuation or an escape;
+    /// `None` where none starts. A caller names the operators that end a word where it stands:
+    /// `$(…)`'s `)` doesn't (`$(a)#b` is one word).
     #[inline(always)]
-    fn proto(&mut self, p: usize) -> Option<usize> {
+    fn proto(&mut self, p: usize, ops: &[u8]) -> Option<usize> {
         let b = self.b;
         match b[p] {
-            b'#' if p == 0 || is_space(b[p - 1]) => Some(self.comment(p)),
+            b'#' if p == 0
+                || is_space(b[p - 1])
+                || ops.contains(&b[p - 1])
+                    && (p == 1 || b[p - 2] != b'\\')
+                    && !(b[p - 1] == b'(' && glob_flag(b, p)) =>
+            {
+                Some(self.comment(p))
+            }
             b'\\' => Some(self.backslash(p)),
             _ => None,
         }
@@ -1263,10 +1293,27 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         None
     }
 
+    /// A comment from its `#` at `p`: to the line's end, or to the backtick that closes the
+    /// `` `…` `` it is in.
     fn comment(&mut self, p: usize) -> usize {
-        let n = self.b.len();
+        let b = self.b;
+        let n = b.len();
         self.put(p, p + 1, k::COMMENT_BEGIN);
-        self.put(p + 1, n, k::COMMENT)
+        let mut e = n;
+        if self.fl & BT != 0 {
+            e = p + 1;
+            while e < n && b[e] != b'`' {
+                e += if b[e] == b'\\' && e + 1 < n && b[e + 1].is_ascii() {
+                    2
+                } else {
+                    1
+                };
+            }
+            if e == p + 1 {
+                return e;
+            }
+        }
+        self.put(p + 1, e, k::COMMENT)
     }
 
     /// `\` at `p`: a continuation at the line's end (spaces between marked), else an escape of
@@ -1371,6 +1418,44 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.last_close >= p && self.last_close != 0
     }
 
+    /// Whether the `((` whose text starts at `p` is arithmetic: the `)` that closes the inner
+    /// one has another right after it. Where it hasn't, the `((` are two subshells, or `$(` and
+    /// one (`$((a; b) | c)`), as bash tells them apart. One not closed in [`ARITH_LOOK`] bytes is
+    /// taken for arithmetic if a `))` is on the line.
+    fn arithmetic(&mut self, p: usize) -> bool {
+        if !self.close_from(p + 1) {
+            return false;
+        }
+        let b = self.b;
+        let end = b.len().min(p + ARITH_LOOK);
+        // (a `${` may stand across `end`)
+        let past = |i: usize, w: u8| {
+            b.get(i..end)
+                .and_then(|s| s.iter().position(|&c| c == w))
+                .map_or(end, |k| i + k + 1)
+        };
+        let (mut i, mut open) = (p, 0u32);
+        while i < end {
+            i = match b[i] {
+                b'\\' => i + 2,
+                b'\'' => past(i + 1, b'\''),
+                b'"' => past(i + 1, b'"'),
+                b'$' if b.get(i + 1) == Some(&b'{') => past(i + 2, b'}'),
+                b'(' => {
+                    open += 1;
+                    i + 1
+                }
+                b')' if open == 0 => return b.get(i + 1) == Some(&b')'),
+                b')' => {
+                    open -= 1;
+                    i + 1
+                }
+                _ => i + 1,
+            };
+        }
+        true
+    }
+
     /// A pattern's `[` at `p`: its first character (`!`, `^`), then the set.
     fn set_open(&mut self, p: usize) -> usize {
         let b = self.b;
@@ -1441,7 +1526,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 q
             }
             b'(' => {
-                if b.get(p + 2) == Some(&b'(') && what & X_CMD_FIRST == 0 && self.close_from(p + 4)
+                if b.get(p + 2) == Some(&b'(') && what & X_CMD_FIRST == 0 && self.arithmetic(p + 3)
                 {
                     self.put(p, p + 1, k::VAR_MARK);
                     self.put(p + 1, p + 3, k::PARENS_BEGIN);
@@ -1500,9 +1585,19 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         };
         if c == b'<' {
             if at(p + 1) == b'<' {
-                if at(p + 2) == b'<' && (p + 3 >= n || is_space(b[p + 3])) {
+                if at(p + 2) == b'<' {
+                    // a here-string, its word a target after blanks or none
                     fd(self);
-                    return Some(self.put(p, p + 3, k::HERE_STRING));
+                    let e = self.put(p, p + 3, k::HERE_STRING);
+                    let mut q = e;
+                    while q < n && is_space(b[q]) {
+                        q += 1;
+                    }
+                    if q == n {
+                        return Some(e);
+                    }
+                    self.push(q, TARGET);
+                    return Some(q);
                 }
                 if let Some(e) = self.heredoc_open(d, p) {
                     return Some(e);
@@ -1585,27 +1680,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         while q < n && is_space(b[q]) {
             q += 1;
         }
-        let quote = match b.get(q) {
-            Some(&c @ (b'\'' | b'"' | b'\\')) => Some(c),
-            _ => None,
-        };
-        let s = if quote.is_some() { q + 1 } else { q };
-        if s >= n || !(b[s].is_ascii_alphabetic() || b[s] == b'_' || b[s] >= 0x80) {
-            return None;
-        }
-        let mut e = s + 1;
-        while e < n && WORD[usize::from(b[e])] {
-            e += 1;
-        }
-        let end = match quote {
-            Some(c @ (b'\'' | b'"')) => {
-                if b.get(e) != Some(&c) {
-                    return None;
-                }
-                e + 1
-            }
-            _ => e,
-        };
+        let HeredocWord {
+            s,
+            e,
+            end,
+            quote,
+            label,
+        } = heredoc_word(b, q)?;
         if p > d {
             self.put(d, p, k::FD);
         }
@@ -1615,19 +1696,21 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.put(op, q, k::HEREDOC);
         }
         match quote {
-            Some(b'\\') => {
+            Some(b'\\') if s > q => {
                 self.put(q, s, k::STRING_MARK);
             }
-            Some(_) => {
+            Some(_) if s > q => {
                 self.put(q, s, k::STR_BEGIN);
             }
-            None => {}
+            _ => {}
         }
-        self.put(s, e, k::HEREDOC_TOKEN);
+        if e > s {
+            self.put(s, e, k::HEREDOC_TOKEN);
+        }
         if end > e {
             self.put(e, end, k::STR_END);
         }
-        let label = Label::of(&b[s..e]).septets();
+        let label = label.septets();
         let mut c = HEREDOC;
         if tabs {
             c |= HD_TABS;
@@ -1723,7 +1806,21 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             Lead::None
         };
         let Some(c) = label.close(b, lead, Tail::Blanks) else {
-            return 0;
+            // `<<""`'s end, an empty line; `EOF)` in a `$(…)`, which bash takes with a warning
+            let end = if n == 0 && label == Label::of(b"") {
+                0
+            } else if let Some(c) = label.close(b, lead, Tail::Paren)
+                && self.substituted(d - 4)
+            {
+                self.fill(c.start);
+                self.put(c.start, c.end, k::HEREDOC_TOKEN)
+            } else {
+                return 0;
+            };
+            for _ in 0..5 {
+                self.pop(end);
+            }
+            return end;
         };
         if c.end == n {
             self.fill(c.start);
@@ -1736,6 +1833,15 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.pop(n);
         }
         n
+    }
+
+    /// Whether the commands under level `d` are a `$(…)`'s (or a `<(…)`'s): their holder, past a
+    /// command's line contexts and other here-documents' levels.
+    fn substituted(&self, d: usize) -> bool {
+        let holder = self.stack[..d]
+            .iter()
+            .rfind(|&&c| c <= LAST_HOLDER && c != LINEMAIN && c != CMDONLY);
+        matches!(holder, Some(&(EXPCMD | PROC)))
     }
 
     /// A body whose word's levels the held levels cut (a line keeps [`crate::stack::HELD`]):
@@ -1786,7 +1892,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             return e;
         }
-        if let Some(e) = self.proto(p) {
+        if let Some(e) = self.proto(p, b";|&()`") {
             return e;
         }
         if self.cur == CMDONLY && matches!(c, b')' | b'}' | b';' | b'|' | b'&' | b'`') {
@@ -1804,6 +1910,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.put(p, p + 1, k::COMPOUND_END);
                 self.set(p + 1, CMDONLY);
                 self.push(p + 1, ARGS);
+                if b.get(p + 1) == Some(&b'#') {
+                    return self.comment(p + 1);
+                }
                 return p + 1;
             }
             (TICK, b'`') => {
@@ -2011,7 +2120,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
         }
         match c {
-            b'(' if b.get(p + 1) == Some(&b'(') && self.close_from(p + 3) => {
+            b'(' if b.get(p + 1) == Some(&b'(') && self.arithmetic(p + 2) => {
                 self.put(p, p + 2, k::ARITHMETIC_BEGIN);
                 self.push(p + 2, ARITH);
                 return p + 2;
@@ -2289,7 +2398,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                             return r;
                         }
                     }
-                    b']' if cur == TEST && e > p => {
+                    b']' if cur == TEST => {
                         self.put(e, e + 1, k::TEST_END);
                         self.pop(e + 1);
                         return e + 1;
@@ -2334,7 +2443,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             _ => {}
         }
-        if let Some(e) = self.proto(p) {
+        if let Some(e) = self.proto(p, b"") {
             return e;
         }
         if let Some(e) = self.expand(p, X_ALL) {
@@ -2351,7 +2460,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 if c == b'i' && has(b, p, b"in") && breaks(b, p + 2) && self.word_starts(p) {
                     return self.put(p, p + 2, k::IN);
                 }
-                if c == b'(' && b.get(p + 1) == Some(&b'(') && self.close_from(p + 3) {
+                if c == b'(' && b.get(p + 1) == Some(&b'(') && self.arithmetic(p + 2) {
                     self.put(p, p + 2, k::ARITHMETIC_BEGIN);
                     self.push(p + 2, ARITH);
                     return p + 2;
@@ -2608,6 +2717,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.pop(p);
                 return p;
             }
+            if c == b'\\' {
+                return self.backslash(p);
+            }
             if let Some(e) = self.expand(p, X_ALL) {
                 return e;
             }
@@ -2617,8 +2729,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             return e;
         }
-        if is_space(c) {
-            let mut e = p + 1;
+        if is_space(c) || p == 0 && c == b']' {
+            let mut e = p;
             while e < n && is_space(b[e]) {
                 e += 1;
             }
@@ -2627,6 +2739,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.pop(e + 2);
                 return e + 2;
             }
+            let e = e.max(p + 1);
             if e < n && b[e] == b'#' {
                 return self.comment(e);
             }
@@ -2695,13 +2808,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let b = self.b;
         let n = b.len();
         let c = b[p];
-        let alias = self.cur == ALIASNAME;
         let ends = |i: usize| {
             let c = b[i];
             c == b'='
                 || matches!(c, b'+' | b'-' | b'?') && b.get(i + 1) == Some(&b'=')
                 || is_space(c)
-                || !alias && (META[usize::from(c)] || c == b'`')
+                || META[usize::from(c)]
+                || c == b'`'
         };
         if ends(p) {
             let e = match c {
@@ -2753,7 +2866,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                         b'[' | b'"' | b'\'' | b'\\' | b'=' | b'+' | b'-' | b'?' | b'$'
                     )
                     && !is_space(b[e])
-                    && (alias || !META[usize::from(b[e])] && b[e] != b'`')
+                    && !META[usize::from(b[e])]
+                    && b[e] != b'`'
                 {
                     e += 1;
                 }
@@ -2806,7 +2920,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     self.pop(p + 1);
                     return p + 1;
                 }
-                b'[' => {
+                // a key where a word starts; else a pattern's, or text
+                b'[' if (p == 0 || is_space(b[p - 1]) || b[p - 1] == b'(')
+                    && self.bracket_after(p) =>
+                {
                     self.put(p, p + 1, k::BRACKETS_BEGIN);
                     self.push(p + 1, ARRAYIDX);
                     return p + 1;
@@ -2823,7 +2940,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 return e;
             }
-            if let Some(e) = self.proto(p) {
+            if let Some(e) = self.proto(p, b"(") {
                 return e;
             }
         }
@@ -2888,7 +3005,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 p + 1
             }
             _ => {
-                if let Some(e) = self.proto(p) {
+                if let Some(e) = self.proto(p, b")") {
                     return e;
                 }
                 p + 1
@@ -2913,7 +3030,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             return e;
         }
-        if let Some(e) = self.proto(p) {
+        // (zsh's flags start a pattern's group: `((#i)a*)`)
+        if let Some(e) = self.proto(p, b";&") {
             return e;
         }
         let esac = c == b'e' && has(b, p, b"esac") && breaks(b, p + 4) && self.word_starts(p);
@@ -3027,9 +3145,21 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.pop(p + 1);
                 return p + 1;
             }
+            // `let`'s words are a command's: an operator, a `)` or a redirection ends them (a
+            // `<<` stays a shift, as it is meant)
             b'`' if cur == LET && self.fl & BT != 0 => {
                 self.pop(p);
                 return p;
+            }
+            b')' if cur == LET => {
+                self.pop(p);
+                return p;
+            }
+            b';' | b'|' | b'&' if cur == LET => return self.operator(p),
+            b'>' if cur == LET => {
+                if let Some(e) = self.redirect(p, p) {
+                    return e;
+                }
             }
             _ => {}
         }
@@ -3038,7 +3168,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             while e < n && is_space(b[e]) {
                 e += 1;
             }
-            if e < n && b[e] == b'#' && cur != INDEX {
+            // a comment after `let`'s words; in `((…))` and `$((…))` a `#` is zsh's `#x`
+            if e < n && b[e] == b'#' && cur == LET {
                 return self.comment(e);
             }
             return e;
@@ -3046,7 +3177,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if c == b'\\' {
             return self.backslash(p);
         }
-        if c == b'#' && p == 0 {
+        if c == b'#' && p == 0 && cur == LET {
             return self.comment(p);
         }
         let at = |i: usize| b.get(i).copied().unwrap_or(b'\n');
@@ -3247,7 +3378,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
         if cur == PARAMPAT && c == b'/' {
             self.put(p, p + 1, k::SUBSTITUTION);
-            self.set(p + 1, PARAMC);
+            self.set(p + 1, PARAMR);
             return p + 1;
         }
         if c == b'\\' {
@@ -3258,13 +3389,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             while e < n && is_space(b[e]) {
                 e += 1;
             }
-            if e < n && b[e] == b'#' && cur != PARAMPAT {
-                return self.comment(e);
-            }
             return e;
         }
         let what = if matches!(cur, PARAMPAT | PARAMX) {
             X_STR | X_TILDE | X_PAT
+        } else if self.fl & QT != 0 && c == b'\'' {
+            // in `"…"` and a here-document a `'` in `${x:-…}`'s word is text (sh's and zsh's;
+            // bash, which wants them in pairs, prints them); `$'…'` is bash's there as anywhere
+            X_EXP
         } else {
             X_STR | X_TILDE
         };
@@ -3370,7 +3502,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             return e;
         }
-        if let Some(e) = self.proto(p) {
+        if self.cur == EXTGLOB && c == b'}' && self.glob_in_param() {
+            // `${s#*(}`: the `(` was the pattern's text
+            self.pop(p);
+            return p;
+        }
+        if let Some(e) = self.proto(p, b"") {
             return e;
         }
         if let Some(e) = self.expand(p, X_ALL) {
@@ -3384,6 +3521,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             e += 1;
         }
         e
+    }
+
+    /// Whether the [`EXTGLOB`]s on top are a `${…}`'s pattern's.
+    fn glob_in_param(&self) -> bool {
+        let under = self.stack[..self.depth].iter().rfind(|&&c| c != EXTGLOB);
+        matches!(under, Some(&(PARAMPAT | PARAMX)))
     }
 
     /// A redirection's target, up to a metacharacter or a backtick.
@@ -3509,23 +3652,112 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
 }
 
 /// A level's fill and flags for context `c` (not a here-document's word) over a level whose
-/// are `pm`: its own fill (its twin inside an option) or the one under it; an option's flag
-/// kept and set by [`OPTION`], a backtick's kept by the contexts a backtick ends and set by
-/// [`TICK`].
+/// are `pm`: its own fill (its twin inside an option) or the one under it; the flags it keeps
+/// of those under it and those it sets, as [`INFO`] has them.
 #[inline(always)]
 fn derived(pm: u32, c: u8) -> u32 {
-    let pfl = (pm >> 16) as u8;
     let info = INFO[usize::from(c)];
-    let mut fl = pfl & TW;
-    if c == OPTION {
-        fl |= TW;
-    }
-    if c == TICK || info & I_KEEPS_BT != 0 && pfl & BT != 0 {
-        fl |= BT;
-    }
+    let fl = ((pm >> 16) & (info >> I_KEEPS) & 0xf | info >> I_SETS) as u8;
     let own = info as u16;
     let fill = if own != 0 { twin(own, fl) } else { pm as u16 };
     u32::from(fill) | u32::from(fl) << 16
+}
+
+/// A here-document's word on its opener's line ([`heredoc_word`]).
+struct HeredocWord {
+    /// The word without its quotes, `s..e`, and where the quoted one ends.
+    s: usize,
+    e: usize,
+    end: usize,
+    /// The quote it starts with, or any where a quote is inside it (`E"O"F`, whose `s..e` is all
+    /// of it): its body has no expansions.
+    quote: Option<u8>,
+    label: Label,
+}
+
+/// The here-document's word at `q`, past `<<`'s blanks: `'…'` and `"…"` whatever they hold, or a
+/// word up to a metacharacter or a backtick, a `\` before it or quotes in it. `None` where none
+/// is: no word, a quote not closed on the line, and a word that starts with a digit, `=`, `#` or
+/// `$`, which a shift's right side does and here-documents' don't.
+fn heredoc_word(b: &[u8], q: usize) -> Option<HeredocWord> {
+    let n = b.len();
+    let ends = |i: usize| i >= n || META[usize::from(b[i])] || b[i] == b'`';
+    // a plain run: no quote in it
+    let run = |mut i: usize| {
+        while !ends(i) && !matches!(b[i], b'\'' | b'"' | b'\\') {
+            i += 1;
+        }
+        i
+    };
+    let c = *b.get(q)?;
+    let (s, e, end, quote) = match c {
+        b'\'' | b'"' => {
+            let e = q + 1 + b[q + 1..].iter().position(|&x| x == c)?;
+            (q + 1, e, e + 1, Some(c))
+        }
+        b'\\' => {
+            let e = run(q + 1);
+            (q + 1, e, e, Some(c))
+        }
+        b'0'..=b'9' | b'=' | b'#' | b'$' => return None,
+        _ => {
+            let e = run(q);
+            (q, e, e, None)
+        }
+    };
+    if !ends(end) || c == b'"' && b[s..e].contains(&b'\\') {
+        return heredoc_pieces(b, q);
+    }
+    (e > s || end > e).then(|| HeredocWord {
+        s,
+        e,
+        end,
+        quote,
+        label: Label::of(&b[s..e]),
+    })
+}
+
+/// [`heredoc_word`]'s with quotes inside it.
+#[cold]
+#[inline(never)]
+fn heredoc_pieces(b: &[u8], q: usize) -> Option<HeredocWord> {
+    let n = b.len();
+    let mut word = Vec::new();
+    let mut i = q;
+    // the quote the byte is in, 0 for none
+    let mut quote = 0;
+    while i < n {
+        let c = b[i];
+        match c {
+            _ if quote == 0 && (META[usize::from(c)] || c == b'`') => break,
+            b'\'' | b'"' if quote == 0 => quote = c,
+            _ if quote != 0 && c == quote => quote = 0,
+            b'\\' if quote != b'\'' && i + 1 < n => {
+                i += 1;
+                word.push(b[i]);
+            }
+            _ => word.push(c),
+        }
+        i += 1;
+    }
+    (quote == 0 && i > q).then(|| HeredocWord {
+        s: q,
+        e: i,
+        end: i,
+        quote: Some(b'\''),
+        label: Label::of(&word),
+    })
+}
+
+/// Whether the `#` at `p`, right after a `(`, is a flag of zsh's patterns and no comment: `(#i)`,
+/// `(#qN.)`, `(#c2,3)`.
+#[cold]
+fn glob_flag(b: &[u8], p: usize) -> bool {
+    let len = b[p + 1..]
+        .iter()
+        .position(|&c| !(c.is_ascii_alphanumeric() || matches!(c, b',' | b'.' | b'/' | b'@')))
+        .unwrap_or(0);
+    len > 0 && b[p + 1 + len] == b')'
 }
 
 /// Whether `let`'s word ends at `e` (`\blet\b`).
@@ -3609,7 +3841,8 @@ impl<K: Sink> Scan<'_, '_, K> {
                             p += 1;
                         }
                     }
-                    b'#' if p == 0 || is_space(b[p - 1]) => {
+                    // a word's start always: after a blank or an operator
+                    b'#' => {
                         self.comment(p);
                         return None;
                     }
@@ -4762,6 +4995,154 @@ mod tests {
                 got[4][0].1.contains("support.function.echo"),
                 "{n}: {got:?}"
             );
+        }
+    }
+
+    /// Valid forms after which the rest of a file read wrong (X-224): a line put after each, with
+    /// a string, an apostrophe in a comment and an assignment in it, reads as it does alone.
+    #[test]
+    fn what_follows_a_form_reads_as_alone() {
+        const AFTER: &str = "if foo \"b $c\"; then x=1; fi # it is";
+        let want = spans(&[AFTER]).remove(0);
+        for form in [
+            // here-strings, with a blank before their word or none
+            "cat <<<\"X\"",
+            "cat <<<X",
+            "cat <<< 'hi' | wc",
+            // an escape in a `=~` pattern
+            r"[[ $m =~ \[skip\] ]]",
+            r#"[[ $m =~ a*\"b ]]"#,
+            r"[[ $m =~ ^\'x\ y ]] && foo",
+            // `]]` and `]` at a line's start
+            "[[ -f a &&\n  -f b\n]]",
+            "[[ a == b\n]] && foo",
+            "[ a = b \\\n] && foo",
+            // a comment right after an operator
+            "echo a;# it's",
+            "(foo)# it's",
+            "(# it's\nfoo)",
+            "foo |# it's\nbar",
+            "foo &# it's",
+            "f()# it's\n{ foo; }",
+            "x=(# it's\n1 2)",
+            "case $x in a) foo;;# it's\nesac",
+            // one in backticks, which end it
+            "x=`# it's`",
+            "foo a `# it's` \\\n  b",
+            // `'` in `${x:-…}` in a string and in a here-document
+            r#"echo "${x:-it's}""#,
+            r#"echo "${x:-${y:-it's}}" "${x:+$'\n'}""#,
+            "cat <<EOF\n${x:-it's}\nEOF",
+            // where it quotes: a pattern, a replacement, outside a string
+            r#"echo "${x#'}'}" "${x//a/'}'}" ${x:-'}'}"#,
+            // `let` ended by what ends a command
+            "x=$(let y=1); foo",
+            "let y=1 && foo it\\'s",
+            "let y=1 || foo 'a'",
+            "let y=1 >/dev/null 2>&1; foo 'a'",
+            "case $x in a) let y=1;; esac",
+            // here-documents' words
+            "cat <<'E-F'\nit's\nE-F",
+            "cat <<'END OF FILE'\nit's \"\nEND OF FILE",
+            "cat <<!\nit's\n!",
+            "cat <<E-F\nit's\nE-F",
+            "cat <<\"E.F\" | foo\nit's\nE.F",
+            "cat <<\\E-F\nit's\nE-F",
+            "cat <<-'-x-'\n\tit's\n\t-x-",
+            "cat <<E\"O\"F\nit's $(\nEOF",
+            "cat <<\"\"\nit's\n",
+            "x=$(cat <<EOF\nit's\nEOF)",
+            "x=$(cat <<EOF\nit's\nEOF\n)",
+            // a pattern's `(` that opens no group
+            "x=${s#*(}",
+            "x=\"${s#*(\\\"}\"; foo",
+            "x=${s#*(a|b)}",
+            // `alias` in a substitution
+            "x=$(alias)",
+            "x=$(alias foo)",
+            // two subshells, not arithmetic
+            r"x=$((find . \( -a \)) | head)",
+            "((foo); bar 'a')",
+            "echo $(((1 + 2) * (3 << 1))) 'a'",
+            // a `[` in an array's word
+            "x=(--o:n[e --three)",
+        ] {
+            let lines: Vec<&str> = form.split('\n').chain([AFTER]).collect();
+            assert_eq!(spans(&lines).pop().unwrap(), want, "{form}");
+        }
+    }
+
+    /// A `#` that starts no comment: in a word, after what a word goes on past, an escaped
+    /// operator, and in arithmetic (zsh's `#x`) and `${…}`.
+    #[test]
+    fn a_hash_in_a_word_is_no_comment() {
+        for line in [
+            "echo a#b",
+            r"echo \;#b",
+            "echo $(a)#b",
+            "echo `a`#b",
+            "x=$(a)#b",
+            "echo $(( #x ))",
+            "(( a # b ))",
+            "echo ${x:-a #b}",
+            // zsh's pattern flags
+            "x=((#i)*.txt)",
+            "case $x in ((#i)a*) b;; esac",
+        ] {
+            let got = spans(&[line]);
+            assert!(
+                !got[0].iter().any(|(_, s)| s.contains("comment")),
+                "{line}: {got:?}"
+            );
+        }
+    }
+
+    /// A `'` in `"${x:-…}"` is text, and what it stands around is read as the string's.
+    #[test]
+    fn a_quote_in_a_quoted_expansion_is_text() {
+        let got = spans(&["\"${x:-'$HOME'}\""]);
+        assert!(
+            got[0]
+                .iter()
+                .any(|(t, s)| t == "HOME" && s == "variable.other.readwrite.shell"),
+            "{got:?}"
+        );
+        assert!(!got[0].iter().any(|(_, s)| s.contains("quoted.single")));
+    }
+
+    /// What [`super::ARITH_LOOK`] cuts in two: a `${` across the bound was sliced from past it (the
+    /// `tokens` smoke, 2026-12-25).
+    #[test]
+    fn the_arithmetic_lookahead_stops_at_its_bound() {
+        for cut in ["${x}", "\"a\"", "'a'", "\\\\", "()"] {
+            for pad in super::ARITH_LOOK - 5..=super::ARITH_LOOK + 1 {
+                let got = spans(&[&format!("echo $(({}{cut} + 1)) b", " ".repeat(pad))]);
+                assert!(!got[0].is_empty(), "{cut} {pad}");
+            }
+        }
+    }
+
+    /// The lookaheads X-224 added, each repeated on one line: the end of a `((`, a
+    /// here-document's word, a pattern's groups in `${…}`, a comment's in backticks.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_forms_lookaheads_stay_linear() {
+        for (unit, end) in [
+            ("$((", "))"),
+            ("((", "))"),
+            ("$((a) ", "))"),
+            ("$((\"", "))"),
+            ("<<'", ""),
+            ("<<\"\\", ""),
+            ("<<a\"\\\"", ""),
+            ("<<E'", ""),
+            ("${s#*(", "}"),
+            ("`#", ""),
+            ("`# \\", ""),
+        ] {
+            let of = |n: usize| format!("{}{end}", unit.repeat(n / unit.len() + 1));
+            let (short, long) = (of(8192), of(32768));
+            crate::tests::assert_linear(unit, || drop(spans(&[&short])), || drop(spans(&[&long])));
         }
     }
 
