@@ -49,17 +49,29 @@ flowchart TD
     E -.-> N1
 ```
 
-## A day in the life
+## Who owns whom
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Napping
-    Napping --> Napping : five more minutes
-    Napping --> Zoomies : 3 a.m.
-    state Zoomies {
-        [*] --> Stalking
-        Stalking --> Pouncing : wiggle
-        Pouncing --> [*]
+classDiagram
+    class Cat {
+        <<interface>>
+        +nap(Hours h) Purr
+        +stare(Human h)
     }
-    Zoomies --> Napping : it was a sock
+    class Ada {
+        -List~Heist~ plans
+        +blink(Slowly s) Pardon
+    }
+    class Neumann {
+        -int crumbs
+        +distract(Human h) bool
+    }
+    class Human {
+        +String[] excuses
+        +open(Drawer d) Cheese
+    }
+    Cat <|.. Ada
+    Cat <|.. Neumann
+    Ada "1" --> "1" Human : owns
+    Neumann --> Human : adores
 ```

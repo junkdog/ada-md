@@ -286,9 +286,10 @@
 .rodata..Lanon.5ad71c1e9364d192
 .rodata..Lanon.bee8cdd3f745d486
 .rodata.<ada::doc::Doc>::each_block::walk::<<ada::doc::Doc>::shown_code<ada::print::write_with::{closure#4}>::{closure#2}>
-.rodata..Lswitch.table.ada::theme::load::load_str.3419.rel
-.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3420.rel
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3524.rel
+.rodata..Lswitch.table.ada::theme::load::load_str.3417.rel
+.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3418.rel
+.rodata..Lswitch.table.<ada::theme::StyleKey>::path.3420.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3522.rel
 .rodata..Lanon.92e8892e500b51b4
 .rodata.core::ptr::drop_glue::<ada::app::Cmd>
 .rodata.<unicode_segmentation::grapheme::GraphemeCursor>::next_boundary
@@ -434,7 +435,6 @@
 .rodata..Lanon.af63a94c860195e3
 .rodata..Lanon.07e47b07b4a93885
 .rodata.core::unicode::unicode_data::white_space::WHITESPACE_MAP
-.rodata.crossterm::event::sys::unix::parse::parse_csi
 .rodata.<ada::app::Document>::set_link
 .rodata.ada_parse::lang::ALIAS_NAMES
 .rodata.ada_parse::lang::NAMES
@@ -478,8 +478,6 @@
 .rodata.ada_parse::kotlin::LEAVES
 .rodata.ada_parse::java::code::KEYWORD_OF
 .rodata..Lanon.5d67d7bcf7e47c14
-.rodata..Lanon.191d59085a9ab56b
-.rodata..Lanon.f57005b6514e4995
 .rodata.ada_parse::lang::ALIAS_TOKENS
 .rodata..Lswitch.table.ada::theme::load::color
 .rodata..Lanon.af63f14c8602103b
@@ -677,10 +675,10 @@
 .rodata..Lanon.78c65519574d251f
 .rodata..Lanon.78c66b19574d4a81
 .rodata..Lanon.08d59007b575ded5
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3523.rel
 .rodata..Lanon.78da2a19575d8518
 .rodata..Lanon.77b96619566844a9
 .rodata..Lanon.002b1c19132cdff6
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3525.rel
 .rodata..Lanon.caa83e18f46e5f54
 .rodata..Lanon.125073191daf5431
 .rodata.ada_parse::logs::flagged

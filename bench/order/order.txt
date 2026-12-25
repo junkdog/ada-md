@@ -918,6 +918,7 @@ ada::app::run::event_loop::{closure#11}
 <alloc::vec::Vec<(i32, signal_hook_registry::Slot)> as core::clone::Clone>::clone
 <signal_hook_registry::half_lock::WriteGuard<signal_hook_registry::SignalData>>::store
 signal_hook_registry::register_sigaction_impl
+<std::sys::sync::mutex::futex::Mutex>::lock_contended
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 std::fs::buffer_capacity_required
 alloc::io::read::default_read_to_end::<&std::fs::File>
@@ -1016,10 +1017,6 @@ ada::doc::reparse::reparse
 <ada::doc::reparse::Firsts>::inlines
 <ada::app::effects::Effects>::run::{closure#2}
 <<ada::app::effects::Effects>::aside<<ada::app::effects::Effects>::run::{closure#2}>::{closure#0} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
-<alloc::collections::vec_deque::VecDeque<crossterm::event::InternalEvent>>::grow
-<alloc::raw_vec::RawVec<crossterm::event::InternalEvent>>::grow_one
-crossterm::event::sys::unix::parse::parse_csi_modifier_key_code
-crossterm::event::sys::unix::parse::parse_csi_primary_device_attributes
 std::sys::backtrace::__rust_begin_short_backtrace::<<ada::app::spares::Spares>::run<<ada::app::effects::Effects>::aside<<ada::app::effects::Effects>::run::{closure#2}>::{closure#0}>::{closure#0}, ()>
 ada::doc::parse::parse_head
 <ada::layout::Measure>::of_head
@@ -1076,6 +1073,9 @@ ada_parse::java::regex_string
 ada_parse::java::scopes
 <ada::doc::parse::out::Out>::highlight
 <alloc::vec::Vec<ada::doc::LinkRef> as alloc::vec::spec_extend::SpecExtend<ada::doc::LinkRef, &mut core::iter::adapters::map::Map<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<ada::doc::LinkRef>>, ada::doc::reparse::apply::{closure#8}>>>::spec_extend
+core::ptr::drop_glue::<ada::app::keymap::Keymap>
+core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::run::Reply>>
+core::ptr::drop_glue::<std::sync::mpmc::counter::Counter<std::sync::mpmc::list::Channel<ada::app::run::Reply>>>
 <alloc::raw_vec::RawVec<usize>>::grow_one
 <ada::crew::Crew>::finish
 core::ptr::drop_glue::<ada::layout::Kept>
