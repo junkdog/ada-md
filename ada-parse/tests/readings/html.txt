@@ -237,13 +237,13 @@
        ">" punctuation.definition.tag.end.html
        "<" punctuation.definition.tag.begin.html
        "x-É-" entity.name.tag.custom.html
-       "Y." entity.name.tag.custom.html invalid.illegal.custom-tag-name.html
-       "z\\.w" entity.name.tag.custom.html
+       "Y" entity.name.tag.custom.html invalid.illegal.custom-tag-name.html
+       ".z\\.w" entity.name.tag.custom.html
        ">" punctuation.definition.tag.end.html
        "</" punctuation.definition.tag.begin.html
        "x-É-" entity.name.tag.custom.html
-       "Y." entity.name.tag.custom.html invalid.illegal.custom-tag-name.html
-       "z\\.w" entity.name.tag.custom.html
+       "Y" entity.name.tag.custom.html invalid.illegal.custom-tag-name.html
+       ".z\\.w" entity.name.tag.custom.html
        ">" punctuation.definition.tag.end.html
        "<" punctuation.definition.tag.begin.html
        "foo:bar" entity.name.tag.other.html

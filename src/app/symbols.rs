@@ -1289,6 +1289,30 @@ mod tests {
         );
     }
 
+    /// Ruby's endless methods, and what follows one whose value holds a string (X-226); PHP after
+    /// a `<<<"EOT"` body and in a template that starts with text (X-229).
+    #[test]
+    fn ruby_and_php_after_strings() {
+        let text = "class Cmd\n  def dev? = name.start_with?(\"A::B\")\n\n  def to_s = \"it's\"\n  \
+                    def run(a)\n    b = 1\n  end\nend\nmodule After\nend\n";
+        assert_eq!(
+            names("ruby", text),
+            own(&[
+                (1, "class", "Cmd"),
+                (2, "fn", "dev?"),
+                (2, "fn", "to_s"),
+                (2, "fn", "run"),
+                (1, "mod", "After"),
+            ])
+        );
+        let text = "--TEST--\nit's a test\n--FILE--\n<?php\nclass A {\n    function f() {\n        \
+                    return <<<\"EOT\"\n        it's $x\n        EOT;\n    }\n    function g() {}\n}\n";
+        assert_eq!(
+            names("php", text),
+            own(&[(1, "class", "A"), (2, "fn", "f"), (2, "fn", "g")])
+        );
+    }
+
     /// Scala's `val`s and `var`s in a type's body, by braces or by indentation, a case class's
     /// parameters and a class's after `val`; not a block's, a function's nor a value's own
     /// (FEAT-035).

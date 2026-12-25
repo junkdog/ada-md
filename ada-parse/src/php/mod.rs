@@ -500,7 +500,7 @@ fn sql_indicator(b: &[u8], p: usize) -> bool {
 /// The last with's bit for a line that ends in PHP ([`Scan::state`]); its low three bits are
 /// how many of HTML's levels are kept below the PHP.
 const PHP_LAYOUT: u8 = 0x80;
-/// In HTML's layout, the bit for a text whose first line has decided it's a template's (a `<`):
+/// In HTML's layout, the bit for a text whose first line has decided it's a template's:
 /// without it (the default state), the first non-blank line decides ([`Scan::fresh`]).
 const HTML_DECIDED: u8 = 0x40;
 /// HTML's levels a line in PHP keeps below it.
@@ -659,8 +659,16 @@ const W_VAR: u8 = 26;
 const W_CALLABLE: u8 = 27;
 /// `enum` leading its line, a name after it: an enum's head.
 const W_ENUM: u8 = 28;
+/// `__halt_compiler`: data after its `();`.
+const W_HALT: u8 = 29;
+/// `yield`, and `yield from`.
+const W_YIELD: u8 = 30;
+/// `match` before its `(` (PHP 8).
+const W_MATCH: u8 = 31;
+/// `fn` before an arrow function's parameters (PHP 7.4).
+const W_FN: u8 = 32;
 
-const KEYWORD_LIST: [&[u8]; 89] = [
+const KEYWORD_LIST: [&[u8]; 92] = [
     // W_CONTROL
     b"break",
     b"case",
@@ -684,7 +692,6 @@ const KEYWORD_LIST: [&[u8]; 89] = [
     b"return",
     b"switch",
     b"while",
-    b"yield",
     // W_EXCEPTION
     b"try",
     b"throw",
@@ -755,6 +762,10 @@ const KEYWORD_LIST: [&[u8]; 89] = [
     b"var",
     b"callable",
     b"enum",
+    b"__halt_compiler",
+    b"yield",
+    b"match",
+    b"fn",
 ];
 const NK: usize = KEYWORD_LIST.len();
 static KEYWORDS: Words<256, NK, { text_len(&KEYWORD_LIST) }, true> = Words::new(&KEYWORD_LIST);
@@ -765,10 +776,10 @@ static KW_INFO: [u8; NK + 1] = {
     while i < NK {
         let w = KEYWORD_LIST[i];
         t[i + 1] = match i {
-            0..23 => W_CONTROL,
-            23..26 => W_EXCEPTION,
-            26..36 => W_TYPE,
-            36..44 => W_MODIFIER,
+            0..22 => W_CONTROL,
+            22..25 => W_EXCEPTION,
+            25..35 => W_TYPE,
+            35..43 => W_MODIFIER,
             _ => match w {
                 b"function" => W_FUNCTION,
                 b"class" => W_CLASS,
@@ -793,6 +804,10 @@ static KW_INFO: [u8; NK + 1] = {
                 b"var" => W_VAR,
                 b"callable" => W_CALLABLE,
                 b"enum" => W_ENUM,
+                b"__halt_compiler" => W_HALT,
+                b"yield" => W_YIELD,
+                b"match" => W_MATCH,
+                b"fn" => W_FN,
                 b"true" | b"false" | b"null" | b"__CLASS__" | b"__DIR__" | b"__FILE__"
                 | b"__FUNCTION__" | b"__LINE__" | b"__METHOD__" | b"__NAMESPACE__" => W_CONSTANT,
                 _ => W_NONE,
@@ -1056,6 +1071,8 @@ const M_BACKTICK: u8 = 6;
 /// A here-document's body, to the line that starts with [`Scan::label`].
 const M_HEREDOC: u8 = 7;
 const M_NOWDOC: u8 = 8;
+/// After `__halt_compiler();`: data to the text's end.
+const M_DATA: u8 = 9;
 
 /// Lex `b`, a line of PHP without its `\n`, from `state`.
 #[inline(never)]
@@ -1168,7 +1185,7 @@ struct Scan<'b, 'c, K: Sink> {
     /// then set up nothing of it.
     host: Option<Box<Host>>,
     /// Nothing but blank lines (or a shebang) yet: the first other line decides whether the text
-    /// is a template, from a `<` (bat's PHP, which starts in HTML), or PHP's code without its
+    /// is a template ([`is_template`]; bat's PHP starts in HTML), or PHP's code without its
     /// tags (a fence's snippet, as bat's Markdown embeds `source.php` for one).
     fresh: bool,
     k: K,
@@ -1489,6 +1506,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 M_HTML => self.html(p),
                 M_COMMENT | M_DOC => self.block_comment(p),
+                M_DATA => n,
                 M_SINGLE => self.single(p),
                 // one arm, so that `double` is one copy in the loop
                 M_DOUBLE | M_BACKTICK => {
@@ -1525,7 +1543,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 return n;
             }
             self.fresh = false;
-            if b[q] != b'<' {
+            if !is_template(b, q) {
                 // PHP's code without its tags
                 self.mode = M_CODE;
                 self.prev = P_BEGIN;
@@ -1542,16 +1560,38 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if q >= n {
             return n;
         }
-        let mut e = q + 2;
-        if b.len() >= e + 3 && b[e..e + 3].eq_ignore_ascii_case(b"php") {
-            e += 3;
-        } else if b.get(e) == Some(&b'=') {
-            e += 1;
-        }
+        let e = q + tag_at(b, q);
         self.put(q, e, EMBED_BEGIN);
         self.mode = M_CODE;
         self.prev = P_BEGIN;
         e
+    }
+
+    /// `<?php` or `<?=` at `p` in code, where neither can stand: what came before it was a
+    /// template's text, its first line read as a snippet's ([`is_template`]). PHP starts here.
+    #[cold]
+    #[inline(never)]
+    fn reopen(&mut self, p: usize) -> usize {
+        let e = p + tag_at(self.b, p);
+        self.put(p, e, EMBED_BEGIN);
+        self.frames = 0;
+        self.depth = 0;
+        self.prev = P_BEGIN;
+        e
+    }
+
+    /// A PHPT test's section head on a line of PHP (`--EXPECT--` after code without a `?>`): the
+    /// code ends before it, text again from here.
+    #[cold]
+    #[inline(never)]
+    fn section(&mut self) -> usize {
+        let n = self.b.len();
+        self.put(0, n, HTML);
+        self.frames = 0;
+        self.depth = 0;
+        self.prev = P_BEGIN;
+        self.mode = M_HTML;
+        n
     }
 
     /// The line's HTML from `p` lexed by HTML's scanner, from [`Scan::html`], on a copy of the line
@@ -1805,6 +1845,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                         self.op(p, l, COMPARISON)
                     }
                     Some(b'>') => self.op(p, 2, COMPARISON),
+                    Some(b'?') if tag_at(b, p) > 2 => self.reopen(p),
                     _ => self.op(p, 1, COMPARISON),
                 },
                 A_GT => match b.get(p + 1) {
@@ -1824,6 +1865,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                         self.prev = P_ARROW;
                         p + 2
                     }
+                    Some(b'-') if p == 0 && is_section(b) => return self.section(),
                     Some(b'-') => {
                         self.put(p, p + 2, INC_DEC);
                         p + 2
@@ -1865,6 +1907,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 A_PIPE => match b.get(p + 1) {
                     Some(b'|') => self.op(p, 2, LOGICAL),
                     Some(b'=') => self.op(p, 2, AUGMENTED),
+                    // PHP 8.5's pipe
+                    Some(b'>') => self.op(p, 2, BITWISE),
                     _ => {
                         if self.top() == F_CATCH {
                             self.put(p, p + 1, CATCH_SEPARATOR);
@@ -1904,7 +1948,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                         }
                     }
                     Some(b'-') if b.get(p + 2) == Some(&b'>') => {
-                        self.put(p + 1, p + 3, ARROW);
+                        self.put(p, p + 3, ARROW);
                         self.prev = P_ARROW;
                         p + 3
                     }
@@ -2086,6 +2130,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let n = b.len();
         // a modifier before the parameter: a property's declaration too (PHP 8)
         let mut promoted = false;
+        // the parentheses open in a type, `(A&B)|null` (PHP 8.2)
+        let mut inner = 0;
         while p < n {
             let c = b[p];
             p = match ACT[usize::from(c)] {
@@ -2142,6 +2188,16 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     self.push(F_DEFAULT);
                     self.prev = P_BEGIN;
                     return p + 1;
+                }
+                A_LPAREN => {
+                    inner += 1;
+                    self.put(p, p + 1, GROUP_BEGIN);
+                    p + 1
+                }
+                A_RPAREN if inner > 0 => {
+                    inner -= 1;
+                    self.put(p, p + 1, GROUP_END);
+                    p + 1
                 }
                 A_RPAREN => {
                     self.pop();
@@ -2690,10 +2746,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let b = self.b;
         let n = b.len();
         let mut s = skip(b, p + 3);
-        let quoted = b.get(s) == Some(&b'\'');
-        if quoted {
-            s += 1;
-        }
+        // `<<<'EOT'` is a now-document's, `<<<"EOT"` a here-document's as `<<<EOT` is
+        let quote = match b.get(s) {
+            Some(&c @ (b'\'' | b'"')) => c,
+            _ => 0,
+        };
+        let quoted = quote == b'\'';
+        let ls = s;
+        s += usize::from(quote != 0);
         if !b.get(s).is_some_and(|&c| name_start(c)) {
             return None;
         }
@@ -2702,8 +2762,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             e += 1;
         }
         let mut f = e;
-        if quoted {
-            if b.get(f) != Some(&b'\'') {
+        if quote != 0 {
+            if b.get(f) != Some(&quote) {
                 return None;
             }
             f += 1;
@@ -2718,8 +2778,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             label,
             b"HTML" | b"XML" | b"SQL" | b"JAVASCRIPT" | b"JSON" | b"CSS"
         );
-        // `<<<"…"` and a label's `'` without its pair are no language's opener
-        if lang && (quoted || f == e) {
+        // a label's `'` without its pair is no language's opener
+        if lang && (quote != 0 || f == e) {
             // bat's: `<<<` and the label's blanks the opener's; JSON's `<<<` the operator
             let json = label == b"JSON";
             let (op, lab) = match (quoted, json) {
@@ -2728,7 +2788,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 (false, true) => (HEREDOC_OPERATOR, EMBED_OPEN),
                 (true, true) => (NOWDOC_OPERATOR, EMBED_OPEN),
             };
-            let ls = if quoted { s - 1 } else { s };
             self.put(p, p + 3, op);
             self.put(p + 3, ls, EMBED_OPEN);
             self.put(ls, f, lab);
@@ -2759,14 +2818,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.set_embed(E_TEXT);
         if quoted {
             self.put(p, p + 3, NOWDOC_OPEN);
-            self.put(p + 3, s - 1, NOWDOC);
-            self.put(s - 1, f, NOWDOC_LABEL);
+            self.put(p + 3, ls, NOWDOC);
+            self.put(ls, f, NOWDOC_LABEL);
             self.put(f, n, NOWDOC);
             self.mode = M_NOWDOC;
         } else {
             self.put(p, p + 3, HEREDOC_OPEN);
-            self.put(p + 3, s, HEREDOC);
-            self.put(s, f, HEREDOC_LABEL);
+            self.put(p + 3, ls, HEREDOC);
+            self.put(ls, f, HEREDOC_LABEL);
             self.put(f, n, HEREDOC);
             self.mode = M_HEREDOC;
         }
@@ -3599,6 +3658,19 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 (EXCEPTION, P_BEGIN)
             }
+            W_HALT => return self.halt(p, e),
+            W_YIELD => {
+                self.put(p, e, CONTROL);
+                self.prev = P_BEGIN;
+                if !next_word_is(b, e, b"from") {
+                    return Some(e);
+                }
+                let q = skip(b, e);
+                self.put(q, q + 4, CONTROL);
+                return Some(q + 4);
+            }
+            W_MATCH if next_byte(b, e) == b'(' => (CONTROL, P_BEGIN),
+            W_FN if matches!(next_byte(b, e), b'(' | b'&') => (FUNCTION_KEYWORD, P_FNEND),
             W_GOTO if b.get(skip(b, e)).is_some_and(|&c| name_start(c)) && skip(b, e) > e => {
                 (GOTO, P_GOTO)
             }
@@ -3610,6 +3682,31 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.put(p, e, kind);
         self.prev = prev;
         Some(e)
+    }
+
+    /// `__halt_compiler` at `p..e`: its `();` (or `() ?>`), and the text's data after it, plain
+    /// to the end; `None` where they aren't on its line.
+    #[cold]
+    #[inline(never)]
+    fn halt(&mut self, p: usize, e: usize) -> Option<usize> {
+        let b = self.b;
+        let open = skip(b, e);
+        let close = skip(b, open + 1);
+        let end = skip(b, close + 1);
+        if b.get(open) != Some(&b'(') || b.get(close) != Some(&b')') {
+            return None;
+        }
+        let kind = match b.get(end..) {
+            Some([b';', ..]) => TERMINATOR,
+            Some([b'?', b'>', ..]) => EMBED_END,
+            _ => return None,
+        };
+        self.put(p, e, self.call(p, e));
+        self.put(open, open + 1, GROUP_BEGIN);
+        self.put(close, close + 1, GROUP_END);
+        self.put(end, end + if kind == TERMINATOR { 1 } else { 2 }, kind);
+        self.mode = M_DATA;
+        Some(b.len())
     }
 
     /// An enum's name `b[p..e]`, and the type its `:` gives its cases (`enum A: string`): where
@@ -3746,8 +3843,17 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
         }
         if e < n && NAME[usize::from(b[e])] {
+            let s = e;
             while e < n && NAME[usize::from(b[e])] {
                 e += 1;
+            }
+            // `0o17` (PHP 8.1) is one number, as `017` is; another name after digits is plain
+            if let [b'0', b'o' | b'O', digits @ ..] = &b[p..e]
+                && s == p + 1
+                && !digits.is_empty()
+                && digits.iter().all(|c| matches!(c, b'0'..=b'7' | b'_'))
+            {
+                self.put(p, e, INT);
             }
             self.prev = P_END;
             return e;
@@ -3913,6 +4019,107 @@ fn skip_space(b: &[u8], mut e: usize) -> usize {
 #[inline(always)]
 fn next_byte(b: &[u8], e: usize) -> u8 {
     b.get(skip(b, e)).copied().unwrap_or(0)
+}
+
+/// The length of the tag `<?` at `p`: `<?php`'s, `<?=`'s, or its own.
+#[inline(always)]
+fn tag_at(b: &[u8], p: usize) -> usize {
+    match b.get(p + 2..) {
+        Some([b'=', ..]) => 3,
+        Some([a, c, d, ..]) if [*a, *c, *d].eq_ignore_ascii_case(b"php") => 5,
+        _ => 2,
+    }
+}
+
+/// Blade's directives that open a file, or a snippet of one.
+const DIRECTIVES: [&[u8]; 44] = [
+    b"auth",
+    b"aware",
+    b"can",
+    b"cannot",
+    b"component",
+    b"csrf",
+    b"each",
+    b"empty",
+    b"env",
+    b"error",
+    b"extends",
+    b"for",
+    b"foreach",
+    b"forelse",
+    b"fragment",
+    b"guest",
+    b"hasSection",
+    b"if",
+    b"include",
+    b"includeFirst",
+    b"includeIf",
+    b"includeIsolated",
+    b"includeUnless",
+    b"includeWhen",
+    b"inject",
+    b"isset",
+    b"lang",
+    b"livewire",
+    b"once",
+    b"php",
+    b"prepend",
+    b"production",
+    b"props",
+    b"push",
+    b"section",
+    b"session",
+    b"slot",
+    b"stack",
+    b"switch",
+    b"unless",
+    b"use",
+    b"verbatim",
+    b"while",
+    b"yield",
+];
+
+/// Whether the line `b` is a PHPT test's section head: `--TEST--`, `--EXPECTF--`.
+#[cold]
+#[inline(never)]
+fn is_section(b: &[u8]) -> bool {
+    match b.trim_ascii_end() {
+        [b'-', b'-', name @ .., b'-', b'-'] if !name.is_empty() => {
+            name.iter().all(|c| c.is_ascii_uppercase() || *c == b'_')
+        }
+        _ => false,
+    }
+}
+
+/// Whether a text whose first line is `b`, its first non-blank at `q`, is a template's, HTML with
+/// PHP in it, not PHP's code without its tags. It starts with `<`, as Blade's do with `{{`, `{!!`
+/// or a directive (`@include(…);` is PHP, its `@` the operator), or a PHPT test's with
+/// `--TEST--`; or it's text before a `<?php` or `<?=`, none of it code's.
+#[cold]
+#[inline(never)]
+fn is_template(b: &[u8], q: usize) -> bool {
+    let line = b[q..].trim_ascii_end();
+    match line {
+        [b'<', ..] | [b'{', b'{', ..] | [b'{', b'!', b'!', ..] => return true,
+        [b'@', rest @ ..] => {
+            let e = rest.iter().position(|c| !c.is_ascii_alphabetic());
+            let word = &rest[..e.unwrap_or(rest.len())];
+            if DIRECTIVES.contains(&word) && !line.ends_with(b";") {
+                return true;
+            }
+        }
+        _ if is_section(line) => return true,
+        _ => {}
+    }
+    let mut p = q;
+    while p < b.len() {
+        match b[p] {
+            b'<' if b.get(p + 1) == Some(&b'?') && tag_at(b, p) > 2 => return true,
+            b'\'' | b'"' | b'`' | b'$' | b'(' | b';' | b'#' | b'/' | b'*' => return false,
+            _ => p += 1,
+        }
+    }
+    false
 }
 
 /// Where PHP opens from `p` in HTML: bat's `<\?(?i:php|=)?`, the first `<?`; the line's end where
@@ -4374,6 +4581,132 @@ mod tests {
         );
     }
 
+    /// Whatever a form holds, the code after it reads as it does alone.
+    #[test]
+    fn what_follows_a_form_reads_as_alone() {
+        const AFTER: &str = "$x = f(1, 'a', \"b $c\"); if ($x) { return; } // it";
+        let alone = of(&["<?php", AFTER]).split_off(1);
+        for form in [
+            "$a = <<<\"EOT\"\n it's $b\n EOT;",
+            "$a = <<<\"HTML\"\n<b title='\">$b\nHTML;",
+            "$a = <<<\"SQL\"\n SELECT 1 -- it's\nSQL;",
+            "function g((A&B)|null $x, int $y = 1) {}",
+            "$f = fn (int $a = 1): ?string => 'it';",
+            "$m = match (true) { $a, $b => 'x', default => null };",
+            "function g() { yield from h('a'); }",
+        ] {
+            let lines: Vec<&str> = ["<?php"]
+                .into_iter()
+                .chain(form.split('\n'))
+                .chain([AFTER])
+                .collect();
+            let got = of(&lines);
+            assert!(got.ends_with(&alone), "after {form:?}: {got:#?}");
+        }
+        // text before the first `<?php`, a snippet's by its first line, ends where PHP opens
+        let got = of(&["Some notes (on it", "<?php", AFTER]);
+        assert!(got.ends_with(&alone), "{got:#?}");
+    }
+
+    #[test]
+    fn php_since_seven() {
+        let l = [
+            "<?php",
+            "$f = static fn (?A $p, B|int ...$q): never => $o?->m($s |> g(...));",
+            "$m = match ($k) { 1 => 0o17, default => 0o };",
+            "function h() { yield from i(); }",
+            "$o->match(1); A::fn(); $o->fn;",
+        ];
+        has(&l, "fn", "storage.type.function.php");
+        for p in ["p", "q"] {
+            has(&l, p, "variable.parameter.php");
+        }
+        has(&l, "never", "support.class.php");
+        has(&l, "?->", "punctuation.accessor.arrow.php");
+        has(&l, "|>", "keyword.operator.bitwise.php");
+        has(&l, "match", "keyword.control.php");
+        has(&l, "0o17", "constant.numeric.integer.decimal.php");
+        has(&l, "from", "keyword.control.php");
+        // after an accessor they are names
+        has(&l, "match", "variable.function.php");
+        has(&l, "fn", "variable.function.php");
+        has(&l, "fn", "variable.other.member.php");
+    }
+
+    #[test]
+    fn a_first_line_is_a_templates_or_codes() {
+        let template = |first: &str| {
+            let l = ["", first, "<b>it's</b>"];
+            of(&l)
+                .iter()
+                .any(|(t, s)| t == "b" && s.contains("entity.name.tag"))
+        };
+        for first in [
+            "@extends('layouts.app')",
+            "@props([",
+            "  @if ($a)",
+            "@php",
+            "{{-- a comment --}}",
+            "{{ $x }}",
+            "{!! $x !!}",
+            "--TEST--",
+            "Hello <?php echo $x; ?>",
+            "It is <?= $x ?> now",
+        ] {
+            assert!(template(first), "{first:?}");
+        }
+        for first in [
+            "@include('a.php');",
+            "@unlink($x)",
+            "@iffy()",
+            "$x = '<?php echo 1;';",
+            "echo \"<?= 1\";",
+            "// <?php",
+            "--$x--",
+            "----",
+            "{ $x; }",
+            "namespace A;",
+        ] {
+            assert!(!template(first), "{first:?}");
+        }
+    }
+
+    #[test]
+    fn phpt_sections_and_data() {
+        // a section's head ends PHP that has no `?>`
+        let l = [
+            "--TEST--",
+            "it's a (test",
+            "--FILE--",
+            "<?php",
+            "f(",
+            "--EXPECT--",
+            "it's 1",
+            "--CLEAN--",
+            "<?php",
+            "g();",
+        ];
+        has(&l, "f", "variable.function.php");
+        let html = ("it's 1".to_owned(), "text.html.basic".to_owned());
+        assert!(of(&l).contains(&html), "{:#?}", of(&l));
+        has(&l, "g", "variable.function.php");
+        // data after `__halt_compiler();`
+        for end in [
+            "__halt_compiler(); it's $x <?php echo 1;",
+            "__HALT_COMPILER() ?> it's",
+        ] {
+            let got = of(&["<?php", end, "it's 'raw' ?> <b> $x"]);
+            let last = got.last().map(|(t, _)| t.as_str());
+            assert!(matches!(last, Some(";" | "?>")), "{got:#?}");
+        }
+        // Blade's tags with a namespace
+        has(
+            &["<x-mail::message>"],
+            "x-mail::message",
+            "- entity.name.tag.custom.html",
+        );
+    }
+
     fn lines(text: &str) -> Vec<(Vec<crate::Span>, State)> {
         let mut state = State::default();
         let mut out = Vec::new();
@@ -4432,6 +4765,12 @@ mod tests {
             "class A { const B = 1; ",
             "trait A { private $a, ",
             "function f(private $a, ",
+            "function f((A&B)|",
+            "fn($a) => match($a) { ",
+            "yield from ",
+            "<<<\"A\" ",
+            "__halt_compiler ",
+            "0o1",
         ] {
             let l = format!("<?php {}", unit.repeat(20_000));
             let t = std::time::Instant::now();

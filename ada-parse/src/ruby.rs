@@ -1112,6 +1112,8 @@ struct Scan<'b, 'c, K: Sink> {
     queue: Queue<QUEUED>,
     /// Which of [`Scan::queue`]'s here-documents don't interpolate (`<<~'EOS'`), a bit each.
     literal: u8,
+    /// Whether the queue's first was opened in the second's body: the second's closer ends both.
+    nested: bool,
     /// The frames open where the bodies started: what a body opens ends at its closer.
     base: u8,
     /// Whether the line is a RUBY here-document's that interpolates: its `#{` and escapes are
@@ -1163,6 +1165,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             mode: M_CODE,
             queue: Queue::new(),
             literal: 0,
+            nested: false,
             base: 0,
             ruby_interp: false,
             regex_at: 0,
@@ -1182,7 +1185,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
 
     /// The scan's fields from `state`: the innermost [`KEPT`] frames in its levels' first
     /// bytes, the locals in the withs' last eight, the queue in the levels' last two and the
-    /// withs' first six, the mode, the queue's length and its literal bits in [`State::arg`].
+    /// withs' first six, the mode, the queue's length, its literal bits, the bodies'
+    /// base and [`Scan::nested`] in [`State::arg`].
     #[inline(always)]
     fn load(&mut self, state: &State) {
         let d = usize::from(state.depth).min(KEPT);
@@ -1203,6 +1207,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.queue = Queue::load(&q, queued);
             self.literal = (arg >> 4 & 3) as u8;
             self.base = ((arg >> 6) as u8 & 31).min(self.depth);
+            self.nested = arg >> 11 & 1 != 0;
         }
     }
 
@@ -1231,7 +1236,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             s.withs[..6].copy_from_slice(&q[2..]);
             arg |= (self.queue.len() as u16) << 2
                 | u16::from(self.literal & 3) << 4
-                | u16::from(base.min(31)) << 6;
+                | u16::from(base.min(31)) << 6
+                | u16::from(self.nested) << 11;
         }
         s.arg = arg;
         s
@@ -2166,8 +2172,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if ne == 0 {
             return s;
         }
-        // bat's `method-parameters-start`: the first `(`, name or `*`, else `;`, `#`, the end
-        let mut q = ne;
+        // an endless method without parameters, `def name = value`: its value is code
+        let mut q = skip_blanks(b, ne);
+        if b.get(q) == Some(&b'=') {
+            return q;
+        }
+        // bat's `method-parameters-start`: the first `(`, name, `*` or `&`, else `;`, `#`, the end
         while q < n {
             let c = b[q];
             match c {
@@ -2177,7 +2187,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     return self.params(q + 1);
                 }
                 b';' | b'#' => return q,
-                b'*' => {
+                b'*' | b'&' => {
                     self.push(F_BARE);
                     return self.bare(q);
                 }
@@ -2812,7 +2822,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let at = |i: usize| b.get(p + i).copied().unwrap_or(0);
         if at(1) == b'<' {
             let c = at(2);
-            if (matches!(c, b'~' | b'-' | b'"' | b'\'' | b'`') || WORD[usize::from(c)])
+            if (matches!(c, b'~' | b'-' | b'"' | b'\'' | b'`') || is_word_byte(c))
                 && (self.beg_before(p) || self.arg_before(p) == Some(true))
                 && let Some(e) = self.heredoc(p)
             {
@@ -2853,7 +2863,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         };
         let s = q;
         let e = if quote == 0 {
-            while q < b.len() && WORD[usize::from(b[q])] {
+            while q < b.len() && is_word_byte(b[q]) {
                 q += 1;
             }
             q
@@ -2877,9 +2887,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let i = self.queue.len();
         if self.mode == M_BODY {
             // an opener on a line of a body read as code (a RUBY body's): its body is on the
-            // next lines, inside this one's, so it comes first
-            if self.queue.push_front(Label::of(word), flags) {
+            // next lines, inside this one's, so it comes first; where this one's text loses its
+            // indentation (`<<~RUBY`), a `<<EOS` in it has a closer as indented as the text
+            let outer = self.queue.front().map_or(0, |(_, f)| f & H_INDENTED);
+            if self.queue.push_front(Label::of(word), flags | outer) {
                 self.literal = self.literal << 1 | u8::from(quote == b'\'');
+                self.nested = true;
             }
         } else if self.queue.push(Label::of(word), flags) && quote == b'\'' {
             self.literal |= 1 << i;
@@ -2899,18 +2912,23 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.mode = M_CODE;
             return true;
         };
-        let lead = if flags & H_INDENTED != 0 {
-            Lead::Blanks
-        } else {
-            Lead::None
-        };
-        if let Some(c) = label.close(b, lead, Tail::Blanks)
-            && c.end == n
-        {
+        let mut close = closer(b, label, flags);
+        if close.is_none() && self.nested {
+            // the closer of the body the front's was opened in ends the front's too
+            let mut under = self.queue;
+            under.pop();
+            close = under.front().and_then(|(l, f)| closer(b, l, f));
+            if close.is_some() {
+                self.queue = under;
+                self.literal >>= 1;
+            }
+        }
+        if let Some(c) = close {
             self.put(0, c.start, HEREDOC);
             self.put(c.start, c.end, HEREDOC_END);
             self.queue.pop();
             self.literal >>= 1;
+            self.nested = false;
             self.depth = self.base.min(self.depth);
             if self.queue.is_empty() {
                 self.mode = M_CODE;
@@ -3231,7 +3249,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                         t = p;
                     } else if kind == S_LOWER_ANY {
                         p = (p + 2).min(n);
-                    } else if matches!(b.get(p + 1), Some(&d) if d == b'\\' || d == close) {
+                    } else if matches!(b.get(p + 1), Some(&d) if d == b'\\' || d == close || d == open && open != 0)
+                    {
                         self.put(t, p, text);
                         self.put(p, p + 2, ESCAPE);
                         p += 2;
@@ -3511,6 +3530,20 @@ std::thread_local! {
     static FOREIGN: std::cell::RefCell<Vec<crate::Span>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Where `b` closes the here-document `label` with the queue's `flags`: alone on its line, after
+/// blanks where its opener has a `~` or `-`.
+#[inline(always)]
+fn closer(b: &[u8], label: Label, flags: u8) -> Option<crate::heredoc::Close> {
+    let lead = if flags & H_INDENTED != 0 {
+        Lead::Blanks
+    } else {
+        Lead::None
+    };
+    label
+        .close(b, lead, Tail::Blanks)
+        .filter(|c| c.end == b.len())
+}
+
 /// Whether a line holds a mark of the here-document's own that bat reads before the embedded
 /// language's: an interpolation (`#{`, `#@`, `#$`) or an escape.
 fn ruby_marks(b: &[u8]) -> bool {
@@ -3600,15 +3633,16 @@ fn heredoc_language(w: &[u8]) -> u8 {
 }
 
 /// An unquoted operator symbol's end after its `:` at `p` (bat's `===?|>[>=]?|<[<=]?|<=>|
-/// [%&`/\|]|\*\*?|=?~|[-+]@?|\[\]=?`), `p` for none.
+/// [%&`/\|]|\*\*?|=?~|[-+]@?|\[\]=?`, and `^`), `p` for none.
 fn op_symbol(b: &[u8], p: usize) -> usize {
     let at = |i: usize| b.get(p + i).copied().unwrap_or(0);
     match at(0) {
         b'=' if at(1) == b'=' => p + if at(2) == b'=' { 3 } else { 2 },
         b'=' if at(1) == b'~' => p + 2,
         b'>' => p + if matches!(at(1), b'>' | b'=') { 2 } else { 1 },
+        b'<' if at(1) == b'=' && at(2) == b'>' => p + 3,
         b'<' => p + if matches!(at(1), b'<' | b'=') { 2 } else { 1 },
-        b'%' | b'&' | b'`' | b'/' | b'|' | b'~' => p + 1,
+        b'%' | b'&' | b'`' | b'/' | b'|' | b'~' | b'^' => p + 1,
         b'*' => p + if at(1) == b'*' { 2 } else { 1 },
         b'-' | b'+' => p + if at(1) == b'@' { 2 } else { 1 },
         b'[' if at(1) == b']' => p + if at(2) == b'=' { 3 } else { 2 },
@@ -3680,7 +3714,7 @@ fn method_punct(b: &[u8], e: usize) -> usize {
 }
 
 /// An operator method's name at `p`, bat's `===?|>[>=]?|<=>|<[<=]?|[%&`/\|]|\*\*?|=?~|[-+]@?|
-/// \[\]=?`: where it ends, `p` for none.
+/// \[\]=?`, `^` and `![=~]?`: where it ends, `p` for none.
 fn def_op(b: &[u8], p: usize) -> usize {
     let at = |i: usize| b.get(p + i).copied().unwrap_or(0);
     match at(0) {
@@ -3689,7 +3723,8 @@ fn def_op(b: &[u8], p: usize) -> usize {
         b'>' => p + if matches!(at(1), b'>' | b'=') { 2 } else { 1 },
         b'<' if at(1) == b'=' && at(2) == b'>' => p + 3,
         b'<' => p + if matches!(at(1), b'<' | b'=') { 2 } else { 1 },
-        b'%' | b'&' | b'`' | b'/' | b'|' | b'~' => p + 1,
+        b'!' => p + if matches!(at(1), b'=' | b'~') { 2 } else { 1 },
+        b'%' | b'&' | b'`' | b'/' | b'|' | b'~' | b'^' => p + 1,
         b'*' => p + if at(1) == b'*' { 2 } else { 1 },
         b'-' | b'+' => p + if at(1) == b'@' { 2 } else { 1 },
         b'[' if at(1) == b']' => p + if at(2) == b'=' { 3 } else { 2 },
@@ -4275,6 +4310,68 @@ mod tests {
         );
     }
 
+    /// Whatever a form holds, the code after it reads as it does alone.
+    #[test]
+    fn what_follows_a_form_reads_as_alone() {
+        const AFTER: &str = "def f(a, b = 1); g(\"x\", :y, a / 2) { |z| z }; end # it";
+        let alone = of(&[AFTER]);
+        for form in [
+            "def a? = b(\"X::Y\")",
+            "def to_s = \"it's #{x}\"",
+            "def self.q = <<~SQL\n  SELECT 'a'\nSQL",
+            "def a = b ? \"c\" : 'd'",
+            "private def a! = %w[b c]",
+            "def STDERR.a = '",
+            "def x=(v) = @x = '\"'",
+            "x = { def a = \"iy+c=\" }",
+            "%w[\\[ \\]]",
+            "%i[\\[\\] new to_set].freeze",
+            "%q{\\{}",
+            "%w{! \\{ \\} . \\\\ /}",
+            "%q(a (b\\) c) d)",
+            // a here-document in a RUBY body, its closer as indented as the body
+            "x(<<~RUBY)\n  y = <<EOS\n    it's\n  EOS\nRUBY",
+            "x(<<~RUBY)\n  y(<<`A`)\n    it's\n  A\n  z = \"b\"\nRUBY",
+            // and one its body never closes: the outer closer ends both
+            "x(<<~RUBY)\n  y = <<EOS\n    it's\nRUBY",
+            "x(<<~'RUBY')\n  y = <<~'EOS'\n    it's #{\nRUBY",
+            "x(<<~A, <<~B)\n  it's\nB\nA\n  it's\nB",
+            "puts <<中\n  it's\n中",
+            "puts <<A中\n  it's\nA\nA中",
+        ] {
+            // a string left open is closed on its next line
+            let close = if form.ends_with("= '") { "'" } else { "" };
+            let lines: Vec<&str> = form.split('\n').chain([close, AFTER]).collect();
+            let got = of(&lines);
+            assert!(got.ends_with(&alone), "after {form:?}: {got:#?}");
+        }
+    }
+
+    #[test]
+    fn endless_methods_and_operators() {
+        let l = [
+            "def size = @items.size / 2",
+            "def name=(v)",
+            "def run &blk",
+            "def !",
+            "def ^(o) = o",
+            "[:<=>, :^]",
+        ];
+        has(&l, "size", "entity.name.function.ruby");
+        has(&l, "items", "variable.other.readwrite.instance.ruby");
+        has(&l, "=", "keyword.operator.assignment.ruby");
+        has(&l, "/", "keyword.operator.arithmetic.ruby");
+        has(&l, "name=", "entity.name.function.ruby");
+        has(&l, "&", "keyword.operator.ruby");
+        has(&l, "blk", "variable.parameter.ruby");
+        has(&l, "!", "entity.name.function.ruby");
+        has(&l, "^", "entity.name.function.ruby");
+        has(&l, "<=>", "constant.other.symbol.ruby");
+        has(&l, "^", "constant.other.symbol.ruby");
+        // an escaped bracket is an escape, and nests nothing
+        has(&["%w[\\[ a]"], "\\[", "constant.character.escape.ruby");
+    }
+
     #[test]
     fn block_parameters() {
         let l = [
@@ -4698,6 +4795,8 @@ mod tests {
             "%r{a # ",
             "def f(",
             "def f a, ",
+            "def f = ",
+            "%w[\\[",
             "{ |",
             "do |a = (",
             ":\"",

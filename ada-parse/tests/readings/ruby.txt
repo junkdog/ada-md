@@ -101,23 +101,67 @@
        "." punctuation.accessor.dot.ruby
        "(" punctuation.definition.group.begin.ruby
        "))" punctuation.definition.group.end.ruby
-  20 | 
-  21 |     def <=>(other)
+  20 |     def empty? = lines.none?("X::Y") # it's
+       "def" storage.type.function.ruby keyword.declaration.function.ruby
+       "empty?" entity.name.function.ruby
+       "=" keyword.operator.assignment.ruby
+       "." punctuation.accessor.dot.ruby
+       "(" punctuation.definition.group.begin.ruby
+       "\"" string.quoted.double.ruby punctuation.definition.string.begin.ruby
+       "X::Y" string.quoted.double.ruby
+       "\"" string.quoted.double.ruby punctuation.definition.string.end.ruby
+       ")" punctuation.definition.group.end.ruby
+       "#" comment.line.number-sign.ruby punctuation.definition.comment.ruby
+       " it's" comment.line.number-sign.ruby
+  21 |     def self.keys = %w[\[ \] a]
+       "def" storage.type.function.ruby keyword.declaration.function.ruby
+       "self" variable.language.ruby
+       "." punctuation.accessor.dot.ruby
+       "keys" entity.name.function.ruby
+       "=" keyword.operator.assignment.ruby
+       "%w[" string.quoted.other.literal.lower.ruby punctuation.definition.string.begin.ruby
+       "\\[" constant.character.escape.ruby
+       " " string.quoted.other.literal.lower.ruby
+       "\\]" constant.character.escape.ruby
+       " a" string.quoted.other.literal.lower.ruby
+       "]" string.quoted.other.literal.lower.ruby punctuation.definition.string.end.ruby
+  22 |     def ^(other) = %i[<=> ^].map { [:<=>, :^] }
+       "def" storage.type.function.ruby keyword.declaration.function.ruby
+       "^" entity.name.function.ruby
+       "(" punctuation.definition.group.begin.ruby
+       "other" variable.parameter.ruby
+       ")" punctuation.definition.group.end.ruby
+       "=" keyword.operator.assignment.ruby
+       "%i[" string.quoted.other.literal.lower.ruby punctuation.definition.string.begin.ruby
+       "<=> ^" string.quoted.other.literal.lower.ruby
+       "]" string.quoted.other.literal.lower.ruby punctuation.definition.string.end.ruby
+       "." punctuation.accessor.dot.ruby
+       "{" punctuation.section.scope.ruby
+       "[" punctuation.section.array.ruby
+       ":" constant.other.symbol.ruby punctuation.definition.constant.ruby
+       "<=>" constant.other.symbol.ruby
+       "," punctuation.separator.sequence.ruby
+       ":" constant.other.symbol.ruby punctuation.definition.constant.ruby
+       "^" constant.other.symbol.ruby
+       "]" punctuation.section.array.ruby
+       "}" punctuation.section.scope.ruby
+  23 | 
+  24 |     def <=>(other)
        "def" storage.type.function.ruby keyword.declaration.function.ruby
        "<=>" entity.name.function.ruby
        "(" punctuation.definition.group.begin.ruby
        "other" variable.parameter.ruby
        ")" punctuation.definition.group.end.ruby
-  22 |       total <=> other.total
+  25 |       total <=> other.total
        "<=>" keyword.operator.comparison.ruby
        "." punctuation.accessor.dot.ruby
-  23 |     end
+  26 |     end
        "end" keyword.control.block.end.ruby
-  24 | 
-  25 |     def to_s
+  27 | 
+  28 |     def to_s
        "def" storage.type.function.ruby keyword.declaration.function.ruby
        "to_s" entity.name.function.ruby
-  26 |       "Invoice #{id}: #{format('%.2f', total)} (#@lines)\n"
+  29 |       "Invoice #{id}: #{format('%.2f', total)} (#@lines)\n"
        "\"" string.quoted.double.ruby punctuation.definition.string.begin.ruby
        "Invoice " string.quoted.double.ruby
        "#{" punctuation.section.interpolation.begin.ruby
@@ -138,13 +182,13 @@
        ")" string.quoted.double.ruby
        "\\n" constant.character.escape.ruby
        "\"" string.quoted.double.ruby punctuation.definition.string.end.ruby
-  27 |     end
+  30 |     end
        "end" keyword.control.block.end.ruby
-  28 | 
-  29 |     def each_line
+  31 | 
+  32 |     def each_line
        "def" storage.type.function.ruby keyword.declaration.function.ruby
        "each_line" entity.name.function.ruby
-  30 |       lines.each do |line, i = 0|
+  33 |       lines.each do |line, i = 0|
        "." punctuation.accessor.dot.ruby
        "do" keyword.control.block.do.ruby
        "|" punctuation.definition.parameters.begin.ruby
@@ -154,18 +198,18 @@
        "=" keyword.operator.assignment.ruby
        "0" constant.numeric.integer.decimal.ruby
        "|" punctuation.definition.parameters.end.ruby
-  31 |         next if line.nil?
+  34 |         next if line.nil?
        "next" keyword.control.flow.next.ruby
        "if" keyword.control.conditional.if.ruby
        "." punctuation.accessor.dot.ruby
        "nil?" support.function.builtin.ruby
-  32 |         yield line unless line.empty?
+  35 |         yield line unless line.empty?
        "yield" keyword.control.flow.yield.ruby
        "unless" keyword.control.conditional.unless.ruby
        "." punctuation.accessor.dot.ruby
-  33 |       end
+  36 |       end
        "end" keyword.control.block.end.ruby
-  34 |       lines.map { |l| l.amount * 2 }.sum
+  37 |       lines.map { |l| l.amount * 2 }.sum
        "." punctuation.accessor.dot.ruby
        "{" punctuation.section.scope.ruby
        "|" punctuation.definition.parameters.begin.ruby
@@ -176,16 +220,16 @@
        "2" constant.numeric.integer.decimal.ruby
        "}" punctuation.section.scope.ruby
        "." punctuation.accessor.dot.ruby
-  35 |     end
+  38 |     end
        "end" keyword.control.block.end.ruby
-  36 | 
-  37 |     def matches?(pattern)
+  39 | 
+  40 |     def matches?(pattern)
        "def" storage.type.function.ruby keyword.declaration.function.ruby
        "matches?" entity.name.function.ruby
        "(" punctuation.definition.group.begin.ruby
        "pattern" variable.parameter.ruby
        ")" punctuation.definition.group.end.ruby
-  38 |       name =~ /inv-/i ? $1.to_i : %r{a/b}x.match?(name)
+  41 |       name =~ /inv-/i ? $1.to_i : %r{a/b}x.match?(name)
        "name" support.function.builtin.ruby
        "=~" keyword.operator.comparison.ruby
        " " string.regexp.classic.ruby
@@ -207,40 +251,40 @@
        "(" punctuation.definition.group.begin.ruby
        "name" support.function.builtin.ruby
        ")" punctuation.definition.group.end.ruby
-  39 |     end
+  42 |     end
        "end" keyword.control.block.end.ruby
-  40 | 
-  41 |     private
+  43 | 
+  44 |     private
        "private" keyword.other.special-method.ruby
-  42 | 
-  43 |     def sql
+  45 | 
+  46 |     def sql
        "def" storage.type.function.ruby keyword.declaration.function.ruby
        "sql" entity.name.function.ruby
-  44 |       <<~SQL
+  47 |       <<~SQL
        "<<~SQL" string.unquoted.heredoc.ruby punctuation.definition.string.begin.ruby
-  45 |         SELECT id, total FROM invoices
+  48 |         SELECT id, total FROM invoices
        "SELECT" keyword.other.DML.sql
        "FROM" keyword.other.DML.sql
-  46 |         WHERE id = #{id} -- one
+  49 |         WHERE id = #{id} -- one
        "WHERE" keyword.other.DML.sql
        "=" keyword.operator.comparison.sql
        "#{" punctuation.section.interpolation.begin.ruby
        "}" punctuation.section.interpolation.end.ruby
        "--" comment.line.double-dash.sql punctuation.definition.comment.sql
        " one" comment.line.double-dash.sql
-  47 |       SQL
+  50 |       SQL
        "      " string.unquoted.heredoc.ruby
        "SQL" string.unquoted.heredoc.ruby punctuation.definition.string.end.ruby
-  48 |     end
+  51 |     end
        "end" keyword.control.block.end.ruby
-  49 | 
-  50 |     def note
+  52 | 
+  53 |     def note
        "def" storage.type.function.ruby keyword.declaration.function.ruby
        "note" entity.name.function.ruby
-  51 |       <<-EOS.strip
+  54 |       <<-EOS.strip
        "<<-EOS" string.unquoted.heredoc.ruby punctuation.definition.string.begin.ruby
        "." punctuation.accessor.dot.ruby
-  52 |         A note: #{@lines.size} lines \t done
+  55 |         A note: #{@lines.size} lines \t done
        "        A note: " string.unquoted.heredoc.ruby
        "#{" punctuation.section.interpolation.begin.ruby
        "@" variable.other.readwrite.instance.ruby punctuation.definition.variable.ruby
@@ -250,17 +294,17 @@
        " lines " string.unquoted.heredoc.ruby
        "\\t" constant.character.escape.ruby
        " done" string.unquoted.heredoc.ruby
-  53 |       EOS
+  56 |       EOS
        "      " string.unquoted.heredoc.ruby
        "EOS" string.unquoted.heredoc.ruby punctuation.definition.string.end.ruby
-  54 |     end
+  57 |     end
        "end" keyword.control.block.end.ruby
-  55 |   end
+  58 |   end
        "end" keyword.control.block.end.ruby
-  56 | end
+  59 | end
        "end" keyword.control.block.end.ruby
-  57 | 
-  58 | x = [1, 0x1F, 0b101, 017, 1_000, 1.5, 1e-3, 2r, 3i]
+  60 | 
+  61 | x = [1, 0x1F, 0b101, 017, 1_000, 1.5, 1e-3, 2r, 3i]
        "=" keyword.operator.assignment.ruby
        "[" punctuation.section.array.ruby
        "1" constant.numeric.integer.decimal.ruby
@@ -288,7 +332,7 @@
        "3" constant.numeric.imaginary.decimal.ruby
        "i" constant.numeric.imaginary.decimal.ruby storage.type.numeric.ruby
        "]" punctuation.section.array.ruby
-  59 | y = %w[a b c] + %i(d e) + %q{f {g}} + [%Q<h #{x}>]
+  62 | y = %w[a b c] + %i(d e) + %q{f {g}} + [%Q<h #{x}>]
        "=" keyword.operator.assignment.ruby
        "%w[" string.quoted.other.literal.lower.ruby punctuation.definition.string.begin.ruby
        "a b c" string.quoted.other.literal.lower.ruby
@@ -312,11 +356,11 @@
        "}" punctuation.section.interpolation.end.ruby
        ">" string.quoted.other.literal.upper.ruby punctuation.definition.string.end.ruby
        "]" punctuation.section.array.ruby
-  60 | z = a ? b : c
+  63 | z = a ? b : c
        "=" keyword.operator.assignment.ruby
        "?" keyword.operator.conditional.ruby
        ":" keyword.operator.conditional.ruby
-  61 | w = :sym, :"quoted #{x}", ?a
+  64 | w = :sym, :"quoted #{x}", ?a
        "=" keyword.operator.assignment.ruby
        ":" constant.other.symbol.ruby punctuation.definition.constant.ruby
        "sym" constant.other.symbol.ruby
@@ -329,9 +373,9 @@
        "," punctuation.separator.sequence.ruby
        "?" constant.character.ruby punctuation.definition.constant.ruby
        "a" constant.character.ruby
-  62 | begin
+  65 | begin
        "begin" keyword.control.block.begin.ruby
-  63 |   raise ArgumentError, "bad" if x.empty? && !y
+  66 |   raise ArgumentError, "bad" if x.empty? && !y
        "raise" keyword.control.flow.throw.ruby
        "ArgumentError" variable.other.constant.ruby
        "," punctuation.separator.sequence.ruby
@@ -342,45 +386,45 @@
        "." punctuation.accessor.dot.ruby
        "&&" keyword.operator.logical.ruby
        "!" keyword.operator.logical.ruby
-  64 | rescue => e
+  67 | rescue => e
        "rescue" keyword.control.exception.rescue.ruby
        "=>" punctuation.separator.key-value.ruby
-  65 |   warn e.message
+  68 |   warn e.message
        "warn" support.function.builtin.ruby
        "." punctuation.accessor.dot.ruby
-  66 | ensure
+  69 | ensure
        "ensure" keyword.control.exception.ensure.ruby
-  67 |   puts "done"
+  70 |   puts "done"
        "puts" support.function.builtin.ruby
        "\"" string.quoted.double.ruby punctuation.definition.string.begin.ruby
        "done" string.quoted.double.ruby
        "\"" string.quoted.double.ruby punctuation.definition.string.end.ruby
-  68 | end
+  71 | end
        "end" keyword.control.block.end.ruby
-  69 | case x
+  72 | case x
        "case" keyword.control.conditional.case.ruby
-  70 | when Integer then 1
+  73 | when Integer then 1
        "when" keyword.control.conditional.when.ruby
        "Integer" support.function.builtin.ruby
        "then" keyword.control.conditional.then.ruby
        "1" constant.numeric.integer.decimal.ruby
-  71 | else 2
+  74 | else 2
        "else" keyword.control.conditional.if.ruby
        "2" constant.numeric.integer.decimal.ruby
-  72 | end
+  75 | end
        "end" keyword.control.block.end.ruby
-  73 | buf=[]; n = 4
+  76 | buf=[]; n = 4
        "=" keyword.operator.assignment.ruby
        "[]" punctuation.section.array.ruby
        ";" punctuation.terminator.statement.ruby
        "=" keyword.operator.assignment.ruby
        "4" constant.numeric.integer.decimal.ruby
-  74 | buf <<x if x!=1
+  77 | buf <<x if x!=1
        "<<" keyword.operator.assignment.augmented.ruby
        "if" keyword.control.conditional.if.ruby
        "!=" keyword.operator.comparison.ruby
        "1" constant.numeric.integer.decimal.ruby
-  75 | puts <<~TXT, n /2, buf.size / 2
+  78 | puts <<~TXT, n /2, buf.size / 2
        "puts" support.function.builtin.ruby
        "<<~TXT" string.unquoted.heredoc.ruby punctuation.definition.string.begin.ruby
        "," punctuation.separator.sequence.ruby
@@ -390,13 +434,13 @@
        "." punctuation.accessor.dot.ruby
        "/" keyword.operator.arithmetic.ruby
        "2" constant.numeric.integer.decimal.ruby
-  76 |   #{buf}
+  79 |   #{buf}
        "  " string.unquoted.heredoc.ruby
        "#{" punctuation.section.interpolation.begin.ruby
        "}" punctuation.section.interpolation.end.ruby
-  77 | TXT
+  80 | TXT
        "TXT" string.unquoted.heredoc.ruby punctuation.definition.string.end.ruby
-  78 | expect(out).to match /done$/
+  81 | expect(out).to match /done$/
        "(" punctuation.definition.group.begin.ruby
        ")" punctuation.definition.group.end.ruby
        "." punctuation.accessor.dot.ruby
@@ -406,26 +450,26 @@
        "done" string.regexp.classic.ruby
        "$" string.regexp.classic.ruby keyword.control.anchor.regexp
        "/" string.regexp.classic.ruby punctuation.definition.string.end.ruby
-  79 | PATTERN = /
+  82 | PATTERN = /
        "PATTERN" entity.name.constant.ruby
        "=" keyword.operator.assignment.ruby
        " " string.regexp.classic.ruby
        "/" string.regexp.classic.ruby punctuation.definition.string.begin.ruby
-  80 |   \A\d+
+  83 |   \A\d+
        "  " string.regexp.classic.ruby
        "\\A" string.regexp.classic.ruby keyword.control.anchor.regexp
        "\\d" string.regexp.classic.ruby constant.other.character-class.escape.backslash.regexp
        "+" string.regexp.classic.ruby keyword.operator.quantifier.regexp
-  81 | /x
+  84 | /x
        "/" string.regexp.classic.ruby punctuation.definition.string.end.ruby
        "x" string.regexp.classic.ruby keyword.other.ruby
-  82 | t = c ?abc : ?d
+  85 | t = c ?abc : ?d
        "=" keyword.operator.assignment.ruby
        "?" keyword.operator.conditional.ruby
        ":" keyword.operator.conditional.ruby
        "?" constant.character.ruby punctuation.definition.constant.ruby
        "d" constant.character.ruby
-  83 | f(?\C-a, 1<<2, module?(x))
+  86 | f(?\C-a, 1<<2, module?(x))
        "(" punctuation.definition.group.begin.ruby
        "?" constant.character.ruby punctuation.definition.constant.ruby
        "\\C-a" constant.character.ruby
@@ -436,6 +480,6 @@
        "," punctuation.separator.sequence.ruby
        "(" punctuation.definition.group.begin.ruby
        "))" punctuation.definition.group.end.ruby
-  84 | __END__
+  87 | __END__
        "__END__" string.unquoted.program-block.ruby
-  85 | data
+  88 | data

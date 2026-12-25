@@ -675,7 +675,8 @@ fn custom_char(b: &[u8], i: usize) -> Option<usize> {
     let c = b[i];
     if c < 0x80 {
         return match c {
-            b'-' | b'_' | b'a'..=b'z' | b'0'..=b'9' => Some(1),
+            // `:` is no custom element's, but a namespace's in Blade (`<x-mail::message>`)
+            b'-' | b'.' | b'_' | b':' | b'a'..=b'z' | b'0'..=b'9' => Some(1),
             // `\\\.`: a backslash and a `.`
             b'\\' if b.get(i + 1) == Some(&b'.') => Some(2),
             _ => None,
