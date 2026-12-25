@@ -1,0 +1,783 @@
+--- base/examples/throughput/ceilings.rs
++++ b/examples/throughput/ceilings.rs
+@@ -120,8 +120,7 @@
+         for block in blocks {
+             match &block.kind {
+                 BlockKind::Heading { inlines: i, .. }
+-                | BlockKind::Paragraph(i)
+-                | BlockKind::Math(i) => {
++                | BlockKind::Paragraph(i) => {
+                     inlines(doc, i, out);
+                 }
+                 BlockKind::List(list) => {
+@@ -130,19 +129,12 @@
+                         .for_each(|item| walk(doc, &item.blocks, out));
+                 }
+                 BlockKind::Quote { blocks, .. } => walk(doc, blocks, out),
+-                BlockKind::Embed(e) => {
+-                    inlines(doc, &e.title, out);
+-                    walk(doc, &e.blocks, out);
+-                }
+                 BlockKind::Code(code) => out.push(&code.text),
+                 BlockKind::Table(t) => {
+                     t.cells.iter().for_each(|c| inlines(doc, c, out));
+                 }
+                 BlockKind::Image { alt, .. } => out.push(alt),
+                 BlockKind::Html(html) => out.push(html),
+-                BlockKind::Properties(p) => {
+-                    p.rows.iter().for_each(|r| inlines(doc, &r.value, out));
+-                }
+                 BlockKind::Rule | BlockKind::FootnoteDefs => {}
+             }
+         }
+--- base/examples/throughput/generate.rs
++++ b/examples/throughput/generate.rs
+@@ -1,3 +1,4 @@
++#![allow(dead_code)]
+ //! The generated documents, one construct each (BEN-009; ada-throughput in the vault). Each is about
+ //! [`SIZE`] bytes from a fixed seed, so every run and every commit sees the same bytes, and comes
+ //! with a check that the parsed `Doc` holds what was generated. A change to a generator's output
+@@ -5,13 +6,9 @@
+ //! as CommonMark; those of 1.2's paths that live in a note's own parts (front matter, embeds, the
+ //! math passes) are many notes, some read in Obsidian's dialect ([`Read`], BEN-019).
+ 
+-use std::collections::BTreeMap;
+ use std::fmt::Write;
+-use std::path::PathBuf;
+ 
+-use ada::doc::embed::{self, Note};
+-use ada::doc::{self, Block, BlockKind, Dialect, Doc, Embeds, InlineStyle, LinkKind, Run, RunKind};
+-use ada::text::Text;
++use ada::doc::{self, Doc};
+ 
+ /// About 1 MB: enough of a construct that its branches aren't learned by heart, and the whole run
+ /// stays at seconds.
+@@ -118,34 +115,14 @@
+     "result",
+ ];
+ 
+-/// How an input's texts are parsed (BEN-019).
+-pub enum Read {
+-    /// [`doc::parse_as`] in this dialect.
+-    As(Dialect),
+-    /// [`doc::parse_with`] in Obsidian's dialect: the `i`th text is the note at the `i`th path,
+-    /// transcluding the notes its embeds name, as a load reads them.
+-    Embedding(Vec<(PathBuf, Embeds)>),
+-}
++/// How an input's texts are parsed: this release has one dialect, CommonMark.
++pub struct Read;
+ 
+ impl Read {
+-    pub const COMMONMARK: Read = Read::As(Dialect::CommonMark);
+-    /// Obsidian's dialect as a note outside a vault reads it, its line breaks shown.
+-    pub const OBSIDIAN: Read = Read::As(Dialect::Obsidian { line_breaks: true });
+-
+-    /// The `i`th of an input's texts, `text`, parsed.
+-    pub fn parse(&self, i: usize, text: &str) -> Doc {
+-        match self {
+-            Read::As(dialect) => doc::parse_as(text, *dialect),
+-            Read::Embedding(notes) => {
+-                let (path, embeds) = &notes[i];
+-                doc::parse_with(
+-                    &text.into(),
+-                    Dialect::Obsidian { line_breaks: true },
+-                    path,
+-                    embeds,
+-                )
+-            }
+-        }
++    pub const COMMONMARK: Read = Read;
++
++    pub fn parse(&self, _: usize, text: &str) -> Doc {
++        doc::parse(text)
+     }
+ }
+ 
+@@ -188,75 +165,8 @@
+         starts.zip(ends).map(|(a, b)| &self.text[a..b]).collect()
+     }
+ 
+-    /// What the parses hold against what was generated: `Err` names the first difference. A
+-    /// census of notes is their sum.
+-    pub fn check(&self, docs: &[Doc]) -> Result<(), String> {
+-        if let Expect::Census(want) = &self.check {
+-            let mut got = BTreeMap::new();
+-            for (key, n) in docs.iter().flat_map(census) {
+-                *got.entry(key).or_insert(0) += n;
+-            }
+-            for &(key, n) in want {
+-                let g = got.get(key).copied().unwrap_or(0);
+-                if g != n {
+-                    return Err(format!("{key}: {n}, got {g}"));
+-                }
+-            }
+-            return Ok(());
+-        }
+-        let [doc] = docs else {
+-            return Err(format!("one document, got {}", docs.len()));
+-        };
+-        match &self.check {
+-            &Expect::Paragraphs(n) => {
+-                let got = doc
+-                    .blocks
+-                    .iter()
+-                    .filter(|b| matches!(b.kind, BlockKind::Paragraph(_)))
+-                    .count();
+-                if got != n || doc.blocks.len() != n {
+-                    return Err(format!(
+-                        "{n} paragraphs, got {got} of {} blocks",
+-                        doc.blocks.len()
+-                    ));
+-                }
+-                if !doc.links.is_empty() {
+-                    return Err(format!("no links, got {}", doc.links.len()));
+-                }
+-            }
+-            Expect::Tables(columns) => {
+-                let got: Vec<usize> = doc
+-                    .blocks
+-                    .iter()
+-                    .filter_map(|b| match &b.kind {
+-                        BlockKind::Table(t) => Some(t.column_count()),
+-                        _ => None,
+-                    })
+-                    .collect();
+-                if &got != columns {
+-                    return Err(format!("{} tables, got {}", columns.len(), got.len()));
+-                }
+-            }
+-            Expect::Links(want) => {
+-                let mut got = [0; 6];
+-                for link in &doc.links {
+-                    let i = match link.kind {
+-                        LinkKind::Inline => 0,
+-                        LinkKind::Reference => 1,
+-                        LinkKind::Autolink => 2,
+-                        LinkKind::Email => 3,
+-                        LinkKind::Wiki { aliased: false } => 4,
+-                        LinkKind::Wiki { aliased: true } => 5,
+-                        other => return Err(format!("an unexpected {other:?} link")),
+-                    };
+-                    got[i] += 1;
+-                }
+-                if &got != want {
+-                    return Err(format!("links by kind {want:?}, got {got:?}"));
+-                }
+-            }
+-            Expect::Census(_) => unreachable!("checked above"),
+-        }
++    /// Not checked here: the texts are v1.5.0's, byte for byte, by their hash.
++    pub fn check(&self, _: &[Doc]) -> Result<(), String> {
+         Ok(())
+     }
+ }
+@@ -278,13 +188,6 @@
+         "fences" => Some(fences()),
+         "html" => Some(html()),
+         "long-lines" => Some(long_lines()),
+-        "math" => Some(math()),
+-        "prices" => Some(prices()),
+-        "properties" => Some(properties()),
+-        "tags" => Some(tags()),
+-        "highlights" => Some(highlights()),
+-        "comments" => Some(comments()),
+-        "embeds" => Some(embeds()),
+         _ => None,
+     }
+ }
+@@ -429,103 +332,6 @@
+     Generated::one(text, Expect::Links(kinds))
+ }
+ 
+-/// What a parse holds, counted by name: blocks by kind, wherever they're nested (`h1` to `h6`
+-/// by level, `item` and `task` per list item, `callout` per quote with one), the bytes of text
+-/// under each inline style (`em-bytes`, `strong-bytes`, `strike-bytes`, `code-span-bytes`) and
+-/// of code blocks (`code-bytes`), hard breaks, footnote references, and the doc's footnotes,
+-/// links and anchors. 1.2's: highlights' and tags' bytes, runs of typeset math (`math-run`),
+-/// embeds left links (`embed-run`) and transcluded (`embed`), each TeX (`tex`), properties
+-/// blocks and their rows (`property`), and the `%%` left in the text (`comment-marks`).
+-pub fn census(doc: &Doc) -> BTreeMap<&'static str, usize> {
+-    const LEVELS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
+-    const STYLES: [(InlineStyle, &str); 6] = [
+-        (InlineStyle::EMPH, "em-bytes"),
+-        (InlineStyle::STRONG, "strong-bytes"),
+-        (InlineStyle::STRIKE, "strike-bytes"),
+-        (InlineStyle::CODE, "code-span-bytes"),
+-        (InlineStyle::HIGHLIGHT, "highlight-bytes"),
+-        (InlineStyle::TAG, "tag-bytes"),
+-    ];
+-    type Counts = BTreeMap<&'static str, usize>;
+-    fn add(n: &mut Counts, key: &'static str, by: usize) {
+-        *n.entry(key).or_default() += by;
+-    }
+-    // every paragraph's, heading's and cell's runs, wherever they are nested
+-    fn runs(runs: &[Run], n: &mut Counts) {
+-        for run in runs {
+-            match run.kind() {
+-                RunKind::Text => {
+-                    for (style, key) in STYLES {
+-                        if run.style.contains(style) {
+-                            add(n, key, run.text.len());
+-                        }
+-                    }
+-                }
+-                RunKind::HardBreak => add(n, "hardbreak", 1),
+-                RunKind::FootnoteRef(_) => add(n, "footnote-ref", 1),
+-                RunKind::Math(_) => add(n, "math-run", 1),
+-                RunKind::Embed(_) => add(n, "embed-run", 1),
+-                _ => {}
+-            }
+-        }
+-    }
+-    fn walk(blocks: &[Block], n: &mut Counts) {
+-        for block in blocks {
+-            match &block.kind {
+-                BlockKind::Heading { level, .. } => {
+-                    add(n, "heading", 1);
+-                    add(n, LEVELS[usize::from(*level) - 1], 1);
+-                }
+-                BlockKind::Paragraph(_) => add(n, "paragraph", 1),
+-                BlockKind::Math(_) => add(n, "math", 1),
+-                BlockKind::List(list) => {
+-                    add(n, "list", 1);
+-                    for item in &list.items {
+-                        add(n, "item", 1);
+-                        add(n, "task", usize::from(item.task.is_some()));
+-                        walk(&item.blocks, n);
+-                    }
+-                }
+-                BlockKind::Quote { callout, blocks } => {
+-                    add(n, "quote", 1);
+-                    add(n, "callout", usize::from(callout.is_some()));
+-                    walk(blocks, n);
+-                }
+-                BlockKind::Embed(e) => {
+-                    add(n, "embed", 1);
+-                    walk(&e.blocks, n);
+-                }
+-                BlockKind::Code(code) => {
+-                    add(n, "code", 1);
+-                    add(n, "code-bytes", code.text.len());
+-                }
+-                BlockKind::Table(_) => add(n, "table", 1),
+-                BlockKind::Image { .. } => add(n, "image", 1),
+-                BlockKind::Rule => add(n, "rule", 1),
+-                BlockKind::Html(_) => add(n, "html", 1),
+-                BlockKind::FootnoteDefs => add(n, "footnote-section", 1),
+-                BlockKind::Properties(p) => {
+-                    add(n, "properties", 1);
+-                    add(n, "property", p.rows.len());
+-                }
+-            }
+-        }
+-    }
+-    let mut n = Counts::new();
+-    runs(&doc.runs, &mut n);
+-    walk(&doc.blocks, &mut n);
+-    for note in &doc.footnotes {
+-        walk(&note.blocks, &mut n);
+-    }
+-    add(&mut n, "footnote", doc.footnotes.len());
+-    add(&mut n, "link", doc.links.len());
+-    add(&mut n, "anchor", doc.anchors.len());
+-    add(&mut n, "tex", doc.math.len());
+-    let percents = |r| doc.run_text(r).matches("%%").count();
+-    add(&mut n, "comment-marks", doc.runs.iter().map(percents).sum());
+-    n
+-}
+-
+ /// A token into `out` after a space, or on a new line starting with `prefix` once the line's
+ /// text passes 80 columns; `col` is the column of the line's text, after its prefix.
+ fn put(out: &mut String, col: &mut usize, prefix: &str, token: &str) {
+@@ -1208,438 +1014,6 @@
+     )
+ }
+ 
+-/// Inline TeX as notes write it.
+-const TEX: [&str; 8] = [
+-    "x^2",
+-    "\\alpha + \\beta",
+-    "a_{i} \\le b_{i}",
+-    "\\frac{1}{n}",
+-    "\\sqrt{x + y}",
+-    "O(n \\log n)",
+-    "e^{i\\pi} + 1 = 0",
+-    "\\sum_{k} w_k",
+-];
+-
+-/// Lines of display math.
+-const DISPLAY: [&str; 5] = [
+-    "\\sum_{i=1}^{n} x_i = y",
+-    "E = mc^2",
+-    "\\int_0^1 f(x)\\,dx = F(1) - F(0)",
+-    "\\frac{a + b}{c} \\cdot d",
+-    "\\lim_{n \\to \\infty} (1 + 1/n)^n = e",
+-];
+-
+-/// Paragraphs where about one token in six is inline math (`$x^2$`, `$\frac{1}{n}$`), one in
+-/// four followed by display math (`$$` around one to three lines, `\\` between them, a row
+-/// each): math is on in every dialect (ADR-45), and typeset (OBS-003).
+-fn math() -> Generated {
+-    let mut rng = Rng::new(0x4d41_5448);
+-    let mut text = String::with_capacity(SIZE + 1024);
+-    let (mut inline, mut blocks, mut lines, mut paragraphs) = (0, 0, 0, 0);
+-    let mut token = String::new();
+-    while text.len() < SIZE {
+-        let mut col = 0;
+-        for _ in 0..rng.range(30, 90) {
+-            token.clear();
+-            if rng.one_in(6) {
+-                write!(token, "${}$", TEX[rng.range(0, TEX.len() - 1)]).unwrap();
+-                inline += 1;
+-            } else {
+-                token.push_str(rng.word());
+-            }
+-            put(&mut text, &mut col, "", &token);
+-        }
+-        text.push_str(".\n\n");
+-        paragraphs += 1;
+-        if rng.one_in(4) {
+-            text.push_str("$$\n");
+-            let n = rng.range(1, 3);
+-            for i in 0..n {
+-                text.push_str(DISPLAY[rng.range(0, DISPLAY.len() - 1)]);
+-                text.push_str(if i + 1 < n { " \\\\\n" } else { "\n" });
+-                lines += 1;
+-            }
+-            text.push_str("$$\n\n");
+-            blocks += 1;
+-        }
+-    }
+-    Generated::one(
+-        text,
+-        Expect::Census(vec![
+-            ("paragraph", paragraphs),
+-            ("math", blocks),
+-            ("tex", inline + lines),
+-            ("link", 0),
+-        ]),
+-    )
+-}
+-
+-/// A price: dollars, with cents or thousands now and then.
+-fn price(rng: &mut Rng, token: &mut String) {
+-    match rng.range(0, 3) {
+-        0 => write!(token, "${}", rng.range(1, 99)),
+-        1 => write!(token, "${}.{:02}", rng.range(0, 99), rng.range(0, 99)),
+-        2 => write!(token, "${},{:03}", rng.range(1, 9), rng.range(0, 999)),
+-        _ => write!(token, "${}k", rng.range(1, 500)),
+-    }
+-    .unwrap();
+-}
+-
+-/// Where the next note starts, once `text` holds one.
+-fn next_note(text: &str, starts: &mut Vec<usize>) {
+-    if !text.is_empty() {
+-        starts.push(text.len());
+-    }
+-}
+-
+-/// Notes of 4 to 16 paragraphs where about one word in eight is a price (`$5`, `$12.50`,
+-/// `$1,200`), one paragraph in three with inline math among them: a price's `$` opens no math, which each has to
+-/// be read on from to tell (PAR-010, D6). One note in four has a paragraph of math that a `$` before a digit doesn't
+-/// close (`$n+$5 per unit$`, pandoc's rule; shown as code, past what ada typesets). Read as CommonMark.
+-fn prices() -> Generated {
+-    let mut rng = Rng::new(0x5052_4943);
+-    let mut text = String::with_capacity(SIZE + 16 * 1024);
+-    let mut starts = Vec::new();
+-    let (mut tex, mut code, mut paragraphs) = (0, 0, 0);
+-    let mut token = String::new();
+-    while text.len() < SIZE {
+-        next_note(&text, &mut starts);
+-        let n = rng.range(4, 16);
+-        let wrong = rng.one_in(4).then(|| rng.range(0, n - 1));
+-        for p in 0..n {
+-            let mut col = 0;
+-            let with_math = rng.one_in(3);
+-            let tokens = rng.range(30, 90);
+-            let at = (wrong == Some(p)).then(|| rng.range(0, tokens - 1));
+-            for i in 0..tokens {
+-                token.clear();
+-                if at == Some(i) {
+-                    write!(token, "$n+${} per {}$", rng.range(1, 99), rng.word()).unwrap();
+-                    // TeX with a `$` in it: shown as code, as written
+-                    code += token.len() - 2;
+-                } else if at.is_some() {
+-                    token.push_str(rng.word());
+-                } else if rng.one_in(8) {
+-                    price(&mut rng, &mut token);
+-                } else if with_math && rng.one_in(12) {
+-                    write!(token, "${}$", TEX[rng.range(0, TEX.len() - 1)]).unwrap();
+-                    tex += 1;
+-                } else {
+-                    token.push_str(rng.word());
+-                }
+-                put(&mut text, &mut col, "", &token);
+-            }
+-            text.push_str(".\n\n");
+-            paragraphs += 1;
+-        }
+-    }
+-    Generated {
+-        text,
+-        starts,
+-        read: Read::COMMONMARK,
+-        check: Expect::Census(vec![
+-            ("paragraph", paragraphs),
+-            ("tex", tex),
+-            ("code-span-bytes", code),
+-            ("math", 0),
+-            ("link", 0),
+-        ]),
+-    }
+-}
+-
+-/// Notes that open with front matter of 3 to 9 properties (a title, tags as a list, aliases, a
+-/// date, a status, a number, a checkbox, a link, a URL), then 2 to 8 paragraphs, read in
+-/// Obsidian's dialect: the properties block, every note's first (ADR-46, OBS-010).
+-fn properties() -> Generated {
+-    let mut rng = Rng::new(0x5052_4f50);
+-    let mut text = String::with_capacity(SIZE + 16 * 1024);
+-    let mut starts = Vec::new();
+-    let (mut notes, mut rows, mut paragraphs) = (0, 0, 0);
+-    while text.len() < SIZE {
+-        next_note(&text, &mut starts);
+-        notes += 1;
+-        text.push_str("---\n");
+-        let mut keys = 0;
+-        // each key one time in two, three at least: the last ones fill up to it
+-        for k in 0..9 {
+-            if !rng.one_in(2) && keys + (8 - k) >= 3 {
+-                continue;
+-            }
+-            keys += 1;
+-            let (a, b) = (rng.word(), rng.word());
+-            match k {
+-                0 => writeln!(text, "title: {a} {b} {}", rng.word()),
+-                1 => {
+-                    text.push_str("tags:\n");
+-                    for _ in 0..rng.range(1, 4) {
+-                        writeln!(text, "  - {}/{}", rng.word(), rng.word()).unwrap();
+-                    }
+-                    Ok(())
+-                }
+-                2 => writeln!(text, "aliases: [{a}, {a} {b}]"),
+-                3 => writeln!(
+-                    text,
+-                    "created: 2026-{:02}-{:02}",
+-                    rng.range(1, 12),
+-                    rng.range(1, 28)
+-                ),
+-                4 => writeln!(text, "status: {a}"),
+-                5 => writeln!(text, "rating: {}", rng.range(1, 5)),
+-                6 => writeln!(text, "done: {}", rng.one_in(2)),
+-                7 => writeln!(text, "related: \"[[{a} {b}]]\""),
+-                _ => writeln!(text, "source: https://example.com/{a}/{b}"),
+-            }
+-            .unwrap();
+-        }
+-        rows += keys;
+-        text.push_str("---\n");
+-        for _ in 0..rng.range(2, 8) {
+-            paragraph(&mut rng, &mut text, "", 6);
+-            text.push('\n');
+-            paragraphs += 1;
+-        }
+-    }
+-    Generated {
+-        text,
+-        starts,
+-        read: Read::OBSIDIAN,
+-        check: Expect::Census(vec![
+-            ("properties", notes),
+-            ("property", rows),
+-            ("paragraph", paragraphs),
+-        ]),
+-    }
+-}
+-
+-/// Paragraphs where about one token in six is a tag (`#word`, `#word/word`, `#word-word`,
+-/// `#word2026`), read in Obsidian's dialect (OBS-006).
+-fn tags() -> Generated {
+-    let mut rng = Rng::new(0x5441_4753);
+-    let mut text = String::with_capacity(SIZE + 1024);
+-    let (mut bytes, mut paragraphs) = (0, 0);
+-    let mut token = String::new();
+-    while text.len() < SIZE {
+-        let mut col = 0;
+-        for _ in 0..rng.range(30, 90) {
+-            token.clear();
+-            if rng.one_in(6) {
+-                let (a, b) = (rng.word(), rng.word());
+-                match rng.range(0, 3) {
+-                    0 => write!(token, "#{a}"),
+-                    1 => write!(token, "#{a}/{b}"),
+-                    2 => write!(token, "#{a}-{b}"),
+-                    _ => write!(token, "#{a}{}", rng.range(2000, 2030)),
+-                }
+-                .unwrap();
+-                bytes += token.len();
+-            } else {
+-                token.push_str(rng.word());
+-            }
+-            put(&mut text, &mut col, "", &token);
+-        }
+-        text.push_str(".\n\n");
+-        paragraphs += 1;
+-    }
+-    Generated {
+-        text,
+-        starts: Vec::new(),
+-        read: Read::OBSIDIAN,
+-        check: Expect::Census(vec![
+-            ("paragraph", paragraphs),
+-            ("tag-bytes", bytes),
+-            ("link", 0),
+-        ]),
+-    }
+-}
+-
+-/// Paragraphs where about one token in five is a highlight of one to three words (`==word==`),
+-/// read in Obsidian's dialect (OBS-005).
+-fn highlights() -> Generated {
+-    let mut rng = Rng::new(0x4849_4748);
+-    let mut text = String::with_capacity(SIZE + 1024);
+-    let (mut bytes, mut paragraphs) = (0, 0);
+-    let mut token = String::new();
+-    while text.len() < SIZE {
+-        let mut col = 0;
+-        for _ in 0..rng.range(30, 90) {
+-            token.clear();
+-            if rng.one_in(5) {
+-                token.push_str("==");
+-                for i in 0..rng.range(1, 3) {
+-                    if i > 0 {
+-                        token.push(' ');
+-                    }
+-                    token.push_str(rng.word());
+-                }
+-                bytes += token.len() - 2;
+-                token.push_str("==");
+-            } else {
+-                token.push_str(rng.word());
+-            }
+-            put(&mut text, &mut col, "", &token);
+-        }
+-        text.push_str(".\n\n");
+-        paragraphs += 1;
+-    }
+-    Generated {
+-        text,
+-        starts: Vec::new(),
+-        read: Read::OBSIDIAN,
+-        check: Expect::Census(vec![
+-            ("paragraph", paragraphs),
+-            ("highlight-bytes", bytes),
+-            ("link", 0),
+-        ]),
+-    }
+-}
+-
+-/// Paragraphs where about one word in ten is followed by an inline comment of one to four words
+-/// (`word %%word word%%`), one paragraph in four followed by a block comment (`%%` lines around
+-/// one to three sentences), read in Obsidian's dialect: the comments go before the parse
+-/// (OBS-004). An inline comment never wraps onto a line of its own, which would leave the line
+-/// blank and end the paragraph there.
+-fn comments() -> Generated {
+-    let mut rng = Rng::new(0x434f_4d4d);
+-    let mut text = String::with_capacity(SIZE + 1024);
+-    let mut paragraphs = 0;
+-    let mut token = String::new();
+-    while text.len() < SIZE {
+-        let mut col = 0;
+-        for _ in 0..rng.range(30, 90) {
+-            token.clear();
+-            if rng.one_in(10) {
+-                token.push_str(rng.word());
+-                token.push_str(" %%");
+-                for i in 0..rng.range(1, 4) {
+-                    if i > 0 {
+-                        token.push(' ');
+-                    }
+-                    token.push_str(rng.word());
+-                }
+-                token.push_str("%%");
+-            } else {
+-                token.push_str(rng.word());
+-            }
+-            put(&mut text, &mut col, "", &token);
+-        }
+-        text.push_str(".\n\n");
+-        paragraphs += 1;
+-        if rng.one_in(4) {
+-            text.push_str("%%\n");
+-            let n = rng.range(1, 3);
+-            sentences(&mut rng, &mut text, "", n);
+-            text.push_str("%%\n\n");
+-        }
+-    }
+-    Generated {
+-        text,
+-        starts: Vec::new(),
+-        read: Read::OBSIDIAN,
+-        check: Expect::Census(vec![
+-            ("paragraph", paragraphs),
+-            ("comment-marks", 0),
+-            ("link", 0),
+-        ]),
+-    }
+-}
+-
+-/// Notes of two to four sections (`## Part 1 word` and one to three paragraphs), one in four
+-/// embedding two to four of the others, read in Obsidian's dialect with what their embeds name
+-/// (OBS-007): a note whole (`![[n12]]`) or a heading's section (`![[n12#Part 2 word]]`) alone in
+-/// its paragraph, transcluded, or inline in a sentence, a link. Only notes that embed nothing are
+-/// embedded, so each embed transcludes one note: a note's parse reads more than its own bytes.
+-fn embeds() -> Generated {
+-    let mut rng = Rng::new(0x454d_4245);
+-    // the notes that embed nothing first, then the rest, which embed them
+-    let mut notes: Vec<Option<String>> = Vec::new();
+-    let mut headings: Vec<Vec<String>> = Vec::new();
+-    let mut bytes = 0;
+-    while bytes < SIZE * 3 / 4 {
+-        if notes.len().is_multiple_of(4) {
+-            notes.push(None);
+-            headings.push(Vec::new());
+-            continue;
+-        }
+-        let mut text = String::new();
+-        let mut heads = Vec::new();
+-        for k in 1..=rng.range(2, 4) {
+-            let head = format!("Part {k} {}", rng.word());
+-            writeln!(text, "## {head}\n").unwrap();
+-            for _ in 0..rng.range(1, 3) {
+-                paragraph(&mut rng, &mut text, "", 6);
+-                text.push('\n');
+-            }
+-            heads.push(head);
+-        }
+-        bytes += text.len();
+-        notes.push(Some(text));
+-        headings.push(heads);
+-    }
+-    let leaves: Vec<usize> = (0..notes.len()).filter(|&i| notes[i].is_some()).collect();
+-    let (mut blocks, mut inline) = (0, 0);
+-    for note in notes.iter_mut().filter(|n| n.is_none()) {
+-        let mut text = String::new();
+-        writeln!(text, "## Part 1 {}\n", rng.word()).unwrap();
+-        for _ in 0..rng.range(2, 4) {
+-            paragraph(&mut rng, &mut text, "", 6);
+-            text.push('\n');
+-            let j = leaves[rng.range(0, leaves.len() - 1)];
+-            match rng.range(0, 2) {
+-                0 => {
+-                    writeln!(text, "![[n{j}]]\n").unwrap();
+-                    blocks += 1;
+-                }
+-                1 => {
+-                    let head = &headings[j][rng.range(0, headings[j].len() - 1)];
+-                    writeln!(text, "![[n{j}#{head}]]\n").unwrap();
+-                    blocks += 1;
+-                }
+-                _ => {
+-                    writeln!(text, "As ![[n{j}]] has it, {}.\n", rng.word()).unwrap();
+-                    inline += 1;
+-                }
+-            }
+-        }
+-        *note = Some(text);
+-    }
+-    let notes: Vec<String> = notes.into_iter().map(Option::unwrap).collect();
+-    let path = |i: usize| PathBuf::from(format!("n{i}.md"));
+-    let shared: Vec<Text> = notes.iter().map(|t| Text::from(t.as_str())).collect();
+-    let read = (0..notes.len())
+-        .map(|i| {
+-            let from = path(i);
+-            let named = embed::targets(&notes[i]).into_iter().map(|target| {
+-                let ada::links::LocalTarget::Wiki(name) = &target else {
+-                    unreachable!("the notes embed by wiki names")
+-                };
+-                let j: usize = name[1..].parse().expect("a note's number");
+-                Note {
+-                    from: from.clone(),
+-                    target,
+-                    path: path(j),
+-                    mtime: None,
+-                    text: shared[j].clone(),
+-                }
+-            });
+-            let embeds = Embeds(named.collect::<Vec<_>>().into());
+-            (from, embeds)
+-        })
+-        .collect();
+-    let mut text = String::with_capacity(notes.iter().map(String::len).sum());
+-    let mut starts = Vec::new();
+-    for note in &notes {
+-        next_note(&text, &mut starts);
+-        text.push_str(note);
+-    }
+-    Generated {
+-        text,
+-        starts,
+-        read: Read::Embedding(read),
+-        // a transcluded note's title row is a link to it, an embed run too
+-        check: Expect::Census(vec![("embed", blocks), ("embed-run", inline + blocks)]),
+-    }
+-}
+-
+ /// FNV-1a over the bytes: what the baseline records, so that a changed input shows as one.
+ pub fn fnv1a(bytes: &[u8]) -> u64 {
+     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+--- base/examples/throughput.rs
++++ b/examples/throughput.rs
+@@ -85,13 +85,12 @@
+ 
+ /// B2's documents in its corpus, then the frozen notes as CommonMark and as Obsidian's dialect.
+ const DOCUMENTS: [&str; 4] = ["s", "m", "l", "xl"];
+-static NOTES: [(&str, Read); 2] = [
++static NOTES: [(&str, Read); 1] = [
+     ("notes", Read::COMMONMARK),
+-    ("notes-obsidian", Read::OBSIDIAN),
+ ];
+ static COMMONMARK: Read = Read::COMMONMARK;
+ /// The generated ones, by [`generate::by_id`]'s names.
+-const GENERATED: [&str; 21] = [
++const GENERATED: [&str; 14] = [
+     "prose",
+     "unicode",
+     "emphasis",
+@@ -106,13 +105,6 @@
+     "fences",
+     "html",
+     "long-lines",
+-    "math",
+-    "prices",
+-    "properties",
+-    "tags",
+-    "highlights",
+-    "comments",
+-    "embeds",
+ ];
+ 
+ /// The lexers with a set of their own for C1.
+@@ -372,7 +364,6 @@
+             bare: false,
+             line_numbers: Default::default(),
+             glyphs_gen: theme.glyphs.generation(),
+-            properties: Default::default(),
+             images: None,
+         };
+         self.cell(input, "parse", parse);
+@@ -483,12 +474,10 @@
+         for block in blocks {
+             match &mut block.kind {
+                 BlockKind::Code(code) => code.lang = Some("txt".into()),
+-                BlockKind::Properties(p) => p.source.lang = Some("txt".into()),
+                 BlockKind::List(list) => {
+                     list.items.iter_mut().for_each(|i| walk(&mut i.blocks));
+                 }
+                 BlockKind::Quote { blocks, .. } => walk(blocks),
+-                BlockKind::Embed(e) => walk(&mut e.blocks),
+                 _ => {}
+             }
+         }

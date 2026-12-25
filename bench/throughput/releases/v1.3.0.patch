@@ -1,0 +1,29 @@
+--- base/examples/throughput/generate.rs
++++ b/examples/throughput/generate.rs
+@@ -11,7 +11,7 @@
+ 
+ use ada::doc::embed::{self, Note};
+ use ada::doc::{self, Block, BlockKind, Dialect, Doc, Embeds, InlineStyle, LinkKind, Run, RunKind};
+-use ada::text::Text;
++use std::sync::Arc;
+ 
+ /// About 1 MB: enough of a construct that its branches aren't learned by heart, and the whole run
+ /// stays at seconds.
+@@ -139,7 +139,7 @@
+             Read::Embedding(notes) => {
+                 let (path, embeds) = &notes[i];
+                 doc::parse_with(
+-                    &text.into(),
++                    text,
+                     Dialect::Obsidian { line_breaks: true },
+                     path,
+                     embeds,
+@@ -1604,7 +1604,7 @@
+     }
+     let notes: Vec<String> = notes.into_iter().map(Option::unwrap).collect();
+     let path = |i: usize| PathBuf::from(format!("n{i}.md"));
+-    let shared: Vec<Text> = notes.iter().map(|t| Text::from(t.as_str())).collect();
++    let shared: Vec<Arc<str>> = notes.iter().map(|t| Arc::from(t.as_str())).collect();
+     let read = (0..notes.len())
+         .map(|i| {
+             let from = path(i);
