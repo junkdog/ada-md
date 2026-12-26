@@ -912,11 +912,20 @@ fn is_condition(w: &[u8], sshd: bool) -> bool {
     }
 }
 
-/// `(?=[ \t]*(?i:all|…)\b)` at `q`: a condition's word ahead, past spaces and tabs.
+/// Where the spaces and tabs from `q` end, or `None` where a condition's word follows them
+/// (`(?i:all|…)\b`). With no word ahead of the first of them none is ahead of the rest, so the
+/// caller goes on past them: asked at each, a long run was read again from each (X-237).
 #[inline(always)]
-fn condition_ahead(b: &[u8], q: usize, sshd: bool) -> bool {
+fn no_condition(b: &[u8], q: usize, sshd: bool) -> Option<usize> {
     let s = spaces(b, q);
-    s < b.len() && b[s].is_ascii_alphabetic() && is_condition(&b[s..word_end(b, s)], sshd)
+    // a byte more than the longest of the words (`localaddress`), as this is asked at each byte
+    // of a name
+    let w = b[s..]
+        .iter()
+        .take(13)
+        .take_while(|&&x| WORD[usize::from(x)])
+        .count();
+    (!is_condition(&b[s..s + w], sshd)).then_some(s)
 }
 
 // what the words after a condition's keyword are
@@ -925,6 +934,18 @@ const C_HOSTS: u8 = 1;
 const C_USERS: u8 = 2;
 const C_ADDRESSES: u8 = 3;
 const C_PORT: u8 = 4;
+
+/// Whether the scan at `q` turns at once: `mode` over where a condition's word is ahead, or `q`
+/// past the spaces and tabs it stands at ([`no_condition`]).
+#[inline(always)]
+fn to_condition(b: &[u8], q: &mut usize, mode: &mut u8, sshd: bool) -> bool {
+    match no_condition(b, *q, sshd) {
+        None => *mode = C_NONE,
+        Some(s) if s > *q => *q = s,
+        Some(_) => return false,
+    }
+    true
+}
 
 /// A client's `Match` conditions from `q` (`match-conditions`): its keywords where a word
 /// starts, `!`, the rest plain; after `host` its patterns, after `user` a string, each to the
@@ -936,8 +957,8 @@ fn conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
     let mut mode = C_NONE;
     while q < n {
         let x = b[q];
-        if mode != C_NONE && condition_ahead(b, q, false) {
-            mode = C_NONE;
+        if mode != C_NONE && to_condition(b, &mut q, &mut mode, false) {
+            continue;
         }
         match mode {
             C_HOSTS => match x {
@@ -1019,8 +1040,15 @@ fn exec<K: Sink>(c: &mut Cursor<K>, q: usize, e: usize) -> usize {
     }
     c.tok(None, q, e, k::KEY);
     let mut end = s;
-    while end < n && !(space_tab(b[end]) && condition_ahead(b, end, false)) {
-        end += 1;
+    while end < n {
+        if !space_tab(b[end]) {
+            end += 1;
+            continue;
+        }
+        let Some(past) = no_condition(b, end, false) else {
+            break;
+        };
+        end = past;
     }
     shell(c, s, end, ESC_EXEC, false);
     end
@@ -1038,8 +1066,7 @@ fn sshd_conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
         let x = b[q];
         match mode {
             C_USERS => {
-                if condition_ahead(b, q, true) {
-                    mode = C_NONE;
+                if to_condition(b, &mut q, &mut mode, true) {
                     continue;
                 }
                 match x {
@@ -1084,8 +1111,7 @@ fn sshd_conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
                         q = r;
                     }
                     continue;
-                } else if condition_ahead(b, q, true) {
-                    mode = C_NONE;
+                } else if to_condition(b, &mut q, &mut mode, true) {
                     continue;
                 }
             }
@@ -1096,8 +1122,7 @@ fn sshd_conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
                     q = e;
                     continue;
                 }
-                if condition_ahead(b, q, true) {
-                    mode = C_NONE;
+                if to_condition(b, &mut q, &mut mode, true) {
                     continue;
                 }
             }
@@ -1618,6 +1643,31 @@ mod tests {
             "X·keyword.other none·constant.language.set ,·punctuation.separator.sequence \
             default·constant.language.default"
         );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn match_and_addresses_lex_in_linear_time() {
+        // X-237: a condition looked for past the blanks from each of them, and in a name from
+        // each letter; an address's colons counted to the run's end
+        for (head, unit, tail) in [
+            ("Match user x", " ", "X"),
+            ("Match host x", "\t", "X"),
+            ("Match exec x", " ", "X"),
+            ("Match user ", "a", ""),
+            ("Match address x", " ", "X"),
+            ("Match localport 1", " ", "X"),
+            ("Match address ", "a:", ""),
+            ("User ", "a:", ""),
+        ] {
+            for lang in [Lang::SshConfig, Lang::SshdConfig] {
+                let run = |n: usize| {
+                    let line = format!("{head}{}{tail}", unit.repeat(n));
+                    move || lex(lang, &line, &mut State::default(), &mut Vec::new())
+                };
+                crate::tests::assert_linear(head, run(4_000), run(16_000));
+            }
+        }
     }
 
     #[test]

@@ -226,9 +226,9 @@
        "    indented" string.unquoted.block.yaml
   25 | 
   26 |    still
-       "still" string.unquoted.plain.out.yaml
+       "   still" string.unquoted.block.yaml
   27 |   back
-       "back" string.unquoted.plain.out.yaml
+       "  back" string.unquoted.block.yaml
   28 | folded: >
        "folded" string.unquoted.plain.out.yaml entity.name.tag.yaml
        ":" punctuation.separator.key-value.mapping.yaml

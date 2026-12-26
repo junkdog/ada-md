@@ -801,11 +801,15 @@ fn declared_property(b: &[u8], mut q: usize) -> Option<(usize, usize)> {
 }
 
 /// Whether Objective-C's generic at `lt` closes on its line: names, blanks, `*`, `,` and nested
-/// `<…>` (`NSDictionary<NSString *, NSArray<id> *>`) to its `>`.
+/// `<…>` (`NSDictionary<NSString *, NSArray<id> *>`) to its `>`. One nested past
+/// [`GENERICS_MAX`] is none: a line of `A<A<…` was read to its end from each of its `<` (X-237),
+/// and so a byte is read by that many scans at most.
 fn generic_end(b: &[u8], lt: usize) -> bool {
+    const GENERICS_MAX: u32 = 16;
     let mut depth = 0u32;
     for &c in &b[lt..] {
         match c {
+            b'<' if depth == GENERICS_MAX => return false,
             b'<' => depth += 1,
             b'>' => {
                 depth -= 1;

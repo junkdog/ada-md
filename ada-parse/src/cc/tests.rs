@@ -653,6 +653,11 @@ fn long_lines_are_linear() {
         "f(int, ",
         "@property a b, ",
         "@property (^",
+        // X-237
+        "A<A<",
+        "sqlite3_exec(db), \"a\", ",
+        "std::regex r(\"a\", ",
+        "regcomp(&r, \"a\" ",
     ] {
         for lang in [crate::Lang::Cpp, crate::Lang::ObjCpp] {
             let run = |n: usize| {

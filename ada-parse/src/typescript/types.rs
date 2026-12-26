@@ -1,7 +1,7 @@
 //! The type frames of TypeScript's own scanner ([`super::Scan`]): an annotation after its `:`,
 //! a type after `as`, an arrow's return type, `type X = …`, and a type's `(`, `[`, `{` and `<`.
 //! A type frame is left at the first byte no type takes at its level, which the frame below
-//! then reads. Its few lookaheads ([`type_args_end`], [`arrow_return`], [`fn_type_params`],
+//! then reads. Its few lookaheads ([`type_args_scan`], [`arrow_return`], [`fn_type_params`],
 //! [`index_signature`]) run only at the rare tokens whose meaning hangs on what follows: a `<`
 //! right after a name, a `:` after a group's `)`, a `(` in a type, a `[` at a member's place.
 
@@ -398,7 +398,7 @@ impl<K: Sink> Scan<'_, '_, K> {
                 }
                 _ => {
                     let t = if b.get(s) == Some(&b'?') { s + 1 } else { s };
-                    if s == e && b.get(t) == Some(&b':') && fn_typed(b, t + 1) {
+                    if s == e && b.get(t) == Some(&b':') && self.fn_typed(t + 1) {
                         ENTITY_FN
                     } else {
                         OBJ_PROPERTY
@@ -551,7 +551,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             .is_some_and(|q| self.b.get(q) == Some(&b'('))
     }
 
-    /// [`type_args_end`] on the scan's line: each scan made on its own until the line's have read
+    /// [`type_args_scan`] on the scan's line: each scan made on its own until the line's have read
     /// more than [`ARGS_BUDGET`] allows, then every `<` from there read at once
     /// ([`type_args_ends`]), its answer looked up (a `<` that pass skipped, in a string it read,
     /// scanned on its own still). A scan from each `<` of a run that holds many and closes none
@@ -583,31 +583,61 @@ impl<K: Sink> Scan<'_, '_, K> {
         type_args_ends(self.b, p, defaults, &mut ends[d]);
         self.args.read |= 1 << d;
     }
+
+    /// [`arrow_return`] past the `:` at `colon` (after a group's `)`), each reading made on its
+    /// own until the line's have read too much, then every one from there at once
+    /// ([`arrow_returns`]), as [`Scan::args_end`]'s: minified code's `a?(b):a?(b):…` was read to
+    /// its end from each `):` (X-237).
+    pub(super) fn arrow_type(&mut self, colon: usize) -> bool {
+        if self.args.read & (1 << ARROWS) != 0
+            && let Some(e) = self.args.lookup(ARROWS, colon)
+        {
+            return e.is_some();
+        }
+        let (arrow, stop) = arrow_return(self.b, colon + 1);
+        self.args.spent += stop - colon;
+        if self.args.spent > ARGS_BUDGET * self.b.len() + ARGS_BUDGET_MIN
+            && self.args.read & (1 << ARROWS) == 0
+        {
+            let ends = self.args.ends.get_or_insert_with(Box::default);
+            arrow_returns(self.b, colon, &mut ends[ARROWS]);
+            self.args.read |= 1 << ARROWS;
+        }
+        arrow
+    }
 }
 
-/// How many bytes per byte of its line [`Scan::args_end`]'s scans read one by one, past
-/// [`ARGS_BUDGET_MIN`], before the rest of the line is read at once: far past what a line of
-/// code's type arguments take, so only a line that reads its runs again comes near.
+/// How many bytes per byte of its line [`Scan::args_end`]'s and [`Scan::arrow_type`]'s scans read
+/// one by one, past [`ARGS_BUDGET_MIN`], before the rest of the line is read at once: far past
+/// what a line of code's types take, so only a line that reads its runs again comes near.
 const ARGS_BUDGET: usize = 4;
 const ARGS_BUDGET_MIN: usize = 1024;
 
-/// [`Scan::args_end`]'s line read at once: by `defaults` (0, 1), each `<`'s answer from where the
-/// reading started, `(start, end)` by start, `end` 0 for none; `read`'s bits which are, and how
-/// many bytes the scans one by one have read. Lexed lines start it over ([`Scan::lex`]).
-/// One reading's answers: `(start, end)` by start, `end` 0 for none.
+/// One reading's answers: `(start, end)` by start, `end` 0 for none (an arrow's return type's:
+/// 1 where it is one).
 type Ends = Vec<(u32, u32)>;
 
-/// The answers sit behind a box made only when a line first needs them, so a scan carries a
-/// pointer for them, not two vectors.
+/// Where [`Args`] keeps [`Scan::arrow_type`]'s answers, past [`Scan::args_end`]'s two.
+const ARROWS: usize = 2;
+
+/// The line's readings at once: [`Scan::args_end`]'s by `defaults` (0, 1), each `<`'s answer from
+/// where the reading started, and [`Scan::arrow_type`]'s ([`ARROWS`]), each `:`'s; `read`'s bits
+/// which are made, and how many bytes the scans one by one have read. Lexed lines start it over
+/// ([`Scan::lex`]). The answers sit behind a box made only when a line first needs them, so a
+/// scan carries a pointer for them, not three vectors.
 #[derive(Default)]
 pub(super) struct Args {
-    pub(super) ends: Option<Box<[Ends; 2]>>,
+    pub(super) ends: Option<Box<[Ends; 3]>>,
     pub(super) read: u8,
     pub(super) spent: usize,
+    /// Where the line's next `=` with a function's start after it is, past the last annotation
+    /// that asked ([`Scan::fn_value_ahead`]): 0 before one has, `usize::MAX` for none.
+    pub(super) value: usize,
 }
 
 impl Args {
-    /// The line's answer for a `<` at `p`, read at once (`None` where that pass skipped it).
+    /// The line's answer for a `<` (or [`ARROWS`]' `:`) at `p`, read at once (`None` where that
+    /// pass skipped it).
     #[inline(always)]
     fn lookup(&self, d: usize, p: usize) -> Option<Option<usize>> {
         let ends = &self.args_ends()?[d];
@@ -617,12 +647,12 @@ impl Args {
     }
 
     #[inline(always)]
-    fn args_ends(&self) -> Option<&[Ends; 2]> {
+    fn args_ends(&self) -> Option<&[Ends; 3]> {
         self.ends.as_deref()
     }
 }
 
-/// [`type_args_end`] from every `<` at or past `from` at once, in one pass, each scan's answer
+/// [`type_args_scan`] from every `<` at or past `from` at once, in one pass, each scan's answer
 /// pushed to `ends` as `(start, end)` (`end` 0 for none), by start: a `<` inside a string the
 /// scans open skip is no scan's start. Every scan open reads the same byte at once (strings
 /// skipped alike), so where they part is only in the nesting and the angle count each has from
@@ -793,13 +823,8 @@ const ID_UNIQUE: u16 = words::id_of(b"unique");
 
 /// Where type arguments opening at `p` (a `<`) close, past their `>`: `None` where a byte no
 /// type holds comes first, a bracket closes below them, or the line ends. With `defaults`, type
-/// parameters' (`<T = {}>`): a `=` is a default's. The scan's own lookaheads use
+/// parameters' (`<T = {}>`): a `=` is a default's. And where the scan stopped. Asked through
 /// [`Scan::args_end`].
-pub(super) fn type_args_end(b: &[u8], p: usize, defaults: bool) -> Option<usize> {
-    type_args_scan(b, p, defaults).0
-}
-
-/// [`type_args_end`], and where its scan stopped.
 #[inline(always)]
 fn type_args_scan(b: &[u8], p: usize, defaults: bool) -> (Option<usize>, usize) {
     let mut angle = 0u32;
@@ -872,37 +897,31 @@ fn type_args_scan(b: &[u8], p: usize, defaults: bool) -> (Option<usize>, usize) 
 }
 
 /// Whether a type from `p` (past a group's `):`) runs to an arrow's `=>` on the line: the
-/// group was an arrow's parameters, the type its return type.
-pub(super) fn arrow_return(b: &[u8], p: usize) -> bool {
+/// group was an arrow's parameters, the type its return type. And where the reading stopped.
+fn arrow_return(b: &[u8], p: usize) -> (bool, usize) {
     let mut nest = 0u32;
     let mut i = p;
     while i < b.len() {
         let c = b[i];
         match c {
             b'(' | b'[' | b'{' | b'<' => nest += 1,
-            b')' | b']' | b'}' => {
+            b')' | b']' | b'}' | b'>' => {
                 if nest == 0 {
-                    return false;
-                }
-                nest -= 1;
-            }
-            b'>' => {
-                if nest == 0 {
-                    return false;
+                    return (false, i);
                 }
                 nest -= 1;
             }
             b'=' => {
                 if b.get(i + 1) == Some(&b'>') {
                     if nest == 0 {
-                        return true;
+                        return (true, i);
                     }
                     i += 2;
                     continue;
                 }
-                return false;
+                return (false, i);
             }
-            b',' | b';' if nest == 0 => return false,
+            b',' | b';' if nest == 0 => return (false, i),
             b'"' | b'\'' => {
                 let q = c;
                 i += 1;
@@ -929,11 +948,87 @@ pub(super) fn arrow_return(b: &[u8], p: usize) -> bool {
             | b':'
             | b'-'
             | 0x80..=0xff => {}
-            _ => return false,
+            _ => return (false, i),
         }
         i += 1;
     }
-    false
+    (false, b.len())
+}
+
+/// [`arrow_return`] past the `:` at `from` and past every `:` after a `)` from there, at once, in
+/// one pass, each answer pushed to `ends` as `(colon, 1 or 0)`, by place: a `:` inside a string
+/// the readings open skip has none. As in [`type_args_ends`], the readings open read the same
+/// byte at once and part only in the nesting each started at, which rises from the bottom: a
+/// closer, a `,` or a `;` fails those at its own level, on top, a `=>` answers them, and any byte
+/// no type holds fails them all.
+#[cold]
+#[inline(never)]
+fn arrow_returns(b: &[u8], from: usize, ends: &mut Ends) {
+    ends.clear();
+    let n = b.len();
+    // the open readings: their answer's index in `ends`, the nesting at their `:`
+    let mut open: Vec<(usize, u32)> = Vec::new();
+    let mut nest = 0u32;
+    let mut i = from;
+    while i < n {
+        let c = b[i];
+        if c == b':' && (i == from || b[..i].trim_ascii_end().ends_with(b")")) {
+            open.push((ends.len(), nest));
+            ends.push((i as u32, 0));
+            i += 1;
+            continue;
+        }
+        if open.is_empty() {
+            // only a `):` starts one
+            nest = 0;
+            i += 1;
+            continue;
+        }
+        // the first at this level, the rest of the stack with it
+        let here = open.partition_point(|o| o.1 < nest);
+        match c {
+            b'(' | b'[' | b'{' | b'<' => nest += 1,
+            b')' | b']' | b'}' | b'>' => {
+                open.truncate(here);
+                // at 0 none is left open
+                nest = nest.saturating_sub(1);
+            }
+            b'=' if b.get(i + 1) == Some(&b'>') => {
+                for &(k, _) in &open[here..] {
+                    ends[k].1 = 1;
+                }
+                open.truncate(here);
+                i += 2;
+                continue;
+            }
+            b',' | b';' => open.truncate(here),
+            b'"' | b'\'' => {
+                i += 1;
+                while i < n && b[i] != c {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'a'..=b'z'
+            | b'A'..=b'Z'
+            | b'0'..=b'9'
+            | b'_'
+            | b'$'
+            | b' '
+            | b'\t'
+            | b'.'
+            | b'|'
+            | b'&'
+            | b'?'
+            | b':'
+            | b'-'
+            | 0x80..=0xff => {}
+            _ => open.clear(),
+        }
+        i += 1;
+    }
 }
 
 /// Whether a name ending at `e` is a parameter's in a function type: `:` or `?:` after it.
@@ -948,22 +1043,20 @@ fn param_colon(b: &[u8], e: usize) -> bool {
     }
 }
 
-/// Whether an assignment's `=` from `p` on the line (not `=>` or `==`) is followed by what
-/// could start a function value (`function`, `async`, `(`, `<`): [`annotated_fn`]'s gate, so
-/// the common annotation without one isn't walked.
+/// The first `=` from `p` on the line [`Scan::fn_value_ahead`] looks for, or `usize::MAX`.
 #[inline(always)]
-fn fn_value_ahead(b: &[u8], p: usize) -> bool {
+fn fn_value(b: &[u8], p: usize) -> usize {
     let n = b.len();
     let mut i = p;
     loop {
         i = crate::prim::find_in(b, i, n, *b"=");
         if i >= n {
-            return false;
+            return usize::MAX;
         }
         if !matches!(b.get(i + 1), Some(b'>' | b'=')) {
             let v = skip_blanks(b, i + 1);
             if matches!(b.get(v), Some(b'f' | b'a' | b'(' | b'<')) {
-                return true;
+                return i;
             }
         }
         i += 1;
@@ -1014,20 +1107,6 @@ pub(super) fn index_signature(b: &[u8], p: usize) -> bool {
     e > s && b.get(skip_blanks(b, e)) == Some(&b':')
 }
 
-/// Whether a type from `p` (past a member's or a parameter's `:`) is a function's: `(…) =>`,
-/// `<T>(…) =>`, or bat's `Function`.
-pub(super) fn fn_typed(b: &[u8], p: usize) -> bool {
-    let s = skip_blanks(b, p);
-    match b.get(s) {
-        Some(b'(') => fn_type_params(b, s + 1),
-        Some(b'<') => type_args_end(b, s, true).is_some_and(|q| b.get(q) == Some(&b'(')),
-        Some(b'F') => {
-            has(b, s, b"Function") && !b.get(s + 8).is_some_and(|&c| NAME[usize::from(c)])
-        }
-        _ => false,
-    }
-}
-
 /// Whether a name from `p` is a type alias's: its `=` or `<` after it (`export type X =`).
 pub(super) fn alias_ahead(b: &[u8], p: usize) -> bool {
     let mut e = p;
@@ -1047,84 +1126,184 @@ pub(super) fn annotated_name(b: &[u8], p: usize) -> bool {
     e > s && b.get(skip_blanks(b, e)) == Some(&b':')
 }
 
-/// Whether an annotated declaration's type from `p` (past its `:`) is followed by `=` and a
-/// function as the value: `function`, `async`, a `(` that ends the line or opens an arrow's
-/// parameters, a generic arrow's `<` (bat's `var-single-variable` lookahead).
-pub(super) fn annotated_fn(b: &[u8], p: usize) -> bool {
-    if !fn_value_ahead(b, p) {
-        return false;
-    }
-    // the type, to its `=` at depth 0
-    let mut nest = 0u32;
-    let mut i = p;
-    while i < b.len() {
-        match b[i] {
-            b'(' | b'[' | b'{' | b'<' => nest += 1,
-            b')' | b']' | b'}' => {
-                if nest == 0 {
-                    return false;
-                }
-                nest -= 1;
+/// How deep an annotation's type and its value's parameters nest at most for
+/// [`Scan::annotated_fn`], and how many `:` stand in the type outside its brackets (a
+/// conditional type's): so a byte of a line is read by a bounded number of them, where each of
+/// a line's many read it to its end (X-237).
+const ANNOTATION_MAX: u32 = 32;
+
+impl<K: Sink> Scan<'_, '_, K> {
+    /// Whether a type from `p` (past a member's or a parameter's `:`) is a function's: `(…) =>`,
+    /// `<T>(…) =>`, or bat's `Function`.
+    pub(super) fn fn_typed(&mut self, p: usize) -> bool {
+        let b = self.b;
+        let s = skip_blanks(b, p);
+        match b.get(s) {
+            Some(b'(') => fn_type_params(b, s + 1),
+            Some(b'<') => self.generic_fn(s),
+            Some(b'F') => {
+                has(b, s, b"Function") && !b.get(s + 8).is_some_and(|&c| NAME[usize::from(c)])
             }
-            b'>' => {
-                if i > 0 && b[i - 1] == b'=' {
-                    // a function type's `=>`
-                } else if nest == 0 {
-                    return false;
-                } else {
+            _ => false,
+        }
+    }
+
+    /// Whether the `<` at `p` opens type parameters a `(` follows.
+    fn generic_fn(&mut self, p: usize) -> bool {
+        self.args_end(p, true)
+            .is_some_and(|q| self.b.get(q) == Some(&b'('))
+    }
+
+    /// Whether an assignment's `=` from `p` on the line (not `=>` or `==`) is followed by what
+    /// could start a function value (`function`, `async`, `(`, `<`): [`Scan::annotated_fn`]'s
+    /// gate, so the common annotation without one isn't walked. The one found is kept, as an
+    /// annotation after this one asks for the same.
+    #[inline(always)]
+    fn fn_value_ahead(&mut self, p: usize) -> bool {
+        if self.args.value < p {
+            self.args.value = fn_value(self.b, p);
+        }
+        self.args.value != usize::MAX
+    }
+
+    /// Whether an annotated declaration's type from `p` (past its `:`) is followed by `=` and a
+    /// function as the value: `function`, `async`, a `(` that ends the line or opens an arrow's
+    /// parameters, a generic arrow's `<` (bat's `var-single-variable` lookahead).
+    pub(super) fn annotated_fn(&mut self, p: usize) -> bool {
+        if !self.fn_value_ahead(p) {
+            return false;
+        }
+        let b = self.b;
+        // the type, to its `=` at depth 0
+        let (mut nest, mut colons) = (0u32, 0u32);
+        let mut i = p;
+        while i < b.len() {
+            match b[i] {
+                b'(' | b'[' | b'{' | b'<' => {
+                    if nest == ANNOTATION_MAX {
+                        return false;
+                    }
+                    nest += 1;
+                }
+                b')' | b']' | b'}' => {
+                    if nest == 0 {
+                        return false;
+                    }
                     nest -= 1;
                 }
-            }
-            b'=' if nest == 0 && !matches!(b.get(i + 1), Some(b'>' | b'=')) => break,
-            b',' | b';' if nest == 0 => return false,
-            _ => {}
-        }
-        i += 1;
-    }
-    if i >= b.len() {
-        return false;
-    }
-    let v = skip_blanks(b, i + 1);
-    let rest = &b[v.min(b.len())..];
-    if rest.starts_with(b"function") || rest.starts_with(b"async ") || rest.starts_with(b"async(") {
-        return true;
-    }
-    match rest.first() {
-        Some(b'(') => {
-            let s = skip_blanks(b, v + 1);
-            if s >= b.len() || (matches!(b[s], b'{' | b'[') && skip_blanks(b, s + 1) >= b.len()) {
-                return true;
-            }
-            // the group's `)` and an arrow after it
-            let mut d = 0u32;
-            let mut k = v;
-            while k < b.len() {
-                match b[k] {
-                    b'(' => d += 1,
-                    b')' => {
-                        d -= 1;
-                        if d == 0 {
-                            let t = skip_blanks(b, k + 1);
-                            return (b.get(t) == Some(&b'=') && b.get(t + 1) == Some(&b'>'))
-                                || (b.get(t) == Some(&b':') && arrow_return(b, t + 1));
-                        }
+                b'>' => {
+                    if i > 0 && b[i - 1] == b'=' {
+                        // a function type's `=>`
+                    } else if nest == 0 {
+                        return false;
+                    } else {
+                        nest -= 1;
                     }
-                    _ => {}
                 }
-                k += 1;
+                b'=' if nest == 0 && !matches!(b.get(i + 1), Some(b'>' | b'=')) => break,
+                b',' | b';' if nest == 0 => return false,
+                b':' if nest == 0 => {
+                    if colons == ANNOTATION_MAX {
+                        return false;
+                    }
+                    colons += 1;
+                }
+                _ => {}
             }
-            false
+            i += 1;
         }
-        Some(b'<') => type_args_end(b, v, true).is_some_and(|q| b.get(q) == Some(&b'(')),
-        _ => false,
+        if i >= b.len() {
+            return false;
+        }
+        let v = skip_blanks(b, i + 1);
+        let rest = &b[v.min(b.len())..];
+        if rest.starts_with(b"function")
+            || rest.starts_with(b"async ")
+            || rest.starts_with(b"async(")
+        {
+            return true;
+        }
+        match rest.first() {
+            Some(b'(') => {
+                let s = skip_blanks(b, v + 1);
+                if s >= b.len() || (matches!(b[s], b'{' | b'[') && skip_blanks(b, s + 1) >= b.len())
+                {
+                    return true;
+                }
+                // the group's `)` and an arrow after it
+                let mut d = 0u32;
+                let mut k = v;
+                while k < b.len() {
+                    match b[k] {
+                        b'(' if d == ANNOTATION_MAX => return false,
+                        b'(' => d += 1,
+                        b')' => {
+                            d -= 1;
+                            if d == 0 {
+                                let t = skip_blanks(b, k + 1);
+                                return (b.get(t) == Some(&b'=') && b.get(t + 1) == Some(&b'>'))
+                                    || (b.get(t) == Some(&b':') && self.arrow_type(t));
+                            }
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                false
+            }
+            Some(b'<') => self.generic_fn(v),
+            _ => false,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{type_args_ends, type_args_scan};
+    use super::{arrow_return, arrow_returns, type_args_ends, type_args_scan};
 
-    /// [`type_args_ends`]' answers, read at once, are [`super::type_args_end`]'s from each `<`
+    /// [`arrow_returns`]' answers, read at once, are [`arrow_return`]'s from each `:` one by one:
+    /// lines of the bytes the readings tell apart, from each of their `:`.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn arrow_types_read_at_once_as_one_by_one() {
+        const PIECES: [&str; 14] = [
+            "):", ") :", "):", "(", "[", "{", "}", ">", "=>", "=> ", "'", "\"\\", ",", "a|b ",
+        ];
+        const RARE: [&str; 3] = [";", "=", "+"];
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        let (mut ends, mut arrows, mut checked) = (Vec::new(), 0, 0);
+        for _ in 0..20_000 {
+            let line: String = (0..next(24))
+                .map(|_| match next(12) {
+                    0 => RARE[next(RARE.len())],
+                    _ => PIECES[next(PIECES.len())],
+                })
+                .collect();
+            let b = line.as_bytes();
+            for from in (0..b.len()).filter(|&i| b[i] == b':') {
+                arrow_returns(b, from, &mut ends);
+                assert_eq!(ends.first().map(|e| e.0 as usize), Some(from));
+                for &(colon, e) in &ends {
+                    let want = arrow_return(b, colon as usize + 1).0;
+                    assert_eq!(e != 0, want, "{line:?} from {from}, at {colon}");
+                    arrows += u32::from(want);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(
+            checked > 50_000 && arrows > 5_000,
+            "{checked}, {arrows} arrows"
+        );
+    }
+
+    /// [`type_args_ends`]' answers, read at once, are [`super::type_args_scan`]'s from each `<`
     /// one by one: lines of the bytes the scan tells apart, from each of their `<`, both ways a
     /// `=` reads.
     #[test]

@@ -940,6 +940,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.decl.0 = 0;
         self.args.read = 0;
         self.args.spent = 0;
+        self.args.value = 0;
         let mut p = 0;
         if self.cur < TEXT {
             p = indent(self.b);
@@ -2046,7 +2047,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             Some(b'=') if !matches!(b.get(s + 1), Some(b'=' | b'>')) => {
                 self.assigned(p, e, s, if konst { A_CONST } else { A_NAMED });
             }
-            Some(b':') if types::fn_typed(b, s + 1) || types::annotated_fn(b, s + 1) => {
+            Some(b':') if self.fn_typed(s + 1) || self.annotated_fn(s + 1) => {
                 // typed as a function, or a function its value after the type
                 leaf = if konst { CONST_FN } else { ENTITY_FN };
             }
@@ -2276,8 +2277,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         // a parameter typed as a function is one's (`cb: () => void`)
         // (its `:` or `?:` right after it, as bat's lookahead)
         let typed = match b.get(e) {
-            Some(b':') => types::fn_typed(b, e + 1),
-            Some(b'?') => b.get(e + 1) == Some(&b':') && types::fn_typed(b, e + 2),
+            Some(b':') => self.fn_typed(e + 1),
+            Some(b'?') => b.get(e + 1) == Some(&b':') && self.fn_typed(e + 2),
             _ => false,
         };
         self.tok(p, e, if typed { ENTITY_FN } else { PARAM })
@@ -2355,8 +2356,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 // typed as a function where its `?:` is right after the name, as bat's lookahead
                 let leaf =
-                    if s == e && t == s + 1 && b.get(t) == Some(&b':') && types::fn_typed(b, t + 1)
-                    {
+                    if s == e && t == s + 1 && b.get(t) == Some(&b':') && self.fn_typed(t + 1) {
                         ENTITY_FN
                     } else {
                         FIELD
@@ -2384,8 +2384,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 s + 1
             }
             Some(b':') => {
-                let leaf = if s == e && (types::fn_typed(b, s + 1) || types::annotated_fn(b, s + 1))
-                {
+                let leaf = if s == e && (self.fn_typed(s + 1) || self.annotated_fn(s + 1)) {
                     ENTITY_FN
                 } else {
                     FIELD
@@ -2644,7 +2643,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let t = skip_blanks(b, p + 1);
         let arrow = match b.get(t) {
             Some(b'=') => b.get(t + 1) == Some(&b'>'),
-            Some(b':') => types::arrow_return(b, t + 1),
+            Some(b':') => self.arrow_type(t),
             _ => false,
         };
         if !arrow {
@@ -2658,9 +2657,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// or `case` takes the `:`. Its names stay as written, as bat's.
     #[cold]
     #[inline(never)]
-    fn line_group_return(&self, p: usize) -> bool {
-        !matches!(self.top(), F_TERNARY | F_CASE)
-            && types::arrow_return(self.b, skip_blanks(self.b, p + 1) + 1)
+    fn line_group_return(&mut self, p: usize) -> bool {
+        !matches!(self.top(), F_TERNARY | F_CASE) && self.arrow_type(skip_blanks(self.b, p + 1))
     }
 
     /// The group this line marked whose first name the `:` at `p` follows (`(name:`), taken
@@ -4255,6 +4253,20 @@ mod tests {
             ("a<b(", ")"),
             ("a<b(", "\""),
             ("x = <T>(", ""),
+            // X-237: a `):` read for an arrow, an annotation for a function, a `styled` chain
+            ("a?(b):", ""),
+            ("(): a", ""),
+            ("(a): a ", "=> 1"),
+            ("((a): ", ""),
+            ("let a:(b)=", ""),
+            ("let a:b ", "=("),
+            ("let a:{", "=("),
+            ("let a:b=(", ""),
+            ("f(a:<", ""),
+            ("styled(", ""),
+            ("styled<", ""),
+            ("styled(a).", ""),
+            ("styled.a.", ""),
         ] {
             let line = unit.repeat(20_000) + tail;
             let t = std::time::Instant::now();

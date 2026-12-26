@@ -350,38 +350,36 @@ fn timestamp(l: &Line, p: usize, ok: impl Fn(usize) -> bool) -> Option<M> {
     }
     // the blanks, most first, and the zone's choices after them, as they backtrack
     let blanks = l.run(e, is_blank);
-    for b in (e..=blanks).rev() {
-        let mut zones: Vec<(usize, Option<usize>)> = Vec::new();
-        match l.at(b) {
-            Some(b'Z') => zones.push((b + 1, None)),
-            Some(b'+' | b'-') => {
-                for h in [2, 1] {
-                    if (1..=h).all(|i| digit(l, b + i)) {
-                        let c = b + 1 + h;
-                        if l.at(c) == Some(b':') {
-                            for mm in [2, 1] {
-                                if (1..=mm).all(|i| digit(l, c + i)) {
-                                    zones.push((c + 1 + mm, Some(c)));
-                                }
-                            }
-                        }
-                        zones.push((c, None));
-                    }
-                }
-            }
-            _ => {}
+    let ends = |end: usize, colon: Option<usize>| {
+        ok(end).then(|| {
+            let mut m = match colon {
+                Some(c) => m.g(29, c, c + 1),
+                None => m,
+            };
+            m.e = end as u32;
+            m.g(21, p, end)
+        })
+    };
+    let hours = |h: usize| {
+        let c = blanks + 1 + h;
+        if !(blanks + 1..c).all(|i| digit(l, i)) {
+            return None;
         }
-        zones.push((b, None));
-        for (end, colon) in zones {
-            if ok(end) {
-                let mut m = match colon {
-                    Some(c) => m.g(29, c, c + 1),
-                    None => m,
-                };
-                m.e = end as u32;
-                return stamp(m);
-            }
-        }
-    }
-    None
+        let minutes = |mm: usize| {
+            (l.at(c) == Some(b':') && (1..=mm).all(|i| digit(l, c + i)))
+                .then(|| ends(c + 1 + mm, Some(c)))
+                .flatten()
+        };
+        minutes(2).or_else(|| minutes(1)).or_else(|| ends(c, None))
+    };
+    let zone = match l.at(blanks) {
+        Some(b'Z') => ends(blanks + 1, None),
+        Some(b'+' | b'-') => hours(2).or_else(|| hours(1)),
+        _ => None,
+    };
+    // Of the blanks only the last is given back: the look-ahead asks what follows them, and
+    // whether one is left before a `#`, so it says the same of each. Asked of each it read the
+    // rest of them again, the square of a long run (X-237)
+    zone.or_else(|| ends(blanks, None))
+        .or_else(|| (blanks > e).then(|| ends(blanks - 1, None)).flatten())
 }

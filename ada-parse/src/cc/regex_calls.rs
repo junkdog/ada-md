@@ -341,8 +341,10 @@ static FLAGS: [(&[u8], u8, bool); 13] = [
 
 /// The flags in the call's arguments after the string at `s`, to the call's end on the line:
 /// a library's syntax option after `::` (`std::regex::extended`, `QRegExp::Wildcard`), C's as
-/// bare names (`REG_EXTENDED`).
+/// bare names (`REG_EXTENDED`). Read no further than [`NEST_MAX`] brackets open after it: a line
+/// of calls that close none was read to its end from each of their strings (X-237).
 fn flags_after(b: &[u8], s: usize) -> u8 {
+    const NEST_MAX: usize = 32;
     let Some(mut i) = string_end(b, s) else {
         return 0;
     };
@@ -351,6 +353,7 @@ fn flags_after(b: &[u8], s: usize) -> u8 {
     while i < b.len() {
         let c = b[i];
         match c {
+            b'(' | b'[' | b'{' if depth == NEST_MAX => break,
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' if depth == 0 => break,
             b')' | b']' | b'}' => depth -= 1,

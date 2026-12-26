@@ -216,6 +216,11 @@ pub fn ipv6(b: &[u8], p: usize) -> Option<usize> {
                 if x == b':' {
                     colons += 1;
                     double |= last == b':';
+                    // enough for the matcher, which reads no further than eight groups: the rest
+                    // of a long run was read again from each address in it (X-237)
+                    if double || colons == 7 {
+                        break;
+                    }
                 }
                 last = x;
             }

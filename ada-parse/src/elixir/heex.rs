@@ -1,10 +1,9 @@
 //! HEEx, a `~H` sigil's text (ada's; bat's is a string): HTML on HTML's scanner, its `{…}` and
-//! `<%= … %>` islands Elixir on this one. HTML's scanner lexes a copy of the line with what isn't
-//! the template's (before its text starts, after the sigil ends) and each island blanked, so its
-//! contexts run across an island as across blanks, as PHP's do (X-099); a function component's
-//! or a slot's name (`<.link`, `<:item`, `</.form`) is a tag's to it. A small reader of the
-//! template's own ([`R_TEXT`]…) finds the islands: a `{` in text or in a tag is one, in a quoted
-//! attribute value or a comment it's text.
+//! `<%= … %>` islands Elixir on this one. HTML's scanner lexes a copy of the template's text on
+//! the line with each island blanked, so its contexts run across an island as across blanks, as
+//! PHP's do (X-099); a function component's or a slot's name (`<.link`, `<:item`, `</.form`) is a
+//! tag's to it. A small reader of the template's own ([`R_TEXT`]…) finds the islands: a `{` in
+//! text or in a tag is one, in a quoted attribute value or a comment it's text.
 //!
 //! **State.** A line that ends in the template's text keeps HTML's state, with this scanner's
 //! frames below the sigil (four levels), the sigil's kind and the reader's in the last withs
@@ -39,7 +38,8 @@ pub(super) struct Heex {
     /// HTML's lexemes of the line's pass, on the scan's sink's side ([`Side`]: runs by
     /// Elixir's rules on the run sink, X-161).
     side: Side,
-    /// The line's copy HTML's scanner lexes, kept for the next line's.
+    /// The copy of the template's text on the line HTML's scanner lexes, kept for the next
+    /// line's.
     buf: Vec<u8>,
     /// The line's islands the pass found, each where it starts and the reader's state there;
     /// the reader's state where the pass ended.
@@ -47,6 +47,8 @@ pub(super) struct Heex {
     r_end: u8,
     /// Whether the pass ran for this line.
     pub(super) line: bool,
+    /// Where the text the pass read ends.
+    end: usize,
 }
 
 impl Heex {
@@ -59,6 +61,7 @@ impl Heex {
             marks: Vec::new(),
             r_end: R_TEXT,
             line: false,
+            end: 0,
         }
     }
 }
@@ -271,8 +274,13 @@ impl<K: Sink> Scan<'_, '_, K> {
         let b = self.b;
         let n = b.len();
         let heredoc = sk & HEREDOC != 0;
+        let h = self.heex();
         let end = if heredoc {
             n
+        } else if h.line && p <= h.end {
+            // past an island: found when the text was opened, not looked for from each island's
+            // end again (X-237)
+            h.end
         } else {
             sigil_end(b, p, CLOSER[usize::from(sk & 7)])
         };
@@ -299,7 +307,7 @@ impl<K: Sink> Scan<'_, '_, K> {
         }
         // the pass's next island from `p`, and the reader's state there
         let h = self.heex();
-        let (q, r) = match h.marks.iter().find(|m| m.0 >= p) {
+        let (q, r) = match h.marks.get(h.marks.partition_point(|m| m.0 < p)) {
             Some(&m) => m,
             None => (end, h.r_end),
         };
@@ -396,16 +404,15 @@ impl<K: Sink> Scan<'_, '_, K> {
         p + 1
     }
 
-    /// The line from `p` to `end` through HTML's scanner, from [`Heex::html`], on a copy with
-    /// what's before `p`, each island and what's from `end` blanked, and a component's or a
-    /// slot's name a tag's. Its lexemes onto [`Heex::side`], HTML's state to the line's end.
+    /// The line from `p` to `end` through HTML's scanner, from [`Heex::html`], on a copy of that
+    /// text alone (a line of many sigils was copied and lexed whole for each, X-237) with each
+    /// island blanked, and a component's or a slot's name a tag's. Its lexemes onto
+    /// [`Heex::side`], HTML's state to the line's end.
     fn html_pass(&mut self, p: usize, end: usize) {
         let b = self.b;
         let mut buf = std::mem::take(&mut self.heex().buf);
         buf.clear();
-        buf.extend_from_slice(b);
-        buf[..p].fill(b' ');
-        buf[end..].fill(b' ');
+        buf.extend_from_slice(b.get(p..end).unwrap_or_default());
         let mut marks = std::mem::take(&mut self.heex().marks);
         marks.clear();
         let mut r = self.heex().r;
@@ -420,8 +427,8 @@ impl<K: Sink> Scan<'_, '_, K> {
                 } else {
                     i + 1
                 };
-                if matches!(b.get(j), Some(b'.' | b':')) {
-                    buf[j] = b'x';
+                if j < end && matches!(b[j], b'.' | b':') {
+                    buf[j - p] = b'x';
                 }
                 i = find_in(b, i + 1, s, *b"<");
             }
@@ -435,16 +442,17 @@ impl<K: Sink> Scan<'_, '_, K> {
             } else {
                 tag_end(b, s, end)
             };
-            buf[s..e].fill(b' ');
+            let island = &mut buf[s - p..e - p];
+            island.fill(b' ');
             if r & !RAW == R_TAG && b[..s].trim_ascii_end().ends_with(b"=") {
                 // an attribute's value: a quoted one of the island's width to HTML's scanner
                 // (its last byte a character's own: an island left open to the line's end may
                 // end inside one)
                 if e - s >= 2 && b[e - 1] < 0x80 {
-                    buf[s] = b'"';
-                    buf[e - 1] = b'"';
+                    island[0] = b'"';
+                    island[e - s - 1] = b'"';
                 } else {
-                    buf[s] = b'x';
+                    island[0] = b'x';
                 }
             }
             q = e;
@@ -461,8 +469,10 @@ impl<K: Sink> Scan<'_, '_, K> {
             |st, out| crate::html::line(&buf, st, out),
             |st, out, rules, runs| crate::html::line_runs(&buf, st, out, rules, runs),
         );
+        h.side.shift(p);
         h.buf = buf;
         h.line = true;
+        h.end = end;
     }
 
     /// The line's HTML in `p..q` written, the text between its tokens plain.

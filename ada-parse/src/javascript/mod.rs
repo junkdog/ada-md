@@ -2515,15 +2515,24 @@ fn var_kind(b: &[u8], p: usize, e: usize) -> u16 {
     READWRITE
 }
 
-#[inline(always)]
+/// How many links [`styled_chain`]'s chain has at most, and how deep its groups nest.
+const STYLED_MAX: u32 = 32;
+
 /// From after `styled` at `e`: where the template its chain on this line ends at starts (`.name`,
 /// `(…)` and `<…>` groups, blanks between), if one does; `direct`: a chain of names alone too
-/// (`styled.div`, which JavaScript reads where it stands).
+/// (`styled.div`, which JavaScript reads where it stands). None past [`STYLED_MAX`]: a line of
+/// `styled(styled(…` or `styled.styled.…` was read to its end from each of them (X-237).
+#[inline(always)]
 pub(crate) fn styled_chain(b: &[u8], e: usize, direct: bool) -> Option<usize> {
     let n = b.len();
     let mut r = e;
     let mut called = false;
+    let mut links = 0;
     loop {
+        if links > STYLED_MAX {
+            return None;
+        }
+        links += 1;
         r = skip_blanks(b, r);
         match *b.get(r)? {
             b'`' if called || direct => return Some(r),
@@ -2542,6 +2551,7 @@ pub(crate) fn styled_chain(b: &[u8], e: usize, direct: bool) -> Option<usize> {
                 let mut depth = 0u32;
                 loop {
                     match *b.get(r)? {
+                        x if x == c && depth == STYLED_MAX => return None,
                         x if x == c => depth += 1,
                         x if x == close => {
                             depth -= 1;
@@ -2714,6 +2724,25 @@ mod tests {
 
     fn has(m: &[(&str, &str)], text: &str, scopes: &str) {
         assert!(m.contains(&(text, scopes)), "{text:?} {scopes:?} in {m:?}");
+    }
+
+    /// A line of `styled` chains that end at no template (X-237: each was read to its end from
+    /// every `styled` in it), and a chain of names, groups and types that does.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn styled_chains_lex_in_linear_time() {
+        for unit in ["styled(", "styled<", "styled(a).", "styled('a')("] {
+            let run = |n: usize| {
+                let line = unit.repeat(n);
+                move || {
+                    let (mut st, mut v) = (crate::State::default(), Vec::new());
+                    crate::lex(Lang::JavaScript, &line, &mut st, &mut v);
+                }
+            };
+            crate::tests::assert_linear(unit, run(1_000), run(4_000));
+        }
+        let m = js(&["styled(a(b(c))).attrs({ d: e(f) }).withConfig(g)`color: red;`"]);
+        assert!(m.iter().any(|t| t.1.contains("css")), "{m:?}");
     }
 
     /// `Foo.x = (…) =>` in a group read again as an arrow's parameters: the mark from its first

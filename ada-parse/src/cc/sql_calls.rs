@@ -48,6 +48,9 @@ pub(super) fn sql_argument(w: &[u8], member: bool, cpp: bool) -> Option<u8> {
     }
 }
 
+/// The last argument [`sql_argument`] names (`PQprepare`'s).
+const SQL_ARGUMENT_MAX: u8 = 2;
+
 /// The names [`sql_argument`] knows, for the word table: a line with one is checked.
 pub(super) const SQL_NAMES: [&[u8]; 21] = [
     b"sqlite3_prepare",
@@ -104,7 +107,14 @@ pub(super) fn sql_at(b: &[u8], o: usize, cpp: bool) -> bool {
     let open = loop {
         match b[i] {
             b'(' if depth == 0 => break i,
-            b',' if depth == 0 => index = index.saturating_add(1),
+            b',' if depth == 0 => {
+                index += 1;
+                // past every call's: a long list was read back to its start from each string in
+                // it (X-237)
+                if index > SQL_ARGUMENT_MAX {
+                    return false;
+                }
+            }
             b')' | b']' | b'}' => depth += 1,
             // an argument inside a brace's or a bracket's list: no call's
             b'[' | b'{' if depth == 0 => return false,

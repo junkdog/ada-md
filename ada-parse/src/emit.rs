@@ -236,6 +236,20 @@ impl Side {
     /// A side's lexeme without a rule, where the gap has one ([`Shifted::own`]). No theme has
     /// this many rules.
     const PLAIN: Rule = Rule(Rule::UNSET - 1);
+
+    /// The lexemes just lexed ([`Sink::side_lex`]) moved to where their text stands in the
+    /// line, `by` bytes in: a side lexed from its text alone, not from a copy of the line.
+    pub(crate) fn shift(&mut self, by: usize) {
+        let by = by as u32;
+        for s in &mut self.spans {
+            s.start += by;
+            s.end += by;
+        }
+        for r in &mut self.runs {
+            r.end += by;
+        }
+        self.start = by;
+    }
 }
 
 /// A host's rules as an embedded language whose kinds are the host's from `bit` on reads them

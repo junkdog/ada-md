@@ -821,6 +821,9 @@ struct Scan<'b, 'c, K: Sink> {
     lead: usize,
     /// The depth an `fn` stood at whose `->` is on the line ([`NO_FN`] for none).
     fn_depth: u16,
+    /// Where the line's first `->` past the last `fn` that asked is ([`Scan::arrow_ahead`]):
+    /// 0 before one has, `usize::MAX` for none.
+    arrow: usize,
     /// The last SQL or regex call's name on the line, `start..end` (`end` `usize::MAX` for
     /// none).
     callw: (usize, usize),
@@ -845,6 +848,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             carried: 0,
             lead: usize::MAX,
             fn_depth: NO_FN,
+            arrow: 0,
             callw: (0, usize::MAX),
             sql: sql::Embedded {
                 is_end: usize::MAX,
@@ -988,6 +992,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     #[inline(always)]
     fn lex_line<const SHARED: bool>(&mut self) {
         self.fn_depth = NO_FN;
+        self.arrow = 0;
         self.callw = (0, usize::MAX);
         self.lead = usize::MAX;
         if let Some(h) = self.heex.as_mut() {
@@ -1287,7 +1292,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 // bat's `\b(fn)\b(?=.*->)`: a `when` before the `->` is a keyword
                 if self.fn_depth == NO_FN
                     && !matches!(self.top(), F_TUPLE | F_BINARY | F_BINTYPE)
-                    && has_arrow(self.b, e)
+                    && self.arrow_ahead(e)
                 {
                     self.fn_depth = u16::from(self.depth);
                 }
@@ -1774,6 +1779,17 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         p + len
     }
 
+    /// Whether `->` is on the line from `p`, past an `fn` (bat's `(?=.*->)`): one found for an
+    /// `fn` before is kept, as each looking for itself read the line to its end again (X-237).
+    fn arrow_ahead(&mut self, p: usize) -> bool {
+        if self.arrow < p {
+            let rest = self.b.get(p..).unwrap_or_default();
+            let k = rest.windows(2).position(|w| w == b"->");
+            self.arrow = k.map_or(usize::MAX, |k| p + k);
+        }
+        self.arrow != usize::MAX
+    }
+
     /// An arrow (`->`, `<-`) at the `fn`'s depth: bat's `fn` head ends there.
     #[inline(always)]
     fn fn_arrow(&mut self) {
@@ -1961,11 +1977,6 @@ fn skip_word(b: &[u8], mut p: usize) -> usize {
         p += 1;
     }
     p
-}
-
-/// Whether `->` is on the line from `p` (bat's `(?=.*->)`).
-fn has_arrow(b: &[u8], p: usize) -> bool {
-    b.get(p..).is_some_and(|r| r.windows(2).any(|w| w == b"->"))
 }
 
 /// An operator's atom after `:` at `q`, its length (bat's alternation, first that matches):

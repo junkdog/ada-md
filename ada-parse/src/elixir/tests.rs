@@ -336,6 +336,50 @@ fn long_lines_lex_in_linear_time() {
     }
 }
 
+/// X-237: an `fn` looked for its `->` to the line's end each, an island's end for the sigil's,
+/// and each `~H` copied and lexed the whole line.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn arrows_and_templates_lex_in_linear_time() {
+    for (head, unit, tail) in [
+        ("", "fn ", ""),
+        ("", "fn end ", "->"),
+        ("~H\"", "{a}", ""),
+        ("~H\"", "<%= a %>", "\" -> x"),
+        ("", "~H\"", ""),
+        ("", "~H\"<a> {b}\" ", ""),
+    ] {
+        let run = |n: usize| {
+            let line = format!("{head}{}{tail}", unit.repeat(n));
+            move || {
+                let (mut st, mut v) = (State::default(), Vec::new());
+                crate::lex(Lang::Elixir, &line, &mut st, &mut v);
+            }
+        };
+        crate::tests::assert_linear(unit, run(2_000), run(8_000));
+    }
+}
+
+/// A template that starts inside its line reads as one at the line's start does.
+#[test]
+fn a_template_reads_the_same_wherever_it_starts() {
+    let read = |lead: &str| {
+        let text = "~H\"<.link href={@a} class='b'>{c}</.link> <p x=<%= d %>>\" <> e";
+        let (mut st, mut v) = (State::default(), Vec::new());
+        let line = format!("{lead}{text}");
+        crate::lex(Lang::Elixir, &line, &mut st, &mut v);
+        let at = lead.len() as u32;
+        v.retain(|s| s.start >= at);
+        v.iter()
+            .map(|s| (s.start - at, s.end - at, s.kind))
+            .collect::<Vec<_>>()
+    };
+    let alone = read("");
+    assert!(alone.len() > 20, "{alone:?}");
+    assert_eq!(read("a = 1; "), alone);
+    assert_eq!(read("~H\"<b {f}>\"; "), alone);
+}
+
 /// The fuzzer's findings: an attribute's island left open to a line that ends in a character
 /// past ASCII (the quoted value HTML's scanner was given ended inside it).
 #[test]

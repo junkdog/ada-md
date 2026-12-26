@@ -2,8 +2,9 @@
 //! dispatching on the byte at each token's start, in place of bat's 47 contexts. It reads YAML the way bat's grammar does where text is well formed:
 //! keys (a plain scalar a `: ` follows), plain scalars to where the grammar ends them, the
 //! implicit types (null, booleans, numbers, timestamps, `=`, `<<`), quoted strings, comments,
-//! block scalars (their body runs to the first line indented less than its first), anchors,
-//! tags, aliases, directives, document markers, and flow collections nested across lines.
+//! block scalars (their body runs to the first line indented less than its first, or than its
+//! header's digit says, and must be indented past the parent), anchors, tags, aliases,
+//! directives, document markers, and flow collections nested across lines.
 //!
 //! A kind is a leaf (bat's scopes for the token) under the innermost flow collection's meta
 //! scope, a fixed set ([`scopes`]): bat's stack nests every enclosing collection's meta scope,
@@ -12,8 +13,9 @@
 //! grammar's paths through bad input (syntect's quirks); syntect is a guideline here
 //! (`examples/parity.rs` reads how close it comes).
 //!
-//! The state between lines is one word: an open quoted string, a block scalar's header or its
-//! indentation, and the flow collections open (the kinds and pair values of the innermost 16).
+//! The state between lines is one word: an open quoted string, a block scalar's header with the
+//! least its body can be indented, or its body with its indentation, and the flow collections
+//! open (the kinds and pair values of the innermost 16).
 
 use crate::matcher::{Line, M};
 use crate::yaml::{
@@ -178,7 +180,7 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
 const BLOCK: u64 = 0;
 const DOUBLE: u64 = 1;
 const SINGLE: u64 = 2;
-/// After a block scalar's `|` or `>`, before its first line sets the indentation.
+/// After a block scalar's `|` or `>`, before its first line of text sets the indentation.
 const HEADER: u64 = 3;
 /// In a block scalar's body.
 const BODY: u64 = 4;
@@ -209,10 +211,25 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
     state.set_word(w);
 }
 
+/// What a block scalar is the value of.
+enum Parent {
+    /// A key or an entry on its line, at this indentation.
+    At(usize),
+    /// The document.
+    Top,
+    /// A key or an entry on a line before, whose indentation isn't kept.
+    Before,
+}
+
+/// `---` or `...` at a line's start, as a word: a document's start or end.
+fn is_marker(b: &[u8]) -> bool {
+    (b.starts_with(b"---") || b.starts_with(b"...")) && b.get(3).is_none_or(|&c| is_space(c))
+}
+
 struct Scan<'a, 'b, 'c> {
     b: &'a [u8],
     mode: u64,
-    /// A block scalar body's indentation.
+    /// A block scalar body's indentation; after its header, the least it can be.
     indent: usize,
     /// Flow collections open.
     depth: usize,
@@ -327,7 +344,6 @@ impl Scan<'_, '_, '_> {
     }
 
     fn lex(&mut self) {
-        let nl = self.nl();
         let p = match self.mode {
             DOUBLE => match self.double_body(0) {
                 Some(e) => e,
@@ -337,42 +353,48 @@ impl Scan<'_, '_, '_> {
                 Some(e) => e,
                 None => return,
             },
-            HEADER => match self.b.first() {
-                None => return,
-                // the first line indented sets the block's indentation
-                Some(b' ') => {
-                    self.indent = self.run(0, |c| c == b' ');
-                    self.mode = BODY;
-                    self.put(0, nl, leaf::BLOCK_TEXT);
+            HEADER | BODY => {
+                if self.block_line() {
                     return;
                 }
-                Some(&c) if !is_space(c) => {
-                    self.mode = BLOCK;
-                    0
-                }
-                // a tab or another space first: a comment, or not what a block scalar takes
-                Some(_) => {
-                    let q = self.run(0, is_blank);
-                    match self.b.get(q) {
-                        Some(b'#') => self.comment(q),
-                        _ => self.put(0, nl, leaf::EXPECTED_COMMENT),
-                    }
-                    return;
-                }
-            },
-            BODY => {
-                let indented =
-                    self.b.len() >= self.indent && self.b[..self.indent].iter().all(|&c| c == b' ');
-                if indented || self.b.iter().all(|&c| is_space(c)) {
-                    self.put(0, nl, leaf::BLOCK_TEXT);
-                    return;
-                }
-                self.mode = BLOCK;
+                (self.mode, self.indent) = (BLOCK, 0);
                 0
             }
             _ => 0,
         };
         self.tokens(p);
+    }
+
+    /// The line after a block scalar's header or in its body: whether it's the scalar's, and so
+    /// read here.
+    fn block_line(&mut self) -> bool {
+        let nl = self.nl();
+        let spaces = self.run(0, |c| c == b' ');
+        // a scalar at the document's top may be indented by nothing: a marker ends it
+        let ours = spaces >= self.indent && !(self.indent == 0 && is_marker(self.b));
+        // a blank line is the scalar's at any indentation, and sets none
+        let blank = || self.b[spaces..].iter().all(|&c| is_space(c));
+        match self.mode {
+            BODY if ours || blank() => {}
+            HEADER if blank() => {}
+            // the first line of text sets the body's indentation
+            HEADER if ours => {
+                self.indent = spaces;
+                self.mode = BODY;
+            }
+            // a tab where the indentation goes: a comment, or not what a block scalar takes
+            HEADER if is_space(self.b[spaces]) => {
+                let q = self.run(spaces, is_blank);
+                match self.b.get(q) {
+                    Some(b'#') => self.comment(q),
+                    _ => self.put(0, nl, leaf::EXPECTED_COMMENT),
+                }
+                return true;
+            }
+            _ => return false,
+        }
+        self.put(0, nl, leaf::BLOCK_TEXT);
+        true
     }
 
     /// The tokens from `p` to the line's end, or to a string or block scalar left open.
@@ -422,6 +444,11 @@ impl Scan<'_, '_, '_> {
             b'.' if p == 0 && b.starts_with(b"...") => {
                 self.put(0, 3, leaf::DOC_END);
                 return Some(3);
+            }
+            b'|' | b'>' if self.goes_on(p) => {
+                let (e, _) = self.plain_end(p + 1, false);
+                self.put(p, e, leaf::PLAIN_OUT);
+                return Some(e);
             }
             c @ (b'|' | b'>') => {
                 let mark = if c == b'|' {
@@ -767,27 +794,86 @@ impl Scan<'_, '_, '_> {
         None
     }
 
-    /// A block scalar's header at `p`: `|` or `>`, its indicators, and the rest of the line,
-    /// which takes only a comment.
+    /// A block scalar's header at `p`: `|` or `>`, its indicators in either order, and the rest
+    /// of the line, which takes only a comment.
     fn block_scalar(&mut self, p: usize, mark: u16) {
         let b = self.b;
         self.put(p, p + 1, mark);
         let mut e = p + 1;
-        if b.get(e).is_some_and(|c| (b'1'..=b'9').contains(c)) {
-            self.put(e, e + 1, leaf::INDENTATION);
+        let (mut digit, mut chomping) = (0, false);
+        while let Some(&c) = b.get(e) {
+            match c {
+                b'1'..=b'9' if digit == 0 => {
+                    digit = usize::from(c - b'0');
+                    self.put(e, e + 1, leaf::INDENTATION);
+                }
+                b'-' | b'+' if !chomping => {
+                    chomping = true;
+                    self.put(e, e + 1, leaf::CHOMPING);
+                }
+                _ => break,
+            }
             e += 1;
         }
-        if b.get(e).is_some_and(|&c| c == b'-' || c == b'+') {
-            self.put(e, e + 1, leaf::CHOMPING);
-            e += 1;
-        }
-        self.mode = HEADER;
+        (self.mode, self.indent) = match self.parent(p) {
+            // the digit counts from the parent's indentation, and from 0 at the document's top
+            Parent::At(n) if digit > 0 => (BODY, n + digit),
+            Parent::Top if digit > 0 => (BODY, digit),
+            Parent::At(n) => (HEADER, n + 1),
+            Parent::Top => (HEADER, 0),
+            Parent::Before => (HEADER, 1),
+        };
         let q = self.run(e, is_blank);
         if q > e && b.get(q) == Some(&b'#') {
             self.comment(q);
         } else if e < self.nl() {
             self.put(e, self.nl(), leaf::EXPECTED_COMMENT);
         }
+    }
+
+    /// Whether the `|` or `>` at `p` goes on with a plain scalar of the lines before (`|| b`,
+    /// `> 20`): it starts its line, and more than a block scalar's header follows.
+    fn goes_on(&self, p: usize) -> bool {
+        let e = self.run(p + 1, |c| matches!(c, b'1'..=b'9' | b'-' | b'+'));
+        let q = self.run(e, is_blank);
+        let header = match self.b.get(q) {
+            None => true,
+            Some(&c) => c == b'#' && q > e,
+        };
+        !header && self.b[..p].iter().all(|&c| is_blank(c))
+    }
+
+    /// What the block scalar at `p` is the value of, by the line before it: the last of its
+    /// `- `, `? ` and `: `, or the key after them.
+    fn parent(&self, p: usize) -> Parent {
+        let b = &self.b[..p];
+        if is_marker(b) {
+            return Parent::Top;
+        }
+        let blanks = |i: usize| i + b[i..].iter().take_while(|&&c| is_blank(c)).count();
+        let mut i = blanks(0);
+        let mut found = match i {
+            0 => Parent::Top,
+            _ => Parent::Before,
+        };
+        while i < p {
+            match b[i] {
+                b'-' | b'?' | b':' if b.get(i + 1).is_none_or(|&c| is_blank(c)) => {
+                    found = Parent::At(i);
+                    i = blanks(i + 1);
+                }
+                // anchors and tags: the scalar's own, or those of a key after them
+                b'&' | b'!' => {
+                    let mut q = i;
+                    while matches!(b.get(q), Some(b'&' | b'!')) {
+                        q = blanks(self.run(q, |c| !is_space(c)).min(p));
+                    }
+                    return if q < p { Parent::At(i) } else { found };
+                }
+                _ => return Parent::At(i),
+            }
+        }
+        found
     }
 
     /// An anchor or a tag at `p`: where it ends.
@@ -982,6 +1068,120 @@ mod tests {
                 ("x", "string.unquoted.plain.out.yaml"),
             ]
         );
+    }
+
+    /// Which of `text`'s lines are a block scalar's text (`|` before each), the rest as they are.
+    fn blocks(text: &str) -> String {
+        let (mut st, mut v) = (crate::State::default(), Vec::new());
+        let mut out = String::new();
+        for l in text.lines() {
+            crate::lex(Lang::Yaml, l, &mut st, &mut v);
+            let ours = v
+                .iter()
+                .any(|s| Lang::Yaml.scopes(s.kind) == ["string.unquoted.block.yaml"]);
+            assert!(!ours || v.len() == 1 && v[0].end as usize == l.len(), "{l}");
+            out += if ours { "|" } else { "" };
+            out += l;
+            out += "\n";
+        }
+        out
+    }
+
+    /// A block scalar's body is indented past the key or the entry it's the value of, by its
+    /// header's digit where it has one (X-230): an empty one takes none of its siblings, and a
+    /// first line indented further than the digit says doesn't end it at the next.
+    #[test]
+    fn block_scalars_go_by_their_parents_indentation() {
+        for want in [
+            // a digit, in either order with the chomping
+            "patch: |2\n|    \"a: b\n|  c\nnext: \"x\"\n",
+            "- |2-\n|    \"x\n|  y\n- b\n",
+            "- |-2\n|    \"x\n|  y\n- b\n",
+            "a:\n  b: >1+\n|    x\n|   y\n  c: d\n",
+            // nothing in it, and the parent a key, an entry, a key in an entry
+            "a: |\nb: \"x\"\n",
+            "a:\n  b: |\n  c: \"it's\"\nd: 1\n",
+            "a:\n  b: |\n\n  # why\n  c: d\n",
+            "- |\n- \"x\"\n",
+            "- - |\n  - \"x\"\n",
+            "- k: |\n  l: \"x\"\n- k: >+\n|    text: \"a\n  l: 1\n",
+            "? |\n|  \"a\n: |\n|  \"b\n",
+            // an anchor and a tag, the scalar's own or its key's
+            "- &a !!str |\n| \"x\n- b\n",
+            "k: !!binary |\n|  \"abc\nk2: v\n",
+            "  &a k: |\n  &b l: \"x\"\n",
+            // the header on a line of its own
+            "k:\n  |\n|  \"text\nk2: v\n",
+            // blank lines before the first of the text set no indentation
+            "k: |\n\n|       \n|  \"text\n|\n|  more\nk2: v\n",
+            // at the document's top the text may stand at the line's start, to a marker
+            "--- |\n|text \"a\n|b: 'c\n---\nk: v\n",
+            "--- >1\n| text \"a\n...\n",
+        ] {
+            let text: String = want
+                .lines()
+                .map(|l| format!("{}\n", l.strip_prefix('|').unwrap_or(l)))
+                .collect();
+            assert_eq!(blocks(&text), want.replace("\n|\n", "\n\n"));
+        }
+    }
+
+    /// A plain scalar's next line that starts with `||` or `> 1` goes on with it, and heads no
+    /// block scalar.
+    #[test]
+    fn a_plain_scalar_goes_on_with_a_bar() {
+        for text in [
+            "rule: (has(a) && b)\n  || (!has(a) && c)\nk: \"x\"\n",
+            "expr: rate(x[5m])\n  > 20\nfor: 4h\n",
+            "q: .a[]\n  | .b\n  | .c\nk: v\n",
+        ] {
+            assert_eq!(blocks(text), text);
+        }
+        let m = yaml(&["a: b", "  || c # d"]);
+        assert!(
+            m.contains(&("|| c", "string.unquoted.plain.out.yaml")),
+            "{m:?}"
+        );
+    }
+
+    /// A timestamp and a long run of blanks with more after them (X-237: each blank given back
+    /// read the rest of them again).
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_timestamp_before_long_blanks_lexes_in_linear_time() {
+        for (head, tail) in [
+            ("2020-01-01T00:00:00", "X"),
+            ("[2020-1-1 0:00:00.5", "+1:2X"),
+            ("k: |", "X"),
+        ] {
+            let run = |n: usize| {
+                let line = format!("{head}{}{tail}", " ".repeat(n));
+                move || {
+                    let (mut st, mut v) = (crate::State::default(), Vec::new());
+                    crate::lex(Lang::Yaml, &line, &mut st, &mut v);
+                }
+            };
+            crate::tests::assert_linear(head, run(8_000), run(32_000));
+        }
+    }
+
+    /// The blanks a timestamp gives back to its look-ahead: the last before a comment, none
+    /// before a zone or the line's end.
+    #[test]
+    fn a_timestamps_blanks_and_zone() {
+        const T: &str = "constant.other.timestamp.yaml";
+        for (line, last) in [
+            ("2020-01-01T00:00:00   # c", "  "),
+            ("2020-01-01T00:00:00  Z", "  Z"),
+            ("2020-01-01T00:00:00 +1:30", "30"),
+            ("2020-01-01T00:00:00 -12 # c", " -12"),
+        ] {
+            let m = yaml(&[line]);
+            let got = m.iter().rev().find(|t| t.1 == T).map(|t| t.0);
+            assert!(got.is_some_and(|t| t.ends_with(last)), "{line}: {m:?}");
+        }
+        let m = yaml(&["2020-01-01T00:00:00   X"]);
+        assert!(m.iter().all(|t| !t.1.contains("timestamp")), "{m:?}");
     }
 
     /// A long line of tags that aren't, parted by a space no blank is (`\v`), lexes in linear
