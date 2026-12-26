@@ -11,7 +11,7 @@
 //!
 //! A changed line keeps the diff's mark, its text the language's colors, and carries a tint
 //! ([`Tint`]) for the painter to draw across it; a file named in a language with no lexer
-//! (`README.md`) is tinted, its text plain. A file that isn't named reads as Diff's lexer reads
+//! (`notes.txt`) is tinted, its text plain. A file that isn't named reads as Diff's lexer reads
 //! it, but a hunk's lines are still its lines: a removed `--- x` or an added `+++ x` is no file
 //! header.
 //!
@@ -26,6 +26,13 @@
 //!
 //! A diff without hunk headers (a ```` ```diff ```` fence, a pasted snippet) reads its changed
 //! lines as a hunk's of no counts ([`Diff::loose`], PGR-005), until a header of git's shows.
+//!
+//! A word diff's hunks (`git diff --word-diff`, piped, PGR-020) have no marks: a line is both
+//! files', but for the words between `[-` and `-]`, the old one's, and `{+` and `+}`, the new
+//! one's ([`Changed`]). Each side's text is lexed without the other's words, and the changed
+//! words are on their tint, a line that is one on the line's ([`Diff::word_line`]). A hunk is one
+//! when a line of it starts with none of a diff's marks and it has such words
+//! ([`Diff::is_worded`]).
 //!
 //! A context diff's hunks (`diff -c`, X-176) and a merge's combined ones (`diff --cc`) are read
 //! as `patch` and git read them ([`Other`]): a context hunk's old file's lines, then its new
@@ -111,8 +118,17 @@ struct Body {
     /// A changed line's mark's rules and its text's, an index into [`Diff::marks`]: `+`, `-` or
     /// `!`; `None` for a context line.
     mark: Option<usize>,
-    /// The mark's bytes: 1, a context diff's 2, a combined diff's a parent each.
+    /// The mark's bytes: 1, a context diff's 2, a combined diff's a parent each, a word diff's 0.
     width: u32,
+}
+
+impl Body {
+    /// A word diff's line, both files' but for its changed words ([`Changed`]).
+    const WORDS: Body = Body {
+        side: Side::Both,
+        mark: None,
+        width: 0,
+    };
 }
 
 /// [`Diff::marks`]' `!`, a context diff's changed line's.
@@ -131,6 +147,9 @@ enum Other {
     New(u32),
     /// A combined diff's, the result's lines left; each parent's are [`Diff::parents`].
     Combined(u32),
+    /// A word diff's, not counted, as a blank line in it may be either side's or both's: the
+    /// next header ends it ([`ends_words`]).
+    Words,
 }
 
 /// Which file a hunk's line is from.
@@ -192,7 +211,8 @@ enum Kind {
 enum File {
     /// No header names one: a hunk's lines read as Diff's lexer reads them.
     Unnamed,
-    /// One in no language ada lexes (`README.md`, `notes.txt`): its text plain, on the tint.
+    /// One in no language ada lexes (`notes.txt`): its text plain, on the tint. A script's, until
+    /// a hunk from its top shows its `#!` ([`Diff::script`]).
     Plain,
     /// A `.i`: plain until a hunk's lines are 68k's ([`Lang::for_include`]; the Amiga's and the
     /// Atari ST's includes, not SWIG's or `gcc -E`'s), then that (X-186).
@@ -256,6 +276,8 @@ pub(super) struct Diff {
     /// Whether a mail's header has shown (`From <hash>`): a `-- ` after its hunks starts its
     /// signature.
     mail: bool,
+    /// Whether a hunk before was a word diff's: git writes all of its output as one.
+    worded: bool,
 }
 
 impl Diff {
@@ -287,6 +309,7 @@ impl Diff {
             pieces: Vec::new(),
             unhunked: true,
             mail: false,
+            worded: false,
         };
         // the marks' rules as Diff's lexer has them, read from a changed line of each side
         for (i, line) in ["+x", "-x", "!x"].into_iter().enumerate() {
@@ -391,6 +414,9 @@ impl Diff {
             if unified {
                 self.block(own, body.side, left, ahead);
             }
+            if body.width == 0 && self.word_line(line, theme, out) {
+                return;
+            }
             return self.body_line((line, own), body, theme, out);
         }
         // `\ No newline at end of file` is between a block's lines
@@ -405,8 +431,15 @@ impl Diff {
         if let Some(hunk) = ada_parse::diff_hunk(line) {
             self.start(theme);
             self.mid_file(line);
+            if self.files.contains(&File::Plain) {
+                self.script(line, (hunk.old, hunk.new), *ahead, theme);
+            }
             self.assembly((None, (hunk.old, hunk.new), *ahead), theme);
-            self.left = (hunk.old > 0 || hunk.new > 0).then_some((hunk.old, hunk.new));
+            if (self.worded || starts_bare(*ahead)) && self.is_worded(None, *ahead) {
+                (self.other, self.worded) = (Some(Other::Words), true);
+            } else {
+                self.left = (hunk.old > 0 || hunk.new > 0).then_some((hunk.old, hunk.new));
+            }
             let (s, e) = hunk.section;
             return self.hunk_line(line, line, (s as u32, e as u32), theme, out);
         }
@@ -667,9 +700,15 @@ impl Diff {
             // `\ No newline at end of file`, after either side's last line: Diff's, the hunk
             // going on
             Some(b'\\') => return None,
-            _ => {
+            first => {
                 self.left = None;
-                return None;
+                // a word diff whose hunk started with a list's `- item`, say
+                let bare = !matches!(first, None | Some(b' ' | b'+' | b'-'));
+                if loose || !bare || !self.is_worded(Some(line), *ahead) {
+                    return None;
+                }
+                (self.other, self.worded) = (Some(Other::Words), true);
+                return Some(Body::WORDS);
             }
         };
         if loose {
@@ -701,6 +740,13 @@ impl Diff {
                 return None;
             }
             Other::Combined(new) => return self.combined_body(new, line),
+            Other::Words => {
+                if ends_words(line) {
+                    self.other = None;
+                    return None;
+                }
+                return (!line.starts_with("\\ ")).then_some(Body::WORDS);
+            }
             Other::Old(left) => {
                 if let Some((true, n)) = ada_parse::diff_context_range(line) {
                     self.other = (n > 0).then_some(Other::New(n));
@@ -949,7 +995,7 @@ impl Diff {
                     open.runs[from - 1].end = first.end;
                     open.runs.remove(from);
                 }
-                (None, false) => open.runs.insert(
+                (None, false) if marked > 0 => open.runs.insert(
                     from,
                     Run {
                         end: marked,
@@ -960,6 +1006,113 @@ impl Diff {
             }
         }
         open.end();
+    }
+
+    /// Whether the hunk whose lines are `ahead`, or are left from `first` on, is a word diff's
+    /// (PGR-020): one of its lines starts with none of a diff's marks, before any that starts with
+    /// `+` or `-`, or a hunk before was one, and it has changed words. Read as far as a streamed
+    /// print holds it, as [`hunk_text`]. Out of line: a hunk of any other diff's is told by
+    /// [`starts_bare`].
+    #[cold]
+    #[inline(never)]
+    fn is_worded(&self, first: Option<&str>, ahead: Ahead<'_>) -> bool {
+        // a line with no mark, in the output of a word diff
+        if self.worded && first.is_some_and(|line| !ends_words(line)) {
+            return true;
+        }
+        let mut lines = first
+            .into_iter()
+            .chain(ahead)
+            .scan((0, 0), |(lines, bytes), line| {
+                *lines += 1;
+                *bytes += line.len() + 1;
+                let held = *lines <= BLOCK_LINES - 2 && *bytes <= BLOCK_BYTES;
+                (held && !ends_words(line)).then_some(line)
+            });
+        let bare = |line: &str| match line.as_bytes().first() {
+            Some(b'+' | b'-') => Some(false),
+            Some(b' ' | b'\\') | None => None,
+            Some(_) => Some(true),
+        };
+        (self.worded || lines.clone().find_map(bare) == Some(true))
+            && lines.any(|line| Changed::of(line).next().is_some())
+    }
+
+    /// A word diff's `line`, if it has changed words: its text in the file's language, each side's
+    /// lexed without the other's words, the changed words on their tint and their brackets in the
+    /// marks' rules. A line all of which is one is an added or a removed one, on the line's tint.
+    #[cold]
+    #[inline(never)]
+    fn word_line(&mut self, line: &str, theme: &SyntaxTheme, out: &mut LineRuns) -> bool {
+        let changed: Vec<_> = Changed::of(line).collect();
+        if changed.is_empty() {
+            return false;
+        }
+        let whole = match changed[..] {
+            [(0, to, side)] if to == line.len() => Some(side),
+            _ => None,
+        };
+        // each side's text, in [`Side`]'s order
+        let mut texts = [String::new(), String::new()];
+        let mut at = 0;
+        for &(from, to, side) in &changed {
+            for text in &mut texts {
+                text.push_str(&line[at..from]);
+            }
+            texts[side as usize].push_str(&line[from + 2..to - 2]);
+            at = to;
+        }
+        for text in &mut texts {
+            text.push_str(&line[at..]);
+        }
+        let mut sides = [Laid::default(), Laid::default()];
+        for side in [Side::New, Side::Old] {
+            // an added line is no line of the old file, not a blank one
+            if whole.is_none_or(|s| s == side) {
+                let i = side as usize;
+                self.lex(side, &texts[i], theme, Some(&mut sides[i].runs));
+            }
+        }
+        let mut open = out.open_line();
+        match whole {
+            Some(Side::New) => open.push(0, Rule(Tint::INSERTED)),
+            Some(_) => open.push(0, Rule(Tint::DELETED)),
+            // painting walks a line's words for each of its runs, so a long line has none, as a
+            // change block past `BLOCK_BYTES` has none
+            None if line.len() > BLOCK_BYTES => {}
+            None => {
+                let mut at = 0;
+                for &(from, to, side) in &changed {
+                    if from > at {
+                        open.push(from as u32, Rule(Tint::SAME));
+                    }
+                    let words = match side {
+                        Side::New => Tint::WORDS_INSERTED,
+                        _ => Tint::WORDS_DELETED,
+                    };
+                    open.push(to as u32, Rule(words));
+                    at = to;
+                }
+            }
+        }
+        let [new, old] = &mut sides;
+        let mut at = 0;
+        for &(from, to, side) in &changed {
+            new.lay(&mut open, from - at, at);
+            old.skip(from - at);
+            let (mark, _) = self.marks[side as usize];
+            open.push(from as u32 + 2, mark);
+            let text = to - from - 4;
+            match side {
+                Side::New => new.lay(&mut open, text, from + 2),
+                _ => old.lay(&mut open, text, from + 2),
+            }
+            open.push(to as u32, mark);
+            at = to;
+        }
+        new.lay(&mut open, line.len() - at, at);
+        open.end();
+        true
     }
 
     /// Lex `text`, a hunk line's after its mark, on `side`'s state in its file's language:
@@ -1116,6 +1269,56 @@ impl Diff {
         }
     }
 
+    /// At the hunk `header` starts, of `counts` lines, a script's language by its `#!` line, where
+    /// its name says none and the hunk is from the file's top (PGR-020); the file's hunks after it
+    /// keep it. Each side by its own first line, by the other's where that's past what a streamed
+    /// print holds, as [`hunk_text`].
+    #[cold]
+    #[inline(never)]
+    fn script(&mut self, header: &str, counts: (u32, u32), ahead: Ahead<'_>, theme: &SyntaxTheme) {
+        let plain = [Side::New, Side::Old]
+            .map(|side| self.files[side as usize] == File::Plain && from_top(header, side));
+        if plain == [false; 2] {
+            return;
+        }
+        // each side's first line's language, once it's read: a side with no lines has none
+        let mut firsts = [
+            (counts.1 == 0).then_some(None),
+            (counts.0 == 0).then_some(None),
+        ];
+        let mut bytes = 0;
+        for line in ahead.take(BLOCK_LINES - 2) {
+            bytes += line.len() + 1;
+            if bytes > BLOCK_BYTES {
+                break;
+            }
+            let (sides, text): (&[Side], _) = match line.as_bytes().first() {
+                Some(b'+') => (&[Side::New], &line[1..]),
+                Some(b'-') => (&[Side::Old], &line[1..]),
+                Some(b' ') => (&[Side::New, Side::Old], &line[1..]),
+                Some(b'\\') => continue,
+                // a word diff's line, or an empty one
+                _ => (&[Side::New, Side::Old], line),
+            };
+            for &side in sides {
+                firsts[side as usize].get_or_insert_with(|| {
+                    let script = text.starts_with("#!");
+                    let lang = script.then(|| super::first_line_language(text))??;
+                    super::own(lang)
+                });
+            }
+            if firsts.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        for (i, plain) in plain.into_iter().enumerate() {
+            let lang = firsts[i].unwrap_or(firsts[1 - i].flatten());
+            if let Some(lang) = lang.filter(|_| plain) {
+                self.files[i] = File::Lang(self.rules(lang, theme));
+            }
+        }
+    }
+
     /// At a hunk's start, an assembly file's architecture by the hunk's lines, its own so far
     /// where they don't say: each hunk starts its lexers afresh, so a hunk's registers decide
     /// it and the hunks after it, read as far as a streamed print holds them (X-180); a `.i`'s
@@ -1246,6 +1449,128 @@ fn from_top(header: &str, side: Side) -> bool {
     range.is_none_or(|r| matches!(r.split(',').next(), Some("0" | "1")))
 }
 
+/// Whether a hunk whose lines are `ahead` has one that starts with none of a diff's marks before
+/// any that starts with `+` or `-`: by the lines' first bytes alone, two or three lines of a hunk
+/// as git writes one.
+fn starts_bare(mut ahead: Ahead<'_>) -> bool {
+    for _ in 0..BLOCK_LINES - 2 {
+        let Some(line) = ahead.next_raw() else {
+            return false;
+        };
+        match line.as_bytes().first() {
+            Some(b'+' | b'-') => return false,
+            Some(b' ' | b'\\' | b'\r') | None => {}
+            Some(_) => return true,
+        }
+    }
+    false
+}
+
+/// Whether `line` ends a word diff's hunk ([`Other::Words`]): the next hunk's or file's header, or
+/// a commit's or a mail's.
+fn ends_words(line: &str) -> bool {
+    line.starts_with("@@ -")
+        || line.starts_with("diff --")
+        || commit_line(line).is_some()
+        || mbox_from(line).is_some()
+}
+
+/// A word diff's changed words in a line, in order: where each starts and ends, `[-` and `-]` or
+/// `{+` and `+}` in it, and the side it's of. git cuts words at blanks, so a bracket after one, at
+/// the line's start or right after a changed word is taken before one inside a word (`a[-1]`),
+/// which `--word-diff-regex` may write. One pass over the line, whatever is left open in it.
+struct Changed<'a> {
+    line: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Changed<'a> {
+    fn of(line: &'a str) -> Self {
+        Self {
+            line: line.as_bytes(),
+            at: 0,
+        }
+    }
+}
+
+impl Iterator for Changed<'_> {
+    type Item = (usize, usize, Side);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let b = self.line;
+        // the bracket open: where it starts, its mark, and whether it starts a word
+        let mut open: Option<(usize, u8, bool)> = None;
+        let mut i = self.at;
+        while let Some(&[x, y]) = b.get(i..i + 2) {
+            if matches!((x, y), (b'[', b'-') | (b'{', b'+')) {
+                let starts = i == self.at || b[i - 1].is_ascii_whitespace();
+                if starts || open.is_none_or(|(.., starts)| !starts) {
+                    open = Some((i, y, starts));
+                    i += 2;
+                    continue;
+                }
+            }
+            if let Some((from, mark, _)) = open
+                && x == mark
+                && y == if mark == b'-' { b']' } else { b'}' }
+                && i > from + 2
+            {
+                // a changed word that ends in `+}` itself
+                let mut to = i + 2;
+                while b[to..].starts_with(&[x, y]) {
+                    to += 2;
+                }
+                self.at = to;
+                let side = if mark == b'-' { Side::Old } else { Side::New };
+                return Some((from, to, side));
+            }
+            i += 1;
+        }
+        self.at = b.len();
+        None
+    }
+}
+
+/// A side's text's runs, laid into a line a piece at a time ([`Diff::word_line`]).
+#[derive(Default)]
+struct Laid {
+    runs: Vec<Run>,
+    /// The first run not wholly laid, and the text's bytes laid.
+    next: usize,
+    at: usize,
+}
+
+impl Laid {
+    /// The next `len` bytes, plain past the runs, onto a line whose runs so far end at `to`.
+    fn lay(&mut self, open: &mut OpenLine<'_>, len: usize, to: usize) {
+        let end = self.at + len;
+        while self.at < end {
+            let run = self.runs.get(self.next);
+            let stop = run.map_or(end, |r| end.min(r.end as usize));
+            if stop > self.at {
+                let rule = run.map_or(NONE, |r| r.rule);
+                open.push((stop + len + to - end) as u32, rule);
+                self.at = stop;
+            }
+            if self.at < end {
+                self.next += 1;
+            }
+        }
+    }
+
+    /// The next `len` bytes, not laid.
+    fn skip(&mut self, len: usize) {
+        self.at += len;
+        while self
+            .runs
+            .get(self.next)
+            .is_some_and(|r| r.end as usize <= self.at)
+        {
+            self.next += 1;
+        }
+    }
+}
+
 /// A context diff's hunk's first line's start.
 const STARS: &str = "***************";
 
@@ -1353,7 +1678,6 @@ fn hunk_text((mut first, (mut old, mut new), mut ahead): Hunk<'_>) -> String {
     text
 }
 
-/// The rule `runs` give byte `at`, plain past them.
 /// A line's runs pushed in order, an empty one skipped.
 pub(super) struct Runs<'a> {
     open: OpenLine<'a>,
@@ -1415,6 +1739,7 @@ fn refs(open: &mut Runs<'_>, p: &Preamble, line: &str, at: usize) {
     }
 }
 
+/// The rule `runs` give byte `at`, plain past them.
 fn rule_at(runs: &[Run], at: u32) -> Rule {
     runs.iter().find(|r| r.end > at).map_or(NONE, |r| r.rule)
 }

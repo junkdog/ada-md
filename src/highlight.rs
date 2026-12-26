@@ -1684,11 +1684,18 @@ impl<'a> Highlighter<'a> {
                 }
             }
             Engine::Ansi(ansi) => {
-                let done = out.len();
-                for line in self.rest.by_ref().take(n) {
-                    ansi.line(line, out.open_line());
+                // as `parse_lines`, a batch at a time: a print steps its whole text in one call,
+                // and the stall watch gave up one that took over `STALL` (HL-020)
+                const BATCH: usize = 1024;
+                let mut left = n;
+                while left > 0 && self.rest.0.is_some() {
+                    let (max, done) = (left.min(BATCH), out.len());
+                    for line in self.rest.by_ref().take(max) {
+                        ansi.line(line, out.open_line());
+                    }
+                    LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
+                    left -= max;
                 }
-                LINES.fetch_add((out.len() - done) as u64, Ordering::Relaxed);
             }
             #[cfg(test)]
             Engine::Stuck => loop {
@@ -2433,9 +2440,9 @@ pub fn spawn_worker(tx: Sender<Msg>) -> Sender<Request> {
 struct Worker {
     /// The requests and the queue, held only between two steps of a block.
     inbox: Mutex<(Receiver<Request>, Queue)>,
-    /// The lexers of the last whole files' blocks, as their last lines left them, by key
-    /// (FEAT-027): the next job for a block that grew goes on from one.
-    kept: Mutex<VecDeque<(u64, Engine)>>,
+    /// The lexers of the last whole files' blocks, as their last lines left them, by the block's
+    /// key and its rules' id (FEAT-027): the next job for a block that grew goes on from one.
+    kept: Mutex<VecDeque<(u64, u64, Engine)>>,
     busy: Mutex<Busy>,
     changed: Condvar,
     tx: Sender<Msg>,
@@ -2477,7 +2484,7 @@ impl Worker {
         self.busy().generation == generation && self.tx.send(msg).is_ok()
     }
 
-    fn kept(&self) -> MutexGuard<'_, VecDeque<(u64, Engine)>> {
+    fn kept(&self) -> MutexGuard<'_, VecDeque<(u64, u64, Engine)>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -2487,9 +2494,11 @@ impl Worker {
         let base = job.grows.as_ref().and_then(|g| g.base.as_ref());
         if let Some((base, at)) = base.filter(|(b, _)| !b.partial && b.rules == job.theme.id) {
             let mut kept = self.kept();
-            let found = kept.iter().position(|(key, _)| *key == base.key);
+            let found = kept
+                .iter()
+                .position(|&(key, rules, _)| (key, rules) == (base.key, base.rules));
             if let (Some(i), Some(more)) = (found, job.text.get(*at..))
-                && let Some((_, engine)) = kept.remove(i)
+                && let Some((.., engine)) = kept.remove(i)
             {
                 let h = Highlighter::resume(job.key, Some(base), engine, more, &job.theme);
                 return (h.sealing(), true);
@@ -2499,13 +2508,15 @@ impl Worker {
         (h.sealing(), false)
     }
 
-    /// Keep `engine`, the lexer `key`'s block finished with, in place of the oldest kept.
-    fn keep(&self, key: u64, engine: Engine) {
+    /// Keep `engine`, the lexer `key`'s block finished with under the rules `rules`, in place of
+    /// the block's own from before a theme switch (HL-019), else of the oldest kept.
+    fn keep(&self, key: u64, rules: u64, engine: Engine) {
         let mut kept = self.kept();
+        kept.retain(|k| k.0 != key);
         if kept.len() >= KEPT {
             kept.pop_front();
         }
-        kept.push_back((key, engine));
+        kept.push_back((key, rules, engine));
     }
 
     /// Start the watcher, unless it runs.
@@ -2583,7 +2594,7 @@ impl Worker {
                 Some(_) => {
                     let (spans, engine) = h.finish_keeping();
                     if let Some(engine) = engine {
-                        self.keep(job.key, engine);
+                        self.keep(job.key, job.theme.id, engine);
                     }
                     spans
                 }
@@ -3734,6 +3745,121 @@ mod tests {
         assert_eq!(spans.tint(4), Some(Tint::Inserted));
     }
 
+    /// PGR-020: a script no name tells is read by its `#!` line in a hunk from its top, each side
+    /// by its own, and so are the file's later hunks; not by a line that isn't its first.
+    #[test]
+    fn a_diffs_script_goes_by_its_first_line() {
+        let st = SyntaxTheme::new(&Theme::builtin().syntax);
+        let lang = |lang: &str, line: &str| highlight(1, lang, line, &st).line(0);
+        let read = |hunks: &str| {
+            let text = format!("diff --git a/run b/run\n--- a/run\n+++ b/run\n{hunks}");
+            streams_as_whole(&text, &st);
+            highlight(1, "diff", &text, &st)
+        };
+        let spans = read(
+            "@@ -1,2 +1,2 @@\n #!/bin/sh\n-echo \"$a\"\n+echo \"$b\"\n@@ -9 +9 @@\n-if x; then\n+if y; then\n",
+        );
+        assert_eq!(past_mark(&spans.line(5)), lang("bash", "echo \"$a\""));
+        assert_eq!(past_mark(&spans.line(9)), lang("bash", "if y; then"));
+        assert!(lang("bash", "if y; then").len() > 1, "highlighted");
+
+        let spans = read(
+            "@@ -1,2 +1,2 @@\n-#!/bin/sh\n-if x; then # a\n+#!/usr/bin/env python3\n+import os # a\n",
+        );
+        assert_eq!(past_mark(&spans.line(5)), lang("bash", "if x; then # a"));
+        assert_eq!(past_mark(&spans.line(7)), lang("python", "import os # a"));
+
+        // a new file's, its old side `/dev/null`
+        let spans = highlight(
+            1,
+            "diff",
+            "diff --git a/run b/run\nnew file mode 100755\n--- /dev/null\n+++ b/run\n\
+             @@ -0,0 +1,2 @@\n+#!/bin/bash\n+if y; then\n",
+            &st,
+        );
+        assert_eq!(past_mark(&spans.line(6)), lang("bash", "if y; then"));
+
+        for hunk in [
+            "@@ -5,2 +5,2 @@\n #!/bin/sh\n-if x; then\n+if y; then\n",
+            "@@ -1,2 +1,2 @@\n # x\n-#!/bin/sh\n+if y; then\n",
+        ] {
+            assert_eq!(past_mark(&read(hunk).line(6)), [], "{hunk}");
+        }
+    }
+
+    /// PGR-020: a piped word diff's lines, which have no marks, read in their file's language, each
+    /// side without the other's words; the words are on their tint, a whole line's on the line's.
+    #[test]
+    fn a_word_diffs_lines_read_in_their_files_language() {
+        let st = SyntaxTheme::new(&Theme::builtin().syntax);
+        let rust = |line: &str| highlight(1, "rust", line, &st).line(0);
+        let head = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,6 +1,8 @@\n";
+        let read = |hunks: &str| {
+            let text = format!("{head}{hunks}");
+            streams_as_whole(&text, &st);
+            highlight(1, "diff", &text, &st)
+        };
+        let spans = read(
+            "    let a[-1] = [-1;-]{+\"3\";+} // x\nfn a() {\n\n{+fn c() -> u32 { 1 }+}\n\
+             [-/* gone-]\nlet y = 2;\n@@ -20 +22 @@\n    x[-(a)-]\ncommit 1234567\n",
+        );
+        assert_eq!(spans.line(5), rust("fn a() {"));
+        assert_eq!(spans.line(6), []);
+        let tints: Vec<_> = (4..10).map(|n| spans.tint(n)).collect();
+        let (del, ins) = (Some(Tint::Deleted), Some(Tint::Inserted));
+        assert_eq!(tints, [None, None, None, ins, del, None]);
+        assert_eq!(changed(spans.words(4)), [(16, 22), (22, 30)]);
+        assert!(spans.words(7).is_empty());
+        // a word's rule is its own side's; the brackets the marks'
+        let line = "    let a[-1] = [-1;-]{+\"3\";+} // x";
+        let at = |n: u32, line: &str, piece: &str| {
+            let byte = line.find(piece).unwrap() as u32;
+            (spans.line(n).iter())
+                .find(|r| r.end > byte)
+                .map(|r| r.rule)
+        };
+        let in_rust = |line: &str, piece: &str| {
+            let byte = line.find(piece).unwrap() as u32;
+            rust(line).iter().find(|r| r.end > byte).map(|r| r.rule)
+        };
+        assert_eq!(
+            at(4, line, "\"3\""),
+            in_rust("    let x = \"3\"; // x", "\"3\"")
+        );
+        assert_eq!(at(4, line, "1;"), in_rust("    let x = 1; // x", "1;"));
+        assert_eq!(at(4, line, "// x"), in_rust("    let x = 1; // x", "// x"));
+        let mark = |line: &str| highlight(1, "diff", line, &st).line(0)[0].rule;
+        assert_eq!(at(4, line, "[-1;"), Some(mark("-x")));
+        assert_eq!(at(4, line, "{+"), Some(mark("+x")));
+        // the old side's open comment stays its own
+        assert_eq!(spans.line(9), rust("let y = 2;"));
+        // the next hunk, all indented, is one too; a commit's line ends it
+        assert_eq!(changed(spans.words(11)), [(5, 12)]);
+        assert_eq!(
+            spans.line(12),
+            highlight(1, "diff", "commit 1234567", &st).line(0)
+        );
+
+        // a hunk that starts with a list's item, from its first line with no mark on
+        let spans = read("- item\nfn a() {\n{+let x = 1;+}\n");
+        assert_eq!(spans.line(5), rust("fn a() {"));
+        assert_eq!(spans.tint(6), Some(Tint::Inserted));
+
+        // a line too long to compare words in has its colors, not their tint: painting took 45 s
+        // for a line of 100,000 of them
+        let long = "[-a-]{+b+} ".repeat(1500);
+        let spans = read(&format!("fn a() {{\n{{+x+}}\n{long}\n"));
+        assert!(spans.words(6).is_empty());
+        assert_eq!(spans.line(6)[0].rule, mark("-x"));
+
+        // no word diff: a context line's text with brackets, and a hunk's lines miscounted
+        let spans = read(" a [-b-] c\n-let x = 1;\n+let x = 2;\n d\n");
+        assert_eq!(spans.tint(5), Some(Tint::Deleted));
+        assert!(spans.words(4).is_empty());
+        let spans = read("let x = 1;\nlet y = 2;\n");
+        assert_eq!(spans.line(4), []);
+    }
+
     /// PGR-006: a `format-patch` mail: its mbox line styled as a commit's, its fields quietly,
     /// its message and diffstat plain, `-`/`+` lines too, and its signature after the last
     /// hunk plain to the next mail.
@@ -4659,6 +4785,53 @@ mod tests {
         let at_once = highlight(9, "rust", &whole, &theme);
         for n in 0..at_once.line_count() {
             assert_eq!(grown.runs(n), at_once.runs(n), "line {n}");
+        }
+    }
+
+    /// HL-019: a block highlighted again after a theme switch goes on, when it grows, from the
+    /// new theme's lexer, not from the one kept under the theme before.
+    #[test]
+    fn a_grown_block_takes_the_new_themes_rules() {
+        let theme = Arc::new(SyntaxTheme::new(&Theme::builtin().syntax));
+        // the same rules in another order: each kind's index is another
+        let mut turned = Theme::builtin().syntax.clone();
+        turned.reverse();
+        let other = Arc::new(SyntaxTheme::new(&turned));
+        assert_ne!(theme.id, other.id);
+        let (tx, rx) = mpsc::channel();
+        let worker = spawn_worker(tx);
+        let first = "fn a() {}\n/* open\n";
+        let whole = format!("{first}still */ let x: u32 = 1;\n");
+        let ask = |key, text: &str, theme: &Arc<SyntaxTheme>, base: Option<_>| {
+            let job = Job {
+                doc_gen: 1,
+                block: 0,
+                key,
+                lang: "rust".into(),
+                text: text.into(),
+                theme: Arc::clone(theme),
+                urgent: true,
+                first: None,
+                grows: Some(Grown {
+                    base: base.map(|b| (b, first.len())),
+                }),
+            };
+            worker.send(Request::Job(job)).unwrap();
+            match rx.recv_timeout(WAIT) {
+                Ok(Msg::Highlighted { spans, .. }) => spans.0.unwrap(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let before = ask(1, first, &theme, None);
+        let base = ask(1, first, &other, None);
+        for (theme, base, resumed) in [(&other, base, true), (&theme, before, false)] {
+            let grown = ask(2, &whole, theme, Some(Arc::clone(&base)));
+            assert_eq!(grown.earlier.is_some(), resumed);
+            let at_once = highlight(9, "rust", &whole, theme);
+            assert!(at_once.line(2).len() > 1, "highlighted");
+            for n in 0..at_once.line_count() {
+                assert_eq!(grown.runs(n), at_once.runs(n), "line {n}");
+            }
         }
     }
 }

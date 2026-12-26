@@ -6,6 +6,8 @@ use anpa::core::{ParserExtNoState, StrParser};
 use anpa::parsers::{item_while, skip};
 use anpa::whitespace::skip_whitespace;
 
+use crate::highlight::ANSI;
+
 fn word<'a>() -> impl StrParser<'a, &'a str> {
     not_empty(item_while(|c: char| {
         !c.is_whitespace() && !matches!(c, ',' | '{' | '}' | '.')
@@ -20,9 +22,12 @@ fn lang<'a>() -> impl StrParser<'a, &'a str> {
     right(skip_whitespace(), or(braced, word()))
 }
 
-/// The language of a fenced code block, if the info string names one.
+/// The language of a fenced code block, if the info string names one. `ANSI` as `ansi`, which is
+/// plain: [`ANSI`] is the language of a whole file in its own colors, whose text has its escapes
+/// taken out, and a fence's has them (PGR-020).
 pub fn language(info: &str) -> Option<Box<str>> {
-    lang().parse(info).result.map(Box::from)
+    let lang = lang().parse(info).result?;
+    Some(Box::from(if lang == ANSI { "ansi" } else { lang }))
 }
 
 #[cfg(test)]
@@ -40,6 +45,7 @@ mod tests {
         );
         assert_eq!(language("{ kotlin }").as_deref(), Some("kotlin"));
         assert_eq!(language("c++").as_deref(), Some("c++"));
+        assert_eq!(language("ANSI").as_deref(), Some("ansi"));
         // R Markdown's and Quarto's
         assert_eq!(language("{r setup, echo=FALSE}").as_deref(), Some("r"));
         assert_eq!(language(""), None);

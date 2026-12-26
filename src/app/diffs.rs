@@ -215,7 +215,7 @@ fn commit_header(l: &str, next: Option<&str>) -> Option<(String, Subject)> {
     // `format-patch`'s `From <hash> Mon Sep 17 00:00:00 2001`, an mbox's first line
     if let Some(rest) = l.strip_prefix("From ") {
         let hash = rest.split(' ').next()?;
-        let full = hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+        let full = matches!(hash.len(), 40 | 64) && hash.bytes().all(|b| b.is_ascii_hexdigit());
         return full.then(|| (hash[..7].to_owned(), Subject::Mail));
     }
     let name = l.strip_prefix("tag ")?;
@@ -1521,6 +1521,12 @@ diff --git a/y b/y
                 (2, "y".into(), Some("-1".into())),
             ]
         );
+        // a SHA-256 repository's (PGR-020)
+        let long = format!(
+            "From {} Mon Sep 17 00:00:00 2001\nSubject: x\n\ndiff --git a/y b/y\n",
+            "0123456789abcdef".repeat(4)
+        );
+        assert_eq!(listed(&long)[0], (1, "0123456 x".into(), None));
         let tag = "\
 tag v1.0
 Tagger: A <a@b>
