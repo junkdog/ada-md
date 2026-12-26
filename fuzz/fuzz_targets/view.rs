@@ -298,14 +298,23 @@ fn named(bytes: &[u8], format: Format) {
                 assert!(view_as(text.as_bytes(), wanted) == view, "{text:?}");
             }
         }
-        // cut inside its last byte, it shows those before
+        // cut inside its last byte, or what opens it (ACT-031), it shows those before
         let before = &bytes[..bytes.len() - 1];
-        let half = &digits[..digits.len() - 1];
-        if !before.is_ascii() && !format.is_one(half.as_bytes()) {
-            assert!(
-                view_as(half.as_bytes(), wanted) == view_as(before, wanted),
-                "{half:?}"
-            );
+        if before.is_ascii() {
+            continue;
+        }
+        let itself = view_as(before, wanted);
+        let escaped: String = bytes.iter().map(|b| format!("\\x{b:02x}")).collect();
+        let listed: String = bytes.iter().map(|b| format!("0x{b:02x},")).collect();
+        let cuts = [(&digits, 1..2), (&escaped, 1..4), (&listed, 2..5)];
+        for (text, cuts) in cuts {
+            for cut in cuts {
+                let half = &text[..text.len() - cut];
+                assert!(
+                    format.is_one(half.as_bytes()) || view_as(half.as_bytes(), wanted) == itself,
+                    "{half:?}"
+                );
+            }
         }
     }
 }

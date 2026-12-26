@@ -15,6 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::parse::scan;
 use super::{
     Anchor, AnchorKind, Block, BlockKind, CodeBlock, Doc, Footnote, Inlines, LineRange, LinkKind,
     LinkRef, Run, RunKind, Slots, TextRange,
@@ -203,8 +204,9 @@ fn is_attachment(name: &Path) -> bool {
 }
 
 /// The note `![…](dest)` names, its text from `at` (past the `![`) on, and where the scan goes
-/// on: the alt text's brackets balanced, the destination bare or in `<…>`, a markdown file's path
-/// without a scheme.
+/// on: the alt text's brackets balanced, the destination as the parse reads it (`scan::destination`:
+/// bare, its parentheses balanced, or in `<…>`; its escapes and entities read, OBS-020), a markdown
+/// file's path without a scheme.
 fn inline(text: &str, at: usize) -> Option<(LocalTarget, usize)> {
     let bytes = text.as_bytes();
     let mut depth = 1;
@@ -223,15 +225,10 @@ fn inline(text: &str, at: usize) -> Option<(LocalTarget, usize)> {
         return None;
     }
     let rest = text[i + 1..].trim_start_matches([' ', '\t', '\n']);
-    let dest = match rest.strip_prefix('<') {
-        Some(r) => &r[..r.find(['>', '\n'])?],
-        None => {
-            let end = rest.find([' ', '\t', '\n', ')']).unwrap_or(rest.len());
-            &rest[..end]
-        }
-    };
+    let ((from, to), _) = scan::destination(rest.as_bytes(), 0, rest.len())?;
+    let dest = scan::unescape(&rest[from..to]);
     let path = dest.split('#').next().unwrap_or_default();
-    let ok = !path.is_empty() && links::scheme(dest).is_none();
+    let ok = !path.is_empty() && links::scheme(&dest).is_none();
     let target = links::percent_decode(path);
     (ok && links::is_markdown(Path::new(&target))).then_some((LocalTarget::Path(target), i + 1))
 }
@@ -518,6 +515,20 @@ mod tests {
                 path("sub/c.md"),
                 path("d e.md"),
                 path("f g.md"),
+            ]
+        );
+        // parentheses, escapes and entities in a path, as the parse reads them (OBS-020)
+        assert_eq!(
+            targets(
+                "![](note(1).md) ![](a\\)b.md) ![](<c\\>d.md> \"t\") ![](<e(f.md>) ![](g&amp;h.md)\n\
+                 ![](i\\#j.md) ![](k(l.md) ![](<m<n.md>)"
+            ),
+            [
+                path("note(1).md"),
+                path("a)b.md"),
+                path("c>d.md"),
+                path("e(f.md"),
+                path("g&h.md"),
             ]
         );
         assert!(targets("no embeds here, ![ alone").is_empty());

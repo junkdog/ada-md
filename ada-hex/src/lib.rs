@@ -212,8 +212,8 @@ fn blocks(text: &[u8], is_items: impl Fn(&[u8]) -> bool) -> Option<Decoded<'stat
 const HEX: &str = "hex";
 const BASE64: &str = "base64";
 
-/// The bytes that `text`, all hex or base64, writes, less the one it is cut in: half a byte's digits, or
-/// a letter too few. With them, which of the two it is.
+/// The bytes that `text`, all hex or base64, writes, less the one it is cut in: half a byte's digits, what
+/// is written before them, or a letter too few. With them, which of the two it is.
 fn written(text: &[u8]) -> Option<(Vec<u8>, &'static str)> {
     let text = text.trim_ascii_end();
     let less = |of: fn(&u8) -> bool| match text.split_last() {
@@ -226,10 +226,24 @@ fn written(text: &[u8]) -> Option<(Vec<u8>, &'static str)> {
     let base64 = |text| Some((base64::decode(text)?, BASE64));
     // hex first: its digits are base64's letters too
     let written = hex(text)
-        .or_else(|| hex(digits.strip_suffix(b"-").unwrap_or(digits)))
+        .or_else(|| hex(without_opener(digits)))
         .or_else(|| base64(text))
         .or_else(|| base64(letters))?;
     (!written.0.is_empty()).then_some(written)
+}
+
+/// `text`, some of the ways hex is written, less what opens a byte at its end: `0x`, `\x` or as much of it as
+/// there is, its backslashes as many as `ada_tlv::hex::decode` takes, or the `-` before a byte.
+fn without_opener(text: &[u8]) -> &[u8] {
+    let backslashed = text.strip_suffix(b"x").unwrap_or(text);
+    let last = backslashed.iter().rev().take(4);
+    match last.take_while(|&&b| b == b'\\').count() {
+        0 => [&b"0x"[..], b"0X", b"-"]
+            .iter()
+            .find_map(|opener| text.strip_suffix(*opener))
+            .unwrap_or(text),
+        n => &backslashed[..backslashed.len() - n],
+    }
 }
 
 /// What an input holds.

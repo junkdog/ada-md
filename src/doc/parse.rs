@@ -26,7 +26,7 @@ mod inline;
 mod matter;
 mod out;
 mod punct;
-mod scan;
+pub(super) mod scan;
 mod spans;
 #[cfg(test)]
 mod tests;

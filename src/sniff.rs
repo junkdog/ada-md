@@ -1,10 +1,11 @@
-//! What a text holds when its name can't tell: piped stdin, a file with no extension, or a
-//! `.conf`. Only the first few KB are looked at (ADR-30, FEAT-020). Sure signals come first, in a
-//! fixed order (`by_form`): HTML's doctype, a git patch, `git blame`'s lines (typed with the
-//! language of the file they blame, FEAT-026), a mermaid diagram, the first line as bat's syntax
-//! set reads it (a shebang, `<?php`, `<?xml`) where the text bears it out, XML's doctype, JSON,
-//! front matter, the configuration formats whose every line has one shape (`conf`), YAML, `.env`
-//! and the key-value family: all a `.conf` is asked, but for nginx's directives (HL-022). Then a
+//! What a text holds when its name can't tell: piped stdin, a file with no extension, a `.conf` or
+//! `.config`, or a `.inc` that isn't assembly. Only the first few KB are looked at (ADR-30,
+//! FEAT-020). Sure signals come first, in a fixed order (`by_form`): HTML's doctype, a git patch,
+//! `git blame`'s lines (typed with the language of the file they blame, FEAT-026), a mermaid
+//! diagram, the first line as bat's syntax set reads it (a `#!` line by its interpreter, `<?php`,
+//! `<?xml`) where the text bears it out, XML's doctype, JSON, front matter, the configuration
+//! formats whose every line has one shape (`conf`), YAML, `.env` and the key-value family: all a
+//! `.conf` is asked, but for nginx's directives (HL-022). Then a
 //! log. Code and markdown are then told by the weight of their lines' signals (`signals`), the C
 //! family split as a `.h` is. Markdown's own signals and `.gitignore`'s globs are tried last. Text
 //! none of them claims is left to the caller.
@@ -177,8 +178,23 @@ fn first_line(lines: &[&str]) -> Option<&'static str> {
         "Textile" => first.contains("-*-"),
         _ => true,
     };
-    let named = highlight::first_line_language(first).filter(borne_out);
-    named.or_else(|| shebang(first).map(Lang::label))
+    let named = match first.starts_with("#!") {
+        true => script(first),
+        false => highlight::first_line_language(first),
+    };
+    named
+        .filter(borne_out)
+        .or_else(|| shebang(first).map(Lang::label))
+}
+
+/// The language a script's `#!` line names: its interpreter's, by itself, as the set's regexes take
+/// a word of its arguments too (`bash -euo pipefail` for pip's requirements, HL-022); else what the
+/// whole line reads as (`uv run --script`). `None` for a line without a `#!`.
+pub(crate) fn script(first: &str) -> Option<&'static str> {
+    let prog = interpreter(first)?;
+    highlight::first_line_language(&format!("#!/bin/{prog}"))
+        .or_else(|| shebang(first).map(Lang::label))
+        .or_else(|| highlight::first_line_language(first))
 }
 
 /// Whether a text whose first line starts with `FROM` or `ARG`, in any case, is a Dockerfile:
@@ -241,6 +257,17 @@ pub fn sniff_colored(text: &str) -> Option<FileType> {
     read.then(|| sniff(text)).flatten()
 }
 
+/// The program a `#!` line runs, without its directories: `env`'s argument where it runs that.
+fn interpreter(first: &str) -> Option<&str> {
+    let mut words = first.strip_prefix("#!")?.split_whitespace();
+    let prog = words.next()?.rsplit('/').next()?;
+    if prog != "env" {
+        return Some(prog);
+    }
+    let prog = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
+    prog.rsplit('/').next()
+}
+
 /// The language a shebang's interpreter names, for those bat's first lines don't know; bash's for
 /// the tag a zsh function's file starts with for `compinit` (`#compdef git`, `#autoload`).
 fn shebang(first: &str) -> Option<Lang> {
@@ -250,12 +277,7 @@ fn shebang(first: &str) -> Option<Lang> {
     ) {
         return Some(Lang::Bash);
     }
-    let line = first.strip_prefix("#!")?;
-    let mut words = line.split_whitespace();
-    let mut prog = words.next()?.rsplit('/').next()?;
-    if prog == "env" {
-        prog = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
-    }
+    let prog = interpreter(first)?;
     let prog = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     Some(match prog {
         // Gentoo's and Alpine's services, and Bats' tests, are a shell's
@@ -451,14 +473,14 @@ fn blame_language(lines: &[&str]) -> Option<Lang> {
             }
         }
     }
-    let own = |label: &str| match highlight::find_syntax(label) {
-        Some(highlight::Syntax::Own(l)) => Some(l),
-        _ => None,
-    };
+    let own = highlight::own;
     // `Some(None)` for a name that says plain text, markdown, or a language of no lexer's
     let by_name = |path: &str| -> Option<Option<Lang>> {
         let path = Path::new(path);
         let name = path.file_name()?.to_str()?;
+        if let Some(label) = filetype::script_by_text(path, &text) {
+            return Some(own(label));
+        }
         if let Some(l) = filetype::header_by_text(name, &text) {
             return Some(Some(l));
         }
@@ -873,15 +895,91 @@ fn markdown_sure(lines: &[&str]) -> bool {
     sure || title && is_under_a_title(lines)
 }
 
-/// Whether the lines under a `# title` are a note's: a deeper heading, a list's item, a quote, a
-/// line of prose, or no line at all but the title's.
+/// Whether the lines under a `# title` are a note's: [`has_a_note_line`], or no line at all but the
+/// title's.
 fn is_under_a_title(lines: &[&str]) -> bool {
+    let content = lines.iter().filter(|l| !l.trim().is_empty()).count();
+    content == 1 || has_a_note_line(lines)
+}
+
+/// Whether one of `lines` is a note's: a deeper heading, a list's item, a quote, a line of prose.
+fn has_a_note_line(lines: &[&str]) -> bool {
     // not a `*` before a lower-case word: `limits.conf`'s `* soft nofile 1024`
     static SIGN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(#{2,6} \S|> \S|([-+]|\d{1,3}[.)]) +\S|\* +[A-Z`*\[])").unwrap()
     });
-    let content = lines.iter().filter(|l| !l.trim().is_empty()).count();
-    content == 1 || lines.iter().any(|l| SIGN.is_match(l) || is_prose(l))
+    lines.iter().any(|l| SIGN.is_match(l) || is_prose(l))
+}
+
+/// Whether `text`, which [`sniff`] has no type for, may be a note: one of its lines is
+/// ([`has_a_note_line`]), indented as far as markdown's paragraphs may be (Apache's license is, by
+/// three), or it has none yet. A file without an extension is markdown only then (HL-024): `README`
+/// and `LICENSE` have prose, `/etc/services` and `/etc/group` columns.
+pub(crate) fn may_be_a_note(text: &str) -> bool {
+    let unindented = |l| {
+        let rest = str::trim_start_matches(l, ' ');
+        if l.len() - rest.len() < 4 { rest } else { l }
+    };
+    let lines: Vec<&str> = unmarked_sample(text).lines().map(unindented).collect();
+    has_a_note_line(&lines) || lines.iter().all(|l| l.trim().is_empty())
+}
+
+/// The language of a `.inc` by its `text`, where that isn't assembly (HL-022): its first line's, or
+/// one a program includes from, by its lines' signals; a table without any (`0x10, 0x20,`) C's or
+/// C++'s, as a header is. `None` for assembly, and where nothing says. `voted` tells whether a word
+/// of it, or its directory, names an architecture: C++ has such words too (`x0`, `add`), so its
+/// lines have to end as code's do.
+pub(crate) fn sniff_include(text: &str, voted: bool) -> Option<Lang> {
+    let own = |t: FileType| match t {
+        FileType::Text { lang } => highlight::own(lang?),
+        _ => None,
+    };
+    if let Some(lang) = by_first_line(text).and_then(own) {
+        return Some(lang);
+    }
+    let ends = c_ends(text);
+    if voted && ends.is_none_or(|e| e < C_ENDS) {
+        return None;
+    }
+    let lang = sniff(text).and_then(own).filter(|l| {
+        use Lang::*;
+        matches!(l, C | Cpp | ObjC | ObjCpp | Php | Perl | Sql | Bash)
+    });
+    let table = !voted && ends.is_some_and(|e| e > 75);
+    lang.or_else(|| table.then(|| Lang::for_header(text.as_bytes())))
+}
+
+/// The least [`c_ends`] of code that words of an architecture's don't make assembly. Of 610 `.inc`
+/// files, C and C++ with such words have 54 and more (but three tables of macro calls, which have
+/// none and stay assembly), assembly that reads as C at most 5, and Kick Assembler's blocks 26
+/// (HL-022).
+pub(crate) const C_ENDS: usize = 33;
+
+/// How many in a hundred of `text`'s lines end as C's do, with a `;`, a brace or a table's `,`, in
+/// the sniffers' sample. Comments and lines that start as one, or as a directive (`#`), don't count;
+/// `None` without another.
+pub(crate) fn c_ends(text: &str) -> Option<usize> {
+    let (mut lines, mut ended, mut comment) = (0, 0, false);
+    for line in sample(text).lines() {
+        if comment {
+            comment = !line.contains("*/");
+            continue;
+        }
+        let line = line.split("//").next().unwrap_or_default().trim();
+        let line = match line.split_once("/*") {
+            Some((code, rest)) => {
+                comment = !rest.contains("*/");
+                code.trim_end()
+            }
+            None => line,
+        };
+        if line.is_empty() || line.starts_with([';', '#', '*', '@', '|']) {
+            continue;
+        }
+        lines += 1;
+        ended += usize::from(line.ends_with([';', '{', '}', ',']));
+    }
+    (lines > 0).then(|| ended * 100 / lines)
 }
 
 /// Whether `line` is a sentence, or the first line of one: words at the margin, most of letters

@@ -361,6 +361,15 @@ fn a_named_format_reads_what_a_text_writes() {
         "300e310c300a0603550403",
         "300e310c300a06035504030\n",
         "30-0e-31-0c-30-0a-06-03-55-04-03-0",
+        "30-0e-31-0c-30-0a-06-03-55-04-03-",
+        // and inside what opens one (ACT-031)
+        r"300e310c300a0603550403\x",
+        r"300e310c300a0603550403\\",
+        r"\x30\x0e\x31\x0c\x30\x0a\x06\x03\x55\x04\x03\x0",
+        r"\\x30\\x0e\\x31\\x0c\\x30\\x0a\\x06\\x03\\x55\\x04\\x03\\",
+        "0x30,0x0e,0x31,0x0c,0x30,0x0a,0x06,0x03,0x55,0x04,0x03,0x",
+        "0x30 0x0e 0x31 0x0c 0x30 0x0a 0x06 0x03 0x55 0x04 0x03 0x\n",
+        "0X30 0X0E 0X31 0X0C 0X30 0X0A 0X06 0X03 0X55 0X04 0X03 0X0",
         "MA4xDDAKBgNVBAM=",
         "MA4xDDAKBgNVBAM",
     ] {

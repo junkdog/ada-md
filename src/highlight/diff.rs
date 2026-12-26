@@ -59,6 +59,7 @@ mod words;
 use ada_parse::{DiffHeader, Lang, Rule, Run, Span, State};
 
 use super::{LineRuns, Lines, OpenLine, ParseRules, Plain, Resolving, SyntaxTheme, Tint};
+use crate::{filetype, sniff};
 
 /// The most lines a change block's words are compared in, counting from its first line to the
 /// line after it, `\ No newline` lines too.
@@ -221,6 +222,43 @@ enum File {
     Lang(usize),
 }
 
+/// What a file's hunks are asked that its name may have wrong (HL-022).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Nothing,
+    /// A script's `#!` line, in a hunk from its top: a file in no language ada lexes, and one whose
+    /// name only looks like an extension (`env`, `x.cgi`; [`filetype::goes_by_its_script`]).
+    Script,
+    /// Whether a `.inc` ends its lines as C does, in a diff of the C family's files.
+    Include,
+}
+
+impl Asks {
+    /// What the file `path`, `file` by its name, is asked.
+    fn of(path: &str, file: File) -> Asks {
+        match file {
+            File::Plain => return Asks::Script,
+            File::Lang(_) => {}
+            File::Unnamed | File::Include => return Asks::Nothing,
+        }
+        // most names end in a dot and a few letters: only one that may be asked is read as a name
+        let b = path.as_bytes();
+        let ext = match b.iter().rposition(|c| matches!(c, b'.' | b'/')) {
+            Some(i) if b[i] == b'.' => b.len() - i - 1,
+            _ => return Asks::Script,
+        };
+        if ext != 3 {
+            return Asks::Nothing;
+        }
+        let name = path.rsplit('/').next().unwrap_or(path);
+        match () {
+            () if filetype::goes_by_its_script(name) => Asks::Script,
+            () if filetype::is_inc(name) => Asks::Include,
+            () => Asks::Nothing,
+        }
+    }
+}
+
 /// A diff's reading carried from line to line.
 pub(super) struct Diff {
     /// Diff's own rules.
@@ -229,6 +267,8 @@ pub(super) struct Diff {
     langs: Vec<ParseRules>,
     /// The new file's and the old one's ([`Side`]'s order): a rename may change the language.
     files: [File; 2],
+    /// What their hunks' lines may say past their names, the same way.
+    asks: [Asks; 2],
     /// The paths the headers since the last hunk name, the old file's and the new one's, their
     /// languages not looked up yet: a file's headers name it at the first hunk, once.
     named: Option<(Option<String>, Option<String>)>,
@@ -286,6 +326,7 @@ impl Diff {
             diff: ParseRules::cached(Lang::Diff, theme.id),
             langs: Vec::new(),
             files: [File::Unnamed; 2],
+            asks: [Asks::Nothing; 2],
             named: None,
             c_family: None,
             asm: None,
@@ -431,7 +472,7 @@ impl Diff {
         if let Some(hunk) = ada_parse::diff_hunk(line) {
             self.start(theme);
             self.mid_file(line);
-            if self.files.contains(&File::Plain) {
+            if self.asks.contains(&Asks::Script) {
                 self.script(line, (hunk.old, hunk.new), *ahead, theme);
             }
             self.assembly((None, (hunk.old, hunk.new), *ahead), theme);
@@ -1199,6 +1240,7 @@ impl Diff {
         let (old, new) = match header {
             DiffHeader::Diff(path) => {
                 self.files = [File::Unnamed; 2];
+                self.asks = [Asks::Nothing; 2];
                 self.named = path.map(|p| (Some(p.to_owned()), Some(p.to_owned())));
                 return;
             }
@@ -1229,11 +1271,16 @@ impl Diff {
             new.as_deref().or(old.as_deref()),
         );
         let old_file = old.map_or(File::Unnamed, |p| self.language(p, theme));
-        let new_file = match new == old {
-            true => old_file,
-            false => new.map_or(File::Unnamed, |p| self.language(p, theme)),
+        let old_asks = old.map_or(Asks::Nothing, |p| Asks::of(p, old_file));
+        let (new_file, new_asks) = match new {
+            Some(p) if new != old => {
+                let file = self.language(p, theme);
+                (file, Asks::of(p, file))
+            }
+            _ => (old_file, old_asks),
         };
         self.files = [new_file, old_file];
+        self.asks = [new_asks, old_asks];
     }
 
     /// The language of the file at `path`: an index into `langs`, the language's rules added
@@ -1270,15 +1317,15 @@ impl Diff {
     }
 
     /// At the hunk `header` starts, of `counts` lines, a script's language by its `#!` line, where
-    /// its name says none and the hunk is from the file's top (PGR-020); the file's hunks after it
-    /// keep it. Each side by its own first line, by the other's where that's past what a streamed
-    /// print holds, as [`hunk_text`].
+    /// its name says none or only looks like an extension ([`Asks::Script`]) and the hunk is from the
+    /// file's top (PGR-020); the file's hunks after it keep it. Each side by its own first line, by
+    /// the other's where that's past what a streamed print holds, as [`hunk_text`].
     #[cold]
     #[inline(never)]
     fn script(&mut self, header: &str, counts: (u32, u32), ahead: Ahead<'_>, theme: &SyntaxTheme) {
-        let plain = [Side::New, Side::Old]
-            .map(|side| self.files[side as usize] == File::Plain && from_top(header, side));
-        if plain == [false; 2] {
+        let asked = [Side::New, Side::Old]
+            .map(|side| self.asks[side as usize] == Asks::Script && from_top(header, side));
+        if asked == [false; 2] {
             return;
         }
         // each side's first line's language, once it's read: a side with no lines has none
@@ -1301,19 +1348,15 @@ impl Diff {
                 _ => (&[Side::New, Side::Old], line),
             };
             for &side in sides {
-                firsts[side as usize].get_or_insert_with(|| {
-                    let script = text.starts_with("#!");
-                    let lang = script.then(|| super::first_line_language(text))??;
-                    super::own(lang)
-                });
+                firsts[side as usize].get_or_insert_with(|| super::own(sniff::script(text)?));
             }
             if firsts.iter().all(Option::is_some) {
                 break;
             }
         }
-        for (i, plain) in plain.into_iter().enumerate() {
+        for (i, asked) in asked.into_iter().enumerate() {
             let lang = firsts[i].unwrap_or(firsts[1 - i].flatten());
-            if let Some(lang) = lang.filter(|_| plain) {
+            if let Some(lang) = lang.filter(|_| asked) {
                 self.files[i] = File::Lang(self.rules(lang, theme));
             }
         }
@@ -1322,7 +1365,8 @@ impl Diff {
     /// At a hunk's start, an assembly file's architecture by the hunk's lines, its own so far
     /// where they don't say: each hunk starts its lexers afresh, so a hunk's registers decide
     /// it and the hunks after it, read as far as a streamed print holds them (X-180); a `.i`'s
-    /// language, 68k's once a hunk's lines say (X-186).
+    /// language, 68k's once a hunk's lines say (X-186); a `.inc`'s the C family's where the diff
+    /// has named a file of it and a hunk's lines end as its do (HL-022).
     fn assembly(&mut self, hunk: Hunk<'_>, theme: &SyntaxTheme) {
         let mut text = None;
         for side in 0..2 {
@@ -1341,6 +1385,14 @@ impl Diff {
                 continue;
             }
             let text = text.get_or_insert_with(|| hunk_text(hunk));
+            // not by the sniffer, whose regexes cost more than the hunk
+            if self.asks[side] == Asks::Include
+                && let Some(lang) = self.c_family
+                && sniff::c_ends(text).is_some_and(|e| e >= sniff::C_ENDS)
+            {
+                self.files[side] = File::Lang(self.rules(lang, theme));
+                continue;
+            }
             let lang = Lang::for_assembly(text.as_bytes(), was);
             self.asm = Some(lang);
             if lang != was {
@@ -1620,7 +1672,7 @@ fn is_hash(word: &str) -> bool {
 /// and a streamed diff must read as the whole one does.
 fn language(path: &str, c_family: Option<Lang>) -> Option<Lang> {
     let name = path.rsplit('/').next()?;
-    if let Some(alone) = crate::filetype::header_by_text(name, "") {
+    if let Some(alone) = filetype::header_by_text(name, "") {
         let cpp = matches!(c_family, Some(Lang::Cpp | Lang::ObjCpp));
         return Some(match alone {
             Lang::CMakeCHeader | Lang::CMakeCppHeader if cpp => Lang::CMakeCppHeader,

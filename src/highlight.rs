@@ -928,7 +928,7 @@ fn own_of(lang: &str, text: &str) -> Option<Lang> {
 }
 
 /// The lexer of ada's own that highlights a language, if one does (ADR-40).
-fn own(lang: &str) -> Option<Lang> {
+pub(crate) fn own(lang: &str) -> Option<Lang> {
     match find_syntax(lang)? {
         Syntax::Own(lang) => Some(lang),
         Syntax::Named(_) => None,
@@ -3785,6 +3785,44 @@ mod tests {
         ] {
             assert_eq!(past_mark(&read(hunk).line(6)), [], "{hunk}");
         }
+    }
+
+    /// HL-022: a script whose name looks like an extension goes by its `#!` line in a diff too, and a
+    /// `.inc` is the C family's beside a file of it, where its lines end as C's do.
+    #[test]
+    fn a_diffs_names_that_mislead() {
+        let st = SyntaxTheme::new(&Theme::builtin().syntax);
+        let lang = |lang: &str, line: &str| highlight(1, lang, line, &st).line(0);
+        let file = |name: &str, hunk: &str| {
+            format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n{hunk}")
+        };
+        let perl = "my $x = shift; # a";
+        let hunk = format!("@@ -1,2 +1,2 @@\n #!/usr/bin/perl -w\n-1;\n+{perl}\n");
+        let text = file("x.cgi", &hunk);
+        streams_as_whole(&text, &st);
+        let spans = highlight(1, "diff", &text, &st);
+        assert_ne!(lang("perl", perl), lang("ruby", perl));
+        assert_eq!(past_mark(&spans.line(6)), lang("perl", perl));
+        // a hunk that isn't from the top doesn't say
+        let text = file("x.cgi", &format!("@@ -9 +9 @@\n-1;\n+{perl}\n"));
+        let spans = highlight(1, "diff", &text, &st);
+        assert_eq!(past_mark(&spans.line(5)), lang("ruby", perl));
+
+        let code = "  return x0;";
+        let inc = file(
+            "bn.cc.inc",
+            &format!("@@ -9 +9 @@\n-  return 0;\n+{code}\n"),
+        );
+        let cc = file("bn.cc", "@@ -1 +1 @@\n-int a;\n+int b;\n");
+        let text = format!("{cc}{inc}");
+        streams_as_whole(&text, &st);
+        let spans = highlight(1, "diff", &text, &st);
+        assert_eq!(past_mark(&spans.line(11)), lang("cpp", code));
+        assert_ne!(lang("cpp", code), lang("armasm", code));
+        let mov = "    movq %rsp, %rbp";
+        let asm = file("a.inc", &format!("@@ -9 +9 @@\n-    ret\n+{mov}\n"));
+        let spans = highlight(1, "diff", &format!("{cc}{asm}"), &st);
+        assert_eq!(past_mark(&spans.line(11)), lang("x86asm", mov));
     }
 
     /// PGR-020: a piped word diff's lines, which have no marks, read in their file's language, each

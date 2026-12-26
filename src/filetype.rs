@@ -47,13 +47,58 @@ pub(crate) fn assembly_by_text(path: &Path, text: &str) -> Option<ada_parse::Lan
     Some(Lang::for_assembly(text.as_bytes(), dir.unwrap_or(name)))
 }
 
-/// The type of the `.conf` at `path` by its `text`, where neither its name nor its directories
-/// say (HL-022): a configuration format's its lines show ([`sniff::sniff_conf`]), else plain.
-/// `None` for any other name. As bat, a suffix it ignores comes off first (`x.conf.dpkg-dist`).
-pub(crate) fn conf_by_text(path: &Path, text: &str) -> Option<FileType> {
+/// The language of the script at `path` by the `#!` line its `text` starts with, where its name
+/// only looks like an extension (HL-022, [`goes_by_its_script`]): the set names `build` NAnt's and
+/// `env` dotenv's, and a `.cgi` Ruby's. `None` for any other name, or without a `#!` line that
+/// names a language.
+pub(crate) fn script_by_text(path: &Path, text: &str) -> Option<&'static str> {
+    let named = goes_by_its_script(path.file_name()?.to_str()?);
+    (named && text.starts_with("#!"))
+        .then(|| sniff::script(text.lines().next()?))
+        .flatten()
+}
+
+/// Whether a file named `name` is of its `#!` line's language before its name's: one without a
+/// dot, or a `.cgi`.
+pub(crate) fn goes_by_its_script(name: &str) -> bool {
+    (name.rsplit_once('.')).is_none_or(|(_, ext)| ext.eq_ignore_ascii_case("cgi"))
+}
+
+/// The language of the `.inc` at `path` by its `text`, where that isn't assembly
+/// ([`sniff::sniff_include`], HL-022); `None` for assembly, which [`assembly_by_text`] reads, and
+/// for any other name. As bat, a suffix it ignores comes off first.
+fn include_by_text(path: &Path, text: &str) -> Option<ada_parse::Lang> {
     use ada_parse::Lang;
     let mut name = path.file_name()?.to_str()?;
-    while !Lang::is_conf(name) {
+    while !is_inc(name) {
+        name = Lang::strip_ignored_suffix(name)?;
+    }
+    // NASM's preprocessor decides x86's by itself
+    let votes = Lang::assembly_votes(text.as_bytes())?;
+    let by_dir = path.to_str().and_then(Lang::assembly_by_dir);
+    sniff::sniff_include(text, votes != [0; 7] || by_dir.is_some())
+}
+
+/// Whether `name` is a `.inc`'s that bat's set takes for assembly: not a makefile's part
+/// (`Makefile.inc`).
+pub(crate) fn is_inc(name: &str) -> bool {
+    let inc = name.rsplit_once('.');
+    inc.is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("inc"))
+        && ada_parse::Lang::assembly_by_text(name).is_some()
+}
+
+/// The type of the `.conf` or `.config` at `path` by its `text`, where neither its name nor its
+/// directories say (HL-022): a configuration format's its lines show ([`sniff::sniff_conf`]), else
+/// plain. `None` for any other name. As bat, a suffix it ignores comes off first
+/// (`x.conf.dpkg-dist`).
+pub(crate) fn conf_by_text(path: &Path, text: &str) -> Option<FileType> {
+    use ada_parse::Lang;
+    let is_config = |name: &str| {
+        (name.rsplit_once('.'))
+            .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("config"))
+    };
+    let mut name = path.file_name()?.to_str()?;
+    while !Lang::is_conf(name) && !is_config(name) {
         name = Lang::strip_ignored_suffix(name)?;
     }
     if highlight::file_language(&path.with_file_name(name)).is_some() {
@@ -209,17 +254,19 @@ impl FileType {
         FileType::by_path(&path.with_file_name(rest))
     }
 
-    /// What a file holds, by its path and then its contents. Stdin and a file with no extension
-    /// are [sniffed](sniff::sniff); a `.conf` is asked which configuration format it has, where its
-    /// path doesn't say ([`sniff::sniff_conf`]), and a file of an extension no syntax knows goes only
-    /// by its first line. What none of these tells is plain text, kept line for line, but for a file with no extension:
-    /// `README`, `TODO` and the like are read as markdown, as they always were. Colored stdin is
-    /// asked, without its escapes, only what would drop its colors ([`sniff::sniff_colored`],
-    /// PGR-014), and keeps them unless it reads surely as markdown
-    /// (PGR-018) or as a diff whose colors say no more than its marks
-    /// ([`highlight::keeps_own_colors`], FEAT-022). `man`'s
-    /// text struck over itself (bold, underlined) without colors too (PGR-007); `man`'s page,
-    /// in either form, is highlighted as a man page (X-188).
+    /// What a file holds, by its path and then its contents. A script whose name has no dot, or is
+    /// a `.cgi`, goes by its `#!` line before its name (`script_by_text`). Stdin and a file with no
+    /// extension are [sniffed](sniff::sniff); a `.conf` or `.config` is asked which configuration
+    /// format it has, where its path doesn't say ([`sniff::sniff_conf`]), a `.inc` whether it's
+    /// assembly (`sniff::sniff_include`), and a file of an extension no syntax knows goes only by
+    /// its first line. What none of these tells is plain text, kept line for line, but for a file
+    /// with no extension and a line of a note's (`sniff::may_be_a_note`): `README`, `LICENSE` and
+    /// the like are read as markdown, `/etc/services` isn't (HL-024). Colored stdin is asked,
+    /// without its escapes, only what would drop its colors ([`sniff::sniff_colored`], PGR-014),
+    /// and keeps them unless it reads surely as markdown (PGR-018) or as a diff whose colors say no
+    /// more than its marks ([`highlight::keeps_own_colors`], FEAT-022). `man`'s text struck over
+    /// itself (bold, underlined) without colors too (PGR-007); `man`'s page, in either form, is
+    /// highlighted as a man page (X-188).
     pub fn of(path: &Path, text: &str) -> FileType {
         match is_stdin(path) {
             true => Typing::of(path, text).filetype,
@@ -230,8 +277,12 @@ impl FileType {
     /// [`FileType::of`] text that shows as it is.
     fn of_plain(path: &Path, text: &str) -> FileType {
         let name = path.file_name().and_then(|n| n.to_str());
+        if let Some(lang) = script_by_text(path, text) {
+            return FileType::Text { lang: Some(lang) };
+        }
         if let Some(lang) = name
             .and_then(|n| header_by_text(n, text))
+            .or_else(|| include_by_text(path, text))
             .or_else(|| assembly_by_text(path, text))
         {
             return FileType::Text {
@@ -249,7 +300,9 @@ impl FileType {
         };
         match guess {
             Some(t) => t,
-            None if !stdin && path.extension().is_none() => FileType::Markdown,
+            None if !stdin && path.extension().is_none() && sniff::may_be_a_note(text) => {
+                FileType::Markdown
+            }
             None => FileType::Text { lang: None },
         }
     }
@@ -832,6 +885,86 @@ mod tests {
         assert!(FileType::opens_in_ada(Path::new("a.conf")));
         // a file named `conf` is one of no extension
         assert_eq!(by_path("conf"), None);
+        // a `.config` by its text too
+        assert_eq!(
+            of("web.config", "<?xml version=\"1.0\"?>\n<a/>\n"),
+            lang("XML")
+        );
+        assert_eq!(of("site.config", "[a]\nb = /c\n"), lang("INI"));
+        assert_eq!(of("site.config.orig", "a: b\nc:\n  - d\n"), lang("YAML"));
+        assert_eq!(of("a.config", "%% x\n[{kernel, []}].\n"), plain);
+    }
+
+    /// HL-022: a script by its interpreter, whatever its arguments and its name look like.
+    #[test]
+    fn scripts_by_their_interpreter() {
+        let of = |path: &str, text: &str| Some(FileType::of(Path::new(path), text));
+        let bash = lang("Bourne Again Shell (bash)");
+        let strict = "#!/usr/bin/env -S bash -euo pipefail\necho\n";
+        for path in ["-", "run", "build", "env", "sbt", "help"] {
+            assert_eq!(of(path, strict), bash, "{path}");
+        }
+        assert_eq!(of("run", "#!/opt/ls/bin/python3 -u\n"), lang("Python"));
+        // the words after a program no table knows
+        assert_eq!(
+            of("run", "#!/usr/bin/env -S uv run --script\n"),
+            lang("Python")
+        );
+        assert_eq!(of("x.cgi", "#!/usr/bin/perl -w\n"), lang("Perl"));
+        // without a `#!` line, or with one that says nothing, by the name
+        assert_eq!(of("x.cgi", "puts 1\n"), lang("Ruby"));
+        assert_eq!(of("env", "A=b\n"), lang("DotENV"));
+        assert_eq!(of("Makefile", "#!/usr/bin/nope\na: b\n"), lang("Makefile"));
+        // another extension stands
+        assert_eq!(of("x.rs", strict), lang("Rust"));
+    }
+
+    /// HL-022: a `.inc` is assembly unless its text is another language's.
+    #[test]
+    fn includes_by_their_text() {
+        let of = |path: &str, text: &str| Some(FileType::of(Path::new(path), text));
+        let x86 = lang("x86_64 Assembly");
+        let cpp = "namespace bssl {\nstatic int add(const Big *x0, Big *x1) {\n  if (x0 == nullptr) {\n    \
+                   return 0;\n  }\n  std::vector<int> v;\n  return v.size();\n}\n}  // namespace\n";
+        assert_eq!(of("bn.cc.inc", cpp), lang("C++"));
+        assert_eq!(of("bn.cc.inc.orig", cpp), lang("C++"));
+        let table = "0x01, 0x02, 0x03,\n0x04, 0x05, 0x06,\n0x07, 0x08, 0x09,\n";
+        assert_eq!(of("zetas.inc", table), lang("C"));
+        assert_eq!(of("a.inc", "<?php\n$a = 1;\n"), lang("PHP"));
+        // assembly, with C's comments and directives too, and tables of `equ`s, which say nothing
+        assert_eq!(of("a.inc", "%macro f 1\n  mov eax, %1\n%endmacro\n"), x86);
+        assert_eq!(
+            of(
+                "asmmacros.inc",
+                "// Licensed to a foundation.\n#include \"x.h\"\n#define C_FUNC(name) name\n\
+                 .macro LEAF Name\n    stp x29, x30, [sp, #-16]!\n    ldr x0, [x1]\n.endm\n"
+            ),
+            lang("ARM Assembly")
+        );
+        assert_eq!(of("fcntl.inc", "O_RDONLY = $01\nO_WRONLY = $02\n"), x86);
+        assert_eq!(of("Makefile.inc", "a: b\n\tcc -c a.c;\n"), lang("Makefile"));
+    }
+
+    /// HL-024: a file without an extension that nothing claims is a note only where a line of it is.
+    #[test]
+    fn columns_without_an_extension_are_no_note() {
+        let of = |path: &str, text: &str| FileType::of(Path::new(path), text);
+        let plain = FileType::Text { lang: None };
+        let services = "# Full data: /usr/share/iana-etc/port-numbers.iana\n\n\
+                        tcpmux              1/tcp\ntcpmux              1/udp\nrje 5/tcp\n";
+        assert_eq!(of("/etc/services", services), plain);
+        let pam = "#%PAM-1.0\n\nauth       required   pam_faillock.so preauth\n";
+        assert_eq!(of("/etc/pam.d/system-auth", pam), plain);
+        // prose, as far in as a paragraph may be, a list, and a file that is still empty
+        for text in [
+            "Ada is a cat.\n",
+            "\n                     Apache License\n\n   Licensed under the Apache License, Version 2.0\n",
+            "- one\n",
+            "",
+        ] {
+            assert_eq!(of("LICENSE", text), FileType::Markdown, "{text:?}");
+        }
+        assert_eq!(of("x", "    A sentence in a block of code.\n"), plain);
     }
 
     #[test]
