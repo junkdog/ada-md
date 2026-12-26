@@ -33,7 +33,7 @@ use crate::doc::{Embeds, Vault, embed};
 use crate::grid::Grid;
 use crate::images::{self, Probe, Proto, Wire};
 use crate::links::{LocalTarget, Resolved};
-use crate::source::{Action, Derived, Source, Span};
+use crate::source::{Action, Derived, MAX_STEPS, Source, Span};
 use crate::text::{Tail, Text};
 use crate::ui;
 
@@ -294,7 +294,7 @@ impl Field for PathBuf {
 /// A document's source as the path that names it: stdin's is `-` (ADR-53). One made from another
 /// has what makes it before that path, the last step first, each its action and span:
 /// `json:1203:4096+5024:9f86d081884c7d65:"app.log"`, the span's line, first byte, length and hash,
-/// or `json:whole:"app.log"`.
+/// or `json:whole:"app.log"`. More than [`MAX_STEPS`] steps don't read.
 impl Field for Source {
     fn write(&self, key: &str, line: &mut String, _: &mut Vec<u8>) {
         let (mut source, mut steps) = (self, String::new());
@@ -321,6 +321,9 @@ impl Field for Source {
         let mut parts = steps.strip_suffix(':')?.split(':');
         let mut made = Vec::new();
         while let Some(action) = parts.next() {
+            if made.len() == MAX_STEPS {
+                return None;
+            }
             let action = Action::from_name(action)?;
             let span = match parts.next()? {
                 "whole" => Span::Whole,
@@ -430,7 +433,7 @@ impl Field for Vec<Resolved> {
     }
 }
 
-/// One line per image: `image <W>x<H> mtime=<ms|none>` or `failed "<reason>"`.
+/// One line per image: `image <W>x<H> mtime=<n|none>` or `failed "<reason>"`.
 impl Field for Vec<Probe> {
     fn write(&self, key: &str, line: &mut String, blobs: &mut Vec<u8>) {
         let mut text = String::new();
@@ -477,7 +480,7 @@ impl Field for Vec<Probe> {
 }
 
 /// The notes a load read for a note's embeds (OBS-007), each as four lines and its text:
-/// `from "<note>"`, `wiki "<name>"` or `path "<path>"`, `file "<path>"`, `mtime=<ms|none>
+/// `from "<note>"`, `wiki "<name>"` or `path "<path>"`, `file "<path>"`, `mtime=<n|none>
 /// bytes=<n>`, then its `n` bytes and a newline. Left out when there are none, as in recordings
 /// from before.
 impl Field for Embeds {
@@ -1103,6 +1106,17 @@ mod tests {
             let rec = format!("{HEADER}\n+0 doc-failed path={path} error=\"x\"\n");
             assert!(parse(rec.as_bytes()).is_err(), "{path}");
         }
+        // as many steps as the viewer takes, and no more (SEC-005)
+        let made = |n: usize| {
+            let steps = "json:whole:".repeat(n);
+            let rec = format!("{HEADER}\n+0 doc-failed path={steps}\"a\" error=\"x\"\n");
+            parse(rec.as_bytes())
+        };
+        let Msg::DocFailed { path, .. } = &made(MAX_STEPS).unwrap()[0].msg else {
+            panic!("another message");
+        };
+        assert_eq!(path.steps(), MAX_STEPS);
+        assert!(made(MAX_STEPS + 1).is_err());
     }
 
     fn every_message() -> Vec<Msg> {

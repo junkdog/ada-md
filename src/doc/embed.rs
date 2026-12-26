@@ -42,7 +42,7 @@ pub struct Note {
     pub from: PathBuf,
     pub target: LocalTarget,
     pub path: PathBuf,
-    /// Milliseconds since the epoch, when known: live reload watches it.
+    /// The file's [`mtime_of`](crate::images::mtime_of), when known: live reload watches it.
     pub mtime: Option<u64>,
     pub text: Text,
 }

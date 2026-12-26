@@ -18,6 +18,11 @@ use crate::{encoded, git, hexview, json, stdin};
 /// code that takes a path.
 const STDIN: &str = "-";
 
+/// How many times over a document may be made from another. What makes, names and drops a source
+/// goes a call deeper for each, so a recording that says a great many would overflow the stack
+/// (SEC-005); nobody comes near it by hand.
+pub const MAX_STEPS: usize = 64;
+
 /// What a document is read from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
@@ -236,6 +241,11 @@ impl Source {
         (source, line)
     }
 
+    /// How many times over it's made from another document: at most [`MAX_STEPS`].
+    pub fn steps(&self) -> usize {
+        std::iter::successors(self.derived(), |d| d.from.derived()).count()
+    }
+
     /// The path the code that takes one reads: the file's, or `-` for stdin, whose links resolve
     /// from the working directory and whose type is sniffed. One made from a file has the file's, and
     /// one made from stdin an empty one: its text isn't a pipe's, with escapes to drop.
@@ -342,6 +352,7 @@ mod tests {
         let second = Source::Derived(Arc::new(second));
         assert_eq!(second.origin(), (&"logs/app.log".into(), Some(2)));
         assert_eq!(second.name(), "JSON · JSON · app.log:2:2");
+        assert_eq!((second.steps(), Source::Stdin.steps()), (2, 0));
     }
 
     #[test]

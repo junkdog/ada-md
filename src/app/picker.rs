@@ -21,7 +21,7 @@ use crate::filetype::FileType;
 use crate::git;
 use crate::json::{self, Found};
 use crate::select::{self, cut_copy};
-use crate::source::{Action, Derived, Source, Span};
+use crate::source::{Action, Derived, MAX_STEPS, Source, Span};
 use crate::stdin::Strip;
 
 /// The most text a key press looks for targets in: a longer line is left out.
@@ -1080,6 +1080,11 @@ impl State {
                 self.status = Some("still reading the document".into());
                 return Vec::new();
             }
+            // a recording of it wouldn't read
+            if source.steps() > MAX_STEPS {
+                self.status = Some("made from too many documents in turn".into());
+                return Vec::new();
+            }
             self.status = None;
             return self.view_derived(source);
         }
@@ -1249,6 +1254,28 @@ mod tests {
     const LOG: &str = "12:00 INFO [main] started\n\
         12:01 INFO [main] got {\"id\":7,\"tags\":[\"a\",\"b\"]} in 3 ms\n\
         12:02 INFO [main] body=\"{\\\"ok\\\":true}\" [1]\n";
+
+    /// SEC-005: a view of a view ends where a recording of it still reads.
+    #[test]
+    fn views_of_views_come_to_an_end() {
+        let mut state = loaded("a.log", LOG, 80, 12);
+        let mut open_at = |steps: usize| {
+            let source = (0..steps).fold(Source::of("a.log"), |from, _| {
+                let (span, action) = (Span::Whole, Action::Json);
+                Source::Derived(Arc::new(Derived { from, span, action }))
+            });
+            state.doc.as_mut().unwrap().source = source;
+            update(&mut state, Msg::PickOpen);
+            typed(&mut state, "a");
+            let cmds = act(&mut state, "view");
+            state.nav = None;
+            let loads = cmds.iter().any(|c| matches!(c, Cmd::LoadDoc { .. }));
+            (loads, state.status.take())
+        };
+        assert_eq!(open_at(MAX_STEPS - 1), (true, None));
+        let why = "made from too many documents in turn".to_owned();
+        assert_eq!(open_at(MAX_STEPS), (false, Some(why)));
+    }
 
     #[test]
     fn a_log_lines_json_is_viewed_and_back() {

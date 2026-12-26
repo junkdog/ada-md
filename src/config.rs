@@ -6,10 +6,11 @@
 //! into it, changing only the values ([`save`]).
 
 use std::fmt::Write as _;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::process;
 
 use toml::de::DeTable;
 
@@ -509,12 +510,68 @@ pub fn read(path: &Path) -> io::Result<String> {
     }
 }
 
-/// Write the config file, and the directory it goes in when that's missing.
+/// Write the config file, and the directory it goes in when that's missing. A file that's there is
+/// replaced whole or stays as it is, on a full disk too (FEAT-045): the text goes to a new file
+/// beside it, which is renamed over it.
 pub fn write(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    fs::write(path, text)
+    // the rename asks only the directory, so ask the file: a read-only one stays as it is
+    match File::options().write(true).open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return fs::write(path, text),
+        file => drop(file?),
+    }
+    // a symlink stays one: the file it leads to is replaced
+    let real = fs::canonicalize(path)?;
+    let mut new = real.clone().into_os_string();
+    new.push(format!(".{}.tmp", process::id()));
+    let new = PathBuf::from(new);
+    let replaced = replace(&real, &new, text);
+    if !matches!(replaced, Ok(true)) {
+        let _ = fs::remove_file(&new);
+    }
+    match replaced? {
+        true => Ok(()),
+        // its directory may not be written to, or the file is a mount of its own
+        false => fs::write(&real, text),
+    }
+}
+
+/// Write `text` to the file `new`, made like the one at `path`, and rename it over that one. False
+/// when it can't be done here, though the disk has room; an error when the text can't be written.
+fn replace(path: &Path, new: &Path, text: &str) -> io::Result<bool> {
+    let mut file = match made_like(path, new) {
+        Ok(file) => file,
+        Err(e) if matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => {
+            return Err(e);
+        }
+        Err(_) => return Ok(false),
+    };
+    file.write_all(text.as_bytes())?;
+    // the text on the disk before the name, so a crash leaves the old file or the new one
+    file.sync_all()?;
+    drop(file);
+    Ok(fs::rename(new, path).is_ok())
+}
+
+/// Create the file `new`, with the owner and permissions of the one at `path`.
+fn made_like(path: &Path, new: &Path) -> io::Result<File> {
+    let file = File::create(new)?;
+    let old = fs::metadata(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, fchown};
+
+        let made = file.metadata()?;
+        if (made.uid(), made.gid()) != (old.uid(), old.gid()) {
+            fchown(&file, Some(old.uid()), Some(old.gid()))?;
+        }
+    }
+    if file.metadata()?.permissions() != old.permissions() {
+        file.set_permissions(old.permissions())?;
+    }
+    Ok(file)
 }
 
 /// The options `S` saves, in the order its box lists them, a table's as `table.key`. `copy_on`,
@@ -1276,6 +1333,48 @@ quit = \"x\"
         assert_eq!(read(&path).unwrap(), default_text());
         write(&path, "max_width = 1\n").unwrap();
         assert_eq!(read(&path).unwrap(), "max_width = 1\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// FEAT-045: a save replaces the file whole, and leaves what's around it as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_the_files_mode_and_its_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = std::env::temp_dir().join(format!("ada-config-save-{}", process::id()));
+        let (kept, ada) = (dir.join("dotfiles"), dir.join("ada"));
+        fs::create_dir_all(&kept).unwrap();
+        fs::create_dir_all(&ada).unwrap();
+        let (real, link) = (kept.join("ada.toml"), ada.join("config.toml"));
+        fs::write(&real, "max_width = 1\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(&real, &link).unwrap();
+        // the file replaced isn't written to: whoever has it open still reads all of it
+        let old = File::open(&real).unwrap();
+
+        write(&link, "max_width = 2\n").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "max_width = 2\n");
+        assert_eq!(io::read_to_string(old).unwrap(), "max_width = 1\n");
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+
+        // where no file can be made beside it, it's written in place
+        let taken = kept.join(format!("ada.toml.{}.tmp", process::id()));
+        fs::create_dir(&taken).unwrap();
+        write(&link, "max_width = 3\n").unwrap();
+        assert_eq!(fs::read_to_string(&real).unwrap(), "max_width = 3\n");
+        fs::remove_dir(&taken).unwrap();
+
+        // a read-only one isn't replaced (root may write to it all the same)
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o440)).unwrap();
+        if File::options().write(true).open(&real).is_err() {
+            assert!(write(&link, "max_width = 4\n").is_err());
+            assert_eq!(fs::read_to_string(&real).unwrap(), "max_width = 3\n");
+        }
+        let left = |dir: &Path| fs::read_dir(dir).unwrap().count();
+        assert_eq!((left(&kept), left(&ada)), (1, 1));
         fs::remove_dir_all(&dir).unwrap();
     }
 

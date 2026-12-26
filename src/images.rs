@@ -322,8 +322,7 @@ pub fn winsize_cell() -> Option<Size> {
 /// What reading an image's header found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Probe {
-    /// The size in pixels, upright (EXIF orientation applied), and the file's mtime in
-    /// milliseconds since the epoch.
+    /// The size in pixels, upright (EXIF orientation applied), and the file's [`mtime_of`].
     Image {
         w: u32,
         h: u32,
@@ -334,12 +333,10 @@ pub enum Probe {
 
 /// Read an image's header: cheap, as nothing is decoded.
 pub fn probe(path: &Path) -> Probe {
+    // the time first: a file written meanwhile has a newer one at the next probe
+    let mtime = mtime_of(path);
     match reader(path).and_then(header) {
-        Ok((w, h)) => Probe::Image {
-            w,
-            h,
-            mtime: mtime_of(path),
-        },
+        Ok((w, h)) => Probe::Image { w, h, mtime },
         Err(e) => Probe::Failed(e),
     }
 }
@@ -370,11 +367,17 @@ fn header<R: BufRead + Seek>(reader: ImageReader<R>) -> Result<(u32, u32), Strin
     Ok(if turned { (h, w) } else { (w, h) })
 }
 
-/// A file's modification time in milliseconds since the epoch.
+/// A file's modification time, to the nanosecond, with its size mixed in: a number that says
+/// whether the file was written since, and nothing else (RLD-013). The size tells writes apart
+/// where the filesystem's clock doesn't: it may tick every few milliseconds, or every second or two.
 pub fn mtime_of(path: &Path) -> Option<u64> {
-    let modified = fs::metadata(path).and_then(|m| m.modified()).ok()?;
-    let since = modified.duration_since(UNIX_EPOCH).ok()?;
-    Some(since.as_millis() as u64)
+    // odd, so that two sizes never come to the same
+    const SPREAD: u64 = 0x9e37_79b9_7f4a_7c15;
+    let meta = fs::metadata(path).ok()?;
+    let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let mixed = (since.as_nanos() as u64).wrapping_add(meta.len().wrapping_mul(SPREAD));
+    // a recording's integers are `i64`s
+    Some(mixed & i64::MAX as u64)
 }
 
 fn reader(path: &Path) -> Result<ImageReader<std::io::BufReader<fs::File>>, String> {
@@ -991,6 +994,8 @@ fn erase(out: &mut Vec<u8>, cols: u16, rows: u16) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::grid::Screen;
 
@@ -1234,6 +1239,27 @@ pub(crate) mod tests {
         // never less than a cell
         assert_eq!(fit((1, 1), cell, roomy), Size::new(1, 1));
         assert_eq!(fit((5000, 5000), cell, Size::new(0, 0)), Size::new(1, 1));
+    }
+
+    /// RLD-013: a write within the last one's millisecond shows, and so does one at the same time
+    /// that changes the size; a file as it was doesn't.
+    #[test]
+    fn an_mtime_tells_writes_apart() {
+        let path = std::env::temp_dir().join(format!("ada-mtime-{}", std::process::id()));
+        let of = |text: &str, micros: u64| {
+            fs::write(&path, text).unwrap();
+            let time = UNIX_EPOCH + Duration::from_micros(1_760_535_362_123_000 + micros);
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(time).unwrap();
+            mtime_of(&path).unwrap()
+        };
+        let first = of("a", 100);
+        assert_eq!(of("b", 100), first);
+        assert_ne!(of("b", 200), first);
+        assert_ne!(of("ab", 100), first);
+        assert!(i64::try_from(first).is_ok(), "a recording holds it");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(mtime_of(&path), None);
     }
 
     #[test]

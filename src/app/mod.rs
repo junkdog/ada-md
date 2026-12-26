@@ -349,7 +349,7 @@ pub enum Msg {
     EditorExited {
         status: i32,
     },
-    /// The watched file's modification time changed (ADR-26).
+    /// The watched file's modification time or its size changed (ADR-26, RLD-013).
     FileChanged {
         path: PathBuf,
         mtime: Option<u64>,
@@ -704,6 +704,7 @@ pub struct Document {
     pub filetype: FileType,
     /// How it was read, if markdown (ADR-45).
     pub dialect: Dialect,
+    /// The file's [`mtime_of`](crate::images::mtime_of) when it was read.
     pub mtime: Option<u64>,
     /// The text as read, which grows in place as a growing input is followed (FEAT-027).
     pub text: Text,

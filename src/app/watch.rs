@@ -190,7 +190,7 @@ impl Wait {
 }
 
 /// Start the polling thread: once it has files, it `stat`s them every second and posts
-/// `FileChanged` when one's modification time moves. Without any, it sleeps in `recv()`.
+/// `FileChanged` when one's [`mtime_of`] changes. Without any, it sleeps in `recv()`.
 fn spawn_poll(tx: Sender<Msg>) -> Sender<Files> {
     let (files, rx) = mpsc::channel::<Files>();
     thread::spawn(move || {
@@ -216,8 +216,8 @@ fn spawn_poll(tx: Sender<Msg>) -> Sender<Files> {
     files
 }
 
-/// Post `FileChanged` when `path`'s modification time is no longer `known`. False when the
-/// app is gone.
+/// Post `FileChanged` when `path`'s [`mtime_of`] is no longer `known`. False when the app is
+/// gone.
 fn post_if_changed(path: &Path, known: &mut Option<u64>, tx: &Sender<Msg>) -> bool {
     // a file being replaced may be missing for a moment
     let Some(mtime) = mtime_of(path) else {
@@ -1009,9 +1009,19 @@ mod tests {
         // nothing happened yet
         assert_eq!(next(&rx, Duration::from_millis(200)), None);
 
-        // written in place, like `>`; the time may need to move past the last one's millisecond
+        // written in place, like `>`; the time may need to move past the clock's last tick
         thread::sleep(Duration::from_millis(5));
         fs::write(&path, "b").unwrap();
+        assert_eq!(next(&rx, soon), Some(changed(&path)));
+
+        // replaced within the same tick: at the same time, but not of the same size (RLD-013)
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let tick = dir.join(".tick");
+        fs::write(&tick, "bb").unwrap();
+        let file = fs::File::options().write(true).open(&tick).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        fs::rename(&tick, &path).unwrap();
         assert_eq!(next(&rx, soon), Some(changed(&path)));
 
         // a new file renamed over it, as editors save
