@@ -116,10 +116,12 @@ LANGS=(
   graphql 1125 2
   # X-211: Batch File, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-21)
   batch 1874 2
-  # X-243: AWK, and the shell it's a guest of, with two of the shell's hosts, from their cmins after a 300 s smoke each and
-  # 900 s more on AWK and bash (2026-12-26): bash's 19,007 edges, Makefile's 9,338 and Nix's 37,574, by those outside their
-  # guests' modules (AWK's; the shell's and AWK's; the shell's, AWK's and Nix's other languages')
-  awk 2396 2                 bash 17564 24              makefile 3239 17           nix 8035 98
+  # X-243: AWK, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-26)
+  awk 2396 2
+  # X-244: jq, and the shell it's a guest of, with two of the shell's hosts, from their cmins after a 300 s smoke each and
+  # 900 s more on jq and bash (2026-12-26): bash's 21,094 edges, Makefile's 10,119 and Nix's 38,479, by those outside their
+  # guests' modules (AWK's and jq's; the shell's, AWK's and jq's; the shell's, AWK's, jq's and Nix's other languages')
+  jq 2611 2                  bash 18463 28              makefile 3311 20           nix 8057 106
 )
 typeset -A weight pass
 for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done
