@@ -50,7 +50,8 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("ada: {e}");
+            // not `eprintln!`, which panics when stderr is a terminal that's gone (FEAT-043)
+            let _ = writeln!(io::stderr(), "ada: {e}");
             ExitCode::from(2)
         }
     }

@@ -63,7 +63,7 @@ use nav::{Entry, Nav};
 pub use nav::{LinkState, READING};
 pub use picker::{Choice, Menu, Picker, Picking, Target};
 pub use run::{PAD_BELOW, arenas, one_arena, padded_top, run_tui};
-pub(crate) use run::{draw_frame, init_terminal, restore_terminal};
+pub(crate) use run::{draw_frame, init_terminal, restore_terminal, wait_for_key};
 pub use save::Saving;
 use settings::{Change, ConfigUse};
 pub use settings::{Hit, MIN_WIDTH, NextStart, Row, SettingsPopup, Value};

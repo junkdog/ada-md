@@ -3,18 +3,23 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
+use std::fmt::Display;
 use std::io::{self, Write};
 use std::mem;
+#[cfg(unix)]
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use std::{env, thread};
 
 use crate::geom::{Rect, Size as Cells};
 use crate::style::Kind;
 use crossterm::cursor::Show;
-use crossterm::event::{self, Event};
+use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
@@ -76,9 +81,11 @@ fn screen_size() -> io::Result<(u16, u16)> {
     terminal::size()
 }
 
-/// Take the terminal: a panic hook that gives it back, raw mode and the alternate screen, as
-/// ratatui's `try_init` took it.
-pub(crate) fn init_terminal() -> io::Result<Term> {
+/// Whether ada has the terminal, from [`take`] to [`restore_terminal`].
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// Take the terminal for the first time: a panic hook that gives it back, then [`take`].
+pub(crate) fn init_terminal(mouse: bool) -> io::Result<Term> {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // a panic `guard::catch` handles leaves the terminal as it is
@@ -88,24 +95,90 @@ pub(crate) fn init_terminal() -> io::Result<Term> {
         restore_terminal();
         hook(info);
     }));
+    take(mouse)
+}
+
+/// Raw mode, the alternate screen, the keys, and the mouse when `mouse` says so. An error on the
+/// way gives back what was taken (FEAT-042).
+fn take(mouse: bool) -> io::Result<Term> {
     enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen)?;
-    key_protocol(true)?;
-    new_screen()
+    TAKEN.store(true, Ordering::Relaxed);
+    let taken = execute!(io::stdout(), EnterAlternateScreen)
+        .and_then(|()| key_protocol(true))
+        .and_then(|()| if mouse { capture_mouse(true) } else { Ok(()) })
+        .and_then(|()| new_screen());
+    if taken.is_err() {
+        restore_terminal();
+    }
+    taken
 }
 
 /// Give the terminal back as it was: raw mode off first (it does more than the screen), the keys
 /// as the alternate screen had them before ada, the main screen, the mouse, and the cursor every
-/// frame hid.
+/// frame hid. Each is tried even when one before it failed. Nothing when ada hasn't the terminal:
+/// a second pop of the keys would take the main screen's.
 pub(crate) fn restore_terminal() {
-    let restored = disable_raw_mode()
-        .and_then(|()| key_protocol(false))
-        .and_then(|()| execute!(io::stdout(), LeaveAlternateScreen));
-    if let Err(e) = restored {
-        eprintln!("Failed to restore terminal: {e}");
+    if !TAKEN.swap(false, Ordering::Relaxed) {
+        return;
     }
-    let _ = capture_mouse(false);
-    let _ = execute!(io::stdout(), Show);
+    let steps = [
+        disable_raw_mode(),
+        key_protocol(false),
+        execute!(io::stdout(), LeaveAlternateScreen),
+        capture_mouse(false),
+        execute!(io::stdout(), Show),
+    ];
+    if let Some(e) = steps.into_iter().find_map(Result::err) {
+        // not `eprintln!`, which panics when stderr is a terminal that's gone (FEAT-043)
+        let _ = writeln!(io::stderr(), "Failed to restore terminal: {e}");
+    }
+}
+
+/// Call `gone` once `tty` is hung up: its window closed, its connection or its tmux server ended
+/// (FEAT-043). SIGHUP ends ada then as a rule, but not where it's ignored, nor where the session's
+/// leader takes it and passes it to no one; and crossterm takes the end of the input for nothing
+/// read yet, and polls again for good. A thread asleep in `poll(2)`, asked for no event, which
+/// tells of a hangup alone; it ends where the terminal can't be polled.
+#[cfg(unix)]
+fn on_hangup(tty: impl AsFd + Send + 'static, gone: impl FnOnce() + Send + 'static) {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use rustix::io::Errno;
+
+    // without the thread ada works as well, but for this
+    let _ = thread::Builder::new().spawn(move || {
+        loop {
+            let mut fds = [PollFd::new(&tty, PollFlags::empty())];
+            match poll(&mut fds, None) {
+                Err(Errno::INTR) => {}
+                Ok(_) if fds[0].revents().contains(PollFlags::HUP) => return gone(),
+                _ => return,
+            }
+        }
+    });
+}
+
+/// Windows ends a console's programs with it.
+#[cfg(not(unix))]
+fn on_hangup<T>(_: T, _: impl FnOnce() + Send + 'static) {}
+
+/// Wait until a key is pressed, or no more can be: the terminal is gone, or can't be read.
+pub(crate) fn wait_for_key() {
+    let (tx, rx) = mpsc::channel();
+    let gone = tx.clone();
+    on_hangup(io::stdout(), move || {
+        let _ = gone.send(());
+    });
+    thread::spawn(move || {
+        loop {
+            match event::read() {
+                Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(());
+    });
+    let _ = rx.recv();
 }
 
 /// Capture the mouse, or give it back to the terminal: presses, releases and drags, in SGR's
@@ -182,10 +255,7 @@ pub fn run_tui(
     mut effects: Effects,
     mut recorder: Option<Recorder>,
 ) -> Result<(), String> {
-    let mut terminal = init_terminal().map_err(|e| format!("terminal: {e}"))?;
-    if state.mouse {
-        capture_mouse(true).map_err(|e| format!("terminal: {e}"))?;
-    }
+    let mut terminal = init_terminal(state.mouse).map_err(|e| format!("terminal: {e}"))?;
     let result = event_loop(
         &mut terminal,
         &mut state,
@@ -325,6 +395,7 @@ fn event_loop(
     // the input thread starts once the first frame is out, which nothing typed before could change
     // (INIT-006)
     let mut input = Some((tx, resumed));
+    let lost = Lost::default();
 
     // a document is read and laid out to its first frame, which is drawn before the rest (LAY-014,
     // PAR-027)
@@ -416,6 +487,9 @@ fn event_loop(
         if mem::take(&mut saving) {
             let _ = resume.send(Reply::Opened(state.save.is_some()));
         }
+        if let Some(why) = lost.get() {
+            return Err(why.clone());
+        }
         if state.quit {
             return Ok(());
         }
@@ -424,7 +498,10 @@ fn event_loop(
         }
         if let Some((tx, resumed)) = input.take() {
             let keys = state.config.keys.clone();
-            spawn_input(tx, keys, resumed, size, plan.map(|p| (p, deadline)));
+            let (gone, why) = (tx.clone(), Arc::clone(&lost));
+            on_hangup(io::stdout(), move || lose(&why, "hung up", &gone));
+            let images = plan.map(|p| (p, deadline));
+            spawn_input(tx, keys, resumed, size, images, Arc::clone(&lost));
         }
         for cmd in waiting.drain(..) {
             queue.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
@@ -649,13 +726,9 @@ fn edit(terminal: &mut Term, file: &Path, line: u32, mouse: bool) -> Result<Opti
 /// mouse when `mouse` says so, and a new screen, whose blank last frame makes the next draw paint
 /// every cell.
 fn take_back(mouse: bool) -> io::Result<Term> {
-    enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen, Clear(ClearType::All))?;
-    key_protocol(true)?;
-    if mouse {
-        capture_mouse(true)?;
-    }
-    new_screen()
+    let terminal = take(mouse)?;
+    execute!(io::stdout(), Clear(ClearType::All))?;
+    Ok(terminal)
 }
 
 /// `C-z`: give the terminal back and stop with the rest of the process group, as the tty would
@@ -717,15 +790,27 @@ enum Reply {
     Picking(Picking),
 }
 
+/// Why no key can come any more, once none can: ada ends with it as its error.
+type Lost = Arc<OnceLock<String>>;
+
+/// Set `lost` and wake the main loop, which looks there after every message: `Quit` alone may only
+/// close what is open.
+fn lose(lost: &Lost, why: impl Display, tx: &Sender<Msg>) {
+    let _ = lost.set(format!("terminal: {why}"));
+    let _ = tx.send(Msg::Quit);
+}
+
 /// Read the terminal's events into messages: first, when images are on, its answer to the image
 /// probe, by [`ask_terminal`] and until `deadline`; then crossterm's events. crossterm doesn't
-/// listen for resizes until it reads, so one since the terminal had `size` is sent before.
+/// listen for resizes until it reads, so one since the terminal had `size` is sent before. Where
+/// they can't be read, `lost` says why, and ada ends.
 fn spawn_input(
     tx: Sender<Msg>,
     keys: Bindings,
     resume: Receiver<Reply>,
     size: Size,
     images: Option<(images::Plan, Instant)>,
+    lost: Lost,
 ) {
     thread::spawn(move || {
         let mut keymap = Keymap::new(keys);
@@ -750,7 +835,7 @@ fn spawn_input(
                     size: Size { w, h },
                 }),
                 Ok(_) => None,
-                Err(_) => return,
+                Err(e) => return lose(&lost, e, &tx),
             };
             if let Some(msg) = msg
                 && !send(msg, &tx, &resume, &mut keymap)

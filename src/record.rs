@@ -26,7 +26,6 @@ use anpa::core::{ParserExtNoState, StrParser};
 use anpa::number::integer;
 use anpa::parsers::{empty, item, item_if, item_while, skip};
 use anpa::{or, tuplify};
-use crossterm::event::{self, Event, KeyEventKind};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{self, Computed, Cursor, Dir, Effects, Msg, ScrollBy, Size, State};
@@ -998,7 +997,7 @@ fn replay_terminal(
     effects: &mut Effects,
     opts: ReplayOptions,
 ) -> Result<(), String> {
-    let mut terminal = app::init_terminal().map_err(|e| format!("terminal: {e}"))?;
+    let mut terminal = app::init_terminal(false).map_err(|e| format!("terminal: {e}"))?;
     let here = opts.live.then(|| images::detect(state.config.images));
     let start = Instant::now();
     let mut result = Ok(());
@@ -1027,7 +1026,7 @@ fn replay_terminal(
     }
     if opts.fast && result.is_ok() {
         // over before it could be watched: the last frame stays until a key
-        while !matches!(event::read(), Ok(Event::Key(k)) if k.kind == KeyEventKind::Press) {}
+        app::wait_for_key();
     }
     app::restore_terminal();
     result
