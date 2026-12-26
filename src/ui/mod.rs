@@ -65,6 +65,7 @@ pub fn view(state: &State, buf: &mut Grid) {
             theme: &state.theme,
             layout,
             highlights: &state.highlights,
+            lexer: state.lexer.as_ref(),
             code_x: state.code_x,
             links: &doc.links,
         };

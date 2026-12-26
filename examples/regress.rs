@@ -656,17 +656,24 @@ fn logs(b: &mut Bench) {
             Viewer::new().load("a.log", &text);
         },
     );
-    b.cell(
-        "log, 2 MB: highlight",
-        &mut Vec::new(),
-        |jobs| {
-            *jobs = jobs_of("a.log", &text);
-        },
-        |jobs| {
-            jobs.drain(..).for_each(run);
-        },
-    );
+    // its lines are lexed as they're painted, and the worker isn't asked (HL-014)
+    let mut cmds = Viewer::new().load("a.log", &text);
+    cmds.retain(|c| matches!(c, Cmd::Highlight(_)));
+    assert!(cmds.is_empty(), "a log is lexed whole");
     let v = &mut Viewer::on("a.log", &text);
+    // to lines not shown before, which are lexed for the frame, and to one such
+    let mut from = 0;
+    let mut elsewhere = |v: &mut Viewer| {
+        v.middle();
+        from += 200;
+        v.key(scroll(from));
+    };
+    b.cell("log, 2 MB: a page down", v, &mut elsewhere, |v| {
+        v.key(scroll(39));
+    });
+    b.cell("log, 2 MB: a line down", v, &mut elsewhere, |v| {
+        v.key(scroll(1));
+    });
     let searching = |v: &mut Viewer| {
         v.middle();
         v.key(Msg::SearchOpen);

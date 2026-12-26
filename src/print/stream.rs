@@ -327,6 +327,7 @@ impl Paint<'_> {
             theme: self.theme,
             layout: &layout,
             highlights: &highlights,
+            lexer: None,
             code_x: 0,
             links: &[],
         };
@@ -355,7 +356,7 @@ impl Stream {
 
     fn write(self, theme: &Theme, params: LayoutParams, w: &mut impl Write) -> io::Result<()> {
         let syntax = SyntaxTheme::new(&theme.syntax);
-        let lexer = Lexer::new(self.lang, &syntax);
+        let lexer = Lexer::new(self.lang);
         let params = FileType::Text { lang: self.lang }.params(params);
         let paint = Paint {
             theme,
@@ -1029,7 +1030,18 @@ mod tests {
             LineNumbers::Code,
             SMALL,
         );
-        let syntax = SyntaxTheme::new(&Theme::builtin().syntax);
-        assert!(matches!(Lexer::new(Some("Erlang"), &syntax), Lexer::Plain));
+        assert!(matches!(Lexer::new(Some("Erlang")), Lexer::Plain));
+    }
+
+    /// HL-025: a crontab's and an SSH config's kinds are bash's too, which weren't resolved, and
+    /// one long enough to stream printed plain.
+    #[test]
+    fn configs_with_the_shells_kinds_stream_in_color() {
+        let cron = "# note\n*/5 * * * * root test -f \"$HOME/x\" && true\n";
+        let ssh = "Host box\n  Port 22\n  ProxyCommand ssh -W \"%h\" $USER\n";
+        for (lang, text) in [("crontab", cron), ("ssh_config", ssh), ("sshd_config", ssh)] {
+            let text = text.repeat(20);
+            same_at(text.as_bytes(), Some(lang), 80, LineNumbers::Code, SMALL);
+        }
     }
 }

@@ -35,7 +35,7 @@ use crate::doc::{
 };
 use crate::filetype::{FileType, Typing};
 use crate::git::{self, LineMarks};
-use crate::highlight::{self, CodeSpans, Epoch, Grown, Highlights, Job, SyntaxTheme};
+use crate::highlight::{self, CodeSpans, Epoch, Grown, Highlights, Job, LineLexer, SyntaxTheme};
 use crate::images::{self, Encoded, Graphics, ImageCache, ImageKey, ImageMode, Probe, Proto, Wire};
 use crate::layout::{
     self, ImageFit, Layout, LayoutParams, LineNumbers, Measure, PropertiesMode, RowKind, TableMode,
@@ -1412,6 +1412,10 @@ pub struct State {
     /// The shared horizontal offset of code blocks in no-wrap mode (ADR-20).
     pub code_x: u16,
     pub highlights: Highlights,
+    /// What lexes the lines of `doc` as they're painted, when it's a whole file whose lines are
+    /// lexed each by itself, a log (HL-014): the worker isn't asked for its highlighting, and
+    /// `highlights` has none. Made anew with the document and the `[syntax]` rules.
+    pub lexer: Option<LineLexer>,
     /// The theme's `[syntax]` table, for the highlighter.
     syntax: Arc<SyntaxTheme>,
     pub status: Option<String>,
@@ -1517,6 +1521,7 @@ impl State {
             config,
             code_x: 0,
             highlights: Highlights::default(),
+            lexer: None,
             syntax,
             status: None,
             quit: false,
@@ -2123,8 +2128,10 @@ impl State {
     }
 
     /// Jobs for every block not highlighted yet: the visible ones first, at the front of the
-    /// worker's queue. Jobs for another document or theme are dropped.
+    /// worker's queue. Jobs for another document or theme are dropped. None for a file whose lines
+    /// are lexed as they're painted ([`State::lexer`]), here on told from the document.
     fn highlight_all(&mut self) -> Vec<Cmd> {
+        self.lexer = (self.doc.as_ref()).and_then(|d| LineLexer::of(&d.doc, &self.syntax));
         let Some(doc) = &self.doc else {
             return Vec::new();
         };
@@ -2150,7 +2157,7 @@ impl State {
     /// Jobs for the blocks of `order` not highlighted or asked for yet, in its order; each
     /// block's flag says whether it's urgent.
     fn highlight_jobs(&mut self, order: impl Iterator<Item = (CodeId, bool)>) -> Vec<Cmd> {
-        let Some(doc) = &self.doc else {
+        let Some(doc) = self.doc.as_ref().filter(|_| self.lexer.is_none()) else {
             return Vec::new();
         };
         let blocks = doc.doc.code_blocks();
@@ -2198,7 +2205,7 @@ impl State {
     /// Move blocks that scrolled into view to the front of the worker's queue, and ask for one
     /// never asked for: front matter that `p` or the settings show as written (PRN-006).
     fn highlight_visible(&mut self) -> Vec<Cmd> {
-        let Some(doc) = &self.doc else {
+        let Some(doc) = self.doc.as_ref().filter(|_| self.lexer.is_none()) else {
             return Vec::new();
         };
         let mut cmds = Vec::new();
@@ -2246,6 +2253,8 @@ impl State {
                 }
                 None
             }
+            // a replay of a recording from before a log's lines were lexed as they're painted
+            None if self.lexer.is_some() => None,
             // a replay: highlight again, if the block is still around
             None => {
                 let doc = self.doc.as_ref().filter(|d| d.generation == doc_gen)?;

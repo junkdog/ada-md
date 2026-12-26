@@ -1,7 +1,8 @@
 //! Syntax highlighting (ADR-07, ADR-40, ADR-43): ada's own lexers (ada-parse), run on a worker
 //! thread so the first paint never waits for them. A language none of them covers shows plain:
 //! ada still names it, by bat's syntax set's names, extensions and first lines (`assets/`), but
-//! has no grammar for it, since syntect left the binary in 1.1 (ADR-43).
+//! has no grammar for it, since syntect left the binary in 1.1 (ADR-43). A log's lines, and those of
+//! the few other files lexed a line by itself, are lexed as the viewer paints them ([`LineLexer`]).
 //!
 //! Results are color-free. A lexer's kinds carry bat's scopes, and the theme's `[syntax]` table
 //! gives each the rule `i` syntect would have (`selector`), so a highlighted line is a list of
@@ -11,6 +12,7 @@
 // `highlight` and `MAX_LINE` are `examples/parity.rs`'s, which includes the module by path
 mod ansi;
 pub(crate) mod blame;
+mod by_line;
 mod diff;
 #[cfg(test)]
 #[allow(dead_code)]
@@ -28,6 +30,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
+
+pub use by_line::{Lexed, LineLexer};
 
 use crate::style::Style;
 use runs::{Flat, LineRuns, OpenLine};
@@ -953,8 +957,9 @@ type Resolved = (Lang, u64, Arc<[Rule]>);
 const RESOLVED_MAX: usize = 64;
 
 /// The theme's rule for each kind of an ada-parse language (ADR-40), as `selector` picks it
-/// for the kind's scopes: all of them up front for a language with a fixed set
-/// (`ParseRules::new`), else each the first time a span has it (`ParseRules::lazy`).
+/// for the kind's scopes, each the first time a span has it. All of a language's kinds aren't known
+/// up front but for a few (`Lang::kind_count`): a crontab's and an SSH config's are bash's too, and
+/// resolved by that count they were none, so that a big one printed plain (HL-025).
 pub struct ParseRules {
     lang: Lang,
     /// By `Span::kind`; [`UNSET`] until resolved, and past the end for a kind not met yet.
@@ -972,15 +977,6 @@ pub struct ParseRules {
 }
 
 impl ParseRules {
-    /// Every kind's rule, for a language whose kinds are fixed (`Lang::kind_count`).
-    fn new(lang: Lang, theme: &SyntaxTheme) -> Self {
-        let mut rules = Self::lazy(lang, theme.id);
-        rules.rules = (0..lang.kind_count())
-            .map(|k| rules.resolve(k, theme))
-            .collect();
-        rules
-    }
-
     /// No rule yet: each is resolved when a span first has its kind.
     fn lazy(lang: Lang, theme: u64) -> Self {
         Self {
@@ -1095,42 +1091,28 @@ impl ParseRules {
         rule
     }
 
-    /// Highlight one line into `out`, after the lines before it left `state`; `spans` and
-    /// `buf` (the line when tabs expand it) are scratch space. Every kind's rule must be
-    /// resolved ([`ParseRules::new`]). For lines handed out one at a time (`lines_on`).
+    /// The runs of one line whose spans don't depend on the lines before it, pushed to `runs`;
+    /// `spans` and `buf` (the line when tabs expand it) are scratch space. For lines handed out
+    /// one at a time (`lines_on`, [`LineLexer`]).
     #[inline(never)]
     fn line(
-        &self,
+        &mut self,
         line: &str,
-        state: &mut ada_parse::State,
         (spans, buf): (&mut Vec<ada_parse::Span>, &mut String),
-        out: &mut LineRuns,
+        theme: &SyntaxTheme,
+        runs: &mut Vec<Run>,
     ) {
-        let line = expand_tabs_in(line, buf);
-        let rules = &mut AllResolved(&self.rules);
-        let Flat { runs, ends } = &mut out.open;
-        ada_parse::lex_runs(self.lang, line, state, spans, rules, runs);
-        ends.push(run_count(runs.len()));
+        let (lang, line) = (self.lang, expand_tabs_in(line, buf));
+        let state = &mut ada_parse::State::default();
+        let rules = &mut Resolving { rules: self, theme };
+        ada_parse::lex_runs(lang, line, state, spans, rules, runs);
     }
 
     /// Highlight up to `max` of `text`'s lines into `out`, after the lines before them left
     /// `state`; returns where the lines left start, `None` once `text` is done (as
     /// [`ada_parse::lex_lines`]). The lines are expanded only when `expand`, their block's
     /// text holding a control character, into `buf` ([`lex_block`]); `spans` and `buf` are
-    /// scratch space. Every kind's rule must be resolved ([`ParseRules::new`]).
-    fn lines(
-        &self,
-        text: &str,
-        max: usize,
-        state: &mut ada_parse::State,
-        scratch: (&mut Vec<ada_parse::Span>, &mut String, bool),
-        out: &mut LineRuns,
-    ) -> Option<usize> {
-        let rules = &mut AllResolved(&self.rules);
-        lex_block(self.lang, text, max, state, scratch, rules, out)
-    }
-
-    /// As [`ParseRules::lines`], resolving the rules of kinds met for the first time.
+    /// scratch space.
     fn lines_resolving(
         &mut self,
         text: &str,
@@ -1203,19 +1185,6 @@ fn run_count(n: usize) -> u32 {
     u32::try_from(n).expect("a block of under 2³² runs")
 }
 
-/// A table whose kinds' rules are all resolved ([`ParseRules::new`]): a kind past it has none.
-struct AllResolved<'a>(&'a [Rule]);
-
-impl ada_parse::Rules for AllResolved<'_> {
-    fn table(&self) -> &[Rule] {
-        self.0
-    }
-
-    fn resolve(&mut self, _: u16) -> Rule {
-        Rule(Rule::NONE)
-    }
-}
-
 /// A block's rules, each resolved into its table the first time a span has its kind.
 struct Resolving<'a> {
     rules: &'a mut ParseRules,
@@ -1254,7 +1223,7 @@ pub enum Lexer {
     Plain,
     /// An ada-parse language whose lines don't depend on each other (`Lang::line_by_line`),
     /// or JSON: each piece is highlighted on the thread that paints it.
-    Parse(ParseRules),
+    Parse(Lang),
     /// Any other ada-parse language, whose state carries from line to line (PRN-003), or
     /// `git blame`'s lines (FEAT-026): one [`Carrier`] highlights the pieces in order, and the
     /// threads that paint them get them highlighted.
@@ -1271,13 +1240,13 @@ pub enum Carry {
 
 impl Lexer {
     /// The lexer for a file in `lang`: plain for none, or one no lexer of ada's covers.
-    pub fn new(lang: Option<&str>, theme: &SyntaxTheme) -> Self {
+    pub fn new(lang: Option<&str>) -> Self {
         if let Some(code) = lang.and_then(blame::of_name) {
             return Lexer::Carry(Carry::Blame(code));
         }
         match lang.and_then(own) {
             None => Lexer::Plain,
-            Some(l) if streams(l) => Lexer::Parse(ParseRules::new(l, theme)),
+            Some(l) if streams(l) => Lexer::Parse(l),
             Some(l) => Lexer::Carry(Carry::Lang(l)),
         }
     }
@@ -1295,18 +1264,20 @@ impl Lexer {
         let Some(key) = key(code) else {
             return (None, state);
         };
-        let rules = match self {
+        let mut rules = match self {
             Lexer::Plain => return (None, state),
             Lexer::Carry(_) => unreachable!("a carried piece comes highlighted"),
-            Lexer::Parse(rules) => rules,
+            Lexer::Parse(lang) => ParseRules::cached(*lang, theme.id),
         };
         let mut scratch = BlockScratch::take();
         let BlockScratch { spans, lines, buf } = &mut scratch;
         // the lines as `CodeBlock::lines` splits them, which `Lines` and `lex_lines` share
         if let Some(text) = Lines::new(&code.text).0 {
             let expand = block_needs_expanding(text);
-            rules.lines(text, usize::MAX, &mut state, (spans, buf, expand), lines);
+            let scratch = (spans, buf, expand);
+            rules.lines_resolving(text, usize::MAX, &mut state, scratch, theme, lines);
         }
+        rules.keep();
         let spans = CodeSpans {
             key,
             rules: theme.id,
@@ -1326,7 +1297,7 @@ impl Lexer {
     /// A comment opens only on a line with `/*` in it and closes only on one with `*/`, so
     /// only the next such line is scanned, and the text between is skipped.
     pub fn state_after(&self, text: &str, mut state: ada_parse::State) -> ada_parse::State {
-        if !matches!(self, Lexer::Parse(r) if r.lang == Lang::Json) {
+        if !matches!(self, Lexer::Parse(Lang::Json)) {
             return state;
         }
         let (mut spans, mut runs) = (Vec::new(), Vec::new());
@@ -1890,66 +1861,37 @@ pub fn highlight_parallel(key: u64, lang: &str, text: &Text, theme: &SyntaxTheme
         // a `/* */` comment carries over lines: rare in JSON this big, and fast on one thread
         Lang::Json if text.contains("/*") => highlight(key, lang, text, theme),
         // without one, its lines don't depend on each other
-        Lang::Json => highlight_parse_on(key, Lang::Json, text, theme, threads),
+        Lang::Json => lines_on(key, Lang::Json, text, theme, threads),
         // a diff's lines depend on its headers and hunks (X-174)
         Lang::Diff => highlight(key, lang, text, theme),
-        own if own.line_by_line() => highlight_parse_on(key, own, text, theme, threads),
+        own if own.line_by_line() => lines_on(key, own, text, theme, threads),
         _ => highlight(key, lang, text, theme),
     }
 }
 
-/// An ada-parse language read line by line (`Lang::line_by_line`), or JSON with no `/* */`,
-/// on `threads` threads.
-fn highlight_parse_on(
-    key: u64,
-    lang: Lang,
-    text: &str,
-    theme: &SyntaxTheme,
-    threads: usize,
-) -> CodeSpans {
-    let rules = ParseRules::new(lang, theme);
-    lines_on(key, text, theme, threads, &|line, scratch, out| {
-        let state = &mut ada_parse::State::default();
-        rules.line(line, state, (&mut scratch.parse, &mut scratch.buf), out);
-    })
-}
-
-/// A thread's scratch space for [`lines_on`]: the spans of a line.
-#[derive(Default)]
-struct Scratch {
-    parse: Vec<ada_parse::Span>,
-    /// The line, when tabs expand it.
-    buf: String,
-}
-
-/// A block whose lines don't depend on each other on `threads` threads, each taking a chunk of
-/// them as it comes; `line` highlights one, with scratch space of its own.
-// one copy for every lexer: the thread scope it builds is a few KB a copy (ADR-40's size
-// discipline)
-#[inline(never)]
-fn lines_on(
-    key: u64,
-    text: &str,
-    theme: &SyntaxTheme,
-    threads: usize,
-    line: &(dyn Fn(&str, &mut Scratch, &mut LineRuns) + Sync),
-) -> CodeSpans {
+/// A block in an ada-parse language read line by line (`Lang::line_by_line`), or JSON with no
+/// `/* */`, on `threads` threads, each taking a chunk of its lines as it comes.
+fn lines_on(key: u64, lang: Lang, text: &str, theme: &SyntaxTheme, threads: usize) -> CodeSpans {
     let all: Vec<&str> = Lines::new(text).collect();
     let chunks: Vec<LineRuns> = thread::scope(|s| {
         let handles: Vec<_> = all
             .chunks(all.len().div_ceil(threads))
             .map(|chunk| {
                 s.spawn(move || {
-                    let mut scratch = Scratch::default();
+                    let mut rules = ParseRules::cached(lang, theme.id);
+                    let (mut spans, mut buf) = (Vec::new(), String::new());
                     let mut lines = LineRuns::default();
                     lines.open.ends.reserve_exact(chunk.len());
                     // the watch in print mode sees progress (F-06)
                     for part in chunk.chunks(4096) {
-                        for l in part {
-                            line(l, &mut scratch, &mut lines);
+                        for line in part {
+                            let Flat { runs, ends } = &mut lines.open;
+                            rules.line(line, (&mut spans, &mut buf), theme, runs);
+                            ends.push(run_count(runs.len()));
                         }
                         LINES.fetch_add(part.len() as u64, Ordering::Relaxed);
                     }
+                    rules.keep();
                     lines
                 })
             })
@@ -4489,15 +4431,23 @@ mod tests {
             "2026-10-17 12:00:01 INFO started pid=42\n2026-10-17 12:00:02 ERROR failed: \"x\"\n";
         let json = "  {\"k\": [1, -2.5e3, true, \"s\\\"\"], \"open\": \"x\n  \"n\": null},\n";
         let ini = "[core]\n; note\neditor = \"vim\" ; the one\n";
-        for (lang, unit, reps) in [("log", log, 150), ("json", json, 150), ("ini", ini, 100)] {
+        // their kinds are bash's too, not a list resolved up front (HL-025)
+        let cron = "# note\n*/5 * * * * root test -f \"$HOME/x\" && true\n";
+        let ssh = "Host box\n  Port 22\n  ProxyCommand ssh -W \"%h\" $USER\n";
+        for (lang, unit, reps) in [
+            ("log", log, 150),
+            ("json", json, 150),
+            ("ini", ini, 100),
+            ("crontab", cron, 150),
+            ("ssh_config", ssh, 100),
+            ("sshd_config", ssh, 100),
+        ] {
             let text = unit.repeat(reps);
             let one = highlight(1, lang, &text, &syntax);
             assert!(one.line_count() > 200, "{lang}: highlighted at all");
             for threads in 2..=5 {
                 let many = match find_syntax(lang).unwrap() {
-                    Syntax::Own(l) if streams(l) => {
-                        highlight_parse_on(1, l, &text, &syntax, threads)
-                    }
+                    Syntax::Own(l) if streams(l) => lines_on(1, l, &text, &syntax, threads),
                     _ => panic!("{lang}: on one thread"),
                 };
                 assert!(many == one, "{lang} on {threads} threads");

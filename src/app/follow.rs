@@ -1,7 +1,7 @@
 //! Following a growing input (FEAT-027, ADR-49): a pipe that hasn't ended shows its lines as
 //! they arrive, and a file of text or code takes the lines read past its end in place, laid out
-//! after its rows and highlighted on from where its lexer stopped, so an update costs what it
-//! adds. A pipe typed by its text is typed again as it grows, only where its type can change
+//! after its rows and highlighted on from where its lexer stopped (a log's lines as they're
+//! painted, HL-014), so an update costs what it adds. A pipe typed by its text is typed again as it grows, only where its type can change
 //! ([`Typing::grows`](crate::filetype::Typing::grows), PGR-013). Markdown, a file whose type its
 //! name doesn't tell, and a pipe whose lines change its type are read again whole. So is a file
 //! that no longer holds what was read of it: cut short, replaced, or written in place (RLD-010).
@@ -299,8 +299,10 @@ impl State {
             self.scroll = anchor.map_or(0, |a| a.restore(&doc.layout));
         }
         let moved = grown == Growth::LaidOutAgain;
-        let highlights = &mut self.highlights;
-        for key in doc.promote(|k| highlights.get(k).is_some_and(|s| !s.partial)) {
+        // a log's lines are lexed as they're painted, and wait for no highlighting (HL-014)
+        let (highlights, by_line) = (&mut self.highlights, self.lexer.is_some());
+        let done = |k| by_line || highlights.get(k).is_some_and(|s| !s.partial);
+        for key in doc.promote(done) {
             highlights.remove(key);
         }
         // a diff's new paths and hunks (FEAT-029, FEAT-030)
@@ -319,7 +321,7 @@ impl State {
     /// The job for the grown block on screen, unless one for it is under way: its result asks
     /// for the next ([`State::highlighted`]), so that the worker never lexes it twice at once.
     pub(super) fn highlight_grown(&mut self) -> Vec<Cmd> {
-        let Some(doc) = &self.doc else {
+        let Some(doc) = self.doc.as_ref().filter(|_| self.lexer.is_none()) else {
             return Vec::new();
         };
         let Some(info) = doc.layout.code.first().copied() else {
@@ -365,11 +367,16 @@ mod tests {
 
     /// A state showing `text` as `path`, typed a log, on a 80×20 screen.
     fn showing(path: &str, text: &str, config: Config) -> State {
-        let log = FileType::Text { lang: Some("log") };
+        showing_as("log", path, text, config)
+    }
+
+    /// [`showing`], typed as a file in `lang`.
+    fn showing_as(lang: &'static str, path: &str, text: &str, config: Config) -> State {
+        let typed = FileType::Text { lang: Some(lang) };
         let mut state = State::new(
             Theme::builtin(),
             Config {
-                language: Some((path.into(), log)),
+                language: Some((path.into(), typed)),
                 ..config
             },
         );
@@ -391,6 +398,22 @@ mod tests {
             },
         );
         state
+    }
+
+    /// Run the highlighting `cmds` ask for, and what its results ask for, until nothing more is.
+    fn settle(state: &mut State, mut cmds: Vec<Cmd>) {
+        while let Some(cmd) = cmds.pop() {
+            if let Cmd::Highlight(job) = cmd {
+                cmds.extend(update(state, job.run()));
+            }
+        }
+    }
+
+    /// The screen, cell by cell.
+    fn shown(state: &State) -> String {
+        let mut grid = crate::grid::Grid::empty(crate::geom::Rect::new(0, 0, 80, 20));
+        crate::ui::view(state, &mut grid);
+        format!("{grid:?}")
     }
 
     /// `more` appended to the document on screen, as the stdin reader posts it: a tail of the
@@ -440,8 +463,8 @@ mod tests {
         assert_eq!(doc.layout.row_count(), rows + 30);
         assert_eq!(&*doc.text, log(0..130));
         assert_eq!(doc.doc.unit_count, 130);
-        // highlighted on from the block before it grew, once that's in
-        assert!(cmds.is_empty() || cmds.iter().all(|c| matches!(c, Cmd::Highlight(_))));
+        // its lines are lexed as they're painted
+        assert!(cmds.is_empty());
         // not following: the view stays, the lines counted below
         assert_eq!((state.scroll, state.following, state.below), (0, false, 30));
     }
@@ -450,41 +473,85 @@ mod tests {
     /// those of the text read at once.
     #[test]
     fn a_blank_line_alone_is_a_line() {
-        // what `update` asks for, and what comes back, until nothing more does
-        fn settle(state: &mut State, mut cmds: Vec<Cmd>) {
-            while let Some(cmd) = cmds.pop() {
-                if let Cmd::Highlight(job) = cmd {
-                    cmds.extend(update(state, job.run()));
-                }
-            }
-        }
-        let shown = |state: &State| {
-            let mut grid = crate::grid::Grid::empty(crate::geom::Rect::new(0, 0, 80, 20));
-            crate::ui::view(state, &mut grid);
-            format!("{grid:?}")
-        };
         let config = || Config {
             line_numbers: crate::layout::LineNumbers::Code,
             ..Config::default()
         };
         let batches = [&log(0..3), "\n", &log(3..5), "\n", "\n", &log(5..6)];
-        let mut state = showing("-", batches[0], config());
-        let cmds = state.visible_jobs();
-        settle(&mut state, cmds);
-        for more in &batches[1..] {
-            let cmds = append(&mut state, "-", more);
-            assert!(!is_load(&cmds), "appended, not read again");
-            settle(&mut state, cmds);
+        // lexed as it's painted, and by the worker, whose lexer goes on from the last lines
+        for lang in ["log", "Rust"] {
+            // a job is asked for as the file is loaded, by `showing_as` in vain
+            let settled = |text: &str| {
+                let mut state = showing_as(lang, "-", text, config());
+                state.highlights.forget_pending();
+                let cmds = state.visible_jobs();
+                assert_eq!(cmds.is_empty(), lang == "log");
+                settle(&mut state, cmds);
+                state
+            };
+            let mut state = settled(batches[0]);
+            for more in &batches[1..] {
+                let cmds = append(&mut state, "-", more);
+                assert!(!is_load(&cmds), "appended, not read again");
+                settle(&mut state, cmds);
+            }
+            let whole = settled(&batches.concat());
+            let (a, b) = (state.doc.as_ref().unwrap(), whole.doc.as_ref().unwrap());
+            assert_eq!(a.doc.unit_count, 9);
+            assert_eq!(a.doc.unit_count, b.doc.unit_count);
+            assert_eq!(a.doc.line_starts, b.doc.line_starts);
+            state.below = 0;
+            assert_eq!(shown(&state), shown(&whole), "{lang}");
         }
-        let mut whole = showing("-", &batches.concat(), config());
-        let cmds = whole.visible_jobs();
-        settle(&mut whole, cmds);
-        let (a, b) = (state.doc.as_ref().unwrap(), whole.doc.as_ref().unwrap());
-        assert_eq!(a.doc.unit_count, 9);
-        assert_eq!(a.doc.unit_count, b.doc.unit_count);
-        assert_eq!(a.doc.line_starts, b.doc.line_starts);
-        state.below = 0;
-        assert_eq!(shown(&state), shown(&whole));
+    }
+
+    /// HL-014: a log's lines are lexed as they're painted. The worker is asked for nothing, and
+    /// the screen is the one its highlighting of the whole file gives: at the end, as the file
+    /// grows, wrapped, without wrapping, and in another theme.
+    #[test]
+    fn a_log_shows_the_workers_colors_without_it() {
+        let no_job = |cmds: Vec<Cmd>| {
+            assert!(!cmds.iter().any(|c| matches!(c, Cmd::Highlight(_))));
+        };
+        // the screen with the worker's highlighting in place of the lexer's
+        fn by_worker(state: &mut State) -> String {
+            let lexer = state.lexer.take().expect("a lexer");
+            let cmds = state.visible_jobs();
+            assert!(!cmds.is_empty());
+            settle(state, cmds);
+            let screen = shown(state);
+            state.highlights = Default::default();
+            state.lexer = Some(lexer);
+            screen
+        }
+        let long = "12:00:00 ERROR \"a b\" 10.0.0.1 took 12ms é key=value ".repeat(5);
+        let odd = format!("\ta\t0x1f \"quoted\"\r\n\n{long}\n\u{1b}[1m WARN 7\n{long}\r\n");
+        let mut state = showing("-", &format!("{}{odd}", log(0..50)), Config::default());
+        let plain = {
+            let lexer = state.lexer.take();
+            let screen = shown(&state);
+            state.lexer = lexer;
+            screen
+        };
+        assert_ne!(shown(&state), plain, "colored with the first frame");
+        assert_eq!(shown(&state), by_worker(&mut state));
+        let bottom = || Msg::Scroll {
+            by: ScrollBy::Bottom,
+        };
+        let up = || Msg::Scroll {
+            by: ScrollBy::Rows(-3),
+        };
+        let theme = Msg::ThemesTone { dir: Dir::Next };
+        for msg in [bottom(), up(), Msg::ToggleCodeWrap, bottom(), theme] {
+            no_job(update(&mut state, msg.clone()));
+            assert_eq!(shown(&state), by_worker(&mut state), "{msg:?}");
+        }
+        for more in [&log(50..60), "\n", &odd, &log(60..200)] {
+            no_job(append(&mut state, "-", more));
+            assert!(state.doc.as_ref().unwrap().grew.is_empty());
+            no_job(update(&mut state, bottom()));
+            assert_eq!(shown(&state), by_worker(&mut state), "{more:?}");
+        }
     }
 
     /// PGR-015: a layout made anew while the input grows, for a resize or its line numbers, keeps what
@@ -502,8 +569,8 @@ mod tests {
         let resize = |w| Msg::Resize {
             size: Size { w, h: 20 },
         };
-        let mut state = showing("-", &log(0..50), Config::default());
-        // the log's own, asked for as it was loaded
+        let mut state = showing_as("Rust", "-", &log(0..50), Config::default());
+        // the file's own, asked for as it was loaded
         let doc = state.doc.as_ref().unwrap();
         let key = doc.layout.code[0].key.unwrap();
         let first = job(state.job(doc, 0, key, true).into_iter().collect()).unwrap();

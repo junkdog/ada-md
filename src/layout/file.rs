@@ -243,6 +243,12 @@ impl<'a> ReadRow<'a> {
         self.file.and_then(|(file, row)| file.seg(&row))
     }
 
+    /// The whole line a whole file's row is of, as written, without its line end; none of another
+    /// layout's.
+    pub fn line(&self) -> Option<&'a str> {
+        self.file.map(|(file, row)| file.line(&row))
+    }
+
     /// Whether it's a later row of a whole file's line; none of another layout's.
     pub fn later(&self) -> Option<bool> {
         self.file.map(|(_, row)| row.start.from > 0)
@@ -546,6 +552,16 @@ impl FileRows {
     /// The text its lines are told from.
     fn lines(&self) -> &str {
         &self.text[..self.len]
+    }
+
+    /// The line `row` is of, as [`crate::doc::code_lines`] splits them.
+    fn line(&self, row: &FileRow) -> &str {
+        let (text, at) = (self.lines(), row.start.at as usize);
+        let (before, after) = text.as_bytes().split_at(at);
+        let from = memchr::memrchr(b'\n', before).map_or(0, |i| i + 1);
+        let to = memchr::memchr(b'\n', after).map_or(text.len(), |i| at + i);
+        let line = &text[from..to];
+        line.strip_suffix('\r').unwrap_or(line)
     }
 
     /// The row that starts at `start`.

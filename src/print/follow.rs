@@ -432,7 +432,7 @@ impl<'a> Printer<'a> {
             Typed::Text(Box::new(Pieces {
                 paint: Paint {
                     theme,
-                    lexer: Lexer::new(lang, &syntax),
+                    lexer: Lexer::new(lang),
                     syntax,
                     lang,
                     params,

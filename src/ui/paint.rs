@@ -11,7 +11,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::LinkState;
 use crate::doc::{CodeId, InlineStyle};
-use crate::highlight::{self, Highlights, Rule, Run, Unpacked, Words};
+use crate::highlight::{self, Highlights, Lexed, LineLexer, LineSpans, Rule, Run, Unpacked, Words};
 pub use crate::layout::file::Cut;
 use crate::layout::wrap::NBSP;
 use crate::layout::{Layout, ReadRow, RowKind, Span};
@@ -58,6 +58,8 @@ pub struct Painter<'a> {
     pub theme: &'a Theme,
     pub layout: &'a Layout,
     pub highlights: &'a Highlights,
+    /// What lexes the lines of a whole file that `highlights` has none of (HL-014).
+    pub lexer: Option<&'a LineLexer>,
     /// The shared horizontal offset of code in no-wrap mode.
     pub code_x: u16,
     /// Where each link leads, so broken ones look it; empty when unknown.
@@ -69,6 +71,10 @@ thread_local! {
     /// allocated anew for each, a frame of a log took 12% longer, and the rows of a wrapped line
     /// unpacked it each.
     static UNPACKED: Cell<Unpacked> = const { Cell::new(Unpacked::EMPTY) };
+
+    /// A log's lines lexed last (HL-014), kept from frame to frame. Apart from [`UNPACKED`], whose
+    /// every row it would move with: a print of code took 1.4% more instructions.
+    static LEXED: Cell<Option<Box<Lexed>>> = const { Cell::new(None) };
 }
 
 impl Painter<'_> {
@@ -152,8 +158,11 @@ impl Painter<'_> {
             };
             get(i.key).or_else(|| get(i.was.map(|(k, _)| k)))
         });
-        let mut buf = UNPACKED.take();
-        let line_spans = highlighted.map(|s| s.line_spans_in(line, &mut buf));
+        let (mut buf, mut lexed) = (UNPACKED.take(), None);
+        let line_spans = match self.lexer {
+            Some(lexer) => Some(lex_line(lexer, read, line, &mut lexed)),
+            None => highlighted.map(|s| s.line_spans_in(line, &mut buf)),
+        };
         let line_spans = line_spans.unwrap_or_default();
         // text in its own colors' styles (FEAT-022)
         let palette = highlighted.map_or(&[][..], |s| s.palette());
@@ -239,6 +248,9 @@ impl Painter<'_> {
             }
         }
         UNPACKED.set(buf);
+        if lexed.is_some() {
+            LEXED.set(lexed);
+        }
     }
 
     /// A diagram row (ADR-35): what's left of column `start` as it is, the diagram through its
@@ -304,6 +316,19 @@ impl Painter<'_> {
         emit.text(glyph, self.theme.style(StyleKey::CodeWrapMark).patch(tint));
         spaces(usize::from(width).saturating_sub(glyph.width()), pad, emit);
     }
+}
+
+/// The highlighting of line `line`, which `read` is a row of, by `lexer`, through [`LEXED`]'s lines,
+/// taken into `lexed`. Out of line: only the viewer's logs have a lexer.
+#[inline(never)]
+fn lex_line<'a>(
+    lexer: &LineLexer,
+    read: &ReadRow,
+    line: u32,
+    lexed: &'a mut Option<Box<Lexed>>,
+) -> LineSpans<'a> {
+    let lexed = lexed.insert(LEXED.take().unwrap_or_default());
+    lexer.line_spans(line, || read.line(), lexed)
 }
 
 /// `style` on a table's stripe. One with a background of its own, like inline code's, keeps it.
@@ -714,6 +739,7 @@ mod tests {
                 theme: &theme,
                 layout: &l,
                 highlights: &Highlights::default(),
+                lexer: None,
                 code_x,
                 links: &[],
             };

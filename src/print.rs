@@ -296,6 +296,7 @@ fn write_with(
         theme,
         layout: &layout,
         highlights: &highlights,
+        lexer: None,
         code_x: 0,
         links: &[],
     };
@@ -526,6 +527,7 @@ fn paint_pieces(
             theme,
             layout,
             highlights: &highlights,
+            lexer: None,
             code_x: 0,
             links: &[],
         };
@@ -2523,6 +2525,7 @@ mod tests {
                     theme: &theme,
                     layout: &layout,
                     highlights: &highlights,
+                    lexer: None,
                     code_x: 0,
                     links: &[],
                 };
@@ -2603,6 +2606,7 @@ mod tests {
             theme: &theme,
             layout: &layout,
             highlights: &highlights,
+            lexer: None,
             code_x: 0,
             links: &[],
         };
@@ -2673,6 +2677,7 @@ mod tests {
             theme: &theme,
             layout: &layout,
             highlights: &highlights,
+            lexer: None,
             code_x: 0,
             links: &[],
         };
