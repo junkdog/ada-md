@@ -805,9 +805,14 @@ fn sort_marks_sit_on_the_rule_or_in_the_header_padding() {
         (0..l.rows.len()).map(row).collect::<Vec<_>>()
     };
     let md = "| Name | Size |\n|---|--:|\n| beta | 10 |\n| alpha | 9 |\n";
-    let by_size = Some(Sort { col: 1, desc: true });
+    let by_size = Some(Sort {
+        col: 1,
+        second: false,
+        desc: true,
+    });
     let by_name = Some(Sort {
         col: 0,
+        second: false,
         desc: false,
     });
     let mut glyphs = Theme::builtin().glyphs;
@@ -897,7 +902,11 @@ fn a_wrapping_header_keeps_its_sort_mark() {
     glyphs.table_border = TableBorder::None;
     glyphs.sort_mark = ["↑↑".into(), "↓↓".into()];
     let mut measure = Measure::new(&doc, &glyphs);
-    let sort = Sort { col: 1, desc: true };
+    let sort = Sort {
+        col: 1,
+        second: false,
+        desc: true,
+    };
     measure.set_sort(&doc, doc.tables()[0], Some(sort));
     let l = layout_measured(&doc, &measure, &glyphs, params(60));
     let rows: Vec<String> = (0..l.rows.len())

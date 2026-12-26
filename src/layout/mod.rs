@@ -36,6 +36,7 @@ pub use splice::{Cut, splice};
 pub(crate) use splice::{put, reserve};
 use table::ColMeasure;
 pub use table::Sort;
+pub(crate) use table::has_second;
 use wrap::{Line, NBSP, PAD, Seg, Wrapped, text_width};
 
 /// How tables render; `t` cycles it for the whole session (ADR-11, plan Q12).

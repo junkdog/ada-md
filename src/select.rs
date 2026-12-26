@@ -1333,7 +1333,11 @@ mod tests {
 
     #[test]
     fn a_sorted_table_copies_in_the_order_shown() {
-        let sort = Sort { col: 1, desc: true };
+        let sort = Sort {
+            col: 1,
+            second: false,
+            desc: true,
+        };
         let f = Fixture::sorted(TABLE, params(40), Some(sort));
         assert_eq!(f.drag("333", "1"), "333\n22\n1");
         assert_eq!(f.drag("333", "alpha"), "\t333\nbeta | b\t22\nalpha\t1");

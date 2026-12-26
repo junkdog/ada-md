@@ -349,8 +349,11 @@ are reported with the file, line and column.
 ## Tables and diagrams
 
 - **Sorting:** `s` lists the columns of a table on screen; type to filter, `Enter` sorts. Numbers,
-  money, percentages and durations sort by value (`1h 30m` after `80m`), other text naturally,
-  and empty cells last. The order holds through resizes, navigation and reloads.
+  money, percentages, sizes, durations and dates sort by value (`1h 30m` after `80m`), also with
+  text after them (`20 MB of text`). Low, medium and high, S, M and L, months and weekdays sort in
+  their own order, other text naturally, and empty cells last. A total in the last row stays there,
+  and a column of `120 → 71 ms` sorts by either value. The order holds through resizes, navigation
+  and reloads.
 - **Sized like a browser's:** columns follow their content, and a table may grow past `max_width`
   to the terminal's width; one that still doesn't fit becomes cards, one per row. `t` cycles
   auto, grid and records.

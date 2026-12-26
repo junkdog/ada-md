@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
+use ada_parse::strs;
 use unicode_width::UnicodeWidthStr;
 
 use super::wrap::{self, Wrapped};
@@ -369,31 +370,117 @@ fn share(total: u32, weights: &[u32]) -> Vec<u16> {
 pub struct Sort {
     /// The column, from 0.
     pub col: u16,
+    /// By the second value of its `a → b` cells rather than the first.
+    pub second: bool,
     pub desc: bool,
 }
 
 /// The body rows of `t` sorted by `sort.col`, as indices into `t.rows`: by each cell's [`Key`],
-/// with blank cells last either way, and rows that compare equal in source order.
+/// with blank cells last either way, and rows that compare equal in source order. The totals a
+/// table ends in ([`totals`]) stay there.
 pub fn order(doc: &Doc, t: &Table, sort: Sort) -> Vec<u32> {
-    let cells: Vec<String> = t
-        .rows
-        .iter()
-        .map(|r| {
-            (t.cells(r).get(usize::from(sort.col)))
-                .map(|c| doc.plain_text(c).trim().to_owned())
-                .unwrap_or_default()
+    let rows = t.rows.len() - totals(doc, t);
+    let cells: Vec<String> = (t.rows[..rows].iter())
+        .map(|r| cell_text(doc, t, r, usize::from(sort.col)))
+        .collect();
+    let read: Vec<&str> = (cells.iter())
+        .map(|c| match second(c) {
+            Some(second) if sort.second => second,
+            _ => c,
         })
         .collect();
-    let keys = keys(&cells);
-    let mut order: Vec<u32> = (0..t.rows.len() as u32).collect();
+    let keys = keys(&read);
+    let mut order: Vec<u32> = (0..rows as u32).collect();
     order.sort_by(|&a, &b| keys[a as usize].compare(&keys[b as usize], sort.desc));
+    order.extend(rows as u32..t.rows.len() as u32);
     order
 }
 
-/// The [`Key`] of each of a column's cells, read in the column's [`Style`].
-fn keys(cells: &[String]) -> Vec<Key<'_>> {
+fn cell_text(doc: &Doc, t: &Table, row: &TableRow, col: usize) -> String {
+    (t.cells(row).get(col))
+        .map(|c| doc.plain_text(c).trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// How many rows at the end of `t` sum up the ones above: their first cell that isn't empty is
+/// `Total`, `Average` or the like.
+fn totals(doc: &Doc, t: &Table) -> usize {
+    let sums_up = |row: &&TableRow| {
+        (0..t.cells(row).len())
+            .map(|col| cell_text(doc, t, row, col))
+            .find(|c| !c.is_empty())
+            .is_some_and(|c| total(&c))
+    };
+    let n = t.rows.iter().rev().take_while(sums_up).count();
+    if n < t.rows.len() { n } else { 0 }
+}
+
+/// Whether a row named `s` sums up others: `Total`, `Grand total:`, `Average`, and `Total cost`
+/// too, as a last row named so is a sum far more often than not.
+fn total(s: &str) -> bool {
+    const NAMES: &str = "totals,grand total,subtotal,sum,overall,all,average,avg,mean,median";
+    let s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+    past(s, "total").is_some_and(|rest| !rest.starts_with(in_word))
+        || (NAMES.split(',')).any(|name| past(s, name).is_some_and(ends_name))
+}
+
+/// How many of a column's rows say whether it is of `a → b` cells.
+const SECOND_ROWS: usize = 64;
+
+/// Whether column `col` of `t` can be sorted by its cells' second value: most of its cells that
+/// aren't blank are `a → b`, with a value on either side. The first [`SECOND_ROWS`] rows say so
+/// for the rest, as this is asked each time the column list is drawn.
+pub fn has_second(doc: &Doc, t: &Table, col: usize) -> bool {
+    let cells: Vec<String> = (t.rows.iter().take(SECOND_ROWS))
+        .map(|r| cell_text(doc, t, r, col))
+        .filter(|c| !blank(c))
+        .collect();
+    let pairs: Vec<(&str, &str)> = (cells.iter())
+        .filter_map(|c| Some((c.as_str(), second(c)?)))
+        .collect();
+    if pairs.len() * 2 <= cells.len() {
+        return false;
+    }
+    let (first, second): (Vec<&str>, Vec<&str>) = pairs.into_iter().unzip();
+    let value = |k: &Key<'_>| matches!(k, Key::Value(..));
+    let both = (keys(&first).iter().zip(&keys(&second)))
+        .filter(|(a, b)| value(a) && value(b))
+        .count();
+    both * 2 > cells.len()
+}
+
+/// What follows the first arrow of `a → b`.
+fn second(s: &str) -> Option<&str> {
+    let (a, b) = s.split_once('→').or_else(|| s.split_once("->"))?;
+    let (a, b) = (a.trim(), b.trim());
+    (!a.is_empty() && !b.is_empty()).then_some(b)
+}
+
+/// The [`Key`] of each of a column's cells, read in the column's [`Style`]. A column with more
+/// different texts than values is all text: `3D printer` and `64-bit` are names there, not
+/// amounts. A text that repeats (`none`, `skipped`) says no more than once that it is one.
+fn keys<'a>(cells: &[&'a str]) -> Vec<Key<'a>> {
     let style = Style::of(cells);
-    cells.iter().map(|c| Key::of(c, style)).collect()
+    let mut keys: Vec<Key<'a>> = cells.iter().map(|c| Key::of(c, style)).collect();
+    let values = (keys.iter())
+        .filter(|k| matches!(k, Key::Value(..)))
+        .count();
+    let mut texts: Vec<&str> = (keys.iter())
+        .filter_map(|k| match k {
+            Key::Text(s) => Some(*s),
+            _ => None,
+        })
+        .collect();
+    texts.sort_unstable();
+    texts.dedup();
+    if texts.len() > values {
+        for (key, cell) in keys.iter_mut().zip(cells) {
+            if matches!(key, Key::Value(..)) {
+                *key = Key::Text(cell);
+            }
+        }
+    }
+    keys
 }
 
 /// What a cell sorts by. Cells sort in groups, in the order of the variants, and of [`Dim`]
@@ -401,7 +488,7 @@ fn keys(cells: &[String]) -> Vec<Key<'_>> {
 /// stays after them either way, as blanks do.
 #[derive(Debug, PartialEq)]
 enum Key<'a> {
-    /// A value, then the text after it naturally (`12 cores`).
+    /// A value, then the text after it naturally (`12 cores`, `20 MB of text`).
     Value(Dim, f64, &'a str),
     /// Anything else, compared naturally: runs of digits by value, the rest ignoring case,
     /// so `v1.9` < `v1.10`.
@@ -413,6 +500,8 @@ enum Key<'a> {
 /// What a [`Key::Value`] measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Dim {
+    /// A word of the column's [`Scale`], by its rank.
+    Rank,
     /// A number, perhaps with a currency or percent sign, or `k`/`M`.
     Plain,
     /// A size, in bytes.
@@ -430,11 +519,15 @@ impl<'a> Key<'a> {
         if blank(s) {
             return Key::Blank;
         }
-        if let Some(t) = date(s, style) {
-            return Key::Value(Dim::Date, t, "");
+        // before a scale: `May, 2023` is one, not just a month
+        if let Some((t, rest)) = date(s, style) {
+            return Key::Value(Dim::Date, t, rest);
         }
-        if let Some((t, "")) = clock(s).map(|(t, rest)| (t, rest.trim())) {
-            return Key::Value(Dim::Clock, t, "");
+        if let Some((rank, rest)) = style.scale.and_then(|scale| scale.rank(s)) {
+            return Key::Value(Dim::Rank, rank, rest);
+        }
+        if let Some((t, rest)) = clock(s).filter(|(_, rest)| !goes_on(rest)) {
+            return Key::Value(Dim::Clock, t, rest.trim());
         }
         match quantity(s, style) {
             Some((dim, n, rest)) => Key::Value(dim, n, rest),
@@ -462,20 +555,34 @@ impl<'a> Key<'a> {
     }
 }
 
-/// How a column writes its numbers and dates, going by all of its cells.
+/// How a column writes its numbers and dates, and the words it ranks by, going by all of its
+/// cells.
 #[derive(Clone, Copy, Debug, Default)]
 struct Style {
     /// `1.234,5` rather than `1,234.5`.
     decimal_comma: bool,
     /// `14/10/2026` rather than `10/14/2026`.
     day_first: bool,
+    /// `2026-10` and `2026` are dates, as some cell is a whole one.
+    dates: bool,
+    /// `1990s` is a decade, not seconds.
+    decades: bool,
+    scale: Option<Scale>,
 }
 
 impl Style {
+    fn of(cells: &[&str]) -> Self {
+        let mut style = Style::marks(cells);
+        style.dates = (cells.iter()).any(|c| ymd(weekday(c), style).is_some_and(|d| d.0 != 0));
+        style.decades = decades(cells, style);
+        style.scale = Scale::of(cells, style);
+        style
+    }
+
     /// A decimal comma when some cell has one (`3,5`, `1.234,5`, `1.234.567`) and none has a
     /// decimal point; day first when some date can't be month first (`14/10/2026`) and none
     /// can't be day first.
-    fn of(cells: &[String]) -> Self {
+    fn marks(cells: &[&str]) -> Self {
         let (mut comma, mut point, mut day, mut month) = (false, false, false, false);
         for c in cells {
             if let Some(([a, b, _], sep, _)) = triple(c)
@@ -508,8 +615,157 @@ impl Style {
         Style {
             decimal_comma: comma && !point,
             day_first: day && !month,
+            ..Style::default()
         }
     }
+}
+
+/// Words that have an order of their own, in a column of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scale {
+    /// Those of an entry of [`SCALES`].
+    Words(u8),
+    Months,
+    Weekdays,
+}
+
+/// Scales of words, lowest first, the words of a rank apart by commas. Sizes in capitals are
+/// taken in capitals only.
+const SCALE_LIST: [&str; 9] = [
+    "none<info,informational<very low,lowest,minimal<low<medium,med,moderate,mid,normal<high\
+     <very high,highest<critical,urgent",
+    "XXS<XS<S<M<L<XL<XXL<XXXL",
+    "tiny<small<medium<large<huge,extra large",
+    "trivial<easy<medium,moderate<hard,difficult<very hard",
+    "info,informational<trivial<minor<moderate<major<critical<blocker",
+    "hourly<daily<weekly<monthly<quarterly<yearly,annually,annual",
+    "never<rarely,rare<sometimes,occasionally<often,frequently<always",
+    "poor,bad<fair,ok,okay,average<good<very good,great<excellent",
+    "beginner<intermediate<advanced<expert",
+];
+strs!(static SCALES = SCALE_LIST);
+
+impl Scale {
+    /// The scale that at least three in four of the cells that aren't blank are on, at two ranks
+    /// or more. Dates aren't on one: `May, 2023`, `Tue, Oct 14`.
+    fn of(cells: &[&str], style: Style) -> Option<Scale> {
+        let cells: Vec<&str> = (cells.iter().copied()).filter(|c| !blank(c)).collect();
+        let word = |c: &&&str| {
+            let first = c.chars().find(|c| c.is_alphanumeric());
+            first.is_some_and(char::is_alphabetic) && date(c, style).is_none()
+        };
+        let words: Vec<&str> = cells.iter().filter(word).copied().collect();
+        // how many may be off the scale: most columns are off them all, and say so early
+        let spare = cells.len() / 4;
+        let others = cells.len() - words.len();
+        if others > spare {
+            return None;
+        }
+        (0..SCALE_LIST.len() as u8)
+            .map(Scale::Words)
+            .chain([Scale::Months, Scale::Weekdays])
+            .filter_map(|scale| {
+                let (mut off, mut first, mut differ) = (others, None, false);
+                for c in &words {
+                    match scale.rank(c) {
+                        Some((rank, _)) => differ |= *first.get_or_insert(rank) != rank,
+                        None => off += 1,
+                    }
+                    if off > spare {
+                        return None;
+                    }
+                }
+                differ.then_some((cells.len() - off, scale))
+            })
+            .max_by_key(|&(n, _)| n)
+            .map(|(_, scale)| scale)
+    }
+
+    /// The rank of the word `s` starts with, perhaps after a symbol (`🔴 High`), and what follows
+    /// it, which can't be another word (`High volume`). A range is halfway (`S–M`, `low to
+    /// medium`), but of months and days, which go by the first.
+    fn rank(self, s: &str) -> Option<(f64, &str)> {
+        let s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let (rank, rest) = self.word(s)?;
+        let to = rest.trim_start();
+        let range = ["–", "—", "-", "/", "to "]
+            .iter()
+            .find_map(|sep| self.word(to.strip_prefix(sep)?.trim_start()))
+            .filter(|(_, rest)| ends_name(rest));
+        match (range, self) {
+            (Some((high, rest)), Scale::Words(_)) => Some(((rank + high) / 2.0, rest.trim())),
+            (Some(_), _) => Some((rank, to)),
+            (None, _) => ends_name(rest).then_some((rank, to)),
+        }
+    }
+
+    /// The rank of the word `s` starts with, and what follows it.
+    fn word(self, s: &str) -> Option<(f64, &str)> {
+        match self {
+            Scale::Words(i) => (SCALES[usize::from(i)].split('<').enumerate())
+                .flat_map(|(rank, words)| words.split(',').map(move |w| (rank, w)))
+                .find_map(|(rank, word)| {
+                    let rest = past(s, word)?;
+                    let exact =
+                        !word.starts_with(|c: char| c.is_ascii_uppercase()) || s.starts_with(word);
+                    exact.then_some((rank as f64, rest))
+                }),
+            Scale::Months => month(s).map(|(m, rest)| (f64::from(m), rest)),
+            Scale::Weekdays => name(s, &WEEKDAYS).map(|(d, rest)| (d as f64, rest)),
+        }
+        .filter(|(_, rest)| !rest.starts_with(in_word))
+    }
+}
+
+/// `s` past `word`, in any case, when it starts with it.
+fn past<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    let (lead, rest) = s.split_at_checked(word.len())?;
+    lead.eq_ignore_ascii_case(word).then_some(rest)
+}
+
+/// Whether a word that `c` follows goes on in it. Chinese and Japanese put no space before their
+/// next word, so theirs don't: `6500K以上` is a `K`.
+fn in_word(c: char) -> bool {
+    c == '_' || c.is_alphanumeric() && c < '\u{2e80}'
+}
+
+/// Whether a name ends where `rest` follows it: at a mark (`High (x)`, `S, two days`), not at
+/// another word (`High volume`) or a part of its own (`High-volume`).
+fn ends_name(rest: &str) -> bool {
+    let next = rest.strip_prefix('-').unwrap_or(rest.trim_start());
+    !next.starts_with(in_word)
+}
+
+/// Whether the number, date or time that `rest` follows goes on in it, as a version or an
+/// address does: a letter or digit, or a `.`, `,` or `:` and then one.
+fn goes_on(rest: &str) -> bool {
+    more_digits(rest) || rest.starts_with(in_word)
+}
+
+/// As [`goes_on`], for a number, which a unit may follow at once: `5ms`, `2, 15`, `1. Foo`, but
+/// not `1.2.3` or `0.1.x`.
+fn more_digits(rest: &str) -> bool {
+    let next = rest.strip_prefix(['.', ',', ':']);
+    rest.starts_with(|c: char| c.is_ascii_digit()) || next.is_some_and(|s| s.starts_with(in_word))
+}
+
+/// Whether the cells that read as seconds are decades (`1990s`): all of them could be.
+fn decades(cells: &[&str], style: Style) -> bool {
+    let mut any = false;
+    for c in cells.iter().filter(|c| !blank(c)) {
+        if leading_number(c, style).is_some_and(|(n, rest)| decade(n, rest).is_some()) {
+            any = true;
+        } else if matches!(signed(c, style), Some((Dim::Time, ..))) {
+            return false;
+        }
+    }
+    any
+}
+
+/// What follows the `s` of a decade.
+fn decade(n: f64, rest: &str) -> Option<&str> {
+    let rest = rest.strip_prefix('s')?;
+    ((1000.0..2100.0).contains(&n) && n % 10.0 == 0.0 && !rest.starts_with(in_word)).then_some(rest)
 }
 
 /// Empty, dashes, or a placeholder such as `?`, `n/a` or `TBD`.
@@ -521,10 +777,11 @@ fn blank(s: &str) -> bool {
             .any(|p| s.eq_ignore_ascii_case(p))
 }
 
-/// The value of a cell that is a number: perhaps signed, approximate (`~5`, `<1`), in money
-/// (`$3`, `US$3`, `(1,234)` as a negative, `85 €`), a percentage, or `1.2k`; or a size (`1.5 GiB`);
-/// or a duration, perhaps of several parts (`1m 30s`). A number followed by any other text is a
-/// plain number, with that text after it.
+/// The value of a cell that starts with a number: perhaps signed, approximate (`~5`, `<1`,
+/// `>= 0.9`, `up to 5`), in money (`$3`, `US$3`, `(1,234)` as a negative, `85 €`), a percentage,
+/// `1.2k` or hex; or a size (`1.5 GiB`); or a duration, perhaps of several parts (`1m 30s`). Then
+/// the text after it (`20 MB of text`). The first number of a range or a change has the unit it
+/// ends in (`120 → 71 ms`). A number with no unit known is a plain one, with all that follows it.
 fn quantity(s: &str, style: Style) -> Option<(Dim, f64, &str)> {
     if let Some(inner) = s.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
         return match signed(inner, style)? {
@@ -536,9 +793,15 @@ fn quantity(s: &str, style: Style) -> Option<(Dim, f64, &str)> {
 }
 
 fn signed(s: &str, style: Style) -> Option<(Dim, f64, &str)> {
+    let s = (["up to ", "about "].iter())
+        .find_map(|p| past(s, p))
+        .unwrap_or(s);
     let s = s
-        .trim_start_matches(['~', '≈', '<', '>', '≤', '≥'])
+        .trim_start_matches(['~', '≈', '<', '>', '≤', '≥', '='])
         .trim_start();
+    if let Some((n, rest)) = hex(s) {
+        return Some((Dim::Plain, n, rest.trim_start()));
+    }
     let (neg, s) = sign(s);
     let s = currency(s);
     let (neg, s) = match neg {
@@ -547,22 +810,76 @@ fn signed(s: &str, style: Style) -> Option<(Dim, f64, &str)> {
     };
     let (n, rest) = leading_number(s, style)?;
     // more of a number than it reads as: a version, an address
-    if rest.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | ':')) {
+    if more_digits(rest) {
         return None;
     }
-    let (dim, n, rest) = match rest.trim_start() {
-        "" | "%" => (Dim::Plain, n, ""),
-        "‰" => (Dim::Plain, n / 10.0, ""),
-        "k" | "K" => (Dim::Plain, n * 1e3, ""),
-        "M" => (Dim::Plain, n * 1e6, ""),
-        "bn" => (Dim::Plain, n * 1e9, ""),
-        unit => match (bytes(unit), duration(n, unit, style)) {
-            (Some(b), _) => (Dim::Size, n * b, ""),
-            (None, Some(t)) => (Dim::Time, t, ""),
-            (None, None) => (Dim::Plain, n, unit),
+    let (dim, n, rest) = if let Some(rest) = decade(n, rest).filter(|_| style.decades) {
+        (Dim::Plain, n, rest)
+    } else if let Some((dim, scale, rest)) = unit(rest, style) {
+        match dim {
+            Dim::Time => {
+                let (more, rest) = more_time(rest, style);
+                (dim, n * scale + more, rest)
+            }
+            _ => (dim, n * scale, rest),
+        }
+    } else if let Some((dim, scale)) = range_unit(rest, style) {
+        (dim, n * scale, rest)
+    } else {
+        (Dim::Plain, n, rest)
+    };
+    Some((dim, if neg { -n } else { n }, rest.trim_start()))
+}
+
+/// The unit that `s`, what follows a number, starts with, up to the end of the word: what it
+/// measures, what one of it is, and what follows it. A `+` may come first (`5+ years`).
+fn unit(s: &str, style: Style) -> Option<(Dim, f64, &str)> {
+    let s = s.strip_prefix('+').unwrap_or(s).trim_start();
+    for (sign, scale) in [('%', 1.0), ('‰', 0.1)] {
+        if let Some(rest) = s.strip_prefix(sign) {
+            return Some((Dim::Plain, scale, rest));
+        }
+    }
+    let (word, rest) = split_word(s);
+    let (dim, scale) = match word {
+        "k" | "K" => (Dim::Plain, 1e3),
+        "M" => (Dim::Plain, 1e6),
+        "bn" => (Dim::Plain, 1e9),
+        _ => match bytes(word) {
+            Some(b) => (Dim::Size, b),
+            None => (Dim::Time, seconds(word)?),
         },
     };
-    Some((dim, if neg { -n } else { n }, rest))
+    // `5 m2` isn't minutes, `1h30m` is hours
+    let ends = !rest.starts_with(char::is_numeric)
+        || dim == Dim::Time && more_time(rest, style).1.len() < rest.len();
+    ends.then_some((dim, scale, rest))
+}
+
+/// The unit a range or a change ends in, for the number `rest` follows, which has none of its
+/// own: `120 → 71 ms`, `5–10 MB`, `2 to 3 days`.
+fn range_unit(mut rest: &str, style: Style) -> Option<(Dim, f64)> {
+    const MARKS: [&str; 10] = ["–", "—", "→", "->", "-", "/", "±", "..", "to ", "or "];
+    loop {
+        let next = rest.trim_start();
+        let next = MARKS.iter().find_map(|m| next.strip_prefix(m))?;
+        let next = next.trim_start_matches([' ', '~', '≈', '<', '>', '≤', '≥', '+', '-', '−']);
+        (_, rest) = leading_number(currency(next), style)?;
+        if let Some((dim, scale, _)) = unit(rest, style) {
+            return Some((dim, scale));
+        }
+    }
+}
+
+/// `0x1F`, `0xFFFF_0000`: up to 64 bits.
+fn hex(s: &str) -> Option<(f64, &str)> {
+    let s = past(s, "0x")?;
+    let end = s
+        .find(|c: char| !(c.is_ascii_hexdigit() || c == '_'))
+        .unwrap_or(s.len());
+    let (digits, rest) = s.split_at(end);
+    let n = u64::from_str_radix(&digits.replace('_', ""), 16).ok()?;
+    Some((n as f64, rest))
 }
 
 fn sign(s: &str) -> (bool, &str) {
@@ -586,22 +903,25 @@ fn is_currency(c: char) -> bool {
     matches!(c, '$' | '¢' | '£' | '¤' | '¥' | '฿') || ('\u{20a0}'..='\u{20cf}').contains(&c)
 }
 
-/// `n` of the unit `rest` starts with, plus any further parts, in seconds.
-fn duration(mut n: f64, mut rest: &str, style: Style) -> Option<f64> {
+/// The further parts of a duration `rest` starts with (`30s` after `1m `), in seconds, and what
+/// follows them.
+fn more_time(mut rest: &str, style: Style) -> (f64, &str) {
     let mut total = 0.0;
-    loop {
-        let end = rest
-            .find(|c: char| !c.is_alphabetic())
-            .unwrap_or(rest.len());
-        let (unit, tail) = rest.split_at(end);
-        total += n * seconds(unit)?;
-        rest = tail.trim_start();
-        if rest.is_empty() {
-            return Some(total);
-        }
-        (n, rest) = leading_number(rest, style)?;
-        rest = rest.trim_start();
+    while let Some((n, s)) = leading_number(rest.trim_start(), style) {
+        let (word, tail) = split_word(s.trim_start());
+        let Some(unit) = seconds(word) else {
+            break;
+        };
+        total += n * unit;
+        rest = tail;
     }
+    (total, rest)
+}
+
+/// The letters `s` starts with, and what follows them.
+fn split_word(s: &str) -> (&str, &str) {
+    let end = s.find(|c: char| !(c.is_alphabetic() && in_word(c)));
+    s.split_at(end.unwrap_or(s.len()))
 }
 
 /// Seconds in a time unit.
@@ -697,28 +1017,46 @@ fn leading_number(s: &str, style: Style) -> Option<(f64, &str)> {
     Some((n, rest))
 }
 
-/// A date, perhaps with a time of day and `Z`/`UTC`, as seconds: `2026-10-14`, `2026/10/14`,
-/// `14.10.2026`, `10/14/2026` or `14/10/26` as `style` says, `14 Oct 2026`, `14-Oct-2026`,
-/// `Oct 14, 2026`, `October 14th`, `Oct 2026`, each perhaps after a weekday (`Tue, `).
-/// Without a year, the date sorts before any that has one.
-fn date(s: &str, style: Style) -> Option<f64> {
+/// A date, perhaps with a time of day and `Z`/`UTC`, as seconds, and any text after it:
+/// `2026-10-14`, `2026/10/14`, `14.10.2026`, `10/14/2026` or `14/10/26` as `style` says,
+/// `14 Oct 2026`, `14-Oct-2026`, `Oct 14, 2026`, `October 14th`, `Oct 2026`, each perhaps after a
+/// weekday (`Tue, `); beside such dates `2026-10` and `2026` too. Without a year, the date sorts
+/// before any that has one, and takes no text after it (`May 5 tasks`).
+fn date(s: &str, style: Style) -> Option<(f64, &str)> {
     let s = weekday(s);
-    let (y, m, d, rest) = numeric_date(s, style)
-        .or_else(|| day_month(s))
-        .or_else(|| month_day(s))?;
-    let rest = rest.trim_start_matches([',', ' ']);
-    let rest = rest.strip_prefix('T').unwrap_or(rest);
-    let (secs, rest) = match rest {
-        "" => (0.0, ""),
-        rest => clock(rest)?,
-    };
-    if !matches!(rest.trim(), "" | "Z" | "UTC" | "GMT") {
-        return None;
-    }
-    Some(days(y, m, d) as f64 * 86400.0 + secs)
+    let (y, m, d, rest) = ymd(s, style).or_else(|| match style.dates {
+        true => year_month(s),
+        false => None,
+    })?;
+    let time = rest.trim_start_matches([',', ' ']);
+    let time = time.strip_prefix('T').unwrap_or(time);
+    let zone = |rest: &str| matches!(rest.trim(), "" | "Z" | "UTC" | "GMT");
+    let (secs, rest) = clock(time)
+        .filter(|(_, rest)| zone(rest) || !rest.starts_with(char::is_alphanumeric))
+        .unwrap_or((0.0, rest));
+    let rest = if zone(rest) { "" } else { rest };
+    (rest.is_empty() || y != 0 && !goes_on(rest))
+        .then(|| (days(y, m, d) as f64 * 86400.0 + secs, rest.trim_start()))
 }
 
 type Ymd<'a> = (i64, u32, u32, &'a str);
+
+/// The date `s` starts with, and what follows it; the year is 0 when it has none.
+fn ymd(s: &str, style: Style) -> Option<Ymd<'_>> {
+    numeric_date(s, style)
+        .or_else(|| day_month(s))
+        .or_else(|| month_day(s))
+}
+
+/// `2026-10`, or a cell that is all year (`2026`): the first day of it.
+fn year_month(s: &str) -> Option<Ymd<'_>> {
+    let (y, rest) = year(s).filter(|(y, _)| (1900..2100).contains(y))?;
+    if rest.is_empty() {
+        return Some((y, 1, 1, rest));
+    }
+    let (m, rest) = split_digits(rest.strip_prefix('-')?);
+    (m.len() == 2).then_some((y, day_or_month(m, 12)?, 1, rest))
+}
 
 fn numeric_date(s: &str, style: Style) -> Option<Ymd<'_>> {
     let ([a, b, c], sep, rest) = triple(s)?;
@@ -1697,18 +2035,28 @@ mod tests {
 
     /// `a` against `b`, ascending, in a column of the two.
     fn compare_cells(a: &str, b: &str) -> Ordering {
-        let cells = [a.to_owned(), b.to_owned()];
-        let keys = keys(&cells);
+        let keys = keys(&[a, b]);
         keys[0].compare(&keys[1], false)
     }
 
     /// A column's cells, sorted ascending.
-    fn sorted(cells: &[&str]) -> Vec<String> {
-        let cells: Vec<String> = cells.iter().map(|&c| c.to_owned()).collect();
-        let keys = keys(&cells);
+    fn sorted<'a>(cells: &[&'a str]) -> Vec<&'a str> {
+        sorted_by(cells, false)
+    }
+
+    fn sorted_by<'a>(cells: &[&'a str], desc: bool) -> Vec<&'a str> {
+        let keys = keys(cells);
         let mut order: Vec<usize> = (0..cells.len()).collect();
-        order.sort_by(|&a, &b| keys[a].compare(&keys[b], false));
-        order.into_iter().map(|i| cells[i].clone()).collect()
+        order.sort_by(|&a, &b| keys[a].compare(&keys[b], desc));
+        order.into_iter().map(|i| cells[i]).collect()
+    }
+
+    /// Each column, given in ascending order, sorts so from the reverse of it.
+    fn assert_sorted(columns: &[&[&str]]) {
+        for &column in columns {
+            let reversed: Vec<&str> = column.iter().rev().copied().collect();
+            assert_eq!(sorted(&reversed), column);
+        }
     }
 
     #[test]
@@ -1832,13 +2180,8 @@ mod tests {
                 "3", "10", "500 ms", "2 s", "Oct 2026", "a", "b", "n/a", "", "-"
             ]
         );
-        let cells: Vec<String> = cells.iter().map(|&c| c.to_owned()).collect();
-        let keys = keys(&cells);
-        let mut order: Vec<usize> = (0..cells.len()).collect();
-        order.sort_by(|&a, &b| keys[a].compare(&keys[b], true));
-        let desc: Vec<&str> = order.iter().map(|&i| cells[i].as_str()).collect();
         assert_eq!(
-            desc,
+            sorted_by(&cells, true),
             [
                 "10", "3", "2 s", "500 ms", "Oct 2026", "b", "a", "n/a", "", "-"
             ]
@@ -1847,7 +2190,7 @@ mod tests {
 
     #[test]
     fn keys_compare_in_a_total_order() {
-        let cells: Vec<String> = [
+        let values = [
             "2 s",
             "3",
             "500 ms",
@@ -1865,17 +2208,118 @@ mod tests {
             "-",
             "1e3",
             "Oct 14",
-        ]
-        .iter()
-        .map(|&c| c.to_owned())
-        .collect();
-        let keys = keys(&cells);
+            "20 MB of text",
+            "120 → 71 ms",
+            "2026-10",
+            "2026-10-14, late",
+            "9:30 to 10",
+            "0x1F",
+            "1990s",
+            "2, 15",
+        ];
+        let words = [
+            "low",
+            "High (x)",
+            "S",
+            "medium",
+            "low–high",
+            "low, 2",
+            "4",
+            "3 ms",
+            "none",
+            "-",
+            "medium",
+            "critical",
+            "2 of 3",
+            "high",
+        ];
+        for keys in [keys(&values), keys(&words)] {
+            total_order(&keys);
+        }
+    }
+
+    /// Any cells at all sort: `sort_by` may panic on an order that isn't total.
+    #[test]
+    fn columns_of_random_cells_sort_in_a_total_order() {
+        const PARTS: [&str; 48] = [
+            " ",
+            " ",
+            " ",
+            "-",
+            "–",
+            "→",
+            "->",
+            "/",
+            ".",
+            ",",
+            ":",
+            "(",
+            ")",
+            "+",
+            "~",
+            ">= ",
+            "$",
+            "€",
+            "%",
+            "‰",
+            "k",
+            "M",
+            "ms",
+            "s",
+            "h",
+            "min",
+            "GB",
+            "KiB",
+            "0x",
+            "1",
+            "2",
+            "10",
+            "30",
+            "1990",
+            "2026",
+            "2026-10-14",
+            "14/10/2026",
+            "9:30",
+            "PM",
+            "Oct",
+            "May",
+            "Tue",
+            "low",
+            "high",
+            "S",
+            "to ",
+            "²",
+            "以上",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let columns = if cfg!(miri) { 20 } else { 4000 };
+        for _ in 0..columns {
+            // from a few parts a column, so its cells are of a kind often enough
+            let parts: Vec<&str> = (0..2 + next(8)).map(|_| PARTS[next(PARTS.len())]).collect();
+            let cells: Vec<String> = (0..2 + next(10))
+                .map(|_| (0..next(6)).map(|_| parts[next(parts.len())]).collect())
+                .collect();
+            let cells: Vec<&str> = cells.iter().map(|c| c.trim()).collect();
+            total_order(&keys(&cells));
+            cells.iter().filter_map(|c| second(c)).for_each(|c| {
+                keys(&[c]);
+            });
+        }
+    }
+
+    fn total_order(keys: &[Key<'_>]) {
         for desc in [false, true] {
             let cmp = |a: &Key<'_>, b: &Key<'_>| a.compare(b, desc);
-            for a in &keys {
-                for b in &keys {
+            for a in keys {
+                for b in keys {
                     assert_eq!(cmp(a, b), cmp(b, a).reverse(), "{a:?} vs {b:?}");
-                    for c in &keys {
+                    for c in keys {
                         if cmp(a, b).is_le() && cmp(b, c).is_le() {
                             assert!(cmp(a, c).is_le(), "{a:?} <= {b:?} <= {c:?}");
                         }
@@ -1884,6 +2328,161 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_unit_counts_with_text_after_it() {
+        assert_sorted(&[
+            &["900 KB (zip)", "20 MB of text", "1.5 GB (est.)", "3 GB"],
+            &["900 stars", "1.2k stars", "15k stars", "2 M stars"],
+            &["300 KB/s", "3 MB/s", "1 GB/s"],
+            &["10 min", "12 h, sliding", "30 days"],
+            &["6 months", "5+ years"],
+            &["80 min", "1h30m of it", "1h 40m, late"],
+            // the unit a range or a change ends in
+            &["800 → 650 µs", "120 → 71 ms", "1.2 → 0.9 s"],
+            &["10-15 min", "1–2 h", "2 to 3 days"],
+            &["~600–900 ms", "~10–15 s", "~60 s (after a fix)"],
+            &["$900", "$5–$10k", "$10k–50k"],
+            // a mark after the number, not more of it
+            &["1", "2, 15", "3", "4, 7", "5"],
+            &["1. Foo", "2: bar", "10. Baz"],
+            &["0.1.x", "0.2.0 – 0.2.3", "0.10.x"],
+            &["4000K-5000K", "5000K-6500K", "6500K以上"],
+            // not minutes: a plain number, before any time
+            &["5 m2", "20 m²", "1 s"],
+        ]);
+    }
+
+    #[test]
+    fn a_decade_is_a_year_unless_the_column_has_other_durations() {
+        assert_sorted(&[
+            &["1968", "1990s", "1995", "2000s (early)", "2024"],
+            &["5 ms", "30 s", "1200s", "1 h"],
+        ]);
+    }
+
+    #[test]
+    fn scales_of_words_sort_in_their_order() {
+        assert_sorted(&[
+            &["Low", "Medium", "High", "Critical"],
+            &["very low", "low", "med", "very high"],
+            &["🟢 Low", "🟡 Medium", "🔴 High"],
+            &["XS", "S", "M", "L", "XL"],
+            &["S", "S, two days", "S–M", "S to M, each", "M", "L / XL"],
+            &["easy", "medium", "hard"],
+            &["minor", "major", "blocker"],
+            &["daily", "weekly", "monthly"],
+            &["Mon", "Tue–Thu", "Wednesday", "Sunday (late)"],
+            &["January", "Feb.", "March", "Dec"],
+            // one in four may be something else, and goes after
+            &["low", "medium", "high", "it depends"],
+            &["low", "high", "-"],
+            // dates, not months or weekdays
+            &["Oct 2021", "December, 2022", "May, 2023", "May, 2024"],
+            &["Tue, Oct 13", "Mon, Oct 19"],
+        ]);
+        // sizes are in capitals, and a word of a longer text isn't on a scale
+        assert_eq!(sorted(&["s", "m", "l"]), ["l", "m", "s"]);
+        assert_eq!(
+            sorted(&["Low effort", "High volume", "Medium-term"]),
+            ["High volume", "Low effort", "Medium-term"]
+        );
+    }
+
+    #[test]
+    fn a_mostly_text_column_sorts_as_text() {
+        let names = ["Zebra", "64-bit", "Apple", "3D printer", "Mango"];
+        assert_eq!(
+            sorted_by(&names, true),
+            ["Zebra", "Mango", "Apple", "64-bit", "3D printer"]
+        );
+        // as many values as text, one that repeats counted once: values first
+        assert_eq!(sorted_by(&["a", "3", "4", "b"], true), ["4", "3", "b", "a"]);
+        assert_eq!(
+            sorted_by(&["none", "900 µs", "none", "none", "1.2 ms"], true),
+            ["1.2 ms", "900 µs", "none", "none", "none"]
+        );
+    }
+
+    #[test]
+    fn dates_times_hex_and_bounds_sort_with_text_after() {
+        assert_sorted(&[
+            &[
+                "2026-10-15/17",
+                "2026-10-16",
+                "2026-10-20 (x)",
+                "2026-10-21",
+            ],
+            &["2026-10-20 9:30, late", "2026-10-20 10:00"],
+            &["2025", "2025-07-09", "2026-01 to 10", "2026-02-06"],
+            &["10:00 AM – 11 AM", "1 PM", "9:00 PM – 10 PM"],
+            &[
+                "0x9",
+                "0xF",
+                "0x10",
+                "0x1F (max)",
+                "0xFFFF_0000",
+                "0xFFFFFFF0U",
+            ],
+            &["0.5", ">= 0.84", ">= 0.9", "up to 2"],
+        ]);
+    }
+
+    #[test]
+    fn rows_that_sum_up_the_others_stay_last() {
+        let rows = |md: &str, col, desc| {
+            let doc = parse(md);
+            let second = false;
+            order(&doc, doc.tables()[0], Sort { col, second, desc })
+        };
+        let table = "| k | n |\n|---|---|\n| a | 1 |\n| z | 3 |\n| b | 2 |\n";
+        for last in [
+            "| **Total** | 6 |",
+            "| Total cost | 6 |",
+            "| Sum (3) | 6 |",
+            "| | average |",
+        ] {
+            let table = format!("{table}{last}\n");
+            assert_eq!(rows(&table, 1, true), [1, 2, 0, 3], "{last}");
+            assert_eq!(rows(&table, 0, false), [0, 2, 1, 3], "{last}");
+            assert_eq!(rows(&table, 0, true), [1, 2, 0, 3], "{last}");
+        }
+        let two = format!("{table}| Total | 6 |\n| Mean | 2 |\n");
+        assert_eq!(rows(&two, 1, true), [1, 2, 0, 3, 4]);
+        // not a sum: a name that starts so, a total elsewhere, nothing but totals
+        let name = format!("{table}| All Saints | 6 |\n");
+        assert_eq!(rows(&name, 1, true), [3, 1, 2, 0]);
+        let above = format!("{table}| Total | 6 |\n| c | 4 |\n");
+        assert_eq!(rows(&above, 1, true), [3, 4, 1, 2, 0]);
+        let all = "| k | n |\n|---|---|\n| sum | 1 |\n| mean | 3 |\n";
+        assert_eq!(rows(all, 1, true), [1, 0]);
+    }
+
+    #[test]
+    fn a_column_of_changes_sorts_by_its_second_value() {
+        let doc = parse(
+            "| a | b |\n|---|---|\n| 8 → 6 ms | x → y |\n| 9 ms → 700 µs | z |\n| 7 ms | z |\n| 5 → 8 ms | z |\n",
+        );
+        let t = doc.tables()[0];
+        assert!(has_second(&doc, t, 0));
+        assert!(!has_second(&doc, t, 1), "one row of four, and text");
+        let by = |second| {
+            let desc = false;
+            order(
+                &doc,
+                t,
+                Sort {
+                    col: 0,
+                    second,
+                    desc,
+                },
+            )
+        };
+        assert_eq!(by(false), [3, 2, 0, 1]);
+        // a cell without an arrow goes by the value it has
+        assert_eq!(by(true), [1, 0, 2, 3]);
+    }
+
     #[test]
     fn rows_sort_both_ways_with_blanks_last() {
         let doc = parse(
@@ -1892,23 +2491,15 @@ mod tests {
         let BlockKind::Table(t) = &doc.blocks[0].kind else {
             panic!("not a table")
         };
-        let asc = order(
-            &doc,
-            t,
-            Sort {
-                col: 1,
-                desc: false,
-            },
-        );
-        let desc = order(&doc, t, Sort { col: 1, desc: true });
+        let by = |col, desc| {
+            let second = false;
+            order(&doc, t, Sort { col, second, desc })
+        };
         // ties (c, d) and blanks (b, e) keep their source order either way
-        assert_eq!(asc, [2, 3, 0, 5, 1, 4]);
-        assert_eq!(desc, [5, 0, 2, 3, 1, 4]);
+        assert_eq!(by(1, false), [2, 3, 0, 5, 1, 4]);
+        assert_eq!(by(1, true), [5, 0, 2, 3, 1, 4]);
         // a column past the row's cells is blank
-        assert_eq!(
-            order(&doc, t, Sort { col: 7, desc: true }),
-            [0, 1, 2, 3, 4, 5]
-        );
+        assert_eq!(by(7, true), [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]

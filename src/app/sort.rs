@@ -1,6 +1,6 @@
 //! Sorting tables: `s` lists the columns of the first table on screen, each ascending and
-//! descending, `←`/`→` list another table's, and picking one sorts the table so. The order lives
-//! in the document's
+//! descending, one of `a → b` by its second value too; `C-←`/`C-→` list another table's, and
+//! picking one sorts the table so. The order lives in the document's
 //! [`Measure`](crate::layout::Measure), so it survives resizes, table-mode toggles, going back
 //! and forth, and reloads that keep the table.
 
@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthStr;
 use super::find::Place;
 use super::{Cmd, Dir, Document, Listing, OutlineEntry, State};
 use crate::doc::TableId;
-use crate::layout::{LayoutParams, Sort};
+use crate::layout::{LayoutParams, Sort, has_second};
 use crate::theme::Glyphs;
 
 impl State {
@@ -39,8 +39,9 @@ impl State {
         }
     }
 
-    /// What the column list offers: each header ascending, then descending, the way the table
-    /// is sorted marked, and the source order once it is sorted.
+    /// What the column list offers: each header ascending, then descending, and by the second
+    /// value of a column of `a → b` too, the way the table is sorted marked, and the source order
+    /// once it is sorted.
     pub(super) fn column_entries(&self, id: TableId) -> Vec<OutlineEntry<'_>> {
         let Some(doc) = &self.doc else {
             return Vec::new();
@@ -59,18 +60,22 @@ impl State {
             dest: dest.map(Cow::Owned),
             broken: false,
         };
-        let names: Vec<String> = (0..table.column_count())
-            .map(|c| header_name(&doc.doc, table, c))
-            .collect();
+        let columns = u16::try_from(table.column_count()).unwrap_or(u16::MAX);
+        let mut names: Vec<(u16, bool, String)> = Vec::new();
+        for col in 0..columns {
+            names.push((col, false, sort_name(&doc.doc, table, col, false)));
+            // still listed when the table is sorted by it and a reload took the arrows
+            let current = current.is_some_and(|s| s.col == col && s.second);
+            if current || has_second(&doc.doc, table, usize::from(col)) {
+                names.push((col, true, sort_name(&doc.doc, table, col, true)));
+            }
+        }
         // padded, so the directions line up
-        let width = names.iter().map(|n| n.width()).max().unwrap_or(0);
+        let width = names.iter().map(|n| n.2.width()).max().unwrap_or(0);
         let mut entries = Vec::new();
-        for (c, name) in names.iter().enumerate() {
-            let Ok(col) = u16::try_from(c) else {
-                break;
-            };
+        for (col, second, name) in names {
             for desc in [false, true] {
-                let sort = Sort { col, desc };
+                let sort = Sort { col, second, desc };
                 let mark = &marks[usize::from(desc)];
                 let way = if desc { "descending" } else { "ascending" };
                 let mut dest = if mark.is_empty() {
@@ -149,7 +154,7 @@ impl State {
             Some(s) => {
                 let [asc, desc] = &self.theme.glyphs.sort_mark;
                 let mark = if s.desc { desc } else { asc };
-                let name = header_name(&doc.doc, table, usize::from(s.col));
+                let name = sort_name(&doc.doc, table, s.col, s.second);
                 format!("sorted by {name} {mark}")
             }
             None => "table in source order".into(),
@@ -196,7 +201,7 @@ impl Document {
 
 /// The column list's entry for sorting by `sort`; 0 is the source order.
 fn entry_id(sort: Sort) -> u32 {
-    2 * u32::from(sort.col) + 1 + u32::from(sort.desc)
+    4 * u32::from(sort.col) + 1 + 2 * u32::from(sort.second) + u32::from(sort.desc)
 }
 
 /// How a column list entry sorts: `Some(None)` for the source order, `None` for no entry.
@@ -204,11 +209,21 @@ fn entry_sort(entry: u32) -> Option<Option<Sort>> {
     let Some(i) = entry.checked_sub(1) else {
         return Some(None);
     };
-    let col = u16::try_from(i / 2).ok()?;
+    let col = u16::try_from(i / 4).ok()?;
     Some(Some(Sort {
         col,
+        second: i % 4 >= 2,
         desc: i % 2 == 1,
     }))
+}
+
+/// What sorting by a column, or by the second value of its cells, is called.
+fn sort_name(doc: &crate::doc::Doc, table: &crate::doc::Table, col: u16, second: bool) -> String {
+    let name = header_name(doc, table, usize::from(col));
+    match second {
+        true => format!("{name}, second value"),
+        false => name,
+    }
 }
 
 /// A header cell's text, or `column N` for an empty one.
@@ -364,6 +379,41 @@ mod tests {
         assert_eq!(names(&state), ["beta", "alpha", "gamma"]);
         assert_eq!(state.status.as_deref(), Some("table in source order"));
         assert!(!header(&state).contains('▲') && !header(&state).contains('▼'));
+    }
+
+    #[test]
+    fn a_column_of_changes_is_listed_by_its_second_value_too() {
+        let changes = "| Name | Time |\n|---|---|\n| beta | 9 → 2 ms |\n| alpha | 5 → 4 ms |\n\
+                       | gamma | 7 → 3 ms |\n";
+        let mut state = loaded(changes);
+        update(&mut state, Msg::SortOpen);
+        assert_eq!(
+            columns(&state)[2..],
+            [
+                "Time                ▲ ascending",
+                "Time                ▼ descending",
+                "Time, second value  ▲ ascending",
+                "Time, second value  ▼ descending",
+            ]
+        );
+        sort(&mut state, "time asc");
+        assert_eq!(names(&state), ["alpha", "gamma", "beta"]);
+        sort(&mut state, "second desc");
+        assert_eq!(names(&state), ["alpha", "gamma", "beta"]);
+        assert_eq!(
+            state.status.as_deref(),
+            Some("sorted by Time, second value ▼")
+        );
+        // the list opens on the reverse of it, also once a reload took the arrows
+        load(&mut state, TABLE);
+        update(&mut state, Msg::SortOpen);
+        assert_eq!(columns(&state).len(), 7);
+        assert_eq!(selected(&state), "Size, second value  ▲ ascending");
+        update(&mut state, Msg::OutlinePick);
+        assert_eq!(names(&state), ["alpha", "beta", "gamma"]);
+        sort(&mut state, "source");
+        update(&mut state, Msg::SortOpen);
+        assert_eq!(columns(&state).len(), 4);
     }
 
     #[test]
