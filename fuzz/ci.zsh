@@ -62,14 +62,14 @@ summary() { print -r -- "$*" >> ${GITHUB_STEP_SUMMARY:-/dev/null} }
 # them, 814 without), rounded up. A new language runs on the rows' median until it has a row of
 # its own (`known`); the build's `langs` names such languages in its summary.
 LANGS=(
-  nix 16545 58               php 13767 65               elixir 12137 42            ruby 11224 39
+  php 13767 65               elixir 12137 42            ruby 11224 39
   objcpp 10805 24            scala 10142 19             objc 9482 16               java 9431 25
-  bash 7518 25               typescriptreact 6897 24    cpp 6804 21                cmakecppheader 6671 19
+  typescriptreact 6897 24    cpp 6804 21                cmakecppheader 6671 19
   typescript 6229 24         haskell 6121 11            rust 6022 16               scss 5920 15
   csharp 5127 17             cmake 5086 7               c 5079 15                  dockerfile 4828 21
   kotlin 4690 12             groovy 4489 16             cmakecheader 4453 14       css 4162 10
   python 3838 15             literatehaskell 3782 17    html 3740 20               crontab 3516 16
-  sshdconfig 3426 14         sshconfig 3341 13          makefile 3257 21           go 2867 12
+  sshdconfig 3426 14         sshconfig 3341 13          go 2867 12
   lua 2557 5                 racket 2556 6              scheme 2492 6              javascript 2384 14
   emacslisp 2310 5           lisp 2272 4                powershell 2256 6          nginx 1940 5
   swift 1783 8               sql 1448 4                 terraform 1409 4           gitattributes 1329 2
@@ -116,6 +116,10 @@ LANGS=(
   graphql 1125 2
   # X-211: Batch File, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-21)
   batch 1874 2
+  # X-243: AWK, and the shell it's a guest of, with two of the shell's hosts, from their cmins after a 300 s smoke each and
+  # 900 s more on AWK and bash (2026-12-26): bash's 19,007 edges, Makefile's 9,338 and Nix's 37,574, by those outside their
+  # guests' modules (AWK's; the shell's and AWK's; the shell's, AWK's and Nix's other languages')
+  awk 2396 2                 bash 17564 24              makefile 3239 17           nix 8035 98
 )
 typeset -A weight pass
 for l w p in $LANGS; do weight[$l]=$w pass[$l]=$p; done
