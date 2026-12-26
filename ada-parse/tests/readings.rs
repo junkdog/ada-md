@@ -1207,6 +1207,68 @@ fn fish() {
     readings("fish", Lang::Fish, text);
 }
 
+/// AWK's readings (X-243, a scanner of ada's own, read as gawk's tokenizer does): a `#!` line,
+/// `BEGIN` and `END`, patterns, regexes (bracket expressions with a `/` and an escape, `\y`,
+/// intervals) and divisions told apart by what stands before them, strings that are regexes
+/// (after `~`, first in `gsub`), `printf`'s and `sprintf`'s conversions, escapes, fields (`$1`,
+/// `$NF`, `$(…)`), awk's variables, functions and their parameters over lines, calls, builtins,
+/// control words, `switch`, `getline` and redirections, comments right after a token, strings,
+/// regexes and statements that a `\` takes over a line's end, numbers, gawk's `@include`,
+/// `@namespace`, `space::name`, `@f()` and `_"…"`; then a program in the shell's quotes, over
+/// lines, with the shell's words spliced in. The departures from bat's grammar are pinned in
+/// ada-parse's `awk` tests.
+#[test]
+fn awk() {
+    let text = concat!(
+        "#!/usr/bin/gawk -f\n",
+        "@include \"lib.awk\"\n",
+        "@namespace \"report\"\n",
+        "# totals by user\n",
+        "BEGIN { FS = \"[ \\t]+\"; OFS = \"\\t\"; n = 0x1F + 1.5e3 / .5 }\n",
+        "/^#/ || !NF { next }# a comment\n",
+        "$1 ~ /^[^\\]\\/[:space:]/]{2,}\\y/ && $2 !~ \"\\\\.log$\" {\n",
+        "    sum[$1, $NF] += $(NF - 1) / 1024 / n++\n",
+        "    if (!($1 in seen)) seen[$1] = 1; else delete seen[$1]\n",
+        "}\n",
+        "NR == 1, /end/ { print > \"out.txt\"; print $0 >> file; print | \"sort -n\" }\n",
+        "function max(a, b, # the larger\n",
+        "             i, tmp)\n",
+        "{\n",
+        "    return a > b ? a : b\n",
+        "}\n",
+        "func util::trim(s) { gsub(\"^ +| +$\", \"\", s); return s }\n",
+        "{\n",
+        "    while ((getline line < FILENAME) > 0) x = x \"it's \\\"\" line \"\\\"\"\n",
+        "    do { y ^= 2; z **= 3 } while (y <= 10 && z != 4)\n",
+        "    for (i = 1; i <= NF; i++) printf \"%-10s|%5.2f%%\\n\", $i, i / NF\n",
+        "    switch (toupper(substr($0, 1, 1))) {\n",
+        "    case \"A\": break\n",
+        "    case /^[0-9]/: s = sprintf(\"%s %d\", max(1, 2), util::trim(t)); break\n",
+        "    default: exit 1\n",
+        "    }\n",
+        "    total = one + \\\n",
+        "        two / 2 / 3\n",
+        "    msg = \"over \\\n",
+        "two lines\" _\"translated\" @fn(1)\n",
+        "    if (/a[b\\\n",
+        "c]d/) length / 2\n",
+        "}\n",
+        "END { close(\"sort -n\"); cmd |& getline r; print length, ENVIRON[\"HOME\"] }\n",
+    );
+    readings("awk", Lang::Awk, text);
+    let text = concat!(
+        "awk '{ print $1 / 2 }' \"$f\" | sort\n",
+        "total=$(awk -F: -v max=\"$max\" '\n",
+        "  # its own comment, less the apostrophe\n",
+        "  $3 > max && /^[a-z]/ { sum += $3 }\n",
+        "  END { print sum '\"$extra\"' / 2, \"it'\\''s\" }\n",
+        "' /etc/passwd)\n",
+        "gawk -f prog.awk '$x' && $AWK {'print $NF'} \"$1\"\n",
+        "awk \"{ print \\$1 }\"\n",
+    );
+    readings("bash_awk", Lang::Bash, text);
+}
+
 /// Batch File's readings (X-211, a scanner of ada's own, read as `cmd.exe` parses a line): `@`,
 /// `rem` and `::` comments, labels (what follows one's name), commands where a command stands and
 /// the same words as arguments, `&`, `&&`, `||`, `|`, redirections and their handles, `nul`,

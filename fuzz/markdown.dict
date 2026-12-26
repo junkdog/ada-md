@@ -159,6 +159,7 @@
 "```sh\x0a"
 "```xml\x0a"
 "```yaml\x0a"
+"```awk\x0a"
 "```s\x0a"
 "```yasm\x0a"
 "```cmake\x0a"

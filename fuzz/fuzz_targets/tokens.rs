@@ -35,8 +35,9 @@ use libfuzzer_sys::fuzz_target;
 /// assembly X-171; RISC-V's, MIPS's, Z80's and 6502's X-181; 68k's X-183; Dart's X-169; man pages'
 /// X-188; markdown's X-189, its fences' code on rules that keep guests checked too: [`Guests`];
 /// Perl's X-170; R's X-172; Zig's X-173; Protocol Buffers' X-199, its text format's with it;
-/// Vue's and Svelte's X-198; HTTP's X-200; GraphQL's X-209; Fish's X-210; Batch File's X-211).
-const RUN_SCANS: [Lang; 75] = [
+/// Vue's and Svelte's X-198; HTTP's X-200; GraphQL's X-209; Fish's X-210; Batch File's X-211;
+/// AWK's X-243).
+const RUN_SCANS: [Lang; 76] = [
     Lang::Bash,
     Lang::Makefile,
     Lang::Scss,
@@ -69,6 +70,7 @@ const RUN_SCANS: [Lang; 75] = [
     Lang::GraphQL,
     Lang::Fish,
     Lang::Batch,
+    Lang::Awk,
     Lang::Elixir,
     Lang::Haskell,
     Lang::LiterateHaskell,

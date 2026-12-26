@@ -6,7 +6,7 @@
 //! The kinds carry the scopes of bat's `Regular Expressions (Javascript)` (anchors, back
 //! references, quantifiers, groups and assertions, character classes and their sets, escapes),
 //! with a few of its own for what JavaScript lacks (inline options, atomic groups, `\Q…\E`).
-//! Eleven dialects ([`Dialect`]):
+//! Thirteen dialects ([`Dialect`]):
 //! - **Java's** (`java.util.regex`, Kotlin's too) adds possessive quantifiers, `(?>…)`,
 //!   `(?idmsux-idmsux)` and `(?idmsux-idmsux:…)`, nested classes and `&&`, `\Q…\E`, `\pL`,
 //!   `\h\H\v\V\R\X`, `\A\G\Z\z` and its escapes.
@@ -46,7 +46,7 @@
 //!   references, three octal digits (or `\0` and up to two) an octal escape, `\xHH`, `\uHHHH`,
 //!   `\UHHHHHHHH`, `\N{name}`.
 //! - **POSIX's**, extended (ERE: `regcomp(` with `REG_EXTENDED`, `std::regex::extended`,
-//!   `egrep`, `awk`) and basic (BRE: `regcomp(`, `std::regex::basic`, `grep`): no `(?…)`
+//!   `egrep`) and basic (BRE: `regcomp(`, `std::regex::basic`, `grep`): no `(?…)`
 //!   group, no lazy or possessive quantifier, and in a bracket expression a `\` is a character,
 //!   `[:alpha:]`, `[=a=]` and `[.-.]` its classes and a `]` first a character. A `\` outside
 //!   one escapes the character after it, glibc's `\w\W\s\S`, `\b\B\<\>` and `` \` `` `\'` and
@@ -54,6 +54,9 @@
 //!   `\{n,m\}` an interval, GNU's `\|`, `\+` and `\?` its alternation and quantifiers, and
 //!   `(`, `)`, `{`, `|`, `+` and `?` characters. A `^` or `$` is an anchor wherever it stands
 //!   (BRE's is a character but at an expression's ends).
+//! - **awk's** (X-243, as gawk reads it): ERE's, but a `\` in a bracket expression escapes as it
+//!   does outside one (`[\]\/]`), `\y` is a word's boundary, and there are no back references:
+//!   `\1` to `\377` are octal escapes, beside `\xHH` and `\uHHHHHHHH`.
 //!
 //! **A host's string spells the regex.** In a cooked string (Java's `"…"`, Kotlin's `"…"`)
 //! `\\` is the regex's `\`, so `"\\d+"` is `\d+`, and any other `\` starts the host's escape, a
@@ -126,6 +129,8 @@ pub(crate) enum Dialect {
     Tre,
     /// POSIX's basic (BRE), as glibc reads it, GNU's `\|`, `\+` and `\?` with it.
     Bre,
+    /// awk's, as gawk reads it: POSIX's extended with its escapes in a bracket expression too.
+    Awk,
     /// Python's `re`.
     Python,
     /// Perl's.
@@ -398,12 +403,21 @@ impl Scan<'_, '_, '_, '_> {
         matches!(self.host.dialect, Dialect::Ruby | Dialect::Perl)
     }
 
-    /// POSIX's, extended (TRE's with it) or basic.
+    /// POSIX's, extended (TRE's and awk's with it) or basic.
     fn posix(&self) -> bool {
         matches!(
             self.host.dialect,
-            Dialect::Ere | Dialect::Tre | Dialect::Bre
+            Dialect::Ere | Dialect::Tre | Dialect::Awk | Dialect::Bre
         )
+    }
+
+    fn awk(&self) -> bool {
+        self.host.dialect == Dialect::Awk
+    }
+
+    /// POSIX's where a `\` in a bracket expression is a character: not awk's.
+    fn set_backslash(&self) -> bool {
+        self.posix() && !self.awk()
     }
 
     fn tre(&self) -> bool {
@@ -569,7 +583,7 @@ impl Scan<'_, '_, '_, '_> {
             // POSIX has neither: ERE's `*?` is a quantifier repeated, alike to the eye; BRE's
             // `?` a character
             return match self.host.dialect {
-                Dialect::Ere | Dialect::Tre => self.is(e, b'?').unwrap_or(e),
+                Dialect::Ere | Dialect::Tre | Dialect::Awk => self.is(e, b'?').unwrap_or(e),
                 _ => e,
             };
         }
@@ -807,7 +821,7 @@ impl Scan<'_, '_, '_, '_> {
         type Class = fn(u8) -> bool;
         let (first, rest): (Class, Class) = match self.host.dialect {
             // POSIX has no named group: Java's, unused
-            Dialect::Java | Dialect::Ere | Dialect::Tre | Dialect::Bre => {
+            Dialect::Java | Dialect::Ere | Dialect::Tre | Dialect::Awk | Dialect::Bre => {
                 (|c| c.is_ascii_alphabetic(), |c| c.is_ascii_alphanumeric())
             }
             Dialect::Ecma => (
@@ -988,7 +1002,7 @@ impl Scan<'_, '_, '_, '_> {
                     return r;
                 }
                 // in a POSIX bracket expression a `\` is a character
-                if u.c == b'\\' && !self.posix() {
+                if u.c == b'\\' && !self.set_backslash() {
                     return self.backslash(p, e);
                 }
                 e
@@ -1001,7 +1015,7 @@ impl Scan<'_, '_, '_, '_> {
         // an end: a class escape, an escape, or a character but `]`
         let end = |s: &Self, q: usize, first: bool| -> Option<(usize, Option<L>)> {
             let v = s.unit(q)?;
-            if !v.host && v.c == b'\\' && !s.posix() {
+            if !v.host && v.c == b'\\' && !s.set_backslash() {
                 let Some(w) = s.unit(v.end) else {
                     // ECMAScript: a `\` at the line's end is a character
                     return (!s.javaish() && !s.onig()).then_some((v.end, None));
@@ -1026,6 +1040,8 @@ impl Scan<'_, '_, '_, '_> {
                     s.ruby_escape(v.end, w.c, w.end)
                 } else if s.python() {
                     s.python_escape(w.end, w.c)
+                } else if s.awk() {
+                    s.awk_escape(w.end, w.c)
                 } else if s.javaish() {
                     w.end
                 } else {
@@ -1364,6 +1380,18 @@ impl Scan<'_, '_, '_, '_> {
                 _ => {}
             }
         }
+        if self.awk() {
+            return match u.c {
+                b'y' | b'B' | b'<' | b'>' | b'`' | b'\'' if self.st & SET == 0 => {
+                    self.tok(p, n, L::Anchor)
+                }
+                b'w' | b'W' | b's' | b'S' => self.tok(p, n, L::ClassEscape),
+                c => {
+                    let q = self.awk_escape(n, c);
+                    self.tok(p, q, L::Escape)
+                }
+            };
+        }
         match u.c {
             b'b' | b'B' | b'<' | b'>' | b'`' | b'\'' => self.tok(p, n, L::Anchor),
             b'1'..=b'9' => self.tok(p, n, L::BackReference),
@@ -1371,6 +1399,28 @@ impl Scan<'_, '_, '_, '_> {
             b'd' | b'D' if self.tre() => self.tok(p, n, L::ClassEscape),
             _ => self.tok(p, n, L::Escape),
         }
+    }
+
+    /// Where awk's escape `\c…` ends, `c` the character after its `\`, ending at `n`: up to three
+    /// octal digits, `\xHH`, `\u` and up to eight hex digits take more.
+    fn awk_escape(&self, n: usize, c: u8) -> usize {
+        let (most, hex) = match c {
+            b'0'..=b'7' => (2, false),
+            b'x' => (2, true),
+            b'u' => (8, true),
+            _ => return n,
+        };
+        let mut q = n;
+        while q < (n + most).min(self.b.len())
+            && if hex {
+                self.b[q].is_ascii_hexdigit()
+            } else {
+                matches!(self.b[q], b'0'..=b'7')
+            }
+        {
+            q += 1;
+        }
+        q
     }
 
     /// BRE's `\{n\}`, `\{n,\}`, `\{n,m\}` or `\{,m\}`, its `\{` at `p` to `e`: where it ends.
@@ -2365,6 +2415,33 @@ mod tests {
         }
         has(&t, "?imx-imx", "keyword.other.option-toggle.regexp");
         has(&t, "?u", "keyword.other.option-toggle.regexp");
+    }
+
+    /// awk's (X-243): ERE with `\` an escape in a bracket expression, `\y`, octal escapes for
+    /// back references.
+    #[test]
+    fn awk_dialect() {
+        let t = lex_in(
+            r"\ya\.[^\]b\/[:digit:]-]+\101\<(x|y){2}",
+            false,
+            Dialect::Awk,
+        );
+        has(&t, r"\y", "keyword.control.anchor.regexp");
+        has(&t, r"\.", "constant.character.escape.backslash.regexp");
+        has(
+            &t,
+            r"\]",
+            "constant.other.character-class.set.regexp constant.character.escape.backslash.regexp",
+        );
+        has(
+            &t,
+            "[:digit:]",
+            "constant.other.character-class.set.regexp constant.other.character-class.posix.regexp",
+        );
+        has(&t, r"\101", "constant.character.escape.backslash.regexp");
+        has(&t, r"\<", "keyword.control.anchor.regexp");
+        has(&t, "+", "keyword.operator.quantifier.regexp");
+        has(&t, "|", "keyword.operator.or.regexp");
     }
 
     #[test]

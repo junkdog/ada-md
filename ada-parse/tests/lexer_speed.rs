@@ -118,6 +118,9 @@ const LANGS: &[(&str, Lang)] = &[
     // X-211's corpus: 1,610 repositories' `.bat` and `.cmd` files and documentation's fences (Windows' tools and
     // tweaks, launchers of Apache's servers, CPython's, Node's and Flutter's build scripts, Sphinx's make.bat…)
     ("batch", Lang::Batch),
+    // X-243's corpus: 757 repositories' awk programs and documentation's fences (GitHub's Awk repositories: tools,
+    // one-file languages and games, Advent of Code, log reports, build scripts)
+    ("awk", Lang::Awk),
     // X-138's corpus: 49 Elixir repositories' files (Elixir, Phoenix, Ecto, Livebook, Plausible…)
     ("elixir", Lang::Elixir),
     // X-136's corpus: 42 Haskell repositories' files

@@ -201,6 +201,9 @@ pub enum Lang {
     Fish,
     /// bat's `Batch File`: `cmd.exe`'s scripts, `.bat` and `.cmd` (X-211).
     Batch,
+    /// bat's `AWK`: awk's and gawk's programs (X-243). A `#!` line naming an awk, which bat's set
+    /// doesn't know, is ada's to read.
+    Awk,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).
@@ -647,6 +650,7 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::GraphQL, &["graphql", "graphqls", "gql"]),
     (Lang::Fish, &["fish"]),
     (Lang::Batch, &["bat", "cmd"]),
+    (Lang::Awk, &["awk"]),
     (Lang::Haskell, &["hs"]),
     (Lang::LiterateHaskell, &["lhs"]),
     (Lang::Elixir, &["ex", "exs"]),
@@ -818,6 +822,7 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Terraform, &["tofu", "nomad"]),
     (Lang::Css, &["pcss", "postcss"]),
     (Lang::GraphQL, &["gqls"]),
+    (Lang::Awk, &["gawk", "mawk", "nawk"]),
 ];
 
 /// Each language's [`Lang::name`] and [`Lang::label`], in [`Lang::ALL`]'s order, so that a
@@ -979,6 +984,7 @@ impl Lang {
         Lang::GraphQL,
         Lang::Fish,
         Lang::Batch,
+        Lang::Awk,
         Lang::Haskell,
         Lang::LiterateHaskell,
         Lang::Elixir,
@@ -1068,6 +1074,7 @@ impl Lang {
             Lang::GraphQL => "GraphQL",
             Lang::Fish => "Fish",
             Lang::Batch => "Batch File",
+            Lang::Awk => "AWK",
             Lang::Haskell => "Haskell",
             Lang::LiterateHaskell => "Literate Haskell",
             Lang::Elixir => "Elixir",
@@ -1167,6 +1174,7 @@ impl Lang {
             Lang::GraphQL => "source.graphql",
             Lang::Fish => "source.shell.fish",
             Lang::Batch => "source.dosbatch",
+            Lang::Awk => "source.awk",
             Lang::Haskell => "source.haskell",
             Lang::LiterateHaskell => "text.tex.latex.haskell",
             Lang::Elixir => "source.elixir",
@@ -1247,6 +1255,7 @@ impl Lang {
             Lang::GraphQL => crate::graphql::scopes(kind),
             Lang::Fish => crate::fish::scopes(kind),
             Lang::Batch => crate::batch::scopes(kind),
+            Lang::Awk => crate::awk::scopes(kind),
             Lang::Haskell | Lang::LiterateHaskell => crate::haskell::scopes(kind),
             Lang::Elixir => crate::elixir::scopes(kind),
             Lang::Ruby => crate::ruby::scopes(kind),

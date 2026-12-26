@@ -1,0 +1,417 @@
+# Awk: ada-parse/tests/readings.rs, awk
+   1 | #!/usr/bin/gawk -f
+       "#" comment.line.number-sign.awk punctuation.definition.comment.awk
+       "!/usr/bin/gawk -f" comment.line.number-sign.awk
+   2 | @include "lib.awk"
+       "@include" keyword.control.import.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "lib.awk" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+   3 | @namespace "report"
+       "@namespace" keyword.control.import.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "report" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+   4 | # totals by user
+       "#" comment.line.number-sign.awk punctuation.definition.comment.awk
+       " totals by user" comment.line.number-sign.awk
+   5 | BEGIN { FS = "[ \t]+"; OFS = "\t"; n = 0x1F + 1.5e3 / .5 }
+       "BEGIN" constant.language.awk
+       "{" punctuation.section.block.begin.awk
+       "FS" variable.language.awk
+       "=" keyword.operator.assignment.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "[ " string.quoted.double.awk
+       "\\t" string.quoted.double.awk constant.character.escape.awk
+       "]+" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       ";" punctuation.terminator.statement.awk
+       "OFS" variable.language.awk
+       "=" keyword.operator.assignment.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "\\t" string.quoted.double.awk constant.character.escape.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       ";" punctuation.terminator.statement.awk
+       "n" variable.other.readwrite.awk
+       "=" keyword.operator.assignment.awk
+       "0x1F" constant.numeric.awk
+       "+" keyword.operator.arithmetic.awk
+       "1.5e3" constant.numeric.awk
+       "/" keyword.operator.arithmetic.awk
+       ".5" constant.numeric.awk
+       "}" punctuation.section.block.end.awk
+   6 | /^#/ || !NF { next }# a comment
+       "/" string.regexp.awk punctuation.definition.string.begin.awk
+       "^" string.regexp.awk keyword.control.anchor.regexp
+       "#" string.regexp.awk
+       "/" string.regexp.awk punctuation.definition.string.end.awk
+       "||" keyword.operator.logical.awk
+       "!" keyword.operator.logical.awk
+       "NF" variable.language.awk
+       "{" punctuation.section.block.begin.awk
+       "next" keyword.control.awk
+       "}" punctuation.section.block.end.awk
+       "#" comment.line.number-sign.awk punctuation.definition.comment.awk
+       " a comment" comment.line.number-sign.awk
+   7 | $1 ~ /^[^\]\/[:space:]/]{2,}\y/ && $2 !~ "\\.log$" {
+       "$1" variable.language.awk
+       "~" keyword.operator.comparison.awk
+       "/" string.regexp.awk punctuation.definition.string.begin.awk
+       "^" string.regexp.awk keyword.control.anchor.regexp
+       "[" string.regexp.awk constant.other.character-class.set.regexp punctuation.definition.character-class.begin.regexp
+       "^" string.regexp.awk constant.other.character-class.set.regexp keyword.operator.negation.regexp
+       "\\]" string.regexp.awk constant.other.character-class.set.regexp constant.character.escape.backslash.regexp
+       "\\/" string.regexp.awk constant.other.character-class.set.regexp constant.character.escape.backslash.regexp
+       "[:space:]" string.regexp.awk constant.other.character-class.set.regexp constant.other.character-class.posix.regexp
+       "/" string.regexp.awk constant.other.character-class.set.regexp
+       "]" string.regexp.awk constant.other.character-class.set.regexp punctuation.definition.character-class.end.regexp
+       "{" string.regexp.awk keyword.operator.quantifier.regexp
+       "2" string.regexp.awk keyword.operator.quantifier.regexp constant.literal.numeric.regexp
+       "," string.regexp.awk keyword.operator.quantifier.regexp punctuation.separator.comma.regexp
+       "}" string.regexp.awk keyword.operator.quantifier.regexp
+       "\\y" string.regexp.awk keyword.control.anchor.regexp
+       "/" string.regexp.awk punctuation.definition.string.end.awk
+       "&&" keyword.operator.logical.awk
+       "$2" variable.language.awk
+       "!~" keyword.operator.comparison.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "\\\\." string.quoted.double.awk constant.character.escape.backslash.regexp
+       "log" string.quoted.double.awk
+       "$" string.quoted.double.awk keyword.control.anchor.regexp
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "{" punctuation.section.block.begin.awk
+   8 |     sum[$1, $NF] += $(NF - 1) / 1024 / n++
+       "sum" variable.other.readwrite.awk
+       "[" punctuation.section.brackets.begin.awk
+       "$1" variable.language.awk
+       "," punctuation.separator.parameters.awk
+       "$" variable.language.awk punctuation.definition.variable.awk
+       "NF" variable.language.awk
+       "]" punctuation.section.brackets.end.awk
+       "+=" keyword.operator.assignment.awk
+       "$" variable.language.awk punctuation.definition.variable.awk
+       "(" punctuation.section.group.begin.awk
+       "NF" variable.language.awk
+       "-" keyword.operator.arithmetic.awk
+       "1" constant.numeric.awk
+       ")" punctuation.section.group.end.awk
+       "/" keyword.operator.arithmetic.awk
+       "1024" constant.numeric.awk
+       "/" keyword.operator.arithmetic.awk
+       "n" variable.other.readwrite.awk
+       "++" keyword.operator.arithmetic.awk
+   9 |     if (!($1 in seen)) seen[$1] = 1; else delete seen[$1]
+       "if" keyword.control.awk
+       "(" punctuation.section.group.begin.awk
+       "!" keyword.operator.logical.awk
+       "(" punctuation.section.group.begin.awk
+       "$1" variable.language.awk
+       "in" keyword.operator.comparison.awk
+       "seen" variable.other.readwrite.awk
+       "))" punctuation.section.group.end.awk
+       "seen" variable.other.readwrite.awk
+       "[" punctuation.section.brackets.begin.awk
+       "$1" variable.language.awk
+       "]" punctuation.section.brackets.end.awk
+       "=" keyword.operator.assignment.awk
+       "1" constant.numeric.awk
+       ";" punctuation.terminator.statement.awk
+       "else" keyword.control.awk
+       "delete" keyword.other.command.awk
+       "seen" variable.other.readwrite.awk
+       "[" punctuation.section.brackets.begin.awk
+       "$1" variable.language.awk
+       "]" punctuation.section.brackets.end.awk
+  10 | }
+       "}" punctuation.section.block.end.awk
+  11 | NR == 1, /end/ { print > "out.txt"; print $0 >> file; print | "sort -n" }
+       "NR" variable.language.awk
+       "==" keyword.operator.comparison.awk
+       "1" constant.numeric.awk
+       "," punctuation.separator.parameters.awk
+       "/" string.regexp.awk punctuation.definition.string.begin.awk
+       "end" string.regexp.awk
+       "/" string.regexp.awk punctuation.definition.string.end.awk
+       "{" punctuation.section.block.begin.awk
+       "print" keyword.other.command.awk
+       ">" keyword.operator.comparison.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "out.txt" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       ";" punctuation.terminator.statement.awk
+       "print" keyword.other.command.awk
+       "$0" variable.language.awk
+       ">>" keyword.operator.redirection.awk
+       "file" variable.other.readwrite.awk
+       ";" punctuation.terminator.statement.awk
+       "print" keyword.other.command.awk
+       "|" keyword.operator.redirection.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "sort -n" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "}" punctuation.section.block.end.awk
+  12 | function max(a, b, # the larger
+       "function" storage.type.function.awk
+       "max" entity.name.function.definition.awk
+       "(" punctuation.section.group.begin.awk
+       "a" variable.parameter.function.awk
+       "," punctuation.separator.parameters.awk
+       "b" variable.parameter.function.awk
+       "," punctuation.separator.parameters.awk
+       "#" comment.line.number-sign.awk punctuation.definition.comment.awk
+       " the larger" comment.line.number-sign.awk
+  13 |              i, tmp)
+       "i" variable.parameter.function.awk
+       "," punctuation.separator.parameters.awk
+       "tmp" variable.parameter.function.awk
+       ")" punctuation.section.group.end.awk
+  14 | {
+       "{" punctuation.section.block.begin.awk
+  15 |     return a > b ? a : b
+       "return" keyword.control.awk
+       "a" variable.other.readwrite.awk
+       ">" keyword.operator.comparison.awk
+       "b" variable.other.readwrite.awk
+       "?" keyword.operator.ternary.awk
+       "a" variable.other.readwrite.awk
+       ":" keyword.operator.ternary.awk
+       "b" variable.other.readwrite.awk
+  16 | }
+       "}" punctuation.section.block.end.awk
+  17 | func util::trim(s) { gsub("^ +| +$", "", s); return s }
+       "func" storage.type.function.awk
+       "util::trim" entity.name.function.definition.awk
+       "(" punctuation.section.group.begin.awk
+       "s" variable.parameter.function.awk
+       ")" punctuation.section.group.end.awk
+       "{" punctuation.section.block.begin.awk
+       "gsub" support.function.awk
+       "(" punctuation.section.group.begin.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "^" string.quoted.double.awk keyword.control.anchor.regexp
+       " " string.quoted.double.awk
+       "+" string.quoted.double.awk keyword.operator.quantifier.regexp
+       "|" string.quoted.double.awk keyword.operator.or.regexp
+       " " string.quoted.double.awk
+       "+" string.quoted.double.awk keyword.operator.quantifier.regexp
+       "$" string.quoted.double.awk keyword.control.anchor.regexp
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "," punctuation.separator.parameters.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "," punctuation.separator.parameters.awk
+       "s" variable.other.readwrite.awk
+       ")" punctuation.section.group.end.awk
+       ";" punctuation.terminator.statement.awk
+       "return" keyword.control.awk
+       "s" variable.other.readwrite.awk
+       "}" punctuation.section.block.end.awk
+  18 | {
+       "{" punctuation.section.block.begin.awk
+  19 |     while ((getline line < FILENAME) > 0) x = x "it's \"" line "\""
+       "while" keyword.control.awk
+       "((" punctuation.section.group.begin.awk
+       "getline" keyword.other.command.awk
+       "line" variable.other.readwrite.awk
+       "<" keyword.operator.comparison.awk
+       "FILENAME" variable.language.awk
+       ")" punctuation.section.group.end.awk
+       ">" keyword.operator.comparison.awk
+       "0" constant.numeric.awk
+       ")" punctuation.section.group.end.awk
+       "x" variable.other.readwrite.awk
+       "=" keyword.operator.assignment.awk
+       "x" variable.other.readwrite.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "it's " string.quoted.double.awk
+       "\\\"" string.quoted.double.awk constant.character.escape.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "line" variable.other.readwrite.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "\\\"" string.quoted.double.awk constant.character.escape.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+  20 |     do { y ^= 2; z **= 3 } while (y <= 10 && z != 4)
+       "do" keyword.control.awk
+       "{" punctuation.section.block.begin.awk
+       "y" variable.other.readwrite.awk
+       "^=" keyword.operator.assignment.awk
+       "2" constant.numeric.awk
+       ";" punctuation.terminator.statement.awk
+       "z" variable.other.readwrite.awk
+       "**=" keyword.operator.assignment.awk
+       "3" constant.numeric.awk
+       "}" punctuation.section.block.end.awk
+       "while" keyword.control.awk
+       "(" punctuation.section.group.begin.awk
+       "y" variable.other.readwrite.awk
+       "<=" keyword.operator.comparison.awk
+       "10" constant.numeric.awk
+       "&&" keyword.operator.logical.awk
+       "z" variable.other.readwrite.awk
+       "!=" keyword.operator.comparison.awk
+       "4" constant.numeric.awk
+       ")" punctuation.section.group.end.awk
+  21 |     for (i = 1; i <= NF; i++) printf "%-10s|%5.2f%%\n", $i, i / NF
+       "for" keyword.control.awk
+       "(" punctuation.section.group.begin.awk
+       "i" variable.other.readwrite.awk
+       "=" keyword.operator.assignment.awk
+       "1" constant.numeric.awk
+       ";" punctuation.terminator.statement.awk
+       "i" variable.other.readwrite.awk
+       "<=" keyword.operator.comparison.awk
+       "NF" variable.language.awk
+       ";" punctuation.terminator.statement.awk
+       "i" variable.other.readwrite.awk
+       "++" keyword.operator.arithmetic.awk
+       ")" punctuation.section.group.end.awk
+       "printf" keyword.other.command.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "%-10s" string.quoted.double.awk constant.other.placeholder.awk
+       "|" string.quoted.double.awk
+       "%5.2f%%" string.quoted.double.awk constant.other.placeholder.awk
+       "\\n" string.quoted.double.awk constant.character.escape.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "," punctuation.separator.parameters.awk
+       "$" variable.language.awk punctuation.definition.variable.awk
+       "i" variable.other.readwrite.awk
+       "," punctuation.separator.parameters.awk
+       "i" variable.other.readwrite.awk
+       "/" keyword.operator.arithmetic.awk
+       "NF" variable.language.awk
+  22 |     switch (toupper(substr($0, 1, 1))) {
+       "switch" keyword.control.awk
+       "(" punctuation.section.group.begin.awk
+       "toupper" support.function.awk
+       "(" punctuation.section.group.begin.awk
+       "substr" support.function.awk
+       "(" punctuation.section.group.begin.awk
+       "$0" variable.language.awk
+       "," punctuation.separator.parameters.awk
+       "1" constant.numeric.awk
+       "," punctuation.separator.parameters.awk
+       "1" constant.numeric.awk
+       ")))" punctuation.section.group.end.awk
+       "{" punctuation.section.block.begin.awk
+  23 |     case "A": break
+       "case" keyword.control.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "A" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       ":" keyword.operator.ternary.awk
+       "break" keyword.control.awk
+  24 |     case /^[0-9]/: s = sprintf("%s %d", max(1, 2), util::trim(t)); break
+       "case" keyword.control.awk
+       "/" string.regexp.awk punctuation.definition.string.begin.awk
+       "^" string.regexp.awk keyword.control.anchor.regexp
+       "[" string.regexp.awk constant.other.character-class.set.regexp punctuation.definition.character-class.begin.regexp
+       "0" string.regexp.awk constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "-" string.regexp.awk constant.other.character-class.set.regexp constant.other.character-class.range.regexp punctuation.definition.range.regexp
+       "9" string.regexp.awk constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "]" string.regexp.awk constant.other.character-class.set.regexp punctuation.definition.character-class.end.regexp
+       "/" string.regexp.awk punctuation.definition.string.end.awk
+       ":" keyword.operator.ternary.awk
+       "s" variable.other.readwrite.awk
+       "=" keyword.operator.assignment.awk
+       "sprintf" support.function.awk
+       "(" punctuation.section.group.begin.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "%s" string.quoted.double.awk constant.other.placeholder.awk
+       " " string.quoted.double.awk
+       "%d" string.quoted.double.awk constant.other.placeholder.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "," punctuation.separator.parameters.awk
+       "max" entity.name.function.awk
+       "(" punctuation.section.group.begin.awk
+       "1" constant.numeric.awk
+       "," punctuation.separator.parameters.awk
+       "2" constant.numeric.awk
+       ")" punctuation.section.group.end.awk
+       "," punctuation.separator.parameters.awk
+       "util::trim" entity.name.function.awk
+       "(" punctuation.section.group.begin.awk
+       "t" variable.other.readwrite.awk
+       "))" punctuation.section.group.end.awk
+       ";" punctuation.terminator.statement.awk
+       "break" keyword.control.awk
+  25 |     default: exit 1
+       "default" keyword.control.awk
+       ":" keyword.operator.ternary.awk
+       "exit" keyword.control.awk
+       "1" constant.numeric.awk
+  26 |     }
+       "}" punctuation.section.block.end.awk
+  27 |     total = one + \
+       "total" variable.other.readwrite.awk
+       "=" keyword.operator.assignment.awk
+       "one" variable.other.readwrite.awk
+       "+" keyword.operator.arithmetic.awk
+       "\\" punctuation.separator.continuation.line.awk
+  28 |         two / 2 / 3
+       "two" variable.other.readwrite.awk
+       "/" keyword.operator.arithmetic.awk
+       "2" constant.numeric.awk
+       "/" keyword.operator.arithmetic.awk
+       "3" constant.numeric.awk
+  29 |     msg = "over \
+       "msg" variable.other.readwrite.awk
+       "=" keyword.operator.assignment.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "over " string.quoted.double.awk
+       "\\" string.quoted.double.awk punctuation.separator.continuation.line.awk
+  30 | two lines" _"translated" @fn(1)
+       "two lines" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "_" storage.type.string.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "translated" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "@" keyword.operator.indirect.awk
+       "fn" entity.name.function.awk
+       "(" punctuation.section.group.begin.awk
+       "1" constant.numeric.awk
+       ")" punctuation.section.group.end.awk
+  31 |     if (/a[b\
+       "if" keyword.control.awk
+       "(" punctuation.section.group.begin.awk
+       "/" string.regexp.awk punctuation.definition.string.begin.awk
+       "a" string.regexp.awk
+       "[" string.regexp.awk constant.other.character-class.set.regexp punctuation.definition.character-class.begin.regexp
+       "b" string.regexp.awk constant.other.character-class.set.regexp
+       "\\" string.regexp.awk punctuation.separator.continuation.line.awk
+  32 | c]d/) length / 2
+       "c" string.regexp.awk constant.other.character-class.set.regexp
+       "]" string.regexp.awk constant.other.character-class.set.regexp punctuation.definition.character-class.end.regexp
+       "d" string.regexp.awk
+       "/" string.regexp.awk punctuation.definition.string.end.awk
+       ")" punctuation.section.group.end.awk
+       "length" support.function.awk
+       "/" keyword.operator.arithmetic.awk
+       "2" constant.numeric.awk
+  33 | }
+       "}" punctuation.section.block.end.awk
+  34 | END { close("sort -n"); cmd |& getline r; print length, ENVIRON["HOME"] }
+       "END" constant.language.awk
+       "{" punctuation.section.block.begin.awk
+       "close" support.function.awk
+       "(" punctuation.section.group.begin.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "sort -n" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       ")" punctuation.section.group.end.awk
+       ";" punctuation.terminator.statement.awk
+       "cmd" variable.other.readwrite.awk
+       "|&" keyword.operator.redirection.awk
+       "getline" keyword.other.command.awk
+       "r" variable.other.readwrite.awk
+       ";" punctuation.terminator.statement.awk
+       "print" keyword.other.command.awk
+       "length" support.function.awk
+       "," punctuation.separator.parameters.awk
+       "ENVIRON" variable.language.awk
+       "[" punctuation.section.brackets.begin.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "HOME" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "]" punctuation.section.brackets.end.awk
+       "}" punctuation.section.block.end.awk

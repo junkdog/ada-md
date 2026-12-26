@@ -260,6 +260,7 @@ fn shebang(first: &str) -> Option<Lang> {
     Some(match prog {
         // Gentoo's and Alpine's services, and Bats' tests, are a shell's
         "bats" | "openrc-run" | "runscript" | "mksh" => Lang::Bash,
+        "awk" | "gawk" | "mawk" | "nawk" | "goawk" => Lang::Awk,
         "nodejs" | "zx" => Lang::JavaScript,
         "pypy" => Lang::Python,
         "rust-script" | "cargo" => Lang::Rust,

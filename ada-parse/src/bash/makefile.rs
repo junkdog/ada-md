@@ -63,6 +63,9 @@ const PLAIN: u16 = u16::MAX;
 pub const MK: u16 = 0x100;
 /// A `variable.*` kind inside a make substitution is this plus the kind.
 pub const TWIN_MK: u16 = 0x400;
+/// Where the kinds of an awk program in the shell's quotes start here (X-243): bash's window for
+/// them ([`super::AWK_KINDS`]) holds the options' twins of make's kinds.
+const AWK_MK: u16 = 0x800;
 
 macro_rules! make_kinds {
     ($($k:ident = $s:literal,)*) => {
@@ -124,6 +127,9 @@ make_kinds! {
 
 /// The scopes under `source.makefile` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
+    if kind >= AWK_MK {
+        return crate::awk::scopes(kind - AWK_MK);
+    }
     let mut out = Vec::new();
     if kind & TWIN_MK != 0 {
         out.push("variable.parameter.makefile");
@@ -2245,6 +2251,11 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         let own_at = self.out.0.len();
         super::line_spans(view, &mut st, self.out);
         let own_end = self.out.0.len();
+        for sp in &mut self.out.0[own_at..own_end] {
+            if sp.kind >= super::AWK_KINDS {
+                sp.kind += AWK_MK - super::AWK_KINDS;
+            }
+        }
         // a recipe's comment, as bash reads it, takes the line's rest: make's tokens after its
         // `#` were the comment's text (bat's comment from the prototype has none of make's
         // patterns)

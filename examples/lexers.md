@@ -102,6 +102,37 @@ f:	push	{r4-r7, lr}
 	bx	lr
 ```
 
+## AWK
+
+```awk
+#!/usr/bin/gawk -f
+# requests and bytes by path, from an access log
+BEGIN {
+    FS = "[ \"]+"
+    printf "%-30s %8s %10s\n", "path", "hits", "KiB"
+}
+
+$7 !~ /\.(css|js|png)$/ && $9 ~ "^[23][0-9][0-9]$" {
+    sub(/\?.*/, "", $7)
+    hits[$7]++
+    bytes[$7] += $10 / 1024
+}
+
+function top(counts, n,    k, best) {
+    for (k in counts)
+        if (counts[k] > counts[best] || best == "") best = k
+    return n > 0 ? best : ""
+}
+
+END {
+    while ((path = top(hits, 5 - shown++)) != "") {
+        printf "%-30s %8d %10.1f\n", path, hits[path], bytes[path] | "sort -k2nr"
+        delete hits[path]
+    }
+    close("sort -k2nr")
+}
+```
+
 ## Bash
 
 ```bash

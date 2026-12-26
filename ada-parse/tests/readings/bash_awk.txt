@@ -1,0 +1,108 @@
+# Bash: ada-parse/tests/readings.rs, bash_awk
+   1 | awk '{ print $1 / 2 }' "$f" | sort
+       "awk" meta.function-call.shell support.function.command.shell
+       "'" punctuation.definition.string.begin.shell
+       "{" punctuation.section.block.begin.awk
+       "print" keyword.other.command.awk
+       "$1" variable.language.awk
+       "/" keyword.operator.arithmetic.awk
+       "2" constant.numeric.awk
+       "}" punctuation.section.block.end.awk
+       "'" punctuation.definition.string.end.shell
+       "\"" punctuation.definition.string.begin.shell
+       "$" punctuation.definition.variable.shell
+       "f" variable.other.readwrite.shell
+       "\"" punctuation.definition.string.end.shell
+       "|" keyword.operator.logical.pipe.shell
+       "sort" meta.function-call.shell support.function.command.shell
+   2 | total=$(awk -F: -v max="$max" '
+       "total" variable.other.readwrite.assignment.shell
+       "=" keyword.operator.assignment.shell
+       "$" punctuation.definition.variable.shell
+       "(" punctuation.section.parens.begin.shell
+       "awk" meta.function-call.shell support.function.command.shell
+       " -" punctuation.definition.parameter.shell
+       "F" variable.parameter.option.shell
+       ":" string.unquoted.shell
+       " -" punctuation.definition.parameter.shell
+       "v" variable.parameter.option.shell
+       " max=" string.unquoted.shell
+       "\"" punctuation.definition.string.begin.shell
+       "$" punctuation.definition.variable.shell
+       "max" variable.other.readwrite.shell
+       "\"" punctuation.definition.string.end.shell
+       " " string.unquoted.shell
+       "'" punctuation.definition.string.begin.shell
+   3 |   # its own comment, less the apostrophe
+       "#" comment.line.number-sign.awk punctuation.definition.comment.awk
+       " its own comment, less the apostrophe" comment.line.number-sign.awk
+   4 |   $3 > max && /^[a-z]/ { sum += $3 }
+       "$3" variable.language.awk
+       ">" keyword.operator.comparison.awk
+       "max" variable.other.readwrite.awk
+       "&&" keyword.operator.logical.awk
+       "/" string.regexp.awk punctuation.definition.string.begin.awk
+       "^" string.regexp.awk keyword.control.anchor.regexp
+       "[" string.regexp.awk constant.other.character-class.set.regexp punctuation.definition.character-class.begin.regexp
+       "a" string.regexp.awk constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "-" string.regexp.awk constant.other.character-class.set.regexp constant.other.character-class.range.regexp punctuation.definition.range.regexp
+       "z" string.regexp.awk constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "]" string.regexp.awk constant.other.character-class.set.regexp punctuation.definition.character-class.end.regexp
+       "/" string.regexp.awk punctuation.definition.string.end.awk
+       "{" punctuation.section.block.begin.awk
+       "sum" variable.other.readwrite.awk
+       "+=" keyword.operator.assignment.awk
+       "$3" variable.language.awk
+       "}" punctuation.section.block.end.awk
+   5 |   END { print sum '"$extra"' / 2, "it'\''s" }
+       "END" constant.language.awk
+       "{" punctuation.section.block.begin.awk
+       "print" keyword.other.command.awk
+       "sum" variable.other.readwrite.awk
+       "'" punctuation.definition.string.end.shell
+       "\"" punctuation.definition.string.begin.shell
+       "$" punctuation.definition.variable.shell
+       "extra" variable.other.readwrite.shell
+       "\"" punctuation.definition.string.end.shell
+       "'" punctuation.definition.string.begin.shell
+       "/" keyword.operator.arithmetic.awk
+       "2" constant.numeric.awk
+       "," punctuation.separator.parameters.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.begin.awk
+       "it" string.quoted.double.awk
+       "'" punctuation.definition.string.end.shell
+       "\\'" constant.character.escape.shell
+       "'" punctuation.definition.string.begin.shell
+       "s" string.quoted.double.awk
+       "\"" string.quoted.double.awk punctuation.definition.string.end.awk
+       "}" punctuation.section.block.end.awk
+   6 | ' /etc/passwd)
+       "'" punctuation.definition.string.end.shell
+       " /etc/passwd" string.unquoted.shell
+       ")" punctuation.section.parens.end.shell
+   7 | gawk -f prog.awk '$x' && $AWK {'print $NF'} "$1"
+       "gawk" meta.function-call.shell support.function.command.shell
+       " -" punctuation.definition.parameter.shell
+       "f" variable.parameter.option.shell
+       "'" punctuation.definition.string.begin.shell
+       "$x" string.quoted.single.shell
+       "'" punctuation.definition.string.end.shell
+       "&&" keyword.operator.logical.and.shell
+       "$" punctuation.definition.variable.shell
+       "AWK" variable.other.readwrite.shell
+       "'" punctuation.definition.string.begin.shell
+       "print" keyword.other.command.awk
+       "$" variable.language.awk punctuation.definition.variable.awk
+       "NF" variable.language.awk
+       "'" punctuation.definition.string.end.shell
+       "\"" punctuation.definition.string.begin.shell
+       "$" punctuation.definition.variable.shell
+       "1" variable.other.readwrite.shell
+       "\"" punctuation.definition.string.end.shell
+   8 | awk "{ print \$1 }"
+       "awk" meta.function-call.shell support.function.command.shell
+       "\"" punctuation.definition.string.begin.shell
+       "{ print " string.quoted.double.shell
+       "\\$" constant.character.escape.shell
+       "1 }" string.quoted.double.shell
+       "\"" punctuation.definition.string.end.shell

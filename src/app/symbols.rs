@@ -224,7 +224,9 @@ fn classify(lang: Lang, scope: &str) -> Option<Kind> {
         };
     }
     if in_family(scope, "entity.name.function") {
-        return Some(Kind::Function);
+        // AWK's calls have the scope too, as in bat (X-243)
+        let defined = lang != Lang::Awk || in_family(scope, "entity.name.function.definition");
+        return defined.then_some(Kind::Function);
     }
     // the scope as it is, then without its last part, the language's (`entity.name.struct.rust`)
     let family = scope.rsplit_once('.').map_or(scope, |(f, _)| f);
@@ -1092,6 +1094,17 @@ mod tests {
         assert_eq!(
             names("bat", text),
             own(&[(1, "fn", "sub"), (1, "fn", "end")])
+        );
+    }
+
+    /// An AWK program's functions (X-243), not its calls, its rules nor its parameters.
+    #[test]
+    fn awk_functions() {
+        let text = "BEGIN { x = max(1, 2) }\n/a/ { print f(x) }\n\
+                    function max(a, b,   i) { return a > b ? a : b }\nfunc lib::f(s)\n{\n}\n";
+        assert_eq!(
+            names("awk", text),
+            own(&[(1, "fn", "max"), (1, "fn", "lib::f")])
         );
     }
 

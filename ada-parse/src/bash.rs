@@ -27,7 +27,8 @@
 //! Between lines the stack is kept in [`State`]'s 28 levels, a byte a context; a builtin's
 //! arguments carry the builtin's option set in their id, and a here-document its end word as a
 //! [`Label`] (X-105's primitive, 28 bits) in the four levels under it (bytes with the top bit set,
-//! which no context has). Where one line opens several, the later opener's levels go under the
+//! which no context has). An awk program in a command's `'…'` ([`awk`], X-243) is read on AWK's
+//! scanner, its seven bits in such a level under its frame. Where one line opens several, the later opener's levels go under the
 //! earlier's, so the bodies follow in the openers' order (bat reads the last opened first).
 
 use std::mem::MaybeUninit;
@@ -37,6 +38,7 @@ use crate::heredoc::{Label, Lead, Tail};
 use crate::prim::{char_len, find_in};
 use crate::{Out, State};
 
+mod awk;
 mod makefile;
 
 pub(crate) use makefile::RunLine as MakeRunLine;
@@ -239,8 +241,17 @@ pub(crate) mod hd {
 /// too, whose `variable.parameter` selector then outranks `variable` (the module's doc).
 pub const TWIN: u16 = 0x200;
 
+/// Where an awk program's kinds start among bash's (X-243): past its own and their twins, below
+/// the end of the room its hosts leave it (`2 * TWIN`).
+const AWK_KINDS: u16 = 0x2c0;
+const _: () = assert!(TWIN + KindId::Count as u16 <= AWK_KINDS);
+const _: () = assert!(AWK_KINDS + crate::awk::KINDS_END <= 2 * TWIN);
+
 /// The scopes under `source.shell.bash` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
+    if kind >= AWK_KINDS {
+        return crate::awk::scopes(kind - AWK_KINDS);
+    }
     let (outer, kind) = if kind >= TWIN {
         (Some("variable.parameter.option.shell"), kind - TWIN)
     } else {
@@ -387,10 +398,19 @@ const PARAMR: u8 = 54;
 const HEREDOC: u8 = 56;
 const HD_TABS: u8 = 1;
 const HD_RAW: u8 = 2;
+/// An awk program's text in a command's `'…'`, over a [`DATA`] level that holds the program's
+/// state ([`awk`]).
+const AWK: u8 = 60;
+/// The word of an awk program past a quote that closed (`'…'"$x"'…'`), over the same level: the
+/// next `'` in the word goes on with the program, the word's end ends it.
+const AWK_GAP: u8 = 61;
+/// Added to both where the word starts with the shell's `{` (`{'print $1'}`): a `}` in it is text,
+/// where one after any other program ends a function's body, as in zsh.
+const AWK_BRACED: u8 = 2;
 /// A builtin's arguments, its option set ([`OPTS`]) added.
 const BARGS: u8 = 64;
 
-/// A level that holds 7 bits of a here-document's [`Label`].
+/// A level that holds 7 bits of a here-document's [`Label`], or an awk program's state.
 const DATA: u8 = 0x80;
 
 /// The contexts a line's end pops (unless a `\` continues the line).
@@ -399,6 +419,7 @@ const fn line_ends(c: u8) -> bool {
         || c == LINEMAIN
         || c == CMDONLY
         || c == REGEX
+        || c & !AWK_BRACED == AWK_GAP
         || c >= BARGS && c < DATA
 }
 
@@ -408,7 +429,8 @@ const fn keeps_bt(c: u8) -> bool {
     matches!(
         c,
         FUNCBODY | BRACES | CMDONLY | NAME | ARGS | EOO | OPTION | POST | TEST | LET | TARGET
-    ) || c >= BARGS && c < DATA
+    ) || matches!(c & !AWK_BRACED, AWK | AWK_GAP)
+        || c >= BARGS && c < DATA
 }
 
 /// Each context's traits, a load: its own fill in the low 16 bits ([`own_fill`]),
@@ -876,8 +898,12 @@ const O_UMASK: u8 = 22;
 const O_UNALIAS: u8 = 23;
 const O_UNSET: u8 = 24;
 const O_WAIT: u8 = 25;
+/// awk's arguments, its program not read yet; its options are any command's ([`awk`]).
+const O_AWK: u8 = 26;
+/// The word after an awk's `-F`, `-v` and the like: the option's.
+const O_AWK_VALUE: u8 = 27;
 
-static OPTS: [Opts; 26] = [
+static OPTS: [Opts; 28] = [
     opts(b"", false, b""),
     opts(b"abefhkmnptuvxBCEHPT", true, b""), // set: `o` alone, `+` too
     opts(b"mqurfx", false, b"lpsvPSVX"),
@@ -904,6 +930,8 @@ static OPTS: [Opts; 26] = [
     opts(b"a", false, b""),
     opts(b"fnv", true, b""),
     opts(b"n", false, b""),
+    opts(b"", false, b""), // awk's two, read by `awk`
+    opts(b"", false, b""),
 ];
 
 #[inline(always)]
@@ -1098,7 +1126,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let n = self.b.len();
         self.fill(n);
         if !self.cont {
-            while ends_line(self.cur) && self.depth > 1 {
+            // (a data level is the top only where what stood over it was popped here)
+            while self.depth > 1 && (ends_line(self.cur) || self.cur >= DATA) {
                 self.depth -= 1;
                 self.top_from(self.depth);
             }
@@ -1219,6 +1248,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 DQ | LOCALE => self.dq(p),
                 SQ => self.sq(p),
                 ANSI => self.ansi(p),
+                c if c & !AWK_BRACED == AWK => self.awk(p),
+                c if c & !AWK_BRACED == AWK_GAP => self.awk_gap(p),
                 c if c & !3 == HEREDOC => self.heredoc(p),
                 _ => self.args(p),
             };
@@ -2185,7 +2216,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     && !(is_space(b[q]) && self.comment_follows(q)))
         {
             self.put(p, q, COMMAND);
-            self.push(q, ARGS);
+            self.push(q, awk::args_of(b, p, q));
             return q;
         }
         self.push(p, NAME);
@@ -2334,7 +2365,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 b'\\' => return self.backslash(p),
                 _ => {
-                    self.set(p, ARGS);
+                    self.set(p, awk::args_after(b, p));
                     return p;
                 }
             }
@@ -2385,6 +2416,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             let lead = e > p || p == 0;
             if lead {
+                if (awk::FIRST..DATA).contains(&cur)
+                    && let Some(r) = self.awk_word(p, e)
+                {
+                    return r;
+                }
                 match b[e] {
                     b'#' => {
                         if cur == MORE {
@@ -4289,6 +4325,9 @@ impl<K: Sink> Scan<'_, '_, K> {
         {
             return None;
         }
+        if awk::names(b, p, q) {
+            return self.fast_awk(p, q);
+        }
         Some((self.put(p, q, COMMAND), ARGS, 0))
     }
 
@@ -4550,12 +4589,16 @@ pub(crate) fn line_spans(b: &[u8], state: &mut State, out: &mut Out) {
     if state.depth == 0 && plain_line(b, out) {
         return;
     }
+    // the runs, and the scan's scratch for its embeds' spans (an awk program's regexes), which on
+    // the run sink takes all of what stands there: not `out`, the host's own spans in it
+    type Scratch = (Vec<Run>, Vec<crate::Span>);
     thread_local! {
-        static RUNS: std::cell::RefCell<Vec<Run>> = const { std::cell::RefCell::new(Vec::new()) };
+        static SCRATCH: std::cell::RefCell<Scratch> =
+            const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
     }
-    RUNS.with_borrow_mut(|runs| {
+    SCRATCH.with_borrow_mut(|(runs, spans)| {
         runs.clear();
-        line_runs(b, state, out, &mut Kinds, runs);
+        line_runs(b, state, &mut Out::new(spans), &mut Kinds, runs);
         spans_of(runs, out);
     });
 }
@@ -4846,6 +4889,18 @@ mod tests {
             "  quoted' x=1",
             "}",
             "for i in 1 2; do x+=$i; done",
+            "x=\"$(awk -F: -v a=\"b",
+            "c\" '/a[/]/ { x = y \\",
+            "  / 2; print \"it'\\''s \\",
+            "  one\", '\"$z",
+            "\"' }",
+            "  function f(a,",
+            "    b) {}' \\",
+            "  file)\"",
+            "awk '/open'$x\\",
+            "'[/",
+            "a' f",
+            "awk '{'\"$x\"",
             // several here-documents on a line, more than the held levels keep (a line keeps
             // 28, five a body): the bodies in the openers' order, the lowest ones cut
             "cat <<A1 <<'A2' <<-A3 <<A4 <<A5 <<A6 <<A7",
@@ -5066,9 +5121,190 @@ mod tests {
             "echo $(((1 + 2) * (3 << 1))) 'a'",
             // a `[` in an array's word
             "x=(--o:n[e --three)",
+            // awk's programs (X-243)
+            "awk '{ print \\\"it\\\" }' f",
+            "awk '{ x = \"a' f",
+            "awk '{'\"$x\"",
+            "x=$(awk '{ print }' f)",
+            "x=`awk '{ print }' f`",
+            "x=\"$(awk '/\"/' f)\"",
+            "awk {'print $1'}",
+            "awk '{'$x'}'; foo",
+            "awk -v",
+            "awk -F \\\n: '{}'",
         ] {
             let lines: Vec<&str> = form.split('\n').chain([AFTER]).collect();
             assert_eq!(spans(&lines).pop().unwrap(), want, "{form}");
+        }
+    }
+
+    /// The tokens of `lines`' awk programs, as (text, scopes), `.awk` left off each scope.
+    fn awk_tokens(lines: &[&str]) -> Vec<(String, String)> {
+        spans(lines)
+            .into_iter()
+            .flatten()
+            .filter(|(_, s)| s.contains(".awk"))
+            .map(|(t, s)| (t, s.replace(".awk", "")))
+            .collect()
+    }
+
+    /// An awk's program in its `'…'` (X-243), wherever the shell takes one: `$1` is awk's field.
+    #[test]
+    fn awk_programs_are_awks() {
+        let field = [("$1".to_owned(), "variable.language".to_owned())];
+        for line in [
+            "awk '$1'",
+            "ps | awk '$1'",
+            "x=$(awk '$1' f)",
+            "x=`awk '$1'`",
+            "x=\"$(awk '$1' \"$f\")\"",
+            "if awk '$1' f; then",
+            "LC_ALL=C awk '$1'",
+            "/usr/bin/gawk '$1' f",
+            "mawk '$1'|sort",
+            "awk -F: '$1'",
+            "awk -F: -v a=b -vc=\"$d\" '$1'",
+            "awk -F ',' '$1'",
+            "awk -F \\; '$1'",
+            "awk -F',' '$1'",
+            "awk -v 'a=b c' '$1'",
+            "awk --assign a=b --re-interval '$1'",
+            "awk --field-separator=, -- '$1'",
+            "awk -e '$1'",
+            "awk $opts '$1'",
+            "awk {'$1'}",
+            "awk ''\"\"'$1'",
+            "$AWK '$1'",
+            "\"$AWK\" '$1'",
+            "${GAWK:-gawk} '$1'",
+            "( awk '$1' )",
+            "case $x in a) awk '$1';; esac",
+            "awk '$1' <in >out",
+        ] {
+            assert_eq!(awk_tokens(&[line]), field, "{line}");
+        }
+        assert_eq!(awk_tokens(&["awk -F: \\", "  '$1' f"]), field);
+        for line in [
+            "awk -f '$1'",
+            "awk -f x.awk '$1'",
+            "awk --file=x.awk '$1'",
+            "awk \"$prog\" '$1'",
+            "awk x '$1'",
+            "awk '' '$1'",
+            "hawk '$1'",
+            "echo awk '$1'",
+            "awk; foo '$1'",
+            "awk | foo '$1'",
+            "awk",
+            "# awk '$1'",
+        ] {
+            assert_eq!(awk_tokens(&[line]), [], "{line}");
+        }
+        // what stands around a program reads as around any other string
+        for (line, other) in [
+            ("x=`awk '$1'` y", "x=`foo '$1'` y"),
+            (
+                "x=`awk -F: '$1' f | awk '$1'`; y",
+                "x=`foo -F: '$1' f | foo '$1'`; y",
+            ),
+            ("x=`awk '$1'$y`; z", "x=`foo '$1'$y`; z"),
+            ("x=$(awk '$1')$y", "x=$(foo '$1')$y"),
+            ("f() {a | awk '$1'}; b", "f() {a | foo '$1'}; b"),
+            ("f() {a | awk '$1'$y}; b", "f() {a | foo '$1'$y}; b"),
+            ("[ `awk '$1'` = 1 ]", "[ `foo '$1'` = 1 ]"),
+        ] {
+            let around = |l: &str| {
+                let mut v = spans(&[l]).remove(0);
+                v.retain(|(t, _)| t != "$1" && t != "awk" && t != "foo");
+                v
+            };
+            assert_eq!(around(line), around(other), "{line}");
+        }
+        // the program's own arguments are the shell's
+        let line = spans(&["awk '$1' '$2' -x \"$y\""]).remove(0);
+        assert!(line.contains(&("$2".into(), "string.quoted.single.shell".into())));
+        assert!(line.contains(&("y".into(), "variable.other.readwrite.shell".into())));
+    }
+
+    /// A program over several lines, and one whose quotes close and open again in a word.
+    #[test]
+    fn an_awk_program_goes_on() {
+        let of = |lines: &[&str]| awk_tokens(lines);
+        let has = |lines: &[&str], text: &str, scopes: &str| {
+            let got = of(lines);
+            assert!(
+                got.iter().any(|(t, s)| t == text && s == scopes),
+                "{text:?} as {scopes:?} in {got:#?}"
+            );
+        };
+        let var = "variable.other.readwrite";
+        let divide = "keyword.operator.arithmetic";
+        let lines = [
+            "awk -F: '",
+            "  # it is awk's comment",
+            "  /a/ { x = y \\",
+            "    / 2 }",
+            "  function f(a,",
+            "    b) { }",
+            "' \"$f\" | sort",
+        ];
+        has(&lines[..2], " it is awk", "comment.line.number-sign");
+        let lines = [
+            "awk -F: '",
+            "  # a comment",
+            "  /a/ { x = y \\",
+            "    / 2 }",
+            "  function f(a,",
+            "    b) { }",
+            "' \"$f\" | sort",
+        ];
+        has(&lines, "/", divide);
+        has(&lines, "b", "variable.parameter.function");
+        assert_eq!(
+            spans(&lines).pop().unwrap(),
+            spans(&["awk '' \"$f\" | sort"])[0][2..]
+        );
+        // the shell's part of the word is a value in the program's code
+        has(&["awk '{ x = '\"$y\"' / 2 / z }'"], "/", divide);
+        has(&["awk '{ x = '$y' / 2 / z }'"], "z", var);
+        has(&["awk '{ x = '\"$(a \"b c\")\"' / 2 / z }'"], "z", var);
+        // and a piece of a string or a regex it stands in
+        let dq = "string.quoted.double";
+        has(&["awk '{ print \"it'\\''s\", x }'"], "s", dq);
+        has(&["awk '{ print \"it'\\''s\", x }'"], "x", var);
+        has(&["awk '$0 ~ \"'\"$y\"'\" { x }'"], "x", var);
+        has(&["awk '/a'\"$y\"'b/ { x }'"], "b", "string.regexp");
+        has(&["awk '/a'\"$y\"'b/ { x }'"], "x", var);
+        has(&["awk '/['$y'/]/ { x }'"], "x", var);
+        // over lines too
+        has(&["awk '{", "x = '\"$y\"' / 2", "z }' f"], "z", var);
+        let last = spans(&["awk '{", "x = '\"$y\"' / 2", "z }' f \"$g\""]).pop();
+        assert!(
+            last.unwrap()
+                .contains(&("g".into(), "variable.other.readwrite.shell".into()))
+        );
+    }
+
+    /// Makefile's recipes hold the same programs, their `$$1` awk's `$1`.
+    #[test]
+    fn awk_programs_in_recipes() {
+        let (mut v, mut st) = (Vec::new(), State::default());
+        let mut got = Vec::new();
+        for line in ["a: b", "\t@awk -F: '/x/ { print $$1 / 2 }' $< > $@", "c: d"] {
+            crate::lex(Lang::Makefile, line, &mut st, &mut v);
+            got.extend(v.iter().map(|s| {
+                let t = line[s.start as usize..s.end as usize].to_owned();
+                (t, Lang::Makefile.scopes(s.kind).join(" "))
+            }));
+        }
+        for (t, s) in [
+            ("print", "keyword.other.command.awk"),
+            ("1", "variable.language.awk"),
+            ("/", "keyword.operator.arithmetic.awk"),
+            ("x", "string.regexp.awk"),
+        ] {
+            let is = |(x, y): &(String, String)| x == t && y == s;
+            assert!(got.iter().any(is), "{t:?} as {s:?} in {got:#?}");
         }
     }
 
