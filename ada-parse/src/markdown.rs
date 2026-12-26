@@ -14,12 +14,16 @@
 //! code is one raw kind (its state carried all the same, so both sinks leave the same state).
 //! HTML's blocks and tags are HTML's scanner's, its kinds under [`HTML`] on either sink.
 //!
-//! **State.** Markdown's own fields are three bytes of [`State`] ([`B0`], [`B1`], [`B2`]: bytes
-//! no language's lines leave set but Nix's and TSX's, under 1% of their lines, `x189/foot.txt`);
-//! the rest is a fence's language's state, or zero. A language whose line leaves one of the three
-//! set loses its state there: its lines are lexed each from a fresh state to the fence's end
-//! ([`LOST`]). Markdown in a markdown fence keeps its three in `levels`' first three, and its own
-//! fences' code is lexed from a fresh state each line.
+//! **State.** Markdown's own fields are [`State`]'s `host` bytes, which no other language sets;
+//! the rest is a fence's language's state whole, or zero (X-222). Markdown in a markdown fence
+//! keeps its bytes in `levels`' first eight, and its own fences' code is lexed from a fresh state
+//! each line.
+//!
+//! **Containers.** The list items open are a bit each, by the column their content starts at
+//! ([`Scan::lists`]), and the quotes a count and the first one's column: as CommonMark has it, a
+//! line belongs to the items it is indented to and the quotes it has a `>` for, the rest closed
+//! unless its text goes on a paragraph in them (X-223). What stands in a quote in an item in a
+//! quote is told apart by columns alone.
 //!
 //! **Departures from bat**, decided from CommonMark and GitHub: fences indented, in a list item or
 //! in a quote; `1)` lists; front matter; a table's pipes only in a row that starts with one or
@@ -206,35 +210,33 @@ pub fn scopes(kind: u16) -> Vec<&'static str> {
     v
 }
 
-// ---- the state: markdown's three bytes ----
+// ---- the state: markdown's bytes of `State::host` ----
+//
+// B0, B1 and B2 are its first three, as below; then the first quote's column, and the list
+// items' four ([`Scan::lists`]).
 
-/// [`State::byte`]'s places of markdown's own bytes: `withs` 6, 8 and 9.
-const B0: usize = 20;
-const B1: usize = 22;
-const B2: usize = 23;
-
-// B0: the mode, the quotes a fence or an HTML block opened in, and flags.
+// B0: the mode, the quotes open, and flags.
 const MODE: u8 = 0x7;
 /// Text: paragraphs, headings, lists, quotes, tables.
 const M_TEXT: u8 = 0;
-/// A fence's code: [`B1`] its closer, [`B2`] its language's slot.
+/// A fence's code: B1 its closer, B2 its language's slot.
 const M_FENCE: u8 = 1;
 /// An HTML block to a blank line.
 const M_HTML: u8 = 2;
-/// An HTML block to its end mark ([`B1`]: [`E_SCRIPT`] …).
+/// An HTML block to its end mark (B1: [`E_SCRIPT`] …).
 const M_HTML_END: u8 = 3;
-/// An HTML comment open across lines, in text ([`B1`], [`B2`] text's).
+/// An HTML comment open across lines, in text (B1, B2 text's).
 const M_COMMENT: u8 = 4;
-/// Front matter: [`B2`] its language's slot, YAML's or TOML's.
+/// Front matter: B2 its language's slot, YAML's or TOML's.
 const M_FRONT: u8 = 5;
 const Q_SHIFT: u32 = 3;
-const QUOTES: u8 = 0x3 << Q_SHIFT;
-/// The fence's language's state is lost: each line lexed from a fresh one.
-const LOST: u8 = 0x20;
+const QUOTES: u8 = (MAX_QUOTES as u8) << Q_SHIFT;
+/// How many quotes open at once are counted; the `>` of one deeper is a fence's code in one.
+const MAX_QUOTES: usize = 7;
 /// The fence is `~`'s.
 const TILDE: u8 = 0x40;
 /// A line has been read: front matter only on the first.
-const STARTED: u8 = 0x80;
+pub(crate) const STARTED: u8 = 0x80;
 
 // B1 in text.
 /// The line before was a paragraph's: a setext underline may follow, indented code may not.
@@ -249,11 +251,10 @@ const ITALIC_US: u8 = 0x20;
 const T_SHIFT: u32 = 6;
 const TICKS: u8 = 0x3 << T_SHIFT;
 
-// B1 in a fence: the opener's length past three (saturating at 10), its indent (to 15), and
-// whether it stands in a list item (a line indented less ends it).
+// B1 in a fence: the opener's length past three (saturating at 10), and its indent past its
+// container's content, 0 to 3.
 const F_LEN: u8 = 0x7;
-const F_IN_LIST: u8 = 0x8;
-const F_I_SHIFT: u32 = 4;
+const F_I_SHIFT: u32 = 3;
 
 // B1 in an HTML block to its end mark: which mark.
 const E_SCRIPT: u8 = 1;
@@ -264,11 +265,42 @@ const E_PI: u8 = 5;
 const E_DECL: u8 = 6;
 const E_CDATA: u8 = 7;
 
-// B2 in text: the list item's content column (to 31), whether the line before was a table's,
-// and whether italic open across lines is outside bold ([`I_FIRST`]).
-const LIST: u8 = 0x1f;
+// B2 in text.
+/// The line before was an empty item's marker, or a definition without its title: only a
+/// line right after it is read by them.
+const EMPTY_ITEM: u8 = 0x1;
+const UNTITLED: u8 = 0x2;
+/// The line before was in a table, past its delimiter row.
+const ROWS: u8 = 0x10;
+/// The line before was a table's, or a row's that has none yet.
 const TABLE: u8 = 0x20;
+/// Italic open across lines is outside bold ([`I_FIRST`]).
 const OPEN_I_FIRST: u8 = 0x40;
+
+// B1 in front matter.
+/// A line past the opener was read that wasn't blank.
+const F_BEGUN: u8 = 0x1;
+/// A blank line right after the opener.
+const F_BLANK: u8 = 0x2;
+
+/// [`Scan::lists`]' last column, which stands for every one from it on.
+const LAST_COL: usize = 31;
+
+/// The items of [`Scan::lists`] whose content starts at `col` or before it.
+#[inline(always)]
+fn upto(col: usize) -> u32 {
+    u32::MAX >> (LAST_COL - col.min(LAST_COL))
+}
+
+/// The innermost item's content column, 0 for none.
+#[inline(always)]
+fn top(lists: u32) -> usize {
+    LAST_COL - (lists | 1).leading_zeros() as usize
+}
+
+/// How many markers of quotes and items a line opens or goes on with, one in another; what
+/// stands after them is text. It keeps the line's reading linear, and its depth on the stack.
+const MAX_NEST: u8 = 32;
 
 /// The floor probe of the scanner's shape (X-189, the guide's sol probe), built with
 /// `ADA_PARSE_X189_SOL` set: a line's indent, its block by its first byte (headings, lists'
@@ -281,7 +313,7 @@ const SOL: bool = option_env!("ADA_PARSE_X189_SOL").is_some();
 /// the languages it embeds (bat's few and ada's many).
 const RAW_FENCES: bool = option_env!("ADA_PARSE_X189_RAW").is_some();
 
-/// A language's slot in [`B2`]: its place in [`Lang::ALL`] plus one, 0 for none.
+/// A language's slot in B2: its place in [`Lang::ALL`] plus one, 0 for none.
 fn slot(lang: Option<Lang>) -> u8 {
     lang.and_then(|l| Lang::ALL.iter().position(|&a| a == l))
         .map_or(0, |i| i as u8 + 1)
@@ -310,27 +342,36 @@ impl crate::LineScan for RunLine {
 
 #[inline(always)]
 fn scan<K: Sink>(b: &[u8], state: &mut State, out: &mut Out, k: K) -> K {
+    let [b0, b1, b2, quote_col, l0, l1, l2, l3] = state.host;
     let mut s = Scan {
         b,
         out,
         k,
-        st: *state,
-        b0: state.byte(B0),
-        b1: state.byte(B1),
-        b2: state.byte(B2),
+        st: State {
+            host: [0; 8],
+            ..*state
+        },
+        b0,
+        b1,
+        b2,
+        quote_col,
+        lists: u32::from_le_bytes([l0, l1, l2, l3]),
+        nest: 0,
+        next: 0,
         ctx: 0,
         w: 0,
-        brackets: Brackets::NONE,
-        delims: Delims::NONE,
+        brackets: Brackets::none(),
+        delims: Delims::none(),
         memo: Memo::default(),
     };
     s.k.open(s.out, 8);
     s.line();
     s.k.close(s.out);
-    s.st.set_byte(B0, s.b0);
-    s.st.set_byte(B1, s.b1);
-    s.st.set_byte(B2, s.b2);
-    *state = s.st;
+    let [l0, l1, l2, l3] = s.lists.to_le_bytes();
+    *state = State {
+        host: [s.b0, s.b1, s.b2, s.quote_col, l0, l1, l2, l3],
+        ..s.st
+    };
     s.k
 }
 
@@ -339,11 +380,20 @@ struct Scan<'a, 'o, K: Sink> {
     b: &'a [u8],
     out: &'a mut Out<'o>,
     k: K,
-    /// The state: a fence's language's in all but markdown's bytes, else zero there.
+    /// A fence's language's state, or an HTML block's; else fresh.
     st: State,
     b0: u8,
     b1: u8,
     b2: u8,
+    /// The first open quote's `>`'s column (to 31): the items to it are outside the quote.
+    quote_col: u8,
+    /// The open list items, a bit each at its content's column ([`LAST_COL`] for any past it):
+    /// an item in another always starts further in, so the columns are their order too.
+    lists: u32,
+    /// The markers of quotes and items read on the line ([`MAX_NEST`]).
+    nest: u8,
+    /// What the line before left for this one alone: [`EMPTY_ITEM`], [`UNTITLED`].
+    next: u8,
     /// What the text written stands in: a heading, bold, italic, strikethrough.
     ctx: u16,
     /// Where the last write ended: the context fills the plain text from here.
@@ -378,6 +428,24 @@ fn mark(p: usize) -> u32 {
     p as u32 + 1
 }
 
+/// Where on a line a block may start: past the containers' markers and blanks the line has.
+#[derive(Clone, Copy)]
+struct At {
+    p: usize,
+    /// Its column, and the one its container's content starts at.
+    col: usize,
+    base: usize,
+    /// The quotes the line has a `>` for up to here.
+    quotes: usize,
+    /// The line before was a paragraph's.
+    para: bool,
+    /// The line is in all the containers that one was in, so what may not interrupt a
+    /// paragraph doesn't here.
+    inside: bool,
+    /// The items and quotes open before the line.
+    was: (u32, usize),
+}
+
 /// A line's `[`s and the `]` each closes at (escaped ones left out), up to [`Brackets::MAX`]
 /// pairs; past them a `[` has none.
 struct Brackets {
@@ -389,11 +457,16 @@ struct Brackets {
 
 impl Brackets {
     const MAX: usize = 32;
-    const NONE: Brackets = Brackets {
-        n: 0,
-        done: false,
-        pairs: [const { MaybeUninit::uninit() }; Brackets::MAX],
-    };
+
+    /// None yet. A function: a constant's unset bytes were cleared with the rest at every line.
+    #[inline(always)]
+    fn none() -> Brackets {
+        Brackets {
+            n: 0,
+            done: false,
+            pairs: [MaybeUninit::uninit(); Brackets::MAX],
+        }
+    }
 }
 
 /// A delimiter run of `*`, `_` or `~` ([`Scan::match_delims`]): where it starts (`u32::MAX` for
@@ -445,11 +518,16 @@ struct Delims {
 
 impl Delims {
     const MAX: usize = 40;
-    const NONE: Delims = Delims {
-        done: false,
-        n: 0,
-        d: [const { MaybeUninit::uninit() }; Delims::MAX],
-    };
+
+    /// None yet; a function as [`Brackets::none`] is.
+    #[inline(always)]
+    fn none() -> Delims {
+        Delims {
+            done: false,
+            n: 0,
+            d: [MaybeUninit::uninit(); Delims::MAX],
+        }
+    }
 
     fn push(&mut self, d: Delim) {
         if usize::from(self.n) < Delims::MAX {
@@ -770,46 +848,105 @@ impl<K: Sink> Scan<'_, '_, K> {
         if !started && !SOL && self.front_open() {
             return;
         }
+        self.next = self.b2 & (EMPTY_ITEM | UNTITLED);
+        self.b2 &= !(EMPTY_ITEM | UNTITLED);
         self.block(0, 0, 0);
     }
 
-    /// A line of text from `p` at column `col`, inside `quotes` block quotes.
-    fn block(&mut self, p0: usize, col0: usize, quotes: u8) {
+    /// The quotes open: in a line's reading, those of the block it is in.
+    #[inline(always)]
+    fn quotes(&self) -> usize {
+        usize::from((self.b0 & QUOTES) >> Q_SHIFT)
+    }
+
+    #[inline(always)]
+    fn set_quotes(&mut self, quotes: usize) {
+        self.b0 = self.b0 & !QUOTES | (quotes as u8) << Q_SHIFT;
+    }
+
+    /// A line of text from `p0` at column `col0`, past the markers of `quotes` quotes.
+    fn block(&mut self, p0: usize, col0: usize, quotes: usize) {
         let b = self.b;
         let n = b.len();
+        let was = (self.lists, self.quotes());
+        // the items the line may be in: not those of a quote it has no `>` for, where that is
+        // the first; a quote in one isn't placed, and its items are taken to be around it
+        let open = if quotes == 0 && was.1 > 0 {
+            was.0 & upto(usize::from(self.quote_col))
+        } else {
+            was.0
+        };
         let (p, col) = indent(b, p0, col0);
         if p == n {
-            // a blank line ends a paragraph and whatever it left open, not a list
+            // a blank line ends a paragraph and whatever it left open, a quote, and an item
+            // with nothing in it yet; not a list
+            self.lists = if self.next & EMPTY_ITEM != 0 {
+                open & !(1 << top(was.0))
+            } else {
+                open
+            };
+            self.set_quotes(quotes);
             self.b1 = 0;
-            self.b2 &= !TABLE;
+            self.b2 &= !(TABLE | ROWS);
+            return;
+        }
+        if self.next & UNTITLED != 0 && self.title(p) {
             return;
         }
         let para = self.b1 & PARA != 0;
-        let mut list = usize::from(self.b2 & LIST);
-        if list > 0 && col < list && !para && !is_marker(b, p) {
-            list = 0;
-            self.b2 &= !LIST;
+        let kept = open & upto(col);
+        let base = col0.max(top(kept));
+        // past the last column kept an indent isn't known
+        let deep = col >= base + 4 && base < LAST_COL;
+        if deep && (para || self.b2 & ROWS != 0) {
+            return self.paragraph(p);
         }
-        let base = if col0 > 0 { col0 } else { list };
-        if col >= base + 4 && !para && quotes == 0 {
+        self.lists = kept;
+        self.set_quotes(quotes);
+        if deep {
             self.put(p0, n, RAW_BLOCK);
             self.b1 = 0;
+            self.b2 &= !(TABLE | ROWS);
             return;
         }
-        if col < base + 4 || quotes > 0 {
-            match b[p] {
-                b'>' => return self.quote(p, col, quotes),
-                b'#' if self.heading(p) => return,
-                b'-' | b'*' | b'_' | b'+' if self.dash(p, col, quotes, para) => return,
-                b'0'..=b'9' if self.ordered(p, col, quotes) => return,
-                b'`' | b'~' if self.fence_open(p, col, quotes, list > 0 && col >= list) => return,
-                b'<' if !SOL && self.html_open(p, para) => return,
-                b'=' if para && self.setext(p, b'=') => return,
-                b'[' if !SOL && !para && self.definition(p) => return,
-                _ => {}
+        // most lines start with a letter, which no other block does
+        if !b[p].is_ascii_alphabetic() {
+            let at = At {
+                p,
+                col,
+                base,
+                quotes,
+                para,
+                inside: (kept, quotes) == was,
+                was,
+            };
+            if self.opens(at) {
+                return;
             }
         }
+        if para {
+            // the paragraph goes on, in all it stands in, wherever its line starts
+            self.lists = was.0;
+            self.set_quotes(was.1);
+        }
         self.paragraph(p);
+    }
+
+    /// A block other than a paragraph opening at `at`: `false` where none does.
+    fn opens(&mut self, at: At) -> bool {
+        let At { p, para, .. } = at;
+        let own = para && at.inside;
+        match self.b[p] {
+            b'>' => self.quote(at),
+            b'#' => self.heading(p),
+            b'-' | b'*' | b'_' | b'+' => self.dash(at),
+            b'0'..=b'9' => self.ordered(at),
+            b'`' | b'~' => self.fence_open(p, at.col - at.base),
+            b'<' => !SOL && self.html_open(p, para),
+            b'=' => own && self.setext(p, b'='),
+            b'[' => !SOL && self.definition(at),
+            _ => false,
+        }
     }
 
     /// A paragraph's line, or a table's row, from `p`.
@@ -819,7 +956,7 @@ impl<K: Sink> Scan<'_, '_, K> {
         if !SOL && self.table_line(p) {
             return;
         }
-        self.b2 &= !TABLE;
+        self.b2 &= !(TABLE | ROWS);
         self.ctx = self.open_ctx();
         let p = self.open_code(p);
         self.inline(p, n);
@@ -901,14 +1038,42 @@ impl<K: Sink> Scan<'_, '_, K> {
         }
     }
 
-    /// `>` markers from `p` at column `col`: each one written, then the rest a block in them.
-    fn quote(&mut self, mut p: usize, mut col: usize, mut quotes: u8) {
+    /// `>` markers from `at`: each one written, then the rest a block in them.
+    fn quote(&mut self, at: At) -> bool {
+        self.nest += 1;
+        if self.nest > MAX_NEST {
+            return false;
+        }
         let b = self.b;
+        let At {
+            mut p,
+            mut col,
+            mut quotes,
+            was: (lists, open),
+            ..
+        } = at;
+        // the quote the lines before left open goes on where the line is in the items around it
+        let first = quotes == 0;
+        let outer = lists & upto(usize::from(self.quote_col));
+        let goes_on = quotes < open && (!first || self.lists == outer);
+        if goes_on && first {
+            self.move_quote(lists, col);
+        } else if goes_on {
+            self.lists = lists;
+        } else if first {
+            self.quote_col = col.min(LAST_COL) as u8;
+        }
         loop {
+            quotes = (quotes + 1).min(MAX_QUOTES);
+            if !goes_on || quotes > open {
+                // a new quote: the text before it is over
+                self.lists &= upto(col);
+                self.b1 = 0;
+                self.b2 &= !(TABLE | ROWS);
+            }
             self.put(p, p + 1, QUOTE);
             p += 1;
             col += 1;
-            quotes = (quotes + 1).min(3);
             if p < b.len() && b[p] == b' ' {
                 p += 1;
                 col += 1;
@@ -920,7 +1085,25 @@ impl<K: Sink> Scan<'_, '_, K> {
             }
             break;
         }
+        self.set_quotes(if goes_on { quotes.max(open) } else { quotes });
         self.block(p, col, quotes);
+        true
+    }
+
+    /// The first open quote's `>` stands at `col` on this line: the items in it, of `lists`, moved
+    /// with it.
+    fn move_quote(&mut self, lists: u32, col: usize) {
+        let was = usize::from(self.quote_col);
+        let outer = lists & upto(was);
+        let inner = lists & !upto(was);
+        let col = col.min(LAST_COL);
+        let inner = if col >= was {
+            inner << (col - was)
+        } else {
+            inner >> (was - col)
+        };
+        self.lists = outer | inner;
+        self.quote_col = col as u8;
     }
 
     /// An ATX heading at `p`: 1 to 6 `#`s, then a blank or the line's end.
@@ -941,7 +1124,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             _ => HN,
         };
         self.b1 = 0;
-        self.b2 &= !TABLE;
+        self.b2 &= !(TABLE | ROWS);
         self.ctx = h;
         self.put(p, q, h | H_BEGIN);
         // the closing sequence: `#`s after a blank, to the line's end but its blanks
@@ -974,11 +1157,13 @@ impl<K: Sink> Scan<'_, '_, K> {
 
     /// A line at `p` starting `-`, `*`, `_` or `+`: a setext underline, a thematic break, or a
     /// list item.
-    fn dash(&mut self, p: usize, col: usize, quotes: u8, para: bool) -> bool {
+    fn dash(&mut self, at: At) -> bool {
         let b = self.b;
         let n = b.len();
+        let p = at.p;
         let c = b[p];
-        if c == b'-' && para && self.setext(p, b'-') {
+        let own = at.para && at.inside;
+        if c == b'-' && own && self.setext(p, b'-') {
             return true;
         }
         if c != b'+' {
@@ -990,7 +1175,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             }
             if q == n && count >= 3 {
                 self.b1 = 0;
-                self.b2 &= !(TABLE | LIST);
+                self.b2 &= !(TABLE | ROWS);
                 let mut i = p;
                 while i < n {
                     let s = i;
@@ -1007,18 +1192,24 @@ impl<K: Sink> Scan<'_, '_, K> {
                 return true;
             }
         }
-        if c == b'_' || (p + 1 < n && !is_ws(b[p + 1])) {
+        if c == b'_' || (p + 1 < n && !is_ws(b[p + 1])) || self.nest >= MAX_NEST {
+            return false;
+        }
+        if own && rest_blank(b, p + 1) {
+            // an empty item doesn't interrupt a paragraph
             return false;
         }
         self.put(p, p + 1, BULLET);
-        self.item(p + 1, col + 1, quotes);
+        self.item(p + 1, at.col + 1, at.quotes);
         true
     }
 
-    /// An ordered list item's marker at `p`: 1 to 9 digits, `.` or `)`, a blank or the end.
-    fn ordered(&mut self, p: usize, col: usize, quotes: u8) -> bool {
+    /// An ordered list item's marker at `at`: 1 to 9 digits, `.` or `)`, a blank or the end. In a
+    /// paragraph only a `1` that isn't empty is one.
+    fn ordered(&mut self, at: At) -> bool {
         let b = self.b;
         let n = b.len();
+        let p = at.p;
         let mut q = p;
         while q < n && q - p < 10 && b[q].is_ascii_digit() {
             q += 1;
@@ -1026,40 +1217,52 @@ impl<K: Sink> Scan<'_, '_, K> {
         if q - p > 9 || q >= n || !matches!(b[q], b'.' | b')') || (q + 1 < n && !is_ws(b[q + 1])) {
             return false;
         }
+        let one = b[q - 1] == b'1' && b[p..q - 1].iter().all(|&c| c == b'0');
+        if at.para && at.inside && (!one || rest_blank(b, q + 1)) || self.nest >= MAX_NEST {
+            return false;
+        }
         self.put(p, q, NUMBER);
         self.put(q, q + 1, NUMBER_P);
-        self.item(q + 1, col + (q + 1 - p), quotes);
+        self.item(q + 1, at.col + (q + 1 - p), at.quotes);
         true
     }
 
     /// A list item's content from `p` (just past its marker, at column `col`): the content's
-    /// column kept, then the rest a block of its own (a fence, a heading, a quote, a list).
-    fn item(&mut self, p: usize, col: usize, quotes: u8) {
+    /// column kept, then the rest a block of its own.
+    fn item(&mut self, p: usize, col: usize, quotes: usize) {
+        self.nest += 1;
         let b = self.b;
         let (q, c) = indent(b, p, col);
-        let content = if q == b.len() || c - col > 4 {
-            col + 1
-        } else {
-            c
-        };
+        // indented code from its first line: the content starts a column past the marker
+        let code = q < b.len() && c - col > 4;
+        let content = if q == b.len() || code { col + 1 } else { c };
         self.b1 = 0;
-        self.b2 = self.b2 & !(LIST | TABLE) | (content.min(31) as u8);
+        self.b2 &= !(TABLE | ROWS);
+        self.lists |= 1 << content.min(LAST_COL);
         if q == b.len() {
+            self.b2 |= EMPTY_ITEM;
             return;
         }
-        match b[q] {
-            b'`' | b'~' if self.fence_open(q, c, quotes, true) => {}
-            b'#' if self.heading(q) => {}
-            b'>' => self.quote(q, c, quotes),
-            b'-' | b'*' | b'+' if self.dash(q, c, quotes, false) => {}
-            b'0'..=b'9' if self.ordered(q, c, quotes) => {}
-            _ => {
-                self.ctx = 0;
-                let s = self.open_code(q);
-                self.inline(s, b.len());
-                self.fill(b.len());
-                self.keep_ctx();
-            }
+        if code {
+            self.put(p, b.len(), RAW_BLOCK);
+            return;
+        }
+        self.content(q, c, quotes);
+    }
+
+    /// What a container's marker has after it on its line, from `p` at column `col`.
+    fn content(&mut self, p: usize, col: usize, quotes: usize) {
+        let at = At {
+            p,
+            col,
+            base: col,
+            quotes,
+            para: false,
+            inside: true,
+            was: (self.lists, quotes),
+        };
+        if !self.opens(at) {
+            self.paragraph(p);
         }
     }
 
@@ -1080,9 +1283,10 @@ impl<K: Sink> Scan<'_, '_, K> {
 
     // ---- fences ----
 
-    /// A fence's opener at `p`, column `col`: three or more backticks or tildes, an info
-    /// string (no backtick in a backtick fence's), its first word the language.
-    fn fence_open(&mut self, p: usize, col: usize, quotes: u8, in_list: bool) -> bool {
+    /// A fence's opener at `p`, `ind` columns into its container's content: three or more
+    /// backticks or tildes, an info string (no backtick in a backtick fence's), its first word
+    /// the language.
+    fn fence_open(&mut self, p: usize, ind: usize) -> bool {
         let b = self.b;
         let n = b.len();
         let c = b[p];
@@ -1096,13 +1300,8 @@ impl<K: Sink> Scan<'_, '_, K> {
         }
         self.put(p, q, FENCE_BEGIN);
         let lang = if SOL { None } else { self.info(q) };
-        self.b0 = self.b0 & !(MODE | QUOTES | LOST | TILDE)
-            | M_FENCE
-            | quotes << Q_SHIFT
-            | if c == b'~' { TILDE } else { 0 };
-        self.b1 = (len - 3).min(7) as u8
-            | if in_list { F_IN_LIST } else { 0 }
-            | (col.min(15) as u8) << F_I_SHIFT;
+        self.b0 = self.b0 & !(MODE | TILDE) | M_FENCE | if c == b'~' { TILDE } else { 0 };
+        self.b1 = (len - 3).min(7) as u8 | (ind.min(3) as u8) << F_I_SHIFT;
         self.b2 = slot(lang);
         self.st = State::default();
         true
@@ -1139,19 +1338,16 @@ impl<K: Sink> Scan<'_, '_, K> {
     fn fence_line(&mut self) {
         let b = self.b;
         let n = b.len();
-        let Some((p, col, marks)) = self.quote_marks() else {
+        let Some((p, col, marks)) = self.within() else {
             return self.leave();
         };
-        let open_len = usize::from(self.b1 & F_LEN) + 3;
-        let f_ind = usize::from(self.b1 >> F_I_SHIFT);
         let (q, c) = indent(b, p, col);
-        if self.b1 & F_IN_LIST != 0 && q < n && c < f_ind {
-            // a line indented less than the item's fence: the item, and its fence, are over
-            return self.leave();
-        }
         self.marks(marks);
+        let base = col.max(top(self.lists));
+        let open_len = usize::from(self.b1 & F_LEN) + 3;
+        let f_ind = base + usize::from(self.b1 >> F_I_SHIFT);
         let ch = if self.b0 & TILDE != 0 { b'~' } else { b'`' };
-        if c < f_ind + 4 && q < n && b[q] == ch {
+        if (c < base + 4 || base >= LAST_COL) && q < n && b[q] == ch {
             let mut e = q;
             while e < n && b[e] == ch {
                 e += 1;
@@ -1159,17 +1355,10 @@ impl<K: Sink> Scan<'_, '_, K> {
             if e - q >= open_len.min(10) && rest_blank(b, e) {
                 self.put(q, e, FENCE_END);
                 self.close_block();
-                // the fence's column is the list item's content's where it stood in one
-                if self.b1 & F_IN_LIST != 0 || f_ind > 0 {
-                    self.b2 = (f_ind.min(31)) as u8;
-                } else {
-                    self.b2 = 0;
-                }
-                self.b1 = 0;
                 return;
             }
         }
-        // the code: up to the fence's indent stripped
+        // the code: its container's indent and up to the fence's own stripped
         let (mut at, mut c2) = (p, col);
         while at < n && c2 < f_ind && is_ws(b[at]) {
             at += 1;
@@ -1179,18 +1368,31 @@ impl<K: Sink> Scan<'_, '_, K> {
         self.guest(at, lang, FENCE_BODY);
     }
 
-    /// The quotes' markers a fence or an HTML block opened in, on this line: where its text
-    /// starts, the column there, and the markers' places; `None` where one is missing (the
-    /// quote, and the block, are over). Nothing written: [`Scan::marks`] writes them.
-    fn quote_marks(&self) -> Option<(usize, usize, [usize; 3])> {
+    /// Whether this line is in the quotes and items a fence or an HTML block opened in: where
+    /// its text starts past the quotes, the column there, and their markers' places; `None` where
+    /// one is missing, or the line is indented less than its item (a blank one aside), so the
+    /// block is over. Nothing written: [`Scan::marks`] writes them.
+    fn within(&mut self) -> Option<(usize, usize, [usize; MAX_QUOTES])> {
         let b = self.b;
-        let quotes = (self.b0 & QUOTES) >> Q_SHIFT;
         let (mut p, mut col) = (0, 0);
-        let mut at = [usize::MAX; 3];
-        for m in at.iter_mut().take(usize::from(quotes)) {
+        let mut at = [usize::MAX; MAX_QUOTES];
+        for (i, m) in at.iter_mut().take(self.quotes()).enumerate() {
             let (q, c) = indent(b, p, col);
-            if q >= b.len() || b[q] != b'>' || c - col > 3 {
+            if q >= b.len() || b[q] != b'>' {
                 return None;
+            }
+            // the items around this quote: the line is in them, and its `>` not deep in the last
+            let around = if i == 0 {
+                self.lists & upto(usize::from(self.quote_col))
+            } else {
+                self.lists & upto(c)
+            };
+            let base = col.max(top(around));
+            if c < base || c > base + 3 && base < LAST_COL {
+                return None;
+            }
+            if i == 0 && c != usize::from(self.quote_col) {
+                self.move_quote(self.lists, c);
             }
             *m = q;
             (p, col) = (q + 1, c + 1);
@@ -1199,19 +1401,21 @@ impl<K: Sink> Scan<'_, '_, K> {
                 col += 1;
             }
         }
-        Some((p, col, at))
+        let (q, c) = indent(b, p, col);
+        (q == b.len() || c >= top(self.lists)).then_some((p, col, at))
     }
 
-    /// The quotes' markers [`Scan::quote_marks`] found, written.
-    fn marks(&mut self, at: [usize; 3]) {
+    /// The quotes' markers [`Scan::within`] found, written.
+    fn marks(&mut self, at: [usize; MAX_QUOTES]) {
         for q in at.into_iter().filter(|&q| q != usize::MAX) {
             self.put(q, q + 1, QUOTE);
         }
     }
 
-    /// A fence or an HTML block over: text again, its fields fresh.
+    /// A fence or an HTML block over: text again, its fields fresh, in the quotes and items it
+    /// stood in.
     fn close_block(&mut self) {
-        self.b0 &= !(MODE | QUOTES | LOST | TILDE);
+        self.b0 &= !(MODE | TILDE);
         self.b1 = 0;
         self.b2 = 0;
         self.st = State::default();
@@ -1237,17 +1441,13 @@ impl<K: Sink> Scan<'_, '_, K> {
         if at > n {
             return;
         }
-        let lost = self.b0 & LOST != 0;
-        // markdown in markdown keeps its own bytes in `levels`' first three, its fences' code
+        // markdown in markdown keeps its own bytes in `levels`' first eight, its fences' code
         // lexed from a fresh state each line
         let nested = lang == Lang::Markdown;
-        let mut g = if lost || nested {
-            State::default()
-        } else {
-            self.st
-        };
-        for (i, at) in [B0, B1, B2].into_iter().enumerate() {
-            g.set_byte(at, if nested { self.st.byte(i) } else { 0 });
+        let mut g = self.st;
+        if nested {
+            g = State::default();
+            g.host.copy_from_slice(&self.st.levels[..8]);
         }
         // SAFETY: `at` is past ASCII bytes only (blanks and `>`), so on a character of the
         // line, which came from a `&str`
@@ -1269,19 +1469,11 @@ impl<K: Sink> Scan<'_, '_, K> {
             }
         }
         if nested {
-            self.st = State::default();
-            for (i, at) in [B0, B1, B2].into_iter().enumerate() {
-                self.st.set_byte(i, g.byte(at));
-            }
-            return;
+            let own = g.host;
+            g = State::default();
+            g.levels[..8].copy_from_slice(&own);
         }
-        let set = g.byte(B0) | g.byte(B1) | g.byte(B2);
-        if lost || set != 0 {
-            self.b0 |= LOST;
-            self.st = State::default();
-        } else {
-            self.st = g;
-        }
+        self.st = g;
     }
 
     // ---- front matter ----
@@ -1304,19 +1496,29 @@ impl<K: Sink> Scan<'_, '_, K> {
         true
     }
 
-    /// A line of front matter: its closer, or its language's.
+    /// A line of front matter: its closer, or its language's. A `---` that a blank line and then
+    /// no key follow was a thematic break.
     fn front_line(&mut self) {
         let b = self.b;
         let lang = lang_of(self.b2);
-        let closer: &[&[u8]] = if lang == Some(Lang::Toml) {
-            &[b"+++"]
-        } else {
-            &[b"---", b"..."]
-        };
-        if closer.iter().any(|c| b.starts_with(c)) && rest_blank(b, 3) {
+        let yaml = lang != Some(Lang::Toml);
+        let closer: &[&[u8]] = if yaml { &[b"---", b"..."] } else { &[b"+++"] };
+        // an RFC draft's (kramdown-rfc) ends at the first part's `--- abstract`
+        if closer.iter().any(|c| b.starts_with(c)) && rest_blank(b, 3)
+            || yaml && b.starts_with(b"--- ")
+        {
             self.put(0, 3, FRONT_END);
             self.close_block();
             return;
+        }
+        if self.b1 & F_BEGUN == 0 {
+            if rest_blank(b, 0) {
+                self.b1 |= F_BLANK;
+            } else if yaml && self.b1 & F_BLANK != 0 && !is_key(b) {
+                return self.leave();
+            } else {
+                self.b1 |= F_BEGUN;
+            }
         }
         self.guest(0, lang, TEXT);
     }
@@ -1352,8 +1554,14 @@ impl<K: Sink> Scan<'_, '_, K> {
         let n = b.len();
         let q = p + 1;
         if b[q..].starts_with(b"!--") {
-            // a comment: read as markdown reads one in text
-            return false;
+            // a comment: read as markdown reads one in text, but no paragraph's line
+            self.b1 = 0;
+            self.b2 &= !(TABLE | ROWS);
+            self.ctx = 0;
+            self.inline(p, n);
+            self.fill(n);
+            self.ctx = 0;
+            return true;
         }
         let end = if has_ci(b, q, b"![cdata[") {
             Some(E_CDATA)
@@ -1393,8 +1601,7 @@ impl<K: Sink> Scan<'_, '_, K> {
                 }
             }
         };
-        let quotes = self.b0 & QUOTES;
-        self.b0 = self.b0 & !(MODE | QUOTES | LOST) | quotes;
+        self.b0 &= !MODE;
         match end {
             Some(e) => {
                 self.b0 |= M_HTML_END;
@@ -1414,19 +1621,9 @@ impl<K: Sink> Scan<'_, '_, K> {
     /// An HTML block's line from `p`: HTML's, the block closed where its end mark is.
     fn html_body(&mut self, p: usize) {
         let n = self.b.len();
-        let mut st = if self.b0 & LOST != 0 {
-            State::default()
-        } else {
-            self.st
-        };
+        let mut st = self.st;
         self.html(p, n, &mut st);
-        let set = st.byte(B0) | st.byte(B1) | st.byte(B2);
-        if set != 0 {
-            self.b0 |= LOST;
-            self.st = State::default();
-        } else {
-            self.st = st;
-        }
+        self.st = st;
         if self.b0 & MODE == M_HTML_END {
             let mark: &[u8] = match self.b1 {
                 E_SCRIPT => b"</script>",
@@ -1444,9 +1641,9 @@ impl<K: Sink> Scan<'_, '_, K> {
     }
 
     /// A line in an HTML block: `true` where it was the block's; `false` for a blank line that
-    /// ended it, or a missing quote marker, which is text again.
+    /// ended it, or one outside its quotes and items, which is text again.
     fn html_line(&mut self) -> bool {
-        let Some((p, _, marks)) = self.quote_marks() else {
+        let Some((p, _, marks)) = self.within() else {
             self.close_block();
             return false;
         };
@@ -1588,14 +1785,17 @@ impl<K: Sink> Scan<'_, '_, K> {
                 }
             }
             self.b1 = 0;
-            self.b2 |= TABLE;
+            self.b2 |= TABLE | ROWS;
             return true;
         }
-        let row = b[p] == b'|' || (self.b2 & TABLE != 0 && b[p..].contains(&b'|'));
+        // past the delimiter row every line is a row, to a blank one or another block
+        let row =
+            b[p] == b'|' || self.b2 & ROWS != 0 || (self.b2 & TABLE != 0 && b[p..].contains(&b'|'));
         if !row {
             return false;
         }
-        self.b1 = 0;
+        // a row before any delimiter row is a paragraph's line as yet
+        self.b1 = if self.b2 & ROWS != 0 { 0 } else { PARA };
         self.b2 |= TABLE;
         self.ctx = 0;
         self.inline(p, n);
@@ -1606,10 +1806,16 @@ impl<K: Sink> Scan<'_, '_, K> {
 
     // ---- link reference definitions ----
 
-    /// `[label]: destination "title"` at `p`, the line's whole text.
-    fn definition(&mut self, p: usize) -> bool {
+    /// `[label]: destination "title"` at `at`, the line's whole text, no paragraph before it; or a
+    /// footnote's `[^label]:`, a container as an item is, its content four columns in.
+    fn definition(&mut self, at: At) -> bool {
         let b = self.b;
         let n = b.len();
+        let p = at.p;
+        let footnote = b.get(p + 1) == Some(&b'^');
+        if at.para && !footnote || footnote && self.nest >= MAX_NEST {
+            return false;
+        }
         let mut c = p + 1;
         while c < n && b[c] != b']' && b[c] != b'[' {
             c += if b[c] == b'\\' { 2 } else { 1 };
@@ -1618,7 +1824,6 @@ impl<K: Sink> Scan<'_, '_, K> {
             return false;
         }
         let d = blanks(b, c + 2);
-        let footnote = b[p + 1] == b'^';
         if !footnote {
             // a destination, then perhaps a title, then nothing
             if d == n {
@@ -1666,6 +1871,8 @@ impl<K: Sink> Scan<'_, '_, K> {
                 self.put(ts, ts + 1, TITLE_BEGIN);
                 self.put(ts + 1, te, TITLE);
                 self.put(te, te + 1, TITLE_END);
+            } else {
+                self.b2 |= UNTITLED;
             }
             self.b1 = 0;
             return true;
@@ -1674,11 +1881,35 @@ impl<K: Sink> Scan<'_, '_, K> {
         self.put(p + 1, c, REF_DEF);
         self.put(c, c + 1, REF_END);
         self.put(c + 1, c + 2, KEY_VALUE);
-        self.ctx = 0;
-        self.inline(c + 2, n);
-        self.fill(n);
-        self.keep_ctx();
-        self.b1 |= PARA;
+        self.nest += 1;
+        self.b1 = 0;
+        self.b2 &= !(TABLE | ROWS);
+        self.lists |= 1 << (at.base + 4).min(LAST_COL);
+        if d < n {
+            // the text's column isn't its content's, which a fence's indent alone would tell
+            self.content(d, at.base + 4, at.quotes);
+        }
+        true
+    }
+
+    /// The title of the definition on the line before, alone on this one from `p`.
+    fn title(&mut self, p: usize) -> bool {
+        let b = self.b;
+        let close = match b[p] {
+            b'(' => b')',
+            q @ (b'"' | b'\'') => q,
+            _ => return false,
+        };
+        let Some(i) = b[p + 1..].iter().position(|&x| x == close) else {
+            return false;
+        };
+        let e = p + 1 + i;
+        if !rest_blank(b, e + 1) {
+            return false;
+        }
+        self.put(p, p + 1, TITLE_BEGIN);
+        self.put(p + 1, e, TITLE);
+        self.put(e, e + 1, TITLE_END);
         true
     }
 
@@ -1865,7 +2096,7 @@ impl<K: Sink> Scan<'_, '_, K> {
     fn match_delims(&mut self, p: usize) {
         let b = self.b;
         let n = b.len();
-        let mut d = Delims::NONE;
+        let mut d = Delims::none();
         d.done = true;
         // what the line before left open, outermost first
         let ctx = self.ctx;
@@ -2356,21 +2587,11 @@ fn fence_lang(word: &[u8]) -> Option<Lang> {
     lang
 }
 
-/// Whether a list's marker stands at `p`: a bullet or an ordered item's number, then a blank or
-/// the line's end.
-fn is_marker(b: &[u8], p: usize) -> bool {
-    let n = b.len();
-    match b[p] {
-        b'-' | b'*' | b'+' => p + 1 == n || is_ws(b[p + 1]),
-        b'0'..=b'9' => {
-            let mut q = p;
-            while q < n && b[q].is_ascii_digit() {
-                q += 1;
-            }
-            q < n && matches!(b[q], b'.' | b')') && (q + 1 == n || is_ws(b[q + 1]))
-        }
-        _ => false,
-    }
+/// Whether `b` starts with a YAML key: a word, perhaps quoted, then `:` and a blank or the end.
+fn is_key(b: &[u8]) -> bool {
+    let word = |c: &u8| c.is_ascii_alphanumeric() || !c.is_ascii() || b"_-\"'.".contains(c);
+    let n = b.iter().take_while(|&c| word(c)).count();
+    n > 0 && b.get(n) == Some(&b':') && b.get(n + 1).is_none_or(|&c| is_ws(c))
 }
 
 /// A delimiter run's flanks, from the bytes around it (a line's end a blank): left-flanking,

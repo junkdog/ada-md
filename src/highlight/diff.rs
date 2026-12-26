@@ -404,6 +404,7 @@ impl Diff {
         }
         if let Some(hunk) = ada_parse::diff_hunk(line) {
             self.start(theme);
+            self.mid_file(line);
             self.assembly((None, (hunk.old, hunk.new), *ahead), theme);
             self.left = (hunk.old > 0 || hunk.new > 0).then_some((hunk.old, hunk.new));
             let (s, e) = hunk.section;
@@ -411,6 +412,7 @@ impl Diff {
         }
         if let Some(hunk) = ada_parse::diff_combined_hunk(line, &mut self.parents) {
             self.start(theme);
+            self.mid_file(line);
             let lines = hunk.new > 0 || self.parents.iter().any(|&n| n > 0);
             self.other = lines.then_some(Other::Combined(hunk.new));
             let (s, e) = hunk.section;
@@ -457,6 +459,18 @@ impl Diff {
         (self.old, self.new) = (State::default(), State::default());
         if self.block.take().is_some() || !self.words.line(self.next).is_empty() {
             self.words.block(&[], 0);
+        }
+    }
+
+    /// The sides of the hunk `header` starts past their file's first line start as such lines do
+    /// ([`State::past_first_line`]): a note's `---` there opens no front matter (PGR-019).
+    fn mid_file(&mut self, header: &str) {
+        for (side, state) in [(Side::Old, &mut self.old), (Side::New, &mut self.new)] {
+            if let File::Lang(i) = self.files[side as usize]
+                && !from_top(header, side)
+            {
+                *state = State::past_first_line(self.langs[i].lang);
+            }
         }
     }
 
@@ -1222,6 +1236,14 @@ fn file_follows(line: &str, mut after: Ahead<'_>, loose: bool) -> bool {
             .next()
             .is_some_and(|n| n.starts_with("+++ ") && n.len() <= HEADER_MAX)
         && (loose || after.next().is_some_and(|n| n.starts_with("@@ ")))
+}
+
+/// Whether the lines of `side` in the hunk `header` starts (`@@ -a,b +c,d @@`, a combined diff's
+/// first parent's for the old one) are from their file's first on.
+fn from_top(header: &str, side: Side) -> bool {
+    let sign = if side == Side::Old { '-' } else { '+' };
+    let range = header.split(' ').find_map(|r| r.strip_prefix(sign));
+    range.is_none_or(|r| matches!(r.split(',').next(), Some("0" | "1")))
 }
 
 /// A context diff's hunk's first line's start.

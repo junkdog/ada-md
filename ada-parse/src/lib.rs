@@ -163,6 +163,9 @@ pub struct State {
     depth: u8,
     /// A scanner's bits beside its stack ([`State::flags`]).
     arg: u16,
+    /// Markdown's own, beside a fence's language's state in all the rest (X-222): no other
+    /// language sets a byte here.
+    host: [u8; 8],
 }
 
 impl State {
@@ -187,39 +190,15 @@ impl State {
         self.arg = flags;
     }
 
-    /// The byte at `i` of the state's [`State::BYTES`]: `levels`' from 0, `withs`' from 14,
-    /// `depth` at 28, `arg`'s low and high bytes at 29 and 30. Markdown keeps its own fields in
-    /// a few of them over a fence's language's state (X-189).
-    #[inline(always)]
-    fn byte(&self, i: usize) -> u8 {
-        match i {
-            0..14 => self.levels[i],
-            14..28 => self.withs[i - 14],
-            28 => self.depth,
-            29 => self.arg as u8,
-            _ => (self.arg >> 8) as u8,
-        }
-    }
-
-    #[inline(always)]
-    fn set_byte(&mut self, i: usize, v: u8) {
-        match i {
-            0..14 => self.levels[i] = v,
-            14..28 => self.withs[i - 14] = v,
-            28 => self.depth = v,
-            29 => self.arg = self.arg & 0xff00 | u16::from(v),
-            _ => self.arg = self.arg & 0x00ff | u16::from(v) << 8,
-        }
-    }
-
-    /// How many bytes [`State::byte`] numbers.
-    const BYTES: usize = 31;
-
-    /// The state's bytes, as [`State::byte`] numbers them: for a survey of which of them a
-    /// language's lines leave set (X-189).
+    /// The state a block of `lang` starts from where it isn't a file's first line, as a diff's
+    /// hunk further down: markdown reads no front matter there.
     #[doc(hidden)]
-    pub fn bytes(&self) -> [u8; State::BYTES] {
-        std::array::from_fn(|i| self.byte(i))
+    pub fn past_first_line(lang: Lang) -> State {
+        let mut state = State::default();
+        if lang == Lang::Markdown {
+            state.host[0] = markdown::STARTED;
+        }
+        state
     }
 }
 

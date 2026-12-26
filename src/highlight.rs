@@ -3698,6 +3698,17 @@ mod tests {
         assert_eq!(past_mark(&spans.line(4)), lang("markdown", "# Title"));
         assert_eq!(past_mark(&spans.line(6)), lang("markdown", "*new*"));
         assert!(lang("markdown", "*new*").len() > 1, "markdown's colors");
+
+        // a `---` below a note's first line opens no front matter (PGR-019)
+        let hunk = |at: &str| {
+            let text = format!(
+                "diff --git a/n.md b/n.md\n--- a/n.md\n+++ b/n.md\n@@ {at} @@\n ---\n-**old**\n+*new*\n"
+            );
+            streams_as_whole(&text, &st);
+            past_mark(&highlight(1, "diff", &text, &st).line(6))
+        };
+        assert_eq!(hunk("-4,2 +4,2"), lang("markdown", "*new*"));
+        assert_ne!(hunk("-1,2 +1,2"), lang("markdown", "*new*"));
     }
 
     /// PGR-006: a hunk that counts more lines than it has (a patch edited by hand) ends at the

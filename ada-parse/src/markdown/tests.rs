@@ -348,24 +348,134 @@ fn front_matter() {
     assert!(!r.iter().any(|(_, l, _)| *l == Lang::Yaml), "{r:?}");
 }
 
-/// A fence's language that leaves one of markdown's bytes set loses its state there: its lines
-/// are lexed from a fresh one each, and the fence still closes.
+/// Every language's state is carried whole through a fence (X-222): after each line it is what
+/// the line leaves in a file of the language's own, and the fence still closes.
 #[test]
-fn a_lost_state_still_closes() {
+fn a_fence_keeps_every_languages_state() {
     let deep = "(".repeat(64) + "{".repeat(64).as_str();
-    let lines = ["```tsx", deep.as_str(), "x", "```", "*i*"];
-    let r = runs(&lines);
-    assert!(
-        r.iter().any(|(t, l, _)| t == "i" && *l == Lang::Markdown),
-        "{r:?}"
-    );
-    let mut st = State::default();
+    let lines = [
+        "x = 1; y = \"a\" // b",
+        "def f(a, b) do |c| # d",
+        "/* open /* twice",
+        "still */ */ \"\"\"",
+        "text #{x \"\"\"",
+        "<template><script lang=\"ts\">",
+        "const s = `a ${b",
+        "}`; </script>",
+        "cat <<EOF",
+        "it's EOF",
+        "EOF",
+        "[[ --[==[ x",
+        "<div class=\"a",
+        "key: |",
+        "  value",
+        deep.as_str(),
+        "'''",
+        "x",
+    ];
     let mut spans = Vec::new();
-    for l in &lines[..2] {
-        crate::lex(Lang::Markdown, l, &mut st, &mut spans);
+    for &lang in Lang::ALL.iter().filter(|&&l| l != Lang::Markdown) {
+        let mut alone = State::default();
+        let mut fence = State {
+            host: [M_FENCE | STARTED, 0, slot(Some(lang)), 0, 0, 0, 0, 0],
+            ..alone
+        };
+        for l in lines {
+            crate::lex(lang, l, &mut alone, &mut spans);
+            crate::lex(Lang::Markdown, l, &mut fence, &mut spans);
+            let guest = State {
+                host: [0; 8],
+                ..fence
+            };
+            assert_eq!(guest, alone, "{lang:?}, after {l:?}");
+        }
+        crate::lex(Lang::Markdown, "```", &mut fence, &mut spans);
+        assert_eq!(fence, State::past_first_line(Lang::Markdown), "{lang:?}");
     }
-    let b = st.bytes();
-    assert_eq!(b[B0] & MODE, M_FENCE);
+}
+
+/// Each form's last line is `*z*`, read as text, in the items and quotes it is indented to
+/// (X-223): what goes before it closes, or goes on, as CommonMark has it.
+#[test]
+fn what_follows_a_form_reads_as_text() {
+    let forms = [
+        // an item's paragraph goes on at any indent, and a lazy line keeps the list
+        "- item\n        *z*",
+        "- item\nlazy\n\n  *z*",
+        "1. a\n\n   b\n\n   *z*",
+        "- a\n  - b\n\n  c\n\n    *z*",
+        "- a\n  1. b\n\n     - c\n\n       *z*",
+        // a fence in an item: its closer indented less than its opener, a fence past the item
+        "- a\n\n   ```\n   x\n  ```\n  *z*",
+        "- ```\n  x\n*z*",
+        "- a\n    - b\n        - c\n            - d\n                - e\n\n                  ```\n                  x\n                  ```\n                  *z*",
+        "- a\n\n  ```\n  x\n  ```\n\n    *z*",
+        "> - ```\n>   x\n>   ```\n>   *z*",
+        "> - ```\n>   x\n*z*",
+        "- > ```\n  > x\n  > ```\n  > *z*",
+        " > - ```\n >   x\n>   ```\n>   *z*",
+        "~~~\nx\n~~~\t\n*z*",
+        // a quote's items end with it, a paragraph in it goes on without its mark
+        "> - a\n\n  *z*",
+        "> a\n      *z*",
+        "> > a\n> *z*",
+        // an HTML block in an item ends with it
+        "- <div>\n  x\n*z*",
+        "- <pre>\n  x\n*z*",
+        "<!-- a -->\n*z*",
+        // a definition's title on its next line, a footnote's paragraphs, tables' rows
+        "[a]: b\n        \"t\"\n*z*",
+        "[^1]: a\n\n    b\n\n    *z*",
+        "[^1]: a\n[^2]: b\n\n    *z*",
+        "| a | b |\n|---|---|\n      | c | *z*",
+        "| a |\n        *z*",
+        // front matter that isn't, and an RFC draft's
+        "---\n\n## a\n\n*z*",
+        "---\ntitle: a\n--- abstract\n\n*z*",
+    ];
+    for form in forms {
+        let lines: Vec<&str> = form.split('\n').collect();
+        let r = runs(&lines);
+        let last = r.last().map(|(t, _, s)| (t.as_str(), s.as_str()));
+        let end = "punctuation.definition.italic.end.markdown";
+        assert_eq!(last, Some(("*", end)), "{form}\n{r:?}");
+    }
+}
+
+#[test]
+fn what_is_code_in_a_list_and_what_is_none() {
+    let raw = "markup.raw.block.markdown";
+    let code = |form: &'static str| with(&form.split('\n').collect::<Vec<_>>(), raw);
+    assert_eq!(code("- a\n  - b\n\n  c\n\n      x"), ["      x"]);
+    assert_eq!(code("-     x"), ["     x"]);
+    assert_eq!(code("> a\n>\n>     x"), ["    x"]);
+    assert_eq!(code("> - a\n\n      x"), ["      x"]);
+    // an item with nothing in it ends at a blank line
+    assert_eq!(code("1. \n\n    x"), ["    x"]);
+    assert_eq!(code("<!-- a -->\n    x"), ["    x"]);
+    assert!(code("| a |\n    x").is_empty());
+
+    // in a paragraph only an item that starts at one, and isn't empty, is an item
+    let item = "punctuation.definition.list_item.markdown";
+    let items = |form: &'static str| with(&form.split('\n').collect::<Vec<_>>(), item).len();
+    assert_eq!(items("In\n2024. Then"), 0);
+    assert_eq!(items("a\n*\nb"), 0);
+    assert_eq!(items("a\n01. b"), 1);
+    assert_eq!(items("4. a\n5. b\n6. c"), 3);
+
+    // an underline is a heading's in its paragraph's own item and quote, else a break
+    let last = |form: &'static str| md(&form.split('\n').collect::<Vec<_>>()).pop();
+    for (form, leaf) in [
+        ("- a\n---", "thematic-break"),
+        ("- a\n  ---", "heading.setext"),
+        ("> a\n---", "thematic-break"),
+        ("> a\n> ---", "heading.setext"),
+        ("a\n> ---", "thematic-break"),
+        ("|a|\n|-|\n| b |\n---", "thematic-break"),
+    ] {
+        let (text, scopes) = last(form).unwrap();
+        assert!(text == "---" && scopes.contains(leaf), "{form}: {scopes}");
+    }
 }
 
 /// Every opener at a line's end, alone and after text.
@@ -389,7 +499,7 @@ fn long_lines_are_linear() {
     for unit in [
         "[", "](", "[a](", "[a](b \"", "[a](b '", "![", "<a x=\"", "<a x='", "<a ", "</a", "`",
         "`` ", "*", "**a", "_a ", "~~", "&", "&#", "http://", "www.", "a@", "<!--", "|", "\\",
-        "<http:", "[x][", ":", "a.",
+        "<http:", "[x][", ":", "a.", "- ", "- + ", "> ", "> - ", "1. ", "[^a]: ", "> > ",
     ] {
         let line = unit.repeat(20_000);
         let t = std::time::Instant::now();

@@ -1,0 +1,133 @@
+# Markdown: ada-parse/tests/readings.rs, markdown_containers
+
+## block 1
+   1 | - item
+       "-" markup.list.unnumbered.bullet.markdown punctuation.definition.list_item.markdown
+   2 |         its paragraph
+   3 | lazily
+   4 | 
+   5 |   - inner
+       "-" markup.list.unnumbered.bullet.markdown punctuation.definition.list_item.markdown
+   6 | 
+   7 |         code
+       "        code" markup.raw.block.markdown
+   8 | 
+   9 |   back in item
+  10 | 
+  11 |     code? no
+
+## block 2
+   1 | 1. one
+       "1" markup.list.numbered.bullet.markdown
+       "." markup.list.numbered.bullet.markdown punctuation.definition.list_item.markdown
+   2 |     ```ruby
+       "```" punctuation.definition.raw.code-fence.begin.markdown
+       "ruby" constant.other.language-name.markdown
+   3 |     def a? = b
+       "def a? = b" markup.raw.code-fence.markdown-gfm
+   4 |    ```
+       "```" punctuation.definition.raw.code-fence.end.markdown
+   5 |    text
+   6 | 
+   7 |    <div>
+       "<" text.html.basic punctuation.definition.tag.begin.html
+       "div" text.html.basic entity.name.tag.block.any.html
+       ">" text.html.basic punctuation.definition.tag.end.html
+   8 |    x
+   9 | out
+
+## block 3
+   1 | > - a
+       ">" markup.quote.markdown punctuation.definition.blockquote.markdown
+       "-" markup.list.unnumbered.bullet.markdown punctuation.definition.list_item.markdown
+   2 | >   > b
+       ">" markup.quote.markdown punctuation.definition.blockquote.markdown
+       ">" markup.quote.markdown punctuation.definition.blockquote.markdown
+   3 | >
+       ">" markup.quote.markdown punctuation.definition.blockquote.markdown
+   4 | >       code
+       ">" markup.quote.markdown punctuation.definition.blockquote.markdown
+       "      code" markup.raw.block.markdown
+   5 | >
+       ">" markup.quote.markdown punctuation.definition.blockquote.markdown
+   6 | > c
+       ">" markup.quote.markdown punctuation.definition.blockquote.markdown
+   7 |   lazily
+   8 | 
+   9 |       code
+       "      code" markup.raw.block.markdown
+
+## block 4
+   1 | The year
+   2 | 2024. was
+   3 | ---
+       "---" markup.heading.2.setext.markdown punctuation.definition.heading.setext.markdown
+   4 | - a
+       "-" markup.list.unnumbered.bullet.markdown punctuation.definition.list_item.markdown
+   5 | ---
+       "---" meta.separator.thematic-break.markdown punctuation.definition.thematic-break.markdown
+   6 | -     code
+       "-" markup.list.unnumbered.bullet.markdown punctuation.definition.list_item.markdown
+       "     code" markup.raw.block.markdown
+
+## block 5
+   1 | [a]: b
+       "[" punctuation.definition.constant.begin.markdown
+       "a" entity.name.reference.link.markdown
+       "]" punctuation.definition.constant.end.markdown
+       ":" punctuation.separator.key-value.markdown
+       "b" markup.underline.link.markdown
+   2 |     "title"
+       "\"" string.other.link.description.title.markdown punctuation.definition.string.begin.markdown
+       "title" string.other.link.description.title.markdown
+       "\"" string.other.link.description.title.markdown punctuation.definition.string.end.markdown
+   3 | [^1]: note
+       "[" punctuation.definition.constant.begin.markdown
+       "^1" entity.name.reference.link.markdown
+       "]" punctuation.definition.constant.end.markdown
+       ":" punctuation.separator.key-value.markdown
+   4 | [^2]: - other
+       "[" punctuation.definition.constant.begin.markdown
+       "^2" entity.name.reference.link.markdown
+       "]" punctuation.definition.constant.end.markdown
+       ":" punctuation.separator.key-value.markdown
+       "-" markup.list.unnumbered.bullet.markdown punctuation.definition.list_item.markdown
+   5 | 
+   6 |     its text
+
+## block 6
+   1 | | a | b |
+       "|" punctuation.separator.table-cell.markdown
+       "|" punctuation.separator.table-cell.markdown
+       "|" punctuation.separator.table-cell.markdown
+   2 | |---|---|
+       "|" punctuation.separator.table-cell.markdown
+       "---" punctuation.section.table-header.markdown
+       "|" punctuation.separator.table-cell.markdown
+       "---" punctuation.section.table-header.markdown
+       "|" punctuation.separator.table-cell.markdown
+   3 |     | c | d |
+       "|" punctuation.separator.table-cell.markdown
+       "|" punctuation.separator.table-cell.markdown
+       "|" punctuation.separator.table-cell.markdown
+   4 | row
+   5 | ---
+       "---" meta.separator.thematic-break.markdown punctuation.definition.thematic-break.markdown
+
+## block 7
+   1 | ---
+       "---" punctuation.section.block.begin.frontmatter.markdown
+   2 | 
+   3 | ## no front matter
+       "##" markup.heading.2.markdown punctuation.definition.heading.begin.markdown
+       " " markup.heading.2.markdown
+       "no front matter" markup.heading.2.markdown entity.name.section.markdown
+
+## block 8
+   1 | ---
+       "---" punctuation.section.block.begin.frontmatter.markdown
+   2 | title: A Draft
+   3 | --- abstract
+       "---" punctuation.section.block.end.frontmatter.markdown
+   4 | 
+   5 | text

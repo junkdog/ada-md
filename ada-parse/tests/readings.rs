@@ -4120,3 +4120,19 @@ fn markdown() {
     );
     readings_of("markdown", Lang::Markdown, &[text]);
 }
+
+/// What lists, quotes and footnotes hold, and where each ends (X-223).
+#[test]
+fn markdown_containers() {
+    let blocks = [
+        "- item\n        its paragraph\nlazily\n\n  - inner\n\n        code\n\n  back in item\n\n    code? no\n",
+        "1. one\n    ```ruby\n    def a? = b\n   ```\n   text\n\n   <div>\n   x\nout\n",
+        "> - a\n>   > b\n>\n>       code\n>\n> c\n  lazily\n\n      code\n",
+        "The year\n2024. was\n---\n- a\n---\n-     code\n",
+        "[a]: b\n    \"title\"\n[^1]: note\n[^2]: - other\n\n    its text\n",
+        "| a | b |\n|---|---|\n    | c | d |\nrow\n---\n",
+        "---\n\n## no front matter\n",
+        "---\ntitle: A Draft\n--- abstract\n\ntext\n",
+    ];
+    readings_of("markdown_containers", Lang::Markdown, &blocks);
+}
