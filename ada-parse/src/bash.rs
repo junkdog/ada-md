@@ -28,8 +28,10 @@
 //! arguments carry the builtin's option set in their id, and a here-document its end word as a
 //! [`Label`] (X-105's primitive, 28 bits) in the four levels under it (bytes with the top bit set,
 //! which no context has). An awk program in a command's `'…'` ([`awk`], X-243) is read on AWK's
-//! scanner, its seven bits in such a level under its frame. Where one line opens several, the later opener's levels go under the
-//! earlier's, so the bodies follow in the openers' order (bat reads the last opened first).
+//! scanner, its seven bits in such a level under its frame, and a jq filter ([`jq`], X-244) on
+//! jq's, its bits in four. Where one line opens several here-documents, the later opener's levels
+//! go under the earlier's, so the bodies follow in the openers' order (bat reads the last opened
+//! first).
 
 use std::mem::MaybeUninit;
 
@@ -39,6 +41,7 @@ use crate::prim::{char_len, find_in};
 use crate::{Out, State};
 
 mod awk;
+mod jq;
 mod makefile;
 
 pub(crate) use makefile::RunLine as MakeRunLine;
@@ -241,14 +244,19 @@ pub(crate) mod hd {
 /// too, whose `variable.parameter` selector then outranks `variable` (the module's doc).
 pub const TWIN: u16 = 0x200;
 
-/// Where an awk program's kinds start among bash's (X-243): past its own and their twins, below
-/// the end of the room its hosts leave it (`2 * TWIN`).
+/// Where an awk program's kinds start among bash's (X-243): past its own and their twins.
 const AWK_KINDS: u16 = 0x2c0;
 const _: () = assert!(TWIN + KindId::Count as u16 <= AWK_KINDS);
-const _: () = assert!(AWK_KINDS + crate::awk::KINDS_END <= 2 * TWIN);
+/// Where a jq filter's start (X-244).
+const JQ_KINDS: u16 = AWK_KINDS + crate::awk::KINDS_END;
+/// How many kinds bash has, its guests' too: a host's room for them.
+pub(crate) const KINDS_END: u16 = JQ_KINDS + crate::jq::KINDS_END;
 
 /// The scopes under `source.shell.bash` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
+    if kind >= JQ_KINDS {
+        return crate::jq::scopes(kind - JQ_KINDS);
+    }
     if kind >= AWK_KINDS {
         return crate::awk::scopes(kind - AWK_KINDS);
     }
@@ -410,7 +418,14 @@ const AWK_BRACED: u8 = 2;
 /// A builtin's arguments, its option set ([`OPTS`]) added.
 const BARGS: u8 = 64;
 
-/// A level that holds 7 bits of a here-document's [`Label`], or an awk program's state.
+/// A jq filter's text in a command's `'…'`, over the [`DATA`] levels that hold its state
+/// ([`jq`]): past every builtin's arguments.
+const JQ: u8 = 126;
+/// The word of a jq filter past a quote that closed, as [`AWK_GAP`].
+const JQ_GAP: u8 = 127;
+
+/// A level that holds 7 bits of a here-document's [`Label`], or of an awk program's or a jq
+/// filter's state.
 const DATA: u8 = 0x80;
 
 /// The contexts a line's end pops (unless a `\` continues the line).
@@ -420,7 +435,7 @@ const fn line_ends(c: u8) -> bool {
         || c == CMDONLY
         || c == REGEX
         || c & !AWK_BRACED == AWK_GAP
-        || c >= BARGS && c < DATA
+        || c >= BARGS && c < DATA && c != JQ
 }
 
 /// The contexts whose backtick ends them (bat's `-bt` contexts), when a backtick holder is
@@ -902,8 +917,15 @@ const O_WAIT: u8 = 25;
 const O_AWK: u8 = 26;
 /// The word after an awk's `-F`, `-v` and the like: the option's.
 const O_AWK_VALUE: u8 = 27;
+/// jq's arguments, its filter not read yet; its options are any command's ([`jq`]).
+const O_JQ: u8 = 28;
+/// The word after a jq's `-L` and the like: the option's.
+const O_JQ_VALUE: u8 = 29;
+/// The two after its `--arg` and the like.
+const O_JQ_VALUES: u8 = 30;
+const _: () = assert!(OPTS.len() <= (JQ - BARGS) as usize);
 
-static OPTS: [Opts; 28] = [
+static OPTS: [Opts; 31] = [
     opts(b"", false, b""),
     opts(b"abefhkmnptuvxBCEHPT", true, b""), // set: `o` alone, `+` too
     opts(b"mqurfx", false, b"lpsvPSVX"),
@@ -931,6 +953,9 @@ static OPTS: [Opts; 28] = [
     opts(b"fnv", true, b""),
     opts(b"n", false, b""),
     opts(b"", false, b""), // awk's two, read by `awk`
+    opts(b"", false, b""),
+    opts(b"", false, b""), // jq's three, by `jq`
+    opts(b"", false, b""),
     opts(b"", false, b""),
 ];
 
@@ -1249,7 +1274,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 SQ => self.sq(p),
                 ANSI => self.ansi(p),
                 c if c & !AWK_BRACED == AWK => self.awk(p),
-                c if c & !AWK_BRACED == AWK_GAP => self.awk_gap(p),
+                JQ => self.jq(p),
+                c if c & !AWK_BRACED == AWK_GAP || c == JQ_GAP => self.program_gap(p),
                 c if c & !3 == HEREDOC => self.heredoc(p),
                 _ => self.args(p),
             };
@@ -1408,7 +1434,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.extglob(p)
             }
             b'[' if what & X_PAT != 0 && self.bracket_after(p) => self.set_open(p),
-            b'{' if what & X_BRACE != 0 => {
+            // before a blank it is a character (`@test "a" {`)
+            b'{' if what & X_BRACE != 0 && b.get(p + 1).is_some_and(|&c| !is_space(c)) => {
                 self.put(p, p + 1, k::BRACE_BEGIN);
                 self.push(p + 1, BRACEX);
                 p + 1
@@ -2417,7 +2444,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             let lead = e > p || p == 0;
             if lead {
                 if (awk::FIRST..DATA).contains(&cur)
-                    && let Some(r) = self.awk_word(p, e)
+                    && let Some(r) = if cur < jq::FIRST {
+                        self.awk_word(p, e)
+                    } else {
+                        self.jq_word(p, e)
+                    }
                 {
                     return r;
                 }
@@ -4325,8 +4356,9 @@ impl<K: Sink> Scan<'_, '_, K> {
         {
             return None;
         }
-        if awk::names(b, p, q) {
-            return self.fast_awk(p, q);
+        // an awk or a jq, by the last letter first: a test at each command's name
+        if matches!(b[q - 1], b'k' | b'q') {
+            return self.fast_program(p, q);
         }
         Some((self.put(p, q, COMMAND), ARGS, 0))
     }
@@ -4589,8 +4621,9 @@ pub(crate) fn line_spans(b: &[u8], state: &mut State, out: &mut Out) {
     if state.depth == 0 && plain_line(b, out) {
         return;
     }
-    // the runs, and the scan's scratch for its embeds' spans (an awk program's regexes), which on
-    // the run sink takes all of what stands there: not `out`, the host's own spans in it
+    // the runs, and the scan's scratch for its embeds' spans (an awk program's regexes, a jq
+    // filter's), which on the run sink takes all of what stands there: not `out`, the host's own
+    // spans in it
     type Scratch = (Vec<Run>, Vec<crate::Span>);
     thread_local! {
         static SCRATCH: std::cell::RefCell<Scratch> =
@@ -4901,6 +4934,25 @@ mod tests {
             "'[/",
             "a' f",
             "awk '{'\"$x\"",
+            "x=\"$(jq -r --arg a \"b",
+            "c\" --argjson \\",
+            "  d 1 '",
+            "  # it'\\''s \\",
+            "  a comment",
+            "  def f(a;",
+            "    $b): {a: [{b:",
+            "  \"x\\(test(\"(a[",
+            "  ]\\(1",
+            "  )\") | '\"$x",
+            "\"')",
+            "  \"}]}' \\",
+            "  file)\"",
+            "jq '[[[[[[[[[[[[",
+            "\"\\(",
+            "1)\"]]]]'$x\\",
+            "']]]]]]]]",
+            "' f",
+            "jq '{'\"$x\"",
             // several here-documents on a line, more than the held levels keep (a line keeps
             // 28, five a body): the bodies in the openers' order, the lowest ones cut
             "cat <<A1 <<'A2' <<-A3 <<A4 <<A5 <<A6 <<A7",
@@ -5132,10 +5184,43 @@ mod tests {
             "awk '{'$x'}'; foo",
             "awk -v",
             "awk -F \\\n: '{}'",
+            // jq's filters (X-244)
+            "jq '.a # it' f",
+            "jq '\"a' f",
+            "jq '\"\\(' f",
+            "jq '[[{a:'\"$x\"",
+            "x=$(jq -r '.a' f)",
+            "x=`jq -r '.a' f`",
+            "x=\"$(jq '\"\\(1)\"' f)\"",
+            "jq '.['$x']'; foo",
+            "jq --arg",
+            "jq --arg a",
+            "jq --arg a \\\n  b '.'",
+            "jq -f",
+            "f() { jq '.a'}",
         ] {
             let lines: Vec<&str> = form.split('\n').chain([AFTER]).collect();
             assert_eq!(spans(&lines).pop().unwrap(), want, "{form}");
         }
+    }
+
+    /// A `{` before a blank or the line's end is a character, not a brace expansion's: a bats
+    /// test's body is commands.
+    #[test]
+    fn a_brace_before_a_blank_expands_nothing() {
+        for head in ["@test \"a: b\" {", "foo a {", "foo { a", "foo a{ b"] {
+            let got = spans(&[head, "  bar $x", "}", "baz"]);
+            for (i, name) in [(1, "bar"), (3, "baz")] {
+                let want = "support.function.command.shell";
+                assert!(
+                    got[i].iter().any(|(t, s)| t == name && s.ends_with(want)),
+                    "{head}: {name} in {got:#?}"
+                );
+            }
+        }
+        let got = spans(&["foo {a,b} {1..3}"]).remove(0);
+        let braces = got.iter().filter(|(_, s)| s.contains("expansion.brace"));
+        assert!(braces.count() >= 4, "{got:#?}");
     }
 
     /// The tokens of `lines`' awk programs, as (text, scopes), `.awk` left off each scope.
@@ -5172,6 +5257,8 @@ mod tests {
             "awk --field-separator=, -- '$1'",
             "awk -e '$1'",
             "awk $opts '$1'",
+            "awk \"${opts[@]}\" '$1'",
+            "awk \"$@\" '$1'",
             "awk {'$1'}",
             "awk ''\"\"'$1'",
             "$AWK '$1'",
@@ -5285,12 +5372,173 @@ mod tests {
         );
     }
 
+    /// The tokens of `lines`' jq filters, as (text, scopes), `.jq` left off each scope.
+    fn jq_tokens(lines: &[&str]) -> Vec<(String, String)> {
+        spans(lines)
+            .into_iter()
+            .flatten()
+            .filter(|(_, s)| s.contains(".jq"))
+            .map(|(t, s)| (t, s.replace(".jq", "")))
+            .collect()
+    }
+
+    /// A jq's filter in its `'…'` (X-244), wherever the shell takes one: `$a` is jq's variable.
+    #[test]
+    fn jq_filters_are_jqs() {
+        let var = [
+            (
+                "$".to_owned(),
+                "variable.other.readwrite punctuation.definition.variable".to_owned(),
+            ),
+            ("a".to_owned(), "variable.other.readwrite".to_owned()),
+        ];
+        for line in [
+            "jq '$a'",
+            "jq '$a' f",
+            "curl x | jq '$a'",
+            "curl x | jq -r '$a' | sort",
+            "x=$(jq -r '$a' f)",
+            "x=`jq -r '$a'`",
+            "x=\"$(jq -r '$a' <<< \"$f\")\"",
+            "if jq -e '$a' f; then",
+            "LC_ALL=C jq '$a'",
+            "/usr/bin/jq '$a' f",
+            "gojq '$a'|sort",
+            "jaq '$a'",
+            "jq -r -c '$a'",
+            "jq -rc '$a'",
+            "jq -n --arg x \"$y\" '$a'",
+            "jq --arg x y --argjson z '1' -r '$a'",
+            "jq --arg 'x' '1' '$a'",
+            "jq --slurpfile x \"$(f 'y')\" '$a'",
+            "jq -L lib '$a'",
+            "jq -nL lib '$a'",
+            "jq -Llib/f '$a'",
+            "jq --indent 2 '$a'",
+            "jq --raw-output --exit-status '$a'",
+            "jq -r -- '$a'",
+            "jq $opts '$a'",
+            "jq \"${opts[@]}\" '$a'",
+            "jq --slurpfile x <(f 'y') '$a'",
+            "jq --rawfile x <(f) --slurpfile y <(f) -r '$a'",
+            "jq -L${lib} '$a'",
+            "jq ''\"\"'$a'",
+            "$JQ '$a'",
+            "\"$JQ\" -r '$a'",
+            "${JQ:-jq} '$a'",
+            "( jq '$a' )",
+            "case $x in a) jq '$a';; esac",
+            "jq '$a' <in >out",
+        ] {
+            assert_eq!(jq_tokens(&[line]), var, "{line}");
+        }
+        assert_eq!(jq_tokens(&["jq -r \\", "  --arg x \\", "  y '$a' f"]), var);
+        for line in [
+            "jq -f '$a'",
+            "jq -rf x.jq '$a'",
+            "jq --from-file x.jq '$a'",
+            "jq . '$a'",
+            "jq \"$prog\" '$a'",
+            "jq '' '$a'",
+            "yjq '$a'",
+            "echo jq '$a'",
+            "jq; foo '$a'",
+            "jq | foo '$a'",
+            "jq --arg x '$a'",
+            "jq",
+            "# jq '$a'",
+        ] {
+            assert_eq!(jq_tokens(&[line]), [], "{line}");
+        }
+        // what stands around a filter reads as around any other string
+        for (line, other) in [
+            ("x=`jq '$a'` y", "x=`foo '$a'` y"),
+            (
+                "x=`jq -r '$a' f | jq '$a'`; y",
+                "x=`foo -r '$a' f | foo '$a'`; y",
+            ),
+            ("jq -rc -e  '$a' -x f", "foo -rc -e  '$a' -x f"),
+            ("x=`jq '$a'$y`; z", "x=`foo '$a'$y`; z"),
+            ("x=$(jq '$a')$y", "x=$(foo '$a')$y"),
+            ("f() {a | jq '$a'}; b", "f() {a | foo '$a'}; b"),
+            ("f() {a | jq '$a'$y}; b", "f() {a | foo '$a'$y}; b"),
+            ("[ `jq '$a'` = 1 ]", "[ `foo '$a'` = 1 ]"),
+        ] {
+            let around = |l: &str| {
+                let mut v = spans(&[l]).remove(0);
+                v.retain(|(t, s)| t != "jq" && t != "foo" && t != "$a" && !s.contains(".jq"));
+                v
+            };
+            assert_eq!(around(line), around(other), "{line}");
+        }
+        // the filter's own arguments are the shell's
+        let line = spans(&["jq '$a' '$b' -x \"$y\""]).remove(0);
+        assert!(line.contains(&("$b".into(), "string.quoted.single.shell".into())));
+        assert!(line.contains(&("y".into(), "variable.other.readwrite.shell".into())));
+    }
+
+    /// A filter over several lines, and one whose quotes close and open again in a word.
+    #[test]
+    fn a_jq_filter_goes_on() {
+        let has = |lines: &[&str], text: &str, scopes: &str| {
+            let got = jq_tokens(lines);
+            assert!(
+                got.iter().any(|(t, s)| t == text && s == scopes),
+                "{text:?} as {scopes:?} in {got:#?}"
+            );
+        };
+        let call = "variable.function";
+        let key = "entity.name.other.key";
+        let dq = "string.quoted.double";
+        let lines = [
+            "jq -r --arg a b '",
+            "  # a comment, \\",
+            "  its next line",
+            "  {a: [{b: \"x \\(",
+            "    f) y\", c}],",
+            "   d}",
+            "' \"$f\" | sort",
+        ];
+        has(&lines, "  its next line", "comment.line");
+        has(&lines, "f", call);
+        has(&lines, " y", dq);
+        has(&lines, "c", key);
+        has(&lines, "d", key);
+        assert_eq!(
+            spans(&lines).pop().unwrap(),
+            spans(&["jq '' \"$f\" | sort"])[0][2..]
+        );
+        // the shell's part of the word is a value, or a key, in the filter's code
+        has(&["jq '{'\"$k\"': f, g}'"], "f", call);
+        has(&["jq '{'\"$k\"': f, g}'"], "g", key);
+        has(&["jq '.['$i'] | f'"], "f", call);
+        // and a piece of a string or a comment it stands in
+        has(&["jq '.a == \"'\"$x\"'b\" | f'"], "b", dq);
+        has(&["jq '.a == \"'\"$x\"'b\" | f'"], "f", call);
+        has(&["jq '\"it'\\''s\\(f)\"'"], "s", dq);
+        has(&["jq '\"it'\\''s\\(f)\"'"], "f", call);
+        has(&["jq '# it'\\''s", "f'"], "s", "comment.line");
+        has(&["jq '# it'\\''s", "f'"], "f", call);
+        // over lines too
+        has(&["jq '{", "'\"$k\"': 1", ", g}' f"], "g", key);
+        let last = spans(&["jq '{", "'\"$k\"': 1", ", g}' f \"$h\""]).pop();
+        assert!(
+            last.unwrap()
+                .contains(&("h".into(), "variable.other.readwrite.shell".into()))
+        );
+    }
+
     /// Makefile's recipes hold the same programs, their `$$1` awk's `$1`.
     #[test]
     fn awk_programs_in_recipes() {
         let (mut v, mut st) = (Vec::new(), State::default());
         let mut got = Vec::new();
-        for line in ["a: b", "\t@awk -F: '/x/ { print $$1 / 2 }' $< > $@", "c: d"] {
+        for line in [
+            "a: b",
+            "\t@awk -F: '/x/ { print $$1 / 2 }' $< > $@",
+            "\t@jq -r --arg v $(V) '.a | map($$v)' $< > $@",
+            "c: d",
+        ] {
             crate::lex(Lang::Makefile, line, &mut st, &mut v);
             got.extend(v.iter().map(|s| {
                 let t = line[s.start as usize..s.end as usize].to_owned();
@@ -5302,6 +5550,8 @@ mod tests {
             ("1", "variable.language.awk"),
             ("/", "keyword.operator.arithmetic.awk"),
             ("x", "string.regexp.awk"),
+            ("map", "support.function.builtin.jq"),
+            ("v", "variable.other.readwrite.jq"),
         ] {
             let is = |(x, y): &(String, String)| x == t && y == s;
             assert!(got.iter().any(is), "{t:?} as {s:?} in {got:#?}");

@@ -1024,6 +1024,31 @@ const Badge = styled.span`
 `;
 ```
 
+## JQ
+
+```jq
+#!/usr/bin/env -S jq -rf
+# open pull requests by author, the slowest first
+import "dates" as dates;
+
+def age: (now - (.created_at | fromdateiso8601)) / 86400 | floor;
+def plural($n; one): if $n == 1 then one else one + "s" end;
+
+map(select(.state == "open" and (.draft | not)))
+| group_by(.user.login)
+| map({
+    author: .[0].user.login,
+    count: length,
+    "oldest": (map(age) | max),
+    bugs: [.[] | select(.title | test("^(fix|bug)(\\(\\w+\\))?:"; "i")) | .number],
+  })
+| sort_by(-.oldest)[:$ARGS.named.top // 10]
+| .[] as {$author, $count, oldest: $days} ?// $days
+| "\($author): \($count) \(plural($count; "PR")), \(
+    if $days > 30 then "**\($days)**" else $days end
+  ) \(plural($days; "day"))"
+```
+
 ## JSON
 
 ```json

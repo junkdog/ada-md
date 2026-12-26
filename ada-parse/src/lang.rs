@@ -204,6 +204,8 @@ pub enum Lang {
     /// bat's `AWK`: awk's and gawk's programs (X-243). A `#!` line naming an awk, which bat's set
     /// doesn't know, is ada's to read.
     Awk,
+    /// bat's `JQ`: jq's filters and modules (X-244).
+    Jq,
 }
 
 /// Fence languages that no syntax names, and the token each stands for (`zsh` for bash's).
@@ -651,6 +653,7 @@ const EXTENSIONS: &[(Lang, &[&str])] = &[
     (Lang::Fish, &["fish"]),
     (Lang::Batch, &["bat", "cmd"]),
     (Lang::Awk, &["awk"]),
+    (Lang::Jq, &["jq"]),
     (Lang::Haskell, &["hs"]),
     (Lang::LiterateHaskell, &["lhs"]),
     (Lang::Elixir, &["ex", "exs"]),
@@ -985,6 +988,7 @@ impl Lang {
         Lang::Fish,
         Lang::Batch,
         Lang::Awk,
+        Lang::Jq,
         Lang::Haskell,
         Lang::LiterateHaskell,
         Lang::Elixir,
@@ -1075,6 +1079,7 @@ impl Lang {
             Lang::Fish => "Fish",
             Lang::Batch => "Batch File",
             Lang::Awk => "AWK",
+            Lang::Jq => "JQ",
             Lang::Haskell => "Haskell",
             Lang::LiterateHaskell => "Literate Haskell",
             Lang::Elixir => "Elixir",
@@ -1175,6 +1180,7 @@ impl Lang {
             Lang::Fish => "source.shell.fish",
             Lang::Batch => "source.dosbatch",
             Lang::Awk => "source.awk",
+            Lang::Jq => "source.jq",
             Lang::Haskell => "source.haskell",
             Lang::LiterateHaskell => "text.tex.latex.haskell",
             Lang::Elixir => "source.elixir",
@@ -1256,6 +1262,7 @@ impl Lang {
             Lang::Fish => crate::fish::scopes(kind),
             Lang::Batch => crate::batch::scopes(kind),
             Lang::Awk => crate::awk::scopes(kind),
+            Lang::Jq => crate::jq::scopes(kind),
             Lang::Haskell | Lang::LiterateHaskell => crate::haskell::scopes(kind),
             Lang::Elixir => crate::elixir::scopes(kind),
             Lang::Ruby => crate::ruby::scopes(kind),
@@ -1993,9 +2000,12 @@ const FIRST_LINES: &[FirstLineRegex] = &[
                 && (t.has("-*-") || ["#vi:", "#vim:", "#ex:"].iter().any(|m| t.has_ci(m)))
     }),
     // (?xi: ^ \#! .* \b(jq|gojq|jaq|yq|xq)\b)
-    may("JQ", |t| {
-        t.shebang() && ["jq", "jaq", "yq", "xq"].iter().any(|w| t.has_ci(w))
-    }),
+    decided(
+        "JQ",
+        Lang::Jq,
+        |t| t.shebang() && ["jq", "jaq", "yq", "xq"].iter().any(|w| t.has_ci(w)),
+        |line| Some(is_jq_line(&line.to_ascii_lowercase())),
+    ),
     // (?i)<(!DOCTYPE\s*)?html
     may("Svelte", html),
     // ^#!/.*\bswift
@@ -2440,6 +2450,14 @@ fn is_fish_line(line: &str) -> bool {
             let b = line.as_bytes();
             !word(i.checked_sub(1).and_then(|j| b.get(j))) && !word(b.get(i + 4))
         })
+}
+
+/// A shebang naming a jq, or a yq or xq, whose programs are jq's.
+fn is_jq_line(lower: &str) -> bool {
+    lower.starts_with("#!")
+        && ["jq", "gojq", "jaq", "yq", "xq"]
+            .iter()
+            .any(|w| has_word(lower, 2, w))
 }
 
 fn is_ruby_line(lower: &str) -> bool {

@@ -1269,6 +1269,59 @@ fn awk() {
     readings("bash_awk", Lang::Bash, text);
 }
 
+/// jq's readings (X-244, a scanner of ada's own, read as jq's lexer and parser do): a `#!` line, a
+/// comment that a `\` takes over a line's end, modules, definitions and their parameters over
+/// lines, keywords, builtins and calls, fields named as keywords, `."a"`, slices, objects' keys
+/// (words, strings, variables, formats, expressions) and patterns, strings' `\(…)` nested and
+/// over lines, strings over lines, escapes, `@format` strings, regexes (through the string's
+/// escapes, joined, over a `\(…)`, `split`'s with its flags), numbers, every operator; then
+/// filters in the shell's quotes, over lines, with the shell's words spliced in. The departures
+/// from bat's grammar are pinned in ada-parse's `jq` tests.
+#[test]
+fn jq() {
+    let text = concat!(
+        "#!/usr/bin/env -S jq -f\n",
+        "# a comment, it's \\\n",
+        "  gone on here\n",
+        "module {name: \"m\", \"version\": 1.5e-3};\n",
+        "import \"a/b\" as lib; import \"data\" as $data;\n",
+        "include \"c\" {search: \"./\"};\n",
+        "def addvalue(f): f as $x | map(. + $x);\n",
+        "def lib::pick($a;\n",
+        "              b): # its parameters\n",
+        "  def inner: $a % 2 - 1; inner, b;\n",
+        "if .a == null then .if.end elif (.b | not) and true then ..|numbers else empty end\n",
+        "| .users[] | .\"first name\"?[2:-1] // .[\"a\"] , .5 * 1.\n",
+        "| {if: 1, name, $x, $__loc__, \"k \\(.a)\": [f, g], @base64 \"z\": 2, (.k | tostring): {a: -1}}\n",
+        "| . as {name: $n, $id, tags: [$t]} ?// [$n] | $ENV.HOME, $data::data\n",
+        "| \"a \\(.b | map(\"<\\(. + 1)>\") | join(\", \")) c\\n\\u00e9\\\"\"\n",
+        "| \"over \\(\n",
+        "    if $n then \")\" else {} end\n",
+        "  ) and # no comment\n",
+        "  its end\" | @sh \"rm \\(.)\"\n",
+        "| test(\"^\\\\s*(?<year>[0-9]{4})-\\\\d+$\"; \"x\") or (gsub(\"[^a-z]+\"; \"-\") | contains(\"a+\"))\n",
+        "| capture(\"(\" + $n + \"|b\\(.c)+)$\"), split(\"a+\"), split(\", *\"; null)\n",
+        "| reduce .[] as $i (0; . + $i) | foreach .[] as [$i, $j] (0; . + $i; [$j, .])\n",
+        "| label $out | try (1, break $out) catch error(\"x: \\(.)\")\n",
+        "| .a = 1 | .a |= 2 | .a += 3 | .a -= 4 | .a *= 5 | .a /= 6 | .a %= 7 | .a //= 8\n",
+        "| select(.a != 1 and .b <= 2 or .c >= 3 and .d < 4 and .e > 5)\n",
+    );
+    readings("jq", Lang::Jq, text);
+    let text = concat!(
+        "jq -r '.a[] | select(.b == \"c\") | .d' \"$f\" | sort\n",
+        "body=$(jq -nc --arg name \"$name\" --argjson n 1 '\n",
+        "  # its own comment\n",
+        "  {name: $name, n: $n,\n",
+        "   text: \"\\($name) is\n",
+        "   \\($n | tostring)\"}\n",
+        "  | .['\"$i\"'] | \"it'\\''s \\(.a)\"\n",
+        "' <<< \"{}\")\n",
+        "jq -rf prog.jq '$x' && $JQ '.[]' \"$1\"\n",
+        "jq \".a == \\\"$b\\\"\" f\n",
+    );
+    readings("bash_jq", Lang::Bash, text);
+}
+
 /// Batch File's readings (X-211, a scanner of ada's own, read as `cmd.exe` parses a line): `@`,
 /// `rem` and `::` comments, labels (what follows one's name), commands where a command stands and
 /// the same words as arguments, `&`, `&&`, `||`, `|`, redirections and their handles, `nul`,

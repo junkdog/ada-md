@@ -63,8 +63,9 @@ const PLAIN: u16 = u16::MAX;
 pub const MK: u16 = 0x100;
 /// A `variable.*` kind inside a make substitution is this plus the kind.
 pub const TWIN_MK: u16 = 0x400;
-/// Where the kinds of an awk program in the shell's quotes start here (X-243): bash's window for
-/// them ([`super::AWK_KINDS`]) holds the options' twins of make's kinds.
+/// Where the kinds of an awk program in the shell's quotes start here (X-243), a jq filter's after
+/// them (X-244): bash's window for them ([`super::AWK_KINDS`]) holds the options' twins of make's
+/// kinds.
 const AWK_MK: u16 = 0x800;
 
 macro_rules! make_kinds {
@@ -128,7 +129,7 @@ make_kinds! {
 /// The scopes under `source.makefile` a kind carries, outermost first.
 pub fn scopes(kind: u16) -> Vec<&'static str> {
     if kind >= AWK_MK {
-        return crate::awk::scopes(kind - AWK_MK);
+        return super::scopes(kind - AWK_MK + super::AWK_KINDS);
     }
     let mut out = Vec::new();
     if kind & TWIN_MK != 0 {

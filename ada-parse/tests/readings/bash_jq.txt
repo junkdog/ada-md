@@ -1,0 +1,139 @@
+# Bash: ada-parse/tests/readings.rs, bash_jq
+   1 | jq -r '.a[] | select(.b == "c") | .d' "$f" | sort
+       "jq" meta.function-call.shell support.function.command.shell
+       " -" punctuation.definition.parameter.shell
+       "r" variable.parameter.option.shell
+       "'" punctuation.definition.string.begin.shell
+       "." punctuation.accessor.dot.jq
+       "[" punctuation.section.brackets.begin.jq
+       "]" punctuation.section.brackets.end.jq
+       "|" keyword.operator.jq
+       "select" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "." punctuation.accessor.dot.jq
+       "==" keyword.operator.comparison.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "c" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ")" punctuation.section.parens.end.jq
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "'" punctuation.definition.string.end.shell
+       "\"" punctuation.definition.string.begin.shell
+       "$" punctuation.definition.variable.shell
+       "f" variable.other.readwrite.shell
+       "\"" punctuation.definition.string.end.shell
+       "|" keyword.operator.logical.pipe.shell
+       "sort" meta.function-call.shell support.function.command.shell
+   2 | body=$(jq -nc --arg name "$name" --argjson n 1 '
+       "body" variable.other.readwrite.assignment.shell
+       "=" keyword.operator.assignment.shell
+       "$" punctuation.definition.variable.shell
+       "(" punctuation.section.parens.begin.shell
+       "jq" meta.function-call.shell support.function.command.shell
+       " -" punctuation.definition.parameter.shell
+       "nc" variable.parameter.option.shell
+       " --" punctuation.definition.parameter.shell
+       "arg" variable.parameter.option.shell
+       " name " string.unquoted.shell
+       "\"" punctuation.definition.string.begin.shell
+       "$" punctuation.definition.variable.shell
+       "name" variable.other.readwrite.shell
+       "\"" punctuation.definition.string.end.shell
+       " --" punctuation.definition.parameter.shell
+       "argjson" variable.parameter.option.shell
+       " n 1 " string.unquoted.shell
+       "'" punctuation.definition.string.begin.shell
+   3 |   # its own comment
+       "#" comment.line.jq punctuation.definition.comment.jq
+       " its own comment" comment.line.jq
+   4 |   {name: $name, n: $n,
+       "{" punctuation.section.braces.begin.jq
+       "name" entity.name.other.key.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "name" variable.other.readwrite.jq
+       "," punctuation.separator.sequence.jq
+       "n" entity.name.other.key.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "n" variable.other.readwrite.jq
+       "," punctuation.separator.sequence.jq
+   5 |    text: "\($name) is
+       "text" entity.name.other.key.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "name" variable.other.readwrite.jq
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       " is" string.quoted.double.jq
+   6 |    \($n | tostring)"}
+       "   " string.quoted.double.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "n" variable.other.readwrite.jq
+       "|" keyword.operator.jq
+       "tostring" support.function.builtin.jq
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "}" punctuation.section.braces.end.jq
+   7 |   | .['"$i"'] | "it'\''s \(.a)"
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "[" punctuation.section.brackets.begin.jq
+       "'" punctuation.definition.string.end.shell
+       "\"" punctuation.definition.string.begin.shell
+       "$" punctuation.definition.variable.shell
+       "i" variable.other.readwrite.shell
+       "\"" punctuation.definition.string.end.shell
+       "'" punctuation.definition.string.begin.shell
+       "]" punctuation.section.brackets.end.jq
+       "|" keyword.operator.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "it" string.quoted.double.jq
+       "'" punctuation.definition.string.end.shell
+       "\\'" constant.character.escape.shell
+       "'" punctuation.definition.string.begin.shell
+       "s " string.quoted.double.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+       "." punctuation.accessor.dot.jq
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+   8 | ' <<< "{}")
+       "'" punctuation.definition.string.end.shell
+       " " string.unquoted.shell
+       "<<<" keyword.operator.herestring.shell
+       " " string.unquoted.shell
+       "\"" punctuation.definition.string.begin.shell
+       "{}" string.quoted.double.shell
+       "\"" punctuation.definition.string.end.shell
+       ")" punctuation.section.parens.end.shell
+   9 | jq -rf prog.jq '$x' && $JQ '.[]' "$1"
+       "jq" meta.function-call.shell support.function.command.shell
+       " -" punctuation.definition.parameter.shell
+       "rf" variable.parameter.option.shell
+       "'" punctuation.definition.string.begin.shell
+       "$x" string.quoted.single.shell
+       "'" punctuation.definition.string.end.shell
+       "&&" keyword.operator.logical.and.shell
+       "$" punctuation.definition.variable.shell
+       "JQ" variable.other.readwrite.shell
+       "'" punctuation.definition.string.begin.shell
+       "." punctuation.accessor.dot.jq
+       "[" punctuation.section.brackets.begin.jq
+       "]" punctuation.section.brackets.end.jq
+       "'" punctuation.definition.string.end.shell
+       "\"" punctuation.definition.string.begin.shell
+       "$" punctuation.definition.variable.shell
+       "1" variable.other.readwrite.shell
+       "\"" punctuation.definition.string.end.shell
+  10 | jq ".a == \"$b\"" f
+       "jq" meta.function-call.shell support.function.command.shell
+       "\"" punctuation.definition.string.begin.shell
+       ".a == " string.quoted.double.shell
+       "\\\"" constant.character.escape.shell
+       "$" punctuation.definition.variable.shell
+       "b" variable.other.readwrite.shell
+       "\\\"" constant.character.escape.shell
+       "\"" punctuation.definition.string.end.shell

@@ -121,6 +121,9 @@ const LANGS: &[(&str, Lang)] = &[
     // X-243's corpus: 757 repositories' awk programs and documentation's fences (GitHub's Awk repositories: tools,
     // one-file languages and games, Advent of Code, log reports, build scripts)
     ("awk", Lang::Awk),
+    // X-244's corpus: 406 repositories' jq programs and documentation's fences (GitHub's jq repositories: libraries,
+    // converters, Advent of Code, build scripts' filters)
+    ("jq", Lang::Jq),
     // X-138's corpus: 49 Elixir repositories' files (Elixir, Phoenix, Ecto, Livebook, Plausible…)
     ("elixir", Lang::Elixir),
     // X-136's corpus: 42 Haskell repositories' files

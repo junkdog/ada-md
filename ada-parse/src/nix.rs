@@ -171,8 +171,8 @@ const RE_IND_BASE: u16 = RE_BASE + regex::KINDS as u16;
 const SH_BASE: u16 = 512;
 const _: () = assert!(RE_IND_BASE as usize + regex::KINDS <= SH_BASE as usize);
 /// A writer's file in its language (X-153): each language's kinds in a window of its own from
-/// here ([`FILES`]), past bash's and its twins.
-const FILE_BASE: u16 = SH_BASE + 2 * crate::bash::TWIN;
+/// here ([`FILES`]), past bash's, its twins and its guests'.
+const FILE_BASE: u16 = SH_BASE + crate::bash::KINDS_END;
 
 /// A language a writer's file is read in (X-153), by its slot (one more than its index in
 /// [`FILES`]; 0 for none).
@@ -385,7 +385,7 @@ fn fold(slot: u8, kind: u16) -> Option<u16> {
     let f = &FILES[i];
     let k = match f.lang {
         // `then`, not `then_some`: the sum is taken only in the window, where it fits a u16
-        Lang::Bash => return (kind < 2 * crate::bash::TWIN).then(|| SH_BASE + kind),
+        Lang::Bash => return (kind < crate::bash::KINDS_END).then(|| SH_BASE + kind),
         Lang::Php => crate::php::fold(kind)?,
         _ => kind,
     };

@@ -14,8 +14,8 @@
 //! a function or another host's shell needs nothing more.
 
 use super::{
-    ARG_STOP, ARGS, AWK, AWK_BRACED, AWK_GAP, AWK_KINDS, BARGS, BT, COMMAND, DATA, O_AWK,
-    O_AWK_VALUE, OPTION, SQ, Scan, WORD, X_STR, find_in, is_space, k,
+    ARG_STOP, ARGS, AWK, AWK_BRACED, AWK_GAP, AWK_KINDS, BARGS, BT, COMMAND, DATA, JQ, JQ_GAP,
+    O_AWK, O_AWK_VALUE, OPTION, SQ, Scan, WORD, X_STR, find_in, is_space, jq, k,
 };
 use crate::emit::{Sink, Spans};
 
@@ -23,12 +23,6 @@ use crate::emit::{Sink, Spans};
 /// reads a word in.
 pub(super) const FIRST: u8 = BARGS + O_AWK;
 const VALUE: u8 = BARGS + O_AWK_VALUE;
-
-/// Whether the command named `b[p..q]` (not empty) is an awk: a compare at each command's name.
-#[inline(always)]
-pub(super) fn names(b: &[u8], p: usize, q: usize) -> bool {
-    b[q - 1] == b'k' && is_awk(&b[p..q])
-}
 
 #[cold]
 #[inline(never)]
@@ -40,18 +34,27 @@ fn is_awk(name: &[u8]) -> bool {
     )
 }
 
-/// The arguments' context after the command's name `b[p..q]`.
+/// The arguments' context after the command's name `b[p..q]` (not empty), an awk's or a jq's
+/// ([`super::jq`]) its own: a compare at each command's name.
 #[inline(always)]
 pub(super) fn args_of(b: &[u8], p: usize, q: usize) -> u8 {
-    if names(b, p, q) { FIRST } else { ARGS }
+    match b[q - 1] {
+        b'k' if is_awk(&b[p..q]) => FIRST,
+        b'q' if jq::is_jq(&b[p..q]) => jq::FIRST,
+        _ => ARGS,
+    }
 }
 
 /// As [`args_of`] after a name with quotes or expansions in it, which ends at `q`: an awk's
-/// where its last letters are `awk`, in either case, as a word or after a letter of [`is_awk`]'s.
+/// where its last letters are `awk`, in either case, as a word or after a letter of [`is_awk`]'s,
+/// a jq's as [`jq::ends_in_jq`] has it.
 pub(super) fn args_after(b: &[u8], q: usize) -> u8 {
     let mut w = &b[..q];
     for c in *b"\"}\"" {
         w = w.strip_suffix(&[c]).unwrap_or(w);
+    }
+    if jq::ends_in_jq(w) {
+        return jq::FIRST;
     }
     let Some((name, awk)) = w.split_last_chunk::<3>() else {
         return ARGS;
@@ -67,14 +70,36 @@ pub(super) fn args_after(b: &[u8], q: usize) -> u8 {
     }
 }
 
+/// Whether `word` starts with an array's elements, `"${opts[@]}"` or `"$@"`: options, not a
+/// program.
+pub(super) fn is_array(word: &[u8]) -> bool {
+    word.starts_with(b"\"$@\"")
+        || word.strip_prefix(b"\"${").is_some_and(|w| {
+            let e = w.iter().take_while(|&&c| WORD[usize::from(c)]).count();
+            e > 0 && w[e..].starts_with(b"[@]")
+        })
+}
+
 impl<K: Sink> Scan<'_, '_, K> {
     /// Whether a word that has come to `e` ends there.
     #[inline(always)]
-    fn word_ends(&self, e: usize) -> bool {
+    pub(super) fn word_ends(&self, e: usize) -> bool {
         match self.b.get(e) {
             None | Some(b';' | b'|' | b'&' | b')' | b'<' | b'>') => true,
             Some(b'`') => self.fl & BT != 0,
             Some(&c) => is_space(c),
+        }
+    }
+
+    /// The command named at `p..q` on the fast loop, its last letter an awk's or a jq's: its
+    /// program read with it where it is one, any other as the loop has it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn fast_program(&mut self, p: usize, q: usize) -> Option<(usize, u8, u8)> {
+        match args_of(self.b, p, q) {
+            FIRST => self.fast_awk(p, q),
+            jq::FIRST => self.fast_jq(p, q),
+            _ => Some((self.put(p, q, COMMAND), ARGS, 0)),
         }
     }
 
@@ -133,6 +158,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             b'-' => self.awk_option(p, e),
             // options in a variable, or a program: the next `'…'` says
             b'$' => None,
+            b'"' if is_array(&b[e..]) => None,
             _ => {
                 self.set(e, ARGS);
                 on
@@ -196,37 +222,55 @@ impl<K: Sink> Scan<'_, '_, K> {
         let q = find_in(b, p, n, *b"'");
         let mut st = self.stack[d - 1] & !DATA;
         self.awk_text(p, q, q >= n, &mut st);
+        if q < n && !self.word_ends(q + 1) {
+            st = crate::awk::spliced(st);
+        }
         self.stack[d - 1] = DATA | st;
+        self.program_end(p, q)
+    }
+
+    /// The end of a program's text from `p`, an awk's or a jq's (the top): the line's, or the
+    /// quote at `q`, past which the word ends or goes on ([`Scan::program_gap`]).
+    #[inline(always)]
+    pub(super) fn program_end(&mut self, p: usize, q: usize) -> usize {
+        let n = self.b.len();
         if q >= n {
-            return n;
+            return n.max(p);
         }
         self.put(q, q + 1, k::STR_END);
         if self.word_ends(q + 1) {
-            self.pop(q + 1);
-            self.pop(q + 1);
+            self.program_done(q + 1);
+        } else if self.cur == JQ {
+            self.set(q + 1, JQ_GAP);
         } else {
-            self.stack[d - 1] = DATA | crate::awk::spliced(st);
             self.set(q + 1, AWK_GAP | self.cur & AWK_BRACED);
         }
         q + 1
     }
 
-    /// The shell's part of a program's word, a token of it at `p` ([`AWK_GAP`]).
-    #[inline(never)]
-    pub(super) fn awk_gap(&mut self, p: usize) -> usize {
-        let b = self.b;
-        let braced = self.cur & AWK_BRACED;
-        if self.word_ends(p) || b[p] == b'}' && braced == 0 {
+    /// A program's word ends at `p`: its frame popped, and its state's levels.
+    #[inline(always)]
+    fn program_done(&mut self, p: usize) {
+        self.pop(p);
+        while self.depth > 1 && self.cur & DATA != 0 {
             self.pop(p);
-            if self.cur & DATA != 0 {
-                self.pop(p);
-            }
+        }
+    }
+
+    /// The shell's part of a program's word, a token of it at `p` ([`AWK_GAP`], [`JQ_GAP`]).
+    #[inline(never)]
+    pub(super) fn program_gap(&mut self, p: usize) -> usize {
+        let b = self.b;
+        let jq = self.cur == JQ_GAP;
+        let braced = if jq { 0 } else { self.cur & AWK_BRACED };
+        if self.word_ends(p) || b[p] == b'}' && braced == 0 {
+            self.program_done(p);
             return p;
         }
         match b[p] {
             b'\'' => {
                 self.put(p, p + 1, k::STR_BEGIN);
-                self.set(p + 1, AWK | braced);
+                self.set(p + 1, if jq { JQ } else { AWK | braced });
                 return p + 1;
             }
             b'\\' => return self.backslash(p),
@@ -251,24 +295,24 @@ impl<K: Sink> Scan<'_, '_, K> {
                 crate::awk::hosted(text, p, eol, st, out, runs)
             });
         } else {
-            self.k.close(self.out);
-            // a vector of its own, so that none of its spans joins one of the shell's
-            let mut own = Vec::new();
-            crate::awk::hosted(
-                text,
-                p,
-                eol,
-                st,
-                &mut crate::Out::new(&mut own),
-                Spans::new(),
-            );
-            self.out.0.extend(own.iter().map(|s| crate::Span {
-                kind: s.kind + AWK_KINDS,
-                ..*s
-            }));
-            self.k.reopen(self.out, self.b.len() / 4 + 16);
+            self.spans_of(AWK_KINDS, |out, k| {
+                crate::awk::hosted(text, p, eol, st, out, k);
+            });
         }
         // the blanks between its tokens are its own, not the text of what the shell is in
         self.at = q;
+    }
+
+    /// The spans `lex` writes, their kinds from `base` on, on the span sink: in a vector of their
+    /// own first, so that none joins one of the shell's.
+    pub(super) fn spans_of(&mut self, base: u16, lex: impl FnOnce(&mut crate::Out, Spans)) {
+        self.k.close(self.out);
+        let mut own = Vec::new();
+        lex(&mut crate::Out::new(&mut own), Spans::new());
+        self.out.0.extend(own.iter().map(|s| crate::Span {
+            kind: s.kind + base,
+            ..*s
+        }));
+        self.k.reopen(self.out, self.b.len() / 4 + 16);
     }
 }

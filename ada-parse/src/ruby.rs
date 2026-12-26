@@ -903,9 +903,9 @@ static SQL_YIELDS: [bool; 256] = {
 static SQL_LITERAL: [bool; 256] = [false; 256];
 /// Where a regex literal's tokens' kinds start (on [`crate::regex`], Ruby's dialect): a `/…/`
 /// literal's [`RE_KINDS`], then a `%r…` literal's.
-const RE_BASE: u16 = 0x600;
+const RE_BASE: u16 = 0x700;
 const RE_KINDS: u16 = crate::regex::KINDS as u16;
-const _: () = assert!(BASH_BASE + 2 * crate::bash::TWIN <= RE_BASE);
+const _: () = assert!(BASH_BASE + crate::bash::KINDS_END <= RE_BASE);
 /// A regex literal's body, the line cut at the host's next place (its closing delimiter, an
 /// interpolation): `/…/`'s, then `%r…`'s, each plain and in the extended syntax (`#` outside a
 /// class a comment).

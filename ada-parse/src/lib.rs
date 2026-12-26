@@ -55,6 +55,7 @@ mod http;
 mod ini;
 mod java;
 mod javascript;
+mod jq;
 mod json;
 mod known_hosts;
 mod kotlin;
@@ -787,6 +788,7 @@ fn carried_runs(lang: Lang) -> Option<(RunBlock, LineRuns)> {
         Lang::Fish => (fish::block_runs, fish::line_runs),
         Lang::Batch => (batch::block_runs, batch::line_runs),
         Lang::Awk => (awk::block_runs, awk::line_runs),
+        Lang::Jq => (jq::block_runs, jq::line_runs),
         Lang::Haskell => (haskell::block_runs, haskell::line_runs),
         Lang::LiterateHaskell => (haskell::lhs::block_runs, haskell::lhs::line_runs),
         Lang::Elixir => (elixir::block_runs, elixir::line_runs),
@@ -852,6 +854,7 @@ fn carried<const SPANS: bool>(lang: Lang) -> Option<Block> {
         Lang::Fish if SPANS => fish::block,
         Lang::Batch if SPANS => batch::block,
         Lang::Awk if SPANS => awk::block,
+        Lang::Jq if SPANS => jq::block,
         Lang::Haskell if SPANS => haskell::block,
         Lang::LiterateHaskell if SPANS => haskell::lhs::block,
         Lang::Elixir if SPANS => elixir::block,
@@ -1175,6 +1178,8 @@ fn scanner<const SPANS: bool>(lang: Lang) -> Scanner {
         Lang::Batch => out!(batch::line),
         Lang::Awk if !SPANS => |_, _, _| unreachable!("AWK's runs come from its own scan"),
         Lang::Awk => out!(awk::line),
+        Lang::Jq if !SPANS => |_, _, _| unreachable!("jq's runs come from its own scan"),
+        Lang::Jq => out!(jq::line),
         Lang::Haskell if !SPANS => |_, _, _| unreachable!("Haskell's runs come from its own scan"),
         Lang::Haskell => out!(haskell::line),
         Lang::LiterateHaskell if !SPANS => {

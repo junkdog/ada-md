@@ -1,0 +1,514 @@
+# Jq: ada-parse/tests/readings.rs, jq
+   1 | #!/usr/bin/env -S jq -f
+       "#" comment.line.jq punctuation.definition.comment.jq
+       "!/usr/bin/env -S jq -f" comment.line.jq
+   2 | # a comment, it's \
+       "#" comment.line.jq punctuation.definition.comment.jq
+       " a comment, it's \\" comment.line.jq
+   3 |   gone on here
+       "  gone on here" comment.line.jq
+   4 | module {name: "m", "version": 1.5e-3};
+       "module" keyword.control.import.jq
+       "{" punctuation.section.braces.begin.jq
+       "name" entity.name.other.key.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "m" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "," punctuation.separator.sequence.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "version" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "1.5e-3" constant.numeric.jq
+       "}" punctuation.section.braces.end.jq
+       ";" punctuation.terminator.jq
+   5 | import "a/b" as lib; import "data" as $data;
+       "import" keyword.control.import.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "a/b" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "as" keyword.context.resource.jq
+       "lib" variable.other.namespace.jq
+       ";" punctuation.terminator.jq
+       "import" keyword.control.import.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "data" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "as" keyword.context.resource.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "data" variable.other.readwrite.jq
+       ";" punctuation.terminator.jq
+   6 | include "c" {search: "./"};
+       "include" keyword.control.import.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "c" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "{" punctuation.section.braces.begin.jq
+       "search" entity.name.other.key.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "./" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "}" punctuation.section.braces.end.jq
+       ";" punctuation.terminator.jq
+   7 | def addvalue(f): f as $x | map(. + $x);
+       "def" keyword.other.function_def.jq
+       "addvalue" entity.name.function.jq
+       "(" punctuation.section.parens.begin.jq
+       "f" variable.parameter.jq
+       ")" punctuation.section.parens.end.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "f" variable.function.jq
+       "as" keyword.context.resource.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "x" variable.other.readwrite.jq
+       "|" keyword.operator.jq
+       "map" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "." punctuation.accessor.dot.jq
+       "+" keyword.operator.arithmetic.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "x" variable.other.readwrite.jq
+       ")" punctuation.section.parens.end.jq
+       ";" punctuation.terminator.jq
+   8 | def lib::pick($a;
+       "def" keyword.other.function_def.jq
+       "lib::pick" entity.name.function.jq
+       "(" punctuation.section.parens.begin.jq
+       "$a" variable.parameter.jq
+       ";" punctuation.separator.sequence.jq
+   9 |               b): # its parameters
+       "b" variable.parameter.jq
+       ")" punctuation.section.parens.end.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "#" comment.line.jq punctuation.definition.comment.jq
+       " its parameters" comment.line.jq
+  10 |   def inner: $a % 2 - 1; inner, b;
+       "def" keyword.other.function_def.jq
+       "inner" entity.name.function.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "a" variable.other.readwrite.jq
+       "%" keyword.operator.arithmetic.jq
+       "2" constant.numeric.jq
+       "-" keyword.operator.arithmetic.jq
+       "1" constant.numeric.jq
+       ";" punctuation.terminator.jq
+       "inner" variable.function.jq
+       "," punctuation.separator.sequence.jq
+       "b" variable.function.jq
+       ";" punctuation.terminator.jq
+  11 | if .a == null then .if.end elif (.b | not) and true then ..|numbers else empty end
+       "if" keyword.control.conditional.jq
+       "." punctuation.accessor.dot.jq
+       "==" keyword.operator.comparison.jq
+       "null" constant.language.null.jq
+       "then" keyword.control.conditional.jq
+       "." punctuation.accessor.dot.jq
+       "." punctuation.accessor.dot.jq
+       "elif" keyword.control.conditional.jq
+       "(" punctuation.section.parens.begin.jq
+       "." punctuation.accessor.dot.jq
+       "|" keyword.operator.jq
+       "not" support.function.builtin.jq
+       ")" punctuation.section.parens.end.jq
+       "and" keyword.operator.logical.jq
+       "true" constant.language.boolean.jq
+       "then" keyword.control.conditional.jq
+       ".." punctuation.accessor.dot.jq
+       "|" keyword.operator.jq
+       "numbers" support.function.builtin.jq
+       "else" keyword.control.conditional.jq
+       "empty" support.function.builtin.jq
+       "end" keyword.control.conditional.jq
+  12 | | .users[] | ."first name"?[2:-1] // .["a"] , .5 * 1.
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "[" punctuation.section.brackets.begin.jq
+       "]" punctuation.section.brackets.end.jq
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "first name" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "?" keyword.operator.optional.jq
+       "[" punctuation.section.brackets.begin.jq
+       "2" constant.numeric.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "-" keyword.operator.arithmetic.jq
+       "1" constant.numeric.jq
+       "]" punctuation.section.brackets.end.jq
+       "//" keyword.operator.logical.jq
+       "." punctuation.accessor.dot.jq
+       "[" punctuation.section.brackets.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "a" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "]" punctuation.section.brackets.end.jq
+       "," punctuation.separator.sequence.jq
+       ".5" constant.numeric.jq
+       "*" keyword.operator.arithmetic.jq
+       "1." constant.numeric.jq
+  13 | | {if: 1, name, $x, $__loc__, "k \(.a)": [f, g], @base64 "z": 2, (.k | tostring): {a: -1}}
+       "|" keyword.operator.jq
+       "{" punctuation.section.braces.begin.jq
+       "if" entity.name.other.key.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "1" constant.numeric.jq
+       "," punctuation.separator.sequence.jq
+       "name" entity.name.other.key.jq
+       "," punctuation.separator.sequence.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "x" variable.other.readwrite.jq
+       "," punctuation.separator.sequence.jq
+       "$" variable.language.jq punctuation.definition.variable.jq
+       "__loc__" variable.language.jq
+       "," punctuation.separator.sequence.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "k " string.quoted.double.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+       "." punctuation.accessor.dot.jq
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "[" punctuation.section.brackets.begin.jq
+       "f" variable.function.jq
+       "," punctuation.separator.sequence.jq
+       "g" variable.function.jq
+       "]" punctuation.section.brackets.end.jq
+       "," punctuation.separator.sequence.jq
+       "@base64" constant.language.format.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "z" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "2" constant.numeric.jq
+       "," punctuation.separator.sequence.jq
+       "(" punctuation.section.parens.begin.jq
+       "." punctuation.accessor.dot.jq
+       "|" keyword.operator.jq
+       "tostring" support.function.builtin.jq
+       ")" punctuation.section.parens.end.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "{" punctuation.section.braces.begin.jq
+       "a" entity.name.other.key.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "-" keyword.operator.arithmetic.jq
+       "1" constant.numeric.jq
+       "}}" punctuation.section.braces.end.jq
+  14 | | . as {name: $n, $id, tags: [$t]} ?// [$n] | $ENV.HOME, $data::data
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "as" keyword.context.resource.jq
+       "{" punctuation.section.braces.begin.jq
+       "name" entity.name.other.key.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "n" variable.other.readwrite.jq
+       "," punctuation.separator.sequence.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "id" variable.other.readwrite.jq
+       "," punctuation.separator.sequence.jq
+       "tags" entity.name.other.key.jq
+       ":" punctuation.separator.mapping.key-value.jq
+       "[" punctuation.section.brackets.begin.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "t" variable.other.readwrite.jq
+       "]" punctuation.section.brackets.end.jq
+       "}" punctuation.section.braces.end.jq
+       "?//" keyword.operator.logical.jq
+       "[" punctuation.section.brackets.begin.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "n" variable.other.readwrite.jq
+       "]" punctuation.section.brackets.end.jq
+       "|" keyword.operator.jq
+       "$" variable.language.jq punctuation.definition.variable.jq
+       "ENV" variable.language.jq
+       "." punctuation.accessor.dot.jq
+       "," punctuation.separator.sequence.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "data::data" variable.other.readwrite.jq
+  15 | | "a \(.b | map("<\(. + 1)>") | join(", ")) c\n\u00e9\""
+       "|" keyword.operator.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "a " string.quoted.double.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+       "." punctuation.accessor.dot.jq
+       "|" keyword.operator.jq
+       "map" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "<" string.quoted.double.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+       "." punctuation.accessor.dot.jq
+       "+" keyword.operator.arithmetic.jq
+       "1" constant.numeric.jq
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       ">" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ")" punctuation.section.parens.end.jq
+       "|" keyword.operator.jq
+       "join" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       ", " string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ")" punctuation.section.parens.end.jq
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       " c" string.quoted.double.jq
+       "\\n\\u00e9\\\"" string.quoted.double.jq constant.character.escape.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+  16 | | "over \(
+       "|" keyword.operator.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "over " string.quoted.double.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+  17 |     if $n then ")" else {} end
+       "if" keyword.control.conditional.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "n" variable.other.readwrite.jq
+       "then" keyword.control.conditional.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       ")" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "else" keyword.control.conditional.jq
+       "{" punctuation.section.braces.begin.jq
+       "}" punctuation.section.braces.end.jq
+       "end" keyword.control.conditional.jq
+  18 |   ) and # no comment
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       " and # no comment" string.quoted.double.jq
+  19 |   its end" | @sh "rm \(.)"
+       "  its end" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "|" keyword.operator.jq
+       "@sh" constant.language.format.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "rm " string.quoted.double.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+       "." punctuation.accessor.dot.jq
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+  20 | | test("^\\s*(?<year>[0-9]{4})-\\d+$"; "x") or (gsub("[^a-z]+"; "-") | contains("a+"))
+       "|" keyword.operator.jq
+       "test" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "^" string.quoted.double.jq keyword.control.anchor.regexp
+       "\\\\s" string.quoted.double.jq constant.other.character-class.escape.backslash.regexp
+       "*" string.quoted.double.jq keyword.operator.quantifier.regexp
+       "(" string.quoted.double.jq punctuation.definition.group.begin.regexp
+       "?" string.quoted.double.jq punctuation.definition.group.begin.regexp
+       "<" string.quoted.double.jq punctuation.definition.group.named.begin.regexp
+       "year" string.quoted.double.jq entity.name.other.group.regexp
+       ">" string.quoted.double.jq punctuation.definition.group.named.end.regexp
+       "[" string.quoted.double.jq constant.other.character-class.set.regexp punctuation.definition.character-class.begin.regexp
+       "0" string.quoted.double.jq constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "-" string.quoted.double.jq constant.other.character-class.set.regexp constant.other.character-class.range.regexp punctuation.definition.range.regexp
+       "9" string.quoted.double.jq constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "]" string.quoted.double.jq constant.other.character-class.set.regexp punctuation.definition.character-class.end.regexp
+       "{" string.quoted.double.jq keyword.operator.quantifier.regexp
+       "4" string.quoted.double.jq keyword.operator.quantifier.regexp constant.literal.numeric.regexp
+       "}" string.quoted.double.jq keyword.operator.quantifier.regexp
+       ")" string.quoted.double.jq punctuation.definition.group.end.regexp
+       "-" string.quoted.double.jq
+       "\\\\d" string.quoted.double.jq constant.other.character-class.escape.backslash.regexp
+       "+" string.quoted.double.jq keyword.operator.quantifier.regexp
+       "$" string.quoted.double.jq keyword.control.anchor.regexp
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ";" punctuation.terminator.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "x" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ")" punctuation.section.parens.end.jq
+       "or" keyword.operator.logical.jq
+       "(" punctuation.section.parens.begin.jq
+       "gsub" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "[" string.quoted.double.jq constant.other.character-class.set.regexp punctuation.definition.character-class.begin.regexp
+       "^" string.quoted.double.jq constant.other.character-class.set.regexp keyword.operator.negation.regexp
+       "a" string.quoted.double.jq constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "-" string.quoted.double.jq constant.other.character-class.set.regexp constant.other.character-class.range.regexp punctuation.definition.range.regexp
+       "z" string.quoted.double.jq constant.other.character-class.set.regexp constant.other.character-class.range.regexp
+       "]" string.quoted.double.jq constant.other.character-class.set.regexp punctuation.definition.character-class.end.regexp
+       "+" string.quoted.double.jq keyword.operator.quantifier.regexp
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ";" punctuation.terminator.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "-" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ")" punctuation.section.parens.end.jq
+       "|" keyword.operator.jq
+       "contains" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "a+" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "))" punctuation.section.parens.end.jq
+  21 | | capture("(" + $n + "|b\(.c)+)$"), split("a+"), split(", *"; null)
+       "|" keyword.operator.jq
+       "capture" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "(" string.quoted.double.jq punctuation.definition.group.begin.regexp
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       "+" keyword.operator.arithmetic.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "n" variable.other.readwrite.jq
+       "+" keyword.operator.arithmetic.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "|" string.quoted.double.jq keyword.operator.or.regexp
+       "b" string.quoted.double.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+       "." punctuation.accessor.dot.jq
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       "+" string.quoted.double.jq keyword.operator.quantifier.regexp
+       ")" string.quoted.double.jq
+       "$" string.quoted.double.jq keyword.control.anchor.regexp
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ")" punctuation.section.parens.end.jq
+       "," punctuation.separator.sequence.jq
+       "split" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "a+" string.quoted.double.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ")" punctuation.section.parens.end.jq
+       "," punctuation.separator.sequence.jq
+       "split" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       ", " string.quoted.double.jq
+       "*" string.quoted.double.jq keyword.operator.quantifier.regexp
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ";" punctuation.terminator.jq
+       "null" constant.language.null.jq
+       ")" punctuation.section.parens.end.jq
+  22 | | reduce .[] as $i (0; . + $i) | foreach .[] as [$i, $j] (0; . + $i; [$j, .])
+       "|" keyword.operator.jq
+       "reduce" keyword.control.flow.jq
+       "." punctuation.accessor.dot.jq
+       "[" punctuation.section.brackets.begin.jq
+       "]" punctuation.section.brackets.end.jq
+       "as" keyword.context.resource.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "i" variable.other.readwrite.jq
+       "(" punctuation.section.parens.begin.jq
+       "0" constant.numeric.jq
+       ";" punctuation.terminator.jq
+       "." punctuation.accessor.dot.jq
+       "+" keyword.operator.arithmetic.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "i" variable.other.readwrite.jq
+       ")" punctuation.section.parens.end.jq
+       "|" keyword.operator.jq
+       "foreach" keyword.control.flow.jq
+       "." punctuation.accessor.dot.jq
+       "[" punctuation.section.brackets.begin.jq
+       "]" punctuation.section.brackets.end.jq
+       "as" keyword.context.resource.jq
+       "[" punctuation.section.brackets.begin.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "i" variable.other.readwrite.jq
+       "," punctuation.separator.sequence.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "j" variable.other.readwrite.jq
+       "]" punctuation.section.brackets.end.jq
+       "(" punctuation.section.parens.begin.jq
+       "0" constant.numeric.jq
+       ";" punctuation.terminator.jq
+       "." punctuation.accessor.dot.jq
+       "+" keyword.operator.arithmetic.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "i" variable.other.readwrite.jq
+       ";" punctuation.terminator.jq
+       "[" punctuation.section.brackets.begin.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "j" variable.other.readwrite.jq
+       "," punctuation.separator.sequence.jq
+       "." punctuation.accessor.dot.jq
+       "]" punctuation.section.brackets.end.jq
+       ")" punctuation.section.parens.end.jq
+  23 | | label $out | try (1, break $out) catch error("x: \(.)")
+       "|" keyword.operator.jq
+       "label" keyword.control.flow.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "out" variable.other.readwrite.jq
+       "|" keyword.operator.jq
+       "try" keyword.control.exception.jq
+       "(" punctuation.section.parens.begin.jq
+       "1" constant.numeric.jq
+       "," punctuation.separator.sequence.jq
+       "break" keyword.control.flow.jq
+       "$" variable.other.readwrite.jq punctuation.definition.variable.jq
+       "out" variable.other.readwrite.jq
+       ")" punctuation.section.parens.end.jq
+       "catch" keyword.control.exception.jq
+       "error" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.begin.jq
+       "x: " string.quoted.double.jq
+       "\\(" string.quoted.double.jq constant.character.escape.begin_interp.jq
+       "." punctuation.accessor.dot.jq
+       ")" string.quoted.double.jq constant.character.escape.end_interp.jq
+       "\"" string.quoted.double.jq punctuation.definition.string.end.jq
+       ")" punctuation.section.parens.end.jq
+  24 | | .a = 1 | .a |= 2 | .a += 3 | .a -= 4 | .a *= 5 | .a /= 6 | .a %= 7 | .a //= 8
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "=" keyword.operator.assignment.jq
+       "1" constant.numeric.jq
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "|=" keyword.operator.assignment.jq
+       "2" constant.numeric.jq
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "+=" keyword.operator.assignment.jq
+       "3" constant.numeric.jq
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "-=" keyword.operator.assignment.jq
+       "4" constant.numeric.jq
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "*=" keyword.operator.assignment.jq
+       "5" constant.numeric.jq
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "/=" keyword.operator.assignment.jq
+       "6" constant.numeric.jq
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "%=" keyword.operator.assignment.jq
+       "7" constant.numeric.jq
+       "|" keyword.operator.jq
+       "." punctuation.accessor.dot.jq
+       "//=" keyword.operator.assignment.jq
+       "8" constant.numeric.jq
+  25 | | select(.a != 1 and .b <= 2 or .c >= 3 and .d < 4 and .e > 5)
+       "|" keyword.operator.jq
+       "select" support.function.builtin.jq
+       "(" punctuation.section.parens.begin.jq
+       "." punctuation.accessor.dot.jq
+       "!=" keyword.operator.comparison.jq
+       "1" constant.numeric.jq
+       "and" keyword.operator.logical.jq
+       "." punctuation.accessor.dot.jq
+       "<=" keyword.operator.comparison.jq
+       "2" constant.numeric.jq
+       "or" keyword.operator.logical.jq
+       "." punctuation.accessor.dot.jq
+       ">=" keyword.operator.comparison.jq
+       "3" constant.numeric.jq
+       "and" keyword.operator.logical.jq
+       "." punctuation.accessor.dot.jq
+       "<" keyword.operator.comparison.jq
+       "4" constant.numeric.jq
+       "and" keyword.operator.logical.jq
+       "." punctuation.accessor.dot.jq
+       ">" keyword.operator.comparison.jq
+       "5" constant.numeric.jq
+       ")" punctuation.section.parens.end.jq

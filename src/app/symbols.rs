@@ -1108,6 +1108,18 @@ mod tests {
         );
     }
 
+    /// A jq program's functions (X-244), nested ones too, not its calls, parameters, keys nor the
+    /// modules it imports.
+    #[test]
+    fn jq_functions() {
+        let text = "import \"a\" as lib;\ndef max($a; b):\n  def inner: 1;\n  if $a > b then $a \
+                    else inner end;\ndef lib::f: \"\\(max(1; 2))\";\n{def: max(1; 2)}\n";
+        assert_eq!(
+            names("jq", text),
+            own(&[(1, "fn", "max"), (2, "fn", "inner"), (1, "fn", "lib::f")])
+        );
+    }
+
     #[test]
     fn a_name_split_in_spans_is_one() {
         assert_eq!(
