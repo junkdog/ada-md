@@ -1,7 +1,8 @@
 //! Following a growing input (FEAT-027, ADR-49): a pipe that hasn't ended shows its lines as
 //! they arrive, and a file of text or code takes the lines read past its end in place, laid out
-//! after its rows and highlighted on from where its lexer stopped (a log's lines as they're
-//! painted, HL-014), so an update costs what it adds. A pipe typed by its text is typed again as it grows, only where its type can change
+//! after its rows and highlighted on from where its lexer stopped (a log's, JSON's and a diff's lines
+//! as they're painted, HL-014, HL-026), so an update costs what it adds. A pipe typed by its text is
+//! typed again as it grows, only where its type can change
 //! ([`Typing::grows`](crate::filetype::Typing::grows), PGR-013). Markdown, a file whose type its
 //! name doesn't tell, and a pipe whose lines change its type are read again whole. So is a file
 //! that no longer holds what was read of it: cut short, replaced, or written in place (RLD-010).
@@ -299,6 +300,8 @@ impl State {
             self.scroll = anchor.map_or(0, |a| a.restore(&doc.layout));
         }
         let moved = grown == Growth::LaidOutAgain;
+        // JSON whose first comment came, or a diff with a very long file, is the worker's from here on
+        self.lexer.take_if(|lexer| !lexer.grow(&doc.doc));
         // a log's lines are lexed as they're painted, and wait for no highlighting (HL-014)
         let (highlights, by_line) = (&mut self.highlights, self.lexer.is_some());
         let done = |k| by_line || highlights.get(k).is_some_and(|s| !s.partial);
@@ -505,9 +508,9 @@ mod tests {
         }
     }
 
-    /// HL-014: a log's lines are lexed as they're painted. The worker is asked for nothing, and
-    /// the screen is the one its highlighting of the whole file gives: at the end, as the file
-    /// grows, wrapped, without wrapping, and in another theme.
+    /// HL-014, HL-026: a log's lines, JSON's and a diff's are lexed as they're painted. The worker is
+    /// asked for nothing, and the screen is the one its highlighting of the whole file gives: at the
+    /// end, as the file grows, wrapped, without wrapping, and in another theme.
     #[test]
     fn a_log_shows_the_workers_colors_without_it() {
         let no_job = |cmds: Vec<Cmd>| {
@@ -526,32 +529,152 @@ mod tests {
         }
         let long = "12:00:00 ERROR \"a b\" 10.0.0.1 took 12ms é key=value ".repeat(5);
         let odd = format!("\ta\t0x1f \"quoted\"\r\n\n{long}\n\u{1b}[1m WARN 7\n{long}\r\n");
-        let mut state = showing("-", &format!("{}{odd}", log(0..50)), Config::default());
-        let plain = {
+        let json = |n: std::ops::Range<u32>| -> String {
+            let line = |i| format!("{{ \"a\": {i}, \"b\": [\"é\\n\", true, null] }}, // c\n");
+            n.map(line).collect()
+        };
+        // files of a hunk each, in languages where the end of one says how a header after it reads
+        let diff = |n: std::ops::Range<u32>| -> String {
+            let file = |i| {
+                let ext = ["cpp", "h", "rs", "py"][i as usize % 4];
+                format!(
+                    "diff --git a/{i}.{ext} b/{i}.{ext}\n--- a/{i}.{ext}\n+++ b/{i}.{ext}\n\
+                     @@ -{i},3 +{i},3 @@ class X\n class A {{ /*\n-\tlet x = \"a b\";\n+\tlet x = \"a c\";\r\n */ }}\n"
+                )
+            };
+            n.map(file).collect()
+        };
+        // a hunk cut in its changed lines, and the rest of it
+        let hunk = "diff --git a/z.rs b/z.rs\n--- a/z.rs\n+++ b/z.rs\n@@ -1,3 +1,3 @@\n fn a() {\n-let b = 1;\n";
+        for (lang, first, mores) in [
+            (
+                "log",
+                format!("{}{odd}", log(0..50)),
+                [log(50..60), "\n".into(), odd.clone(), log(60..200)],
+            ),
+            (
+                "JSON",
+                format!("{}{odd}", json(0..50)),
+                [json(50..60), "\n".into(), odd.clone(), json(60..200)],
+            ),
+            (
+                "Diff",
+                diff(0..12),
+                [
+                    diff(12..15),
+                    hunk.into(),
+                    "+let b = 2;\n }\n".into(),
+                    diff(15..60),
+                ],
+            ),
+        ] {
+            let mut state = showing_as(lang, "-", &first, Config::default());
+            let plain = {
+                let lexer = state.lexer.take();
+                let screen = shown(&state);
+                state.lexer = lexer;
+                screen
+            };
+            assert_ne!(shown(&state), plain, "colored with the first frame");
+            assert_eq!(shown(&state), by_worker(&mut state));
+            let bottom = || Msg::Scroll {
+                by: ScrollBy::Bottom,
+            };
+            let up = || Msg::Scroll {
+                by: ScrollBy::Rows(-3),
+            };
+            let theme = Msg::ThemesTone { dir: Dir::Next };
+            for msg in [bottom(), up(), Msg::ToggleCodeWrap, bottom(), theme] {
+                no_job(update(&mut state, msg.clone()));
+                assert_eq!(shown(&state), by_worker(&mut state), "{lang}: {msg:?}");
+            }
+            for more in &mores {
+                no_job(append(&mut state, "-", more));
+                assert!(state.doc.as_ref().unwrap().grew.is_empty());
+                no_job(update(&mut state, bottom()));
+                assert_eq!(shown(&state), by_worker(&mut state), "{lang}: {more:?}");
+            }
+        }
+    }
+
+    /// HL-026: JSON whose first `/* */` comes as it grows is the worker's from then on, and shows
+    /// what the same text read at once does.
+    #[test]
+    fn json_with_a_comment_is_the_workers() {
+        let text = "{ \"a\": 1 },\n".repeat(5);
+        let mut state = showing_as("JSON", "-", &text, Config::default());
+        assert!(state.lexer.is_some());
+        let mut read = text;
+        for more in [
+            "/* { \"b\": 2,\n",
+            "\"c\" */ \"d\": 3 }\n",
+            "{ \"e\": 4 }\n",
+        ] {
+            let cmds = append(&mut state, "-", more);
+            assert!(state.lexer.is_none());
+            assert!(cmds.iter().any(|c| matches!(c, Cmd::Highlight(_))));
+            settle(&mut state, cmds);
+            read += more;
+            let mut whole = showing_as("JSON", "-", &read, Config::default());
+            whole.highlights.forget_pending();
+            let cmds = whole.visible_jobs();
+            settle(&mut whole, cmds);
+            state.below = 0;
+            assert_eq!(shown(&state), shown(&whole), "{more:?}");
+        }
+    }
+
+    /// HL-026: of a diff with a very long file, the worker highlights what shows far into it, asked
+    /// once it does, and all of it once the diff grows; the rest is lexed as it's painted.
+    #[test]
+    fn far_into_a_diffs_long_file_is_the_workers() {
+        let jobs = |cmds: &[Cmd]| {
+            let job = |c: &&Cmd| matches!(c, Cmd::Highlight(_));
+            cmds.iter().filter(job).count()
+        };
+        let head = |f: &str| format!("diff --git a/{f} b/{f}\n--- a/{f}\n+++ b/{f}\n");
+        let short = head("a.rs") + "@@ -1,2 +1,2 @@\n fn a() {}\n-let b = 1;\n+let b = 2;\n";
+        let long = head("b.rs") + "@@ -0,0 +1,400 @@\n" + &"+let c = \"d\"; // e\n".repeat(400);
+        let text = format!("{short}{long}{short}");
+        let mut state = showing_as("Diff", "-", &text, Config::default());
+        assert!(state.lexer.is_some());
+        let plain = |state: &mut State| {
             let lexer = state.lexer.take();
-            let screen = shown(&state);
-            state.lexer = lexer;
+            let highlights = std::mem::take(&mut state.highlights);
+            let screen = shown(state);
+            (state.lexer, state.highlights) = (lexer, highlights);
             screen
         };
-        assert_ne!(shown(&state), plain, "colored with the first frame");
-        assert_eq!(shown(&state), by_worker(&mut state));
-        let bottom = || Msg::Scroll {
-            by: ScrollBy::Bottom,
+        assert_ne!(
+            shown(&state),
+            plain(&mut state),
+            "colored with the first frame"
+        );
+        let rows = |n| Msg::Scroll {
+            by: ScrollBy::Rows(n),
         };
-        let up = || Msg::Scroll {
-            by: ScrollBy::Rows(-3),
-        };
-        let theme = Msg::ThemesTone { dir: Dir::Next };
-        for msg in [bottom(), up(), Msg::ToggleCodeWrap, bottom(), theme] {
-            no_job(update(&mut state, msg.clone()));
-            assert_eq!(shown(&state), by_worker(&mut state), "{msg:?}");
-        }
-        for more in [&log(50..60), "\n", &odd, &log(60..200)] {
-            no_job(append(&mut state, "-", more));
-            assert!(state.doc.as_ref().unwrap().grew.is_empty());
-            no_job(update(&mut state, bottom()));
-            assert_eq!(shown(&state), by_worker(&mut state), "{more:?}");
-        }
+        let cmds = update(&mut state, rows(10));
+        assert_eq!(jobs(&cmds), 0);
+        let cmds = update(&mut state, rows(300));
+        assert_eq!(jobs(&cmds), 1);
+        assert_eq!(shown(&state), plain(&mut state), "until the worker's come");
+        settle(&mut state, cmds);
+        let far = shown(&state);
+        assert_ne!(far, plain(&mut state));
+        // asked once, and the same as the worker's for the whole
+        assert_eq!(jobs(&update(&mut state, rows(1))), 0);
+        assert_eq!(jobs(&update(&mut state, rows(-1))), 0);
+        let lexer = state.lexer.take();
+        assert_eq!(shown(&state), far);
+        state.lexer = lexer;
+        // it grows: the worker goes on from there
+        let cmds = append(&mut state, "-", &short);
+        assert!(state.lexer.is_none());
+        assert_eq!(jobs(&cmds), 1);
+        let meanwhile = shown(&state);
+        assert_ne!(meanwhile, plain(&mut state), "its colors stay");
+        settle(&mut state, cmds);
+        assert_eq!(shown(&state), meanwhile);
     }
 
     /// PGR-015: a layout made anew while the input grows, for a resize or its line numbers, keeps what

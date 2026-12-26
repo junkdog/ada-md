@@ -1413,8 +1413,9 @@ pub struct State {
     pub code_x: u16,
     pub highlights: Highlights,
     /// What lexes the lines of `doc` as they're painted, when it's a whole file whose lines are
-    /// lexed each by itself, a log (HL-014): the worker isn't asked for its highlighting, and
-    /// `highlights` has none. Made anew with the document and the `[syntax]` rules.
+    /// lexed each by itself, a log (HL-014), or from a line a little before it, a diff (HL-026): the
+    /// worker isn't asked for its highlighting, and `highlights` has none. Made anew with the
+    /// document and the `[syntax]` rules.
     pub lexer: Option<LineLexer>,
     /// The theme's `[syntax]` table, for the highlighter.
     syntax: Arc<SyntaxTheme>,
@@ -2127,6 +2128,20 @@ impl State {
         self.highlights.retain(|key| live.contains(&key));
     }
 
+    /// Whether what's on screen is the worker's to highlight: not when [`State::lexer`] lexes all of
+    /// it as it's painted.
+    fn worker_highlights(&self) -> bool {
+        let (Some(doc), Some(lexer)) = (&self.doc, &self.lexer) else {
+            return true;
+        };
+        let rows = doc.layout.rows_from(self.scroll);
+        let rows = rows.take(self.viewport_height() as usize);
+        lexer.any_far(rows.filter_map(|row| match row.kind {
+            RowKind::Code { line, .. } => Some(line),
+            _ => None,
+        }))
+    }
+
     /// Jobs for every block not highlighted yet: the visible ones first, at the front of the
     /// worker's queue. Jobs for another document or theme are dropped. None for a file whose lines
     /// are lexed as they're painted ([`State::lexer`]), here on told from the document.
@@ -2157,7 +2172,7 @@ impl State {
     /// Jobs for the blocks of `order` not highlighted or asked for yet, in its order; each
     /// block's flag says whether it's urgent.
     fn highlight_jobs(&mut self, order: impl Iterator<Item = (CodeId, bool)>) -> Vec<Cmd> {
-        let Some(doc) = self.doc.as_ref().filter(|_| self.lexer.is_none()) else {
+        let Some(doc) = self.doc.as_ref().filter(|_| self.worker_highlights()) else {
             return Vec::new();
         };
         let blocks = doc.doc.code_blocks();
@@ -2203,9 +2218,10 @@ impl State {
     }
 
     /// Move blocks that scrolled into view to the front of the worker's queue, and ask for one
-    /// never asked for: front matter that `p` or the settings show as written (PRN-006).
+    /// never asked for: front matter that `p` or the settings show as written (PRN-006), a diff once
+    /// lines far into a very long file of it show (HL-026).
     fn highlight_visible(&mut self) -> Vec<Cmd> {
-        let Some(doc) = self.doc.as_ref().filter(|_| self.lexer.is_none()) else {
+        let Some(doc) = self.doc.as_ref().filter(|_| self.worker_highlights()) else {
             return Vec::new();
         };
         let mut cmds = Vec::new();
@@ -2253,17 +2269,20 @@ impl State {
                 }
                 None
             }
-            // a replay of a recording from before a log's lines were lexed as they're painted
-            None if self.lexer.is_some() => None,
             // a replay: highlight again, if the block is still around
             None => {
                 let doc = self.doc.as_ref().filter(|d| d.generation == doc_gen)?;
                 let blocks = doc.doc.code_blocks();
                 let code = blocks.get(block as usize)?;
+                let key = highlight::key(code)?;
+                // a recording from before a log's lines were lexed as they're painted: not asked for
+                if self.lexer.is_some() && !self.highlights.is_pending(key) {
+                    return None;
+                }
                 Some(Cmd::Highlight(Job {
                     doc_gen,
                     block,
-                    key: highlight::key(code)?,
+                    key,
                     lang: code.lang.clone()?,
                     text: code.highlight_text().clone(),
                     theme: self.syntax.clone(),

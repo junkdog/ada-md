@@ -483,17 +483,18 @@ fn diffs(b: &mut Bench) {
             Viewer::new().load("a.diff", &text);
         },
     );
-    b.cell(
-        "diff, 1.5 MB: highlight",
-        &mut Vec::new(),
-        |jobs| {
-            *jobs = jobs_of("a.diff", &text);
-        },
-        |jobs| {
-            jobs.drain(..).for_each(run);
-        },
-    );
+    // its lines are lexed as they're painted, and the worker isn't asked (HL-026)
+    no_jobs("a.diff", &text);
+    let end = |v: &mut Option<Viewer>| {
+        v.as_mut().expect("a viewer").key(Msg::Scroll {
+            by: ScrollBy::Bottom,
+        });
+    };
+    // the first time, all of it is looked through for what its last files' lines are read by
+    let fresh = |v: &mut Option<Viewer>| *v = Some(Viewer::on("a.diff", &text));
+    b.cell("diff, 1.5 MB: the end, first", &mut None, fresh, end);
     let v = &mut Viewer::on("a.diff", &text);
+    paging(b, "diff, 1.5 MB", v);
     // the first reads the files
     v.key(Msg::SearchNext { dir: NEXT });
     b.cell("diff, 1.5 MB: n", v, Viewer::middle, |v| {
@@ -657,23 +658,9 @@ fn logs(b: &mut Bench) {
         },
     );
     // its lines are lexed as they're painted, and the worker isn't asked (HL-014)
-    let mut cmds = Viewer::new().load("a.log", &text);
-    cmds.retain(|c| matches!(c, Cmd::Highlight(_)));
-    assert!(cmds.is_empty(), "a log is lexed whole");
+    no_jobs("a.log", &text);
     let v = &mut Viewer::on("a.log", &text);
-    // to lines not shown before, which are lexed for the frame, and to one such
-    let mut from = 0;
-    let mut elsewhere = |v: &mut Viewer| {
-        v.middle();
-        from += 200;
-        v.key(scroll(from));
-    };
-    b.cell("log, 2 MB: a page down", v, &mut elsewhere, |v| {
-        v.key(scroll(39));
-    });
-    b.cell("log, 2 MB: a line down", v, &mut elsewhere, |v| {
-        v.key(scroll(1));
-    });
+    paging(b, "log, 2 MB", v);
     let searching = |v: &mut Viewer| {
         v.middle();
         v.key(Msg::SearchOpen);
@@ -692,6 +679,53 @@ fn logs(b: &mut Bench) {
         v.key(Msg::Scroll {
             by: ScrollBy::Bottom,
         });
+    });
+}
+
+/// JSON a record a line, lexed as a log is (HL-026).
+fn json(b: &mut Bench) {
+    let mut text = String::new();
+    for i in 0..18_000 {
+        let name = words(i, 3);
+        writeln!(
+            text,
+            "{{\"id\": {i}, \"name\": \"{name}\", \"tags\": [\"a\", null], \"score\": {i}.5e3, \"ok\": true}}"
+        )
+        .expect("a string");
+    }
+    let text: Text = text.into();
+    b.cell(
+        "JSON, 2 MB: open",
+        &mut (),
+        |()| (),
+        |()| {
+            Viewer::new().load("a.json", &text);
+        },
+    );
+    no_jobs("a.json", &text);
+    paging(b, "JSON, 2 MB", &mut Viewer::on("a.json", &text));
+}
+
+/// The worker has nothing to highlight of `text`: its lines are lexed as they're painted.
+fn no_jobs(path: &str, text: &Text) {
+    let mut cmds = Viewer::new().load(path, text);
+    cmds.retain(|c| matches!(c, Cmd::Highlight(_)));
+    assert!(cmds.is_empty(), "{path} is lexed whole");
+}
+
+/// To lines of `v` not shown before, which are lexed for the frame, and to one such.
+fn paging(b: &mut Bench, name: &str, v: &mut Viewer) {
+    let mut from = 0;
+    let mut elsewhere = |v: &mut Viewer| {
+        v.middle();
+        from += 200;
+        v.key(scroll(from));
+    };
+    b.cell(&format!("{name}: a page down"), v, &mut elsewhere, |v| {
+        v.key(scroll(39));
+    });
+    b.cell(&format!("{name}: a line down"), v, &mut elsewhere, |v| {
+        v.key(scroll(1));
     });
 }
 
@@ -955,7 +989,9 @@ fn main() -> ExitCode {
         heap: true,
         cells: Vec::new(),
     };
-    for group in [notes, hub, diagrams, diffs, sources, logs, man_pages, views] {
+    for group in [
+        notes, hub, diagrams, diffs, sources, logs, json, man_pages, views,
+    ] {
         group(&mut b);
     }
     b.heap = false;

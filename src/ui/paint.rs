@@ -159,11 +159,10 @@ impl Painter<'_> {
             get(i.key).or_else(|| get(i.was.map(|(k, _)| k)))
         });
         let (mut buf, mut lexed) = (UNPACKED.take(), None);
-        let line_spans = match self.lexer {
-            Some(lexer) => Some(lex_line(lexer, read, line, &mut lexed)),
-            None => highlighted.map(|s| s.line_spans_in(line, &mut buf)),
-        };
-        let line_spans = line_spans.unwrap_or_default();
+        let line_spans = (self.lexer)
+            .and_then(|lexer| lex_line(lexer, read, line, &mut lexed))
+            .or_else(|| highlighted.map(|s| s.line_spans_in(line, &mut buf)))
+            .unwrap_or_default();
         // text in its own colors' styles (FEAT-022)
         let palette = highlighted.map_or(&[][..], |s| s.palette());
         // a diff's changed line, its code box on its tint (X-174), its changed words on theirs
@@ -319,14 +318,15 @@ impl Painter<'_> {
 }
 
 /// The highlighting of line `line`, which `read` is a row of, by `lexer`, through [`LEXED`]'s lines,
-/// taken into `lexed`. Out of line: only the viewer's logs have a lexer.
+/// taken into `lexed`; `None` for one the worker highlights. Out of line: only the viewer's logs,
+/// JSON and diffs have a lexer.
 #[inline(never)]
 fn lex_line<'a>(
     lexer: &LineLexer,
     read: &ReadRow,
     line: u32,
     lexed: &'a mut Option<Box<Lexed>>,
-) -> LineSpans<'a> {
+) -> Option<LineSpans<'a>> {
     let lexed = lexed.insert(LEXED.take().unwrap_or_default());
     lexer.line_spans(line, || read.line(), lexed)
 }

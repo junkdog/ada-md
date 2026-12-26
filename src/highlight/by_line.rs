@@ -3,12 +3,16 @@
 //! its text alone, and a screen of them takes microseconds, so the worker isn't asked, and only the
 //! last lines painted are kept: the colors are there with the first frame, at a big log's end too,
 //! where the worker got only after all the lines before it, and as a followed one grows.
+//!
+//! So is JSON without a `/* */` comment, the one thing its lines leave the next, and a diff, whose
+//! lines are lexed from the file's section they're in ([`Sections`], HL-026).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ada_parse::Lang;
 
+use super::sections::Sections;
 use super::{ANSI, LineSpans, ParseRules, Run, SyntaxTheme, blame, own};
 use crate::doc::{BlockKind, CodeBlock, Doc};
 
@@ -30,45 +34,118 @@ const LONG_LINES: usize = 4096;
 /// Lexes the lines of the whole file on screen as they're painted.
 pub struct LineLexer {
     /// Its own among all there were: it tells its lines from another file's, and from this one's
-    /// under another theme or before a reload. A file that grows by whole lines keeps its lexer.
+    /// under another theme or before a reload. A file that grows by whole lines keeps it, but for a
+    /// diff, whose last lines may read otherwise by those after them ([`LineLexer::grow`]).
     id: u64,
-    /// Each resolved the first time a line has its kind.
-    rules: Mutex<ParseRules>,
+    lines: Lines,
     theme: Arc<SyntaxTheme>,
 }
 
+/// What a line's runs follow from.
+enum Lines {
+    /// The line alone. The rules are each resolved the first time a line has its kind.
+    Alone(Mutex<ParseRules>),
+    /// JSON's, whose first bytes, this many, have no `/*`.
+    Json(Mutex<ParseRules>, usize),
+    /// A diff's: the lines of its file before it too.
+    Diff(Box<Mutex<Sections>>),
+}
+
+/// An id no lexer had.
+fn next_id() -> u64 {
+    static IDS: AtomicU64 = AtomicU64::new(0);
+    IDS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whether JSON `text` may have a comment that runs over lines.
+fn has_comment(text: &str) -> bool {
+    memchr::memmem::find(text.as_bytes(), b"/*").is_some()
+}
+
 impl LineLexer {
-    /// The lexer of `doc`'s lines, if it's a whole file whose lines are lexed each by itself, and
-    /// they aren't very long.
+    /// The lexer of `doc`'s lines, if it's a whole file whose lines are lexed each by itself, or a
+    /// diff, and they aren't very long.
     pub fn of(doc: &Doc, theme: &Arc<SyntaxTheme>) -> Option<Self> {
-        static IDS: AtomicU64 = AtomicU64::new(0);
-        let lang = match doc.blocks.first().map(|b| &b.kind) {
+        let code = match doc.blocks.first().map(|b| &b.kind) {
             Some(BlockKind::Code(code))
                 if code.text.len() / LONG_LINES <= doc.unit_count as usize =>
             {
-                lang_of(code)?
+                code
             }
             _ => return None,
         };
+        let rules = |lang| Mutex::new(ParseRules::cached(lang, theme.id));
+        let lines = match lang_of(code)? {
+            Lang::Diff => Lines::Diff(Box::new(Mutex::new(Sections::of(&code.text, theme)))),
+            Lang::Json if has_comment(&code.text) => return None,
+            Lang::Json => Lines::Json(rules(Lang::Json), code.text.len()),
+            lang => Lines::Alone(rules(lang)),
+        };
         Some(Self {
-            id: IDS.fetch_add(1, Ordering::Relaxed),
-            rules: Mutex::new(ParseRules::cached(lang, theme.id)),
+            id: next_id(),
+            lines,
             theme: Arc::clone(theme),
         })
     }
 
+    /// `doc`, whose lexer this is, grew by whole lines. False when the worker has to highlight it
+    /// now, all of it: JSON's first comment came, or a diff has a file that is very long.
+    pub fn grow(&mut self, doc: &Doc) -> bool {
+        let Some(BlockKind::Code(code)) = doc.blocks.first().map(|b| &b.kind) else {
+            return false;
+        };
+        match &mut self.lines {
+            Lines::Alone(_) => true,
+            // no comment opens across two lines, and the text before ended one
+            Lines::Json(_, read) => {
+                let from = std::mem::replace(read, code.text.len());
+                !code.text.get(from..).is_none_or(has_comment)
+            }
+            Lines::Diff(sections) => {
+                self.id = next_id();
+                let sections = sections.get_mut().unwrap_or_else(PoisonError::into_inner);
+                sections.grow(&code.text, &self.theme)
+            }
+        }
+    }
+
+    /// Whether any of `lines` is one the worker has to highlight: far into a very long file of a
+    /// diff.
+    pub fn any_far(&self, mut lines: impl Iterator<Item = u32>) -> bool {
+        match &self.lines {
+            Lines::Alone(_) | Lines::Json(..) => false,
+            Lines::Diff(sections) => {
+                let mut sections = sections.lock().unwrap_or_else(PoisonError::into_inner);
+                sections.has_far() && lines.any(|n| sections.is_far(n, &self.theme))
+            }
+        }
+    }
+
     /// Line `n`'s highlighting, as [`super::highlight`] has it, read through `lexed`, which keeps
-    /// it. `text` finds the line, when it isn't kept.
+    /// it; `None` when it's [far](Self::any_far). `text` finds the line, when it isn't kept.
     pub fn line_spans<'a, 't>(
         &self,
         n: u32,
         text: impl FnOnce() -> Option<&'t str>,
         lexed: &'a mut Lexed,
-    ) -> LineSpans<'a> {
+    ) -> Option<LineSpans<'a>> {
         let (at, place) = (Some((self.id, n)), n as usize % LINES);
         if lexed.lines[place].at != at {
-            let Some(text) = text() else {
-                return LineSpans::default();
+            // a diff's are read from the diff
+            let alone = match &self.lines {
+                Lines::Alone(rules) | Lines::Json(rules, _) => {
+                    let Some(text) = text() else {
+                        return Some(LineSpans::default());
+                    };
+                    Ok((rules, text))
+                }
+                Lines::Diff(sections) => {
+                    let mut sections = sections.lock().unwrap_or_else(PoisonError::into_inner);
+                    if sections.is_far(n, &self.theme) {
+                        return None;
+                    }
+                    Err(sections)
+                }
             };
             let line = &mut lexed.lines[place];
             line.at = at;
@@ -77,26 +154,31 @@ impl LineLexer {
                 true => line.runs = Vec::new(),
                 false => line.runs.clear(),
             }
-            let mut rules = self.rules.lock().unwrap_or_else(PoisonError::into_inner);
-            let scratch = (&mut lexed.spans, &mut lexed.buf);
-            rules.line(text, scratch, &self.theme, &mut line.runs);
-            rules.keep();
+            match alone {
+                Ok((rules, text)) => {
+                    let mut rules = rules.lock().unwrap_or_else(PoisonError::into_inner);
+                    let scratch = (&mut lexed.spans, &mut lexed.buf);
+                    rules.line(text, scratch, &self.theme, &mut line.runs);
+                    rules.keep();
+                }
+                Err(mut sections) => sections.line(n, &self.theme, &mut line.runs),
+            }
             lexed.runs += line.runs.len();
             if lexed.runs > RUNS {
                 lexed.keep_only(place);
             }
         }
-        LineSpans::new(&lexed.lines[place].runs)
+        Some(LineSpans::new(&lexed.lines[place].runs))
     }
 }
 
-/// The language of `code`'s lines, if each is lexed by itself: a diff's aren't, which are read in
-/// their file's language (X-174), nor `git blame`'s (FEAT-026).
+/// The language of `code`'s lines, if each is lexed by itself, or it's a diff, or JSON:
+/// `git blame`'s aren't (FEAT-026).
 fn lang_of(code: &CodeBlock) -> Option<Lang> {
     let name = code.lang.as_deref()?;
     let alone =
         code.whole_file && code.diagram.is_none() && name != ANSI && blame::of_name(name).is_none();
-    own(name).filter(|&lang| alone && lang.line_by_line() && lang != Lang::Diff)
+    own(name).filter(|&lang| alone && (lang.line_by_line() || lang == Lang::Json))
 }
 
 /// The lines lexed last, and what lexing one uses again.
@@ -172,6 +254,7 @@ mod tests {
             "ssh_config",
             "sshd_config",
             "crontab",
+            "json",
         ] {
             let lexer = LineLexer::of(&file(&text, lang), &theme).expect(lang);
             let whole = highlight(1, lang, &text, &theme);
@@ -185,7 +268,7 @@ mod tests {
             let there = 0..lines.len();
             for n in there.clone().chain(there.rev()) {
                 let line = || Some(lines[n]);
-                let spans = lexer.line_spans(n as u32, line, &mut last);
+                let spans = lexer.line_spans(n as u32, line, &mut last).unwrap();
                 assert_eq!(spans.runs(), whole.line(n as u32), "{lang}, line {n}");
             }
         }
@@ -194,12 +277,18 @@ mod tests {
     #[test]
     fn only_whole_files_of_such_lines_have_one() {
         let theme = Arc::new(SyntaxTheme::new(&Theme::builtin().syntax));
-        for lang in ["diff", "json", "rust", ANSI, "nosuchlanguage"] {
+        for lang in ["rust", ANSI, "nosuchlanguage"] {
             assert!(
                 LineLexer::of(&file("a = 1\n", lang), &theme).is_none(),
                 "{lang}"
             );
         }
+        // JSON until a comment can run over its lines
+        let json = |text: &str| LineLexer::of(&file(text, "json"), &theme);
+        assert!(json("{ \"a\": 1, /* b\n */ \"c\": 2 }\n").is_none());
+        let mut lexer = json("{ \"a\": 1, // b\n").expect("no comment over lines");
+        assert!(lexer.grow(&file("{ \"a\": 1, // b\n\"c\": 2,\n", "json")));
+        assert!(!lexer.grow(&file("{ \"a\": 1, // b\n\"c\": 2,\n/* d */\n", "json")));
         // a screen of such lines is the worker's to lex
         let long = "2026-12-05 INFO a=1 ".repeat(LONG_LINES / 5);
         assert!(LineLexer::of(&file(&long, "log"), &theme).is_none());
@@ -216,11 +305,11 @@ mod tests {
         let lexer = LineLexer::of(&file("a\n", "log"), &theme).unwrap();
         let last = &mut Lexed::default();
         let lex = |last: &mut Lexed, n, line: &str| {
-            let spans = lexer.line_spans(n, || Some(line), last);
+            let spans = lexer.line_spans(n, || Some(line), last).unwrap();
             spans.runs().to_vec()
         };
         let kept = |last: &mut Lexed, n| {
-            let spans = lexer.line_spans(n, || None, last);
+            let spans = lexer.line_spans(n, || None, last).unwrap();
             spans.runs().to_vec()
         };
         let runs = lex(last, 0, &long);
@@ -237,6 +326,7 @@ mod tests {
         assert_eq!(kept(last, 2), longer);
         // another file's lexer, or this one's in another theme, has its own
         let other = LineLexer::of(&file("a\n", "log"), &theme).unwrap();
-        assert!(other.line_spans(2, || None, last).runs().is_empty());
+        let spans = other.line_spans(2, || None, last).unwrap();
+        assert!(spans.runs().is_empty());
     }
 }

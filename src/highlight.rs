@@ -1,8 +1,9 @@
 //! Syntax highlighting (ADR-07, ADR-40, ADR-43): ada's own lexers (ada-parse), run on a worker
 //! thread so the first paint never waits for them. A language none of them covers shows plain:
 //! ada still names it, by bat's syntax set's names, extensions and first lines (`assets/`), but
-//! has no grammar for it, since syntect left the binary in 1.1 (ADR-43). A log's lines, and those of
-//! the few other files lexed a line by itself, are lexed as the viewer paints them ([`LineLexer`]).
+//! has no grammar for it, since syntect left the binary in 1.1 (ADR-43). A log's lines, JSON's, a
+//! diff's, and those of the few other files lexed a line by itself, are lexed as the viewer paints
+//! them ([`LineLexer`]).
 //!
 //! Results are color-free. A lexer's kinds carry bat's scopes, and the theme's `[syntax]` table
 //! gives each the rule `i` syntect would have (`selector`), so a highlighted line is a list of
@@ -18,6 +19,7 @@ mod diff;
 #[allow(dead_code)]
 mod reference;
 mod runs;
+mod sections;
 mod selector;
 
 use std::cell::{Cell, RefCell};
@@ -32,6 +34,7 @@ use std::thread;
 use std::time::Duration;
 
 pub use by_line::{Lexed, LineLexer};
+pub use sections::{DiffPiece, DiffPieces};
 
 use crate::style::Style;
 use runs::{Flat, LineRuns, OpenLine};
@@ -1226,7 +1229,8 @@ pub enum Lexer {
     Parse(Lang),
     /// Any other ada-parse language, whose state carries from line to line (PRN-003), or
     /// `git blame`'s lines (FEAT-026): one [`Carrier`] highlights the pieces in order, and the
-    /// threads that paint them get them highlighted.
+    /// threads that paint them get them highlighted, but for a diff's, which they highlight
+    /// themselves ([`DiffPieces`]).
     Carry(Carry),
 }
 
@@ -1236,6 +1240,11 @@ pub enum Lexer {
 pub enum Carry {
     Lang(Lang),
     Blame(Option<Lang>),
+}
+
+impl Carry {
+    /// A diff, which a streamed print's reader needn't lex ([`DiffPieces`]).
+    pub const DIFF: Self = Self::Lang(Lang::Diff);
 }
 
 impl Lexer {
@@ -1453,12 +1462,8 @@ impl<'a> Carrier<'a> {
 }
 
 impl Carrier<'_> {
-    /// Whether [`Carrier::highlight`] reads past its piece: a diff's (FEAT-023).
-    pub fn reads_ahead(&self) -> bool {
-        matches!(self.carried, Some(Carried::Diff(_)))
-    }
-
-    /// Whether `lines` lines of `bytes` past a piece are as far as [`Carrier::highlight`] reads.
+    /// Whether `lines` lines of `bytes` past a diff's piece are as far as [`Carrier::highlight`]
+    /// reads (FEAT-023).
     pub fn enough_ahead(lines: usize, bytes: usize) -> bool {
         diff::enough_ahead(lines, bytes)
     }

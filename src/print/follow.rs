@@ -490,6 +490,7 @@ impl<'a> Printer<'a> {
                     first_line: *line,
                     state: Default::default(),
                     spans,
+                    diff: None,
                 };
                 let lines = memchr::memchr_iter(b'\n', shown.as_bytes()).count() as u32;
                 let layout = spare.take().unwrap_or_else(|| Layout::empty(paint.params));

@@ -8,6 +8,8 @@
 //! Only ada's own lexers stream ([`Lexer`]). Where lines don't depend on each other, each piece
 //! is highlighted on the thread that paints it; JSON's one state, a `/* */` comment left open,
 //! the reader carries from piece to piece, scanning only the lines that can open or close one.
+//! A diff is cut where a file's section starts, and the reader tells each piece what the lines before
+//! it leave it, without lexing them (HL-026, [`DiffPieces`]).
 //! Any other ada-parse language's state the reader carries by highlighting each piece itself,
 //! in order, before handing it on (PRN-003): one thread lexes, the rest lay out and paint.
 
@@ -25,7 +27,9 @@ use ada_tlv::utf16::Decoder;
 use crate::app;
 use crate::doc::{self, BlockKind};
 use crate::filetype::{self, FileType};
-use crate::highlight::{self, Carrier, CodeSpans, Highlights, Lexer, SyntaxTheme};
+use crate::highlight::{
+    self, Carrier, CodeSpans, DiffPiece, DiffPieces, Highlights, Lexer, SyntaxTheme,
+};
 use crate::layout::{self, Layout, LayoutParams, LineNumbers};
 use crate::stdin::{Strip, Stripped};
 use crate::text::Text;
@@ -289,9 +293,11 @@ pub(super) struct Piece {
     pub(super) first_line: u32,
     /// The lexer's state at its start: JSON's `/* */` left open, else the default.
     pub(super) state: ada_parse::State,
-    /// Its highlighting, done by the reader for a [`Lexer::Carry`] language, or by whoever
+    /// Its highlighting, done by the reader for a [`Lexer::Carry`] language but a diff, or by whoever
     /// carries the lexer from piece to piece (`--print --follow`'s).
     pub(super) spans: Option<CodeSpans>,
+    /// How a diff's piece is highlighted, on the thread that paints it.
+    pub(super) diff: Option<DiffPiece>,
 }
 
 /// What every piece is painted with.
@@ -312,10 +318,13 @@ impl Paint<'_> {
         let BlockKind::Code(code) = &doc.blocks[0].kind else {
             unreachable!("a piece is one code block");
         };
-        let spans = match (&self.lexer, piece.spans) {
-            (_, Some(spans)) => Some(spans),
-            (Lexer::Carry(_), None) => None,
-            (lexer, None) => lexer.highlight(code, &self.syntax, piece.state).0,
+        let spans = match (&self.lexer, piece.spans, piece.diff) {
+            (_, Some(spans), _) => Some(spans),
+            (_, None, Some(diff)) => {
+                highlight::key(code).map(|key| diff.highlight(key, &code.text, &self.syntax))
+            }
+            (Lexer::Carry(_), None, None) => None,
+            (lexer, None, None) => lexer.highlight(code, &self.syntax, piece.state).0,
         };
         let mut highlights = Highlights::default();
         if let Some(spans) = spans {
@@ -394,15 +403,18 @@ impl Stream {
                 let _ = tokens_tx.send(());
             }
             let lexer = &paint.lexer;
-            let carrier = match *lexer {
-                Lexer::Carry(lang) => Some(Carrier::new(lang, &paint.syntax)),
-                _ => None,
+            let carry = match *lexer {
+                Lexer::Carry(highlight::Carry::DIFF) => {
+                    Carried::Diff(Box::new(DiffPieces::new(&paint.syntax)))
+                }
+                Lexer::Carry(lang) => {
+                    let carrier = Box::new(Carrier::new(lang, &paint.syntax));
+                    Carried::Spans(carrier, paint.lang)
+                }
+                _ => Carried::Nothing,
             };
-            let lang = paint.lang;
-            let reader = s.spawn(move || {
-                let carry = carrier.map(|c| (c, lang));
-                read_pieces(rest, first, limits, lexer, carry, &tokens, &jobs_tx)
-            });
+            let reader =
+                s.spawn(move || read_pieces(rest, first, limits, lexer, carry, &tokens, &jobs_tx));
             for _ in 0..workers {
                 let (jobs, done_tx) = (&jobs, done_tx.clone());
                 s.spawn(move || {
@@ -463,28 +475,41 @@ fn write_in_order(
     Ok(())
 }
 
+/// What the reader of a [`Lexer::Carry`] language's pieces does for their highlighting.
+enum Carried<'a> {
+    Nothing,
+    /// Highlights each, with the file's language.
+    Spans(Box<Carrier<'a>>, Option<&'a str>),
+    /// A diff's: tells how each is.
+    Diff(Box<DiffPieces<'a>>),
+}
+
 /// Cut the input, `buf` read of it so far and `input` the rest, into pieces of whole lines, a
 /// piece for each token. A piece ends on a newline and is never the lone newline of an empty
 /// line, which [`doc::code_lines`] would read as no line at all; at the end, the file's last
-/// empty line joins the piece before it for the same reason. With `carry`, a [`Lexer::Carry`]
-/// language's carrier and the file's language, each piece is highlighted as it is sent, after
-/// any such join, and before waiting for its token, so that lexing goes on while the workers
-/// paint. A carrier that reads past its piece (a diff's, FEAT-023) is handed the next piece and
+/// empty line joins the piece before it for the same reason. With `carry`, for a [`Lexer::Carry`]
+/// language, each piece is highlighted as it is sent, after any such join, and before waiting for
+/// its token, so that lexing goes on while the workers paint; a diff's isn't yet, but what it's
+/// highlighted by is found then. A diff is read past its piece (FEAT-023): with the next piece and
 /// the whole lines read after it, read on until they're [`Carrier::enough_ahead`].
 fn read_pieces(
     mut input: impl Read,
     mut buf: Vec<u8>,
     limits: Limits,
     lexer: &Lexer,
-    mut carry: Option<(Carrier, Option<&str>)>,
+    mut carry: Carried,
     tokens: &Receiver<()>,
     jobs: &SyncSender<Piece>,
 ) -> io::Result<()> {
-    let reads_ahead = carry.as_ref().is_some_and(|(c, _)| c.reads_ahead());
+    let is_diff = matches!(carry, Carried::Diff(_));
     let mut send = |mut piece: Piece, ahead: &[&str]| {
-        if let Some((carrier, lang)) = &mut carry {
-            let key = highlight::key_of(*lang, piece.index as u64);
-            piece.spans = key.map(|key| carrier.highlight(key, &piece.text, ahead));
+        match &mut carry {
+            Carried::Nothing => {}
+            Carried::Spans(carrier, lang) => {
+                let key = highlight::key_of(*lang, piece.index as u64);
+                piece.spans = key.map(|key| carrier.highlight(key, &piece.text, ahead));
+            }
+            Carried::Diff(pieces) => piece.diff = Some(pieces.next(&piece.text, ahead)),
         }
         tokens.recv().is_ok() && jobs.send(piece).is_ok()
     };
@@ -504,6 +529,7 @@ fn read_pieces(
             first_line: line,
             state,
             spans: None,
+            diff: None,
             text,
         };
         index += 1;
@@ -536,9 +562,12 @@ fn read_pieces(
             }
             eof = read_more(&mut input, &mut buf)? == 0;
         };
-        let Some(cut) = cut else {
+        let Some(mut cut) = cut else {
             break;
         };
+        if is_diff {
+            cut = DiffPieces::cut(&buf[..=cut]).unwrap_or(cut);
+        }
         let p = piece(&buf[..=cut])?;
         buf.drain(..=cut);
         scanned = 0;
@@ -546,7 +575,7 @@ fn read_pieces(
             continue;
         };
         let next = pending.as_ref().map_or("", |p| &p.text);
-        if !reads_ahead {
+        if !is_diff {
             if !send(sent, &[]) {
                 return Ok(());
             }
@@ -940,6 +969,40 @@ mod tests {
                 lines: 1,
             },
         ] {
+            same_at(text.as_bytes(), lang, 80, LineNumbers::Off, limits);
+        }
+    }
+
+    /// HL-026: a diff's pieces cut at a file's section, or in one, read as the whole: a header reads as
+    /// the C family's file before it, an assembly file as the one before, a mail's signature after its
+    /// last hunk, wherever the pieces those were in were lexed.
+    #[test]
+    fn a_diffs_files_read_across_pieces() {
+        let mut text = String::new();
+        for i in 0..if cfg!(miri) { 9 } else { 40 } {
+            if i % 8 == 5 {
+                let _ = writeln!(text, "From {:040x} Mon Sep 17 00:00:00 2001\n\ntext", i + 1);
+            }
+            let path = ["a.cpp", "a.h", "x.s", "y.s", "m.rs", "b.c", "b.h"][i % 7];
+            let _ = writeln!(text, "diff --git a/{path} b/{path}\n--- a/{path}");
+            let long = if i % 6 == 4 { 30 } else { i % 3 };
+            let _ = writeln!(text, "+++ b/{path}\n@@ -1,3 +1,{} @@", long + 3);
+            let _ = writeln!(
+                text,
+                " class A {{ /* open\n-\tlet x = \"a b\";\n+\tlet x = \"a c\";"
+            );
+            for l in 0..long {
+                let _ = writeln!(text, "+\tmovz x{l}, #1 // {i} */ class B");
+            }
+            let _ = writeln!(text, " */ ldr x0, [sp]");
+            if i % 8 == 7 {
+                let _ = writeln!(text, "-- \n2.43.0\n");
+            }
+        }
+        let lang = Some("Diff");
+        same(text.as_bytes(), lang, 100, LineNumbers::Code);
+        let lines = |piece, lines| Limits { piece, lines };
+        for limits in [SMALL, lines(64, 1), lines(4000, 2), lines(400, 50)] {
             same_at(text.as_bytes(), lang, 80, LineNumbers::Off, limits);
         }
     }

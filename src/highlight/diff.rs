@@ -53,13 +53,37 @@
 //! `format-patch` mail's, `From <hash>` and its `From:`, `Subject:` after it, is styled alike,
 //! its message and diffstat plain to its first diff, and its `-- ` signature after its last hunk
 //! plain to the next mail (PGR-006).
+//!
+//! A `diff --git` line, a merge's `diff --cc` too ([`SECTION`]), ends any hunk and any header, and
+//! names its files anew: of what was read before it, only [`Carried`] tells how the lines from it on
+//! read. So a long diff is read from any such line ([`Diff::restart`]), by the viewer where the
+//! screen is and by a print on several threads (HL-026, `sections`), once a pass that lexes nothing
+//! ([`Diff::skim`]) has found what is carried there.
 
 mod words;
 
 use ada_parse::{DiffHeader, Lang, Rule, Run, Span, State};
 
 use super::{LineRuns, Lines, OpenLine, ParseRules, Plain, Resolving, SyntaxTheme, Tint};
+use crate::layout::expand_tabs_in;
 use crate::{filetype, sniff};
+
+/// What a line starts with that a diff can be read from ([`Diff::restart`]).
+pub(super) const SECTION: &str = "diff --";
+
+/// How many lines past a line its reading looks at most: a change block's ([`BLOCK_LINES`]), and a
+/// file's headers after a hunk's.
+pub(super) const LOOKS: usize = BLOCK_LINES + 2;
+
+/// What a diff's lines leave the ones from a [`SECTION`] line on, all else starting over there:
+/// [`Diff`]'s fields of these names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Carried {
+    c_family: Option<Lang>,
+    asm: Option<Lang>,
+    mail: bool,
+    worded: bool,
+}
 
 /// The most lines a change block's words are compared in, counting from its first line to the
 /// line after it, `\ No newline` lines too.
@@ -362,11 +386,134 @@ impl Diff {
 
     /// Hand the rules resolved to the blocks after this one, and the spans' vector back.
     pub(super) fn done(mut self) -> Vec<Span> {
+        self.keep();
+        self.spans
+    }
+
+    /// Hand the rules resolved so far to other blocks.
+    pub(super) fn keep(&mut self) {
         self.diff.keep();
         for rules in &mut self.langs {
             rules.keep();
         }
-        self.spans
+    }
+
+    /// What the lines read so far leave those from a [`SECTION`] line on.
+    pub(super) fn carried(&self) -> Carried {
+        Carried {
+            c_family: self.c_family,
+            asm: self.asm,
+            mail: self.mail,
+            worded: self.worded,
+        }
+    }
+
+    /// Read from another line on: a [`SECTION`] line, where the lines before it left `carried`, or
+    /// the diff's first, with `None`.
+    pub(super) fn restart(&mut self, carried: Option<Carried>, theme: &SyntaxTheme) {
+        let Carried {
+            c_family,
+            asm,
+            mail,
+            worded,
+        } = carried.unwrap_or_default();
+        (self.c_family, self.asm) = (c_family, asm);
+        (self.mail, self.worded) = (mail, worded);
+        self.unhunked = carried.is_none();
+        // the rules anew, with those other blocks resolved since
+        self.keep();
+        self.langs.clear();
+        self.diff = ParseRules::cached(Lang::Diff, theme.id);
+        self.files = [File::Unnamed; 2];
+        self.asks = [Asks::Nothing; 2];
+        self.named = None;
+        (self.left, self.other, self.block) = (None, None, None);
+        self.context_file = false;
+        self.header = None;
+        (self.old, self.new) = (State::default(), State::default());
+        self.words.block(&[], 0);
+        self.next = 0;
+    }
+
+    /// Read up to `max` of `text`'s lines, after the lines before them, for what they leave the ones
+    /// after them alone: nothing is lexed, and a hunk's lines are only counted. `section` is told of
+    /// each [`SECTION`] line: which of `text`'s it is, where it starts, and what is carried there.
+    /// Where the lines left start, `None` once `text` is done; `more` is the text after it, as
+    /// [`Diff::lines`] has it.
+    pub(super) fn skim(
+        &mut self,
+        text: &str,
+        max: usize,
+        more: &[&str],
+        theme: &SyntaxTheme,
+        section: &mut dyn FnMut(usize, usize, Carried),
+    ) -> Option<usize> {
+        // a line expanded, and a header's runs, which nobody reads
+        let (mut buf, mut out) = (String::new(), LineRuns::default());
+        let mut nl = ada_parse::Newlines::new(text.as_bytes());
+        let mut at = 0;
+        for n in 0..max {
+            let e = nl.next();
+            let (own, next) = (&text[at..e], (e < text.len()).then_some(e + 1));
+            if !self.counts(own) && !self.idles(own) {
+                if own.starts_with(SECTION) {
+                    section(n, at, self.carried());
+                }
+                let rest = Lines(next.map(|n| &text[n..]));
+                let line = expand_tabs_in(own.strip_suffix('\r').unwrap_or(own), &mut buf);
+                self.line::<false>((line, own), &Ahead { rest, more }, theme, &mut out);
+                out.open.clear();
+            }
+            at = next?;
+        }
+        Some(at)
+    }
+
+    /// Whether `own`, a line as the diff has it, is a counted hunk's by its first bytes, whatever
+    /// follows it: its count is taken then, as [`Diff::body`] takes it.
+    #[inline]
+    fn counts(&mut self, own: &str) -> bool {
+        let (Some((old, new)), None) = (&mut self.left, self.other) else {
+            return false;
+        };
+        let (from_old, from_new) = match own.as_bytes() {
+            [b'+', ..] => (0, 1),
+            // `--- ` may be the next file's header
+            [b'-', b'-', ..] => return false,
+            [b'-', ..] => (1, 0),
+            [b' ', ..] | [] => (1, 1),
+            _ => return false,
+        };
+        if (*old, *new) == LOOSE || *old < from_old || *new < from_new {
+            return false;
+        }
+        (*old, *new) = (*old - from_old, *new - from_new);
+        if (*old, *new) == (0, 0) {
+            self.left = None;
+        }
+        true
+    }
+
+    /// Whether `own`, a line outside a hunk, leaves the lines after it nothing by its first bytes: a
+    /// file's `index` and mode lines, a commit's message. The rest are a header's, or may be.
+    #[inline]
+    fn idles(&mut self, own: &str) -> bool {
+        if self.left.is_some() || self.other.is_some() || self.unhunked {
+            return false;
+        }
+        let first = own.as_bytes().first();
+        let idles = match self.header {
+            None => !matches!(
+                first,
+                Some(b'd' | b'@' | b'-' | b'+' | b'*' | b'I' | b'c' | b't' | b'F')
+            ),
+            Some(Header::Message) => own.is_empty() || own.starts_with("    "),
+            Some(Header::Plain) => !matches!(first, Some(b'd' | b'I' | b'c' | b't' | b'F')),
+            Some(Header::Fields(_)) => false,
+        };
+        // it follows a context diff's `*** path` no more
+        self.context_file &= !idles;
+        idles
     }
 
     /// Highlight up to `max` of `text`'s lines into `out`, after the lines before them: where
@@ -431,7 +578,7 @@ impl Diff {
             // by reference: copied in, its fields' four stores were read back as two 16-byte
             // loads at each line's start, which no store forwards (X-175)
             let ahead = Ahead { rest, more };
-            self.line((line, own), &ahead, theme, out);
+            self.line::<true>((line, own), &ahead, theme, out);
             at = next?;
         }
         Some(at)
@@ -440,8 +587,9 @@ impl Diff {
     /// Highlight `line` into `out`, from the lines before it alone, but for a change block's
     /// first line, which reads the block's lines after it in `ahead`: a streamed diff reads as
     /// the whole one does. `own` is the line as the diff has it, before tabs are expanded and
-    /// its `\r` dropped.
-    fn line(
+    /// its `\r` dropped. Without `SHOWN` it's read for what it leaves the lines after it alone
+    /// ([`Diff::skim`]), and `out` gets a header's line at most.
+    fn line<const SHOWN: bool>(
         &mut self,
         (line, own): (&str, &str),
         ahead: &Ahead<'_>,
@@ -452,6 +600,9 @@ impl Diff {
         self.loose(line, ahead, theme);
         let (left, unified) = (self.left, self.other.is_none());
         if let Some(body) = self.body(line, ahead) {
+            if !SHOWN {
+                return;
+            }
             if unified {
                 self.block(own, body.side, left, ahead);
             }
@@ -470,10 +621,12 @@ impl Diff {
             return;
         }
         if let Some(hunk) = ada_parse::diff_hunk(line) {
-            self.start(theme);
-            self.mid_file(line);
-            if self.asks.contains(&Asks::Script) {
-                self.script(line, (hunk.old, hunk.new), *ahead, theme);
+            self.start::<SHOWN>(theme);
+            if SHOWN {
+                self.mid_file(line);
+                if self.asks.contains(&Asks::Script) {
+                    self.script(line, (hunk.old, hunk.new), *ahead, theme);
+                }
             }
             self.assembly((None, (hunk.old, hunk.new), *ahead), theme);
             if (self.worded || starts_bare(*ahead)) && self.is_worded(None, *ahead) {
@@ -481,20 +634,31 @@ impl Diff {
             } else {
                 self.left = (hunk.old > 0 || hunk.new > 0).then_some((hunk.old, hunk.new));
             }
+            if !SHOWN {
+                return;
+            }
             let (s, e) = hunk.section;
             return self.hunk_line(line, line, (s as u32, e as u32), theme, out);
         }
         if let Some(hunk) = ada_parse::diff_combined_hunk(line, &mut self.parents) {
-            self.start(theme);
-            self.mid_file(line);
+            self.start::<SHOWN>(theme);
+            if SHOWN {
+                self.mid_file(line);
+            }
             let lines = hunk.new > 0 || self.parents.iter().any(|&n| n > 0);
             self.other = lines.then_some(Other::Combined(hunk.new));
+            if !SHOWN {
+                return;
+            }
             let (s, e) = hunk.section;
             return self.hunk_line(line, line, (s as u32, e as u32), theme, out);
         }
         if let Some(section) = context_hunk(line) {
-            self.start(theme);
+            self.start::<SHOWN>(theme);
             self.other = Some(Other::Stars);
+            if !SHOWN {
+                return;
+            }
             return self.hunk_line(line, &line[..STARS.len()], section, theme, out);
         }
         // a path from the line as the diff has it: expanded, the tab before a timestamp would be
@@ -516,6 +680,9 @@ impl Diff {
             };
             self.name(header);
         }
+        if !SHOWN {
+            return;
+        }
         self.diff_runs(line, theme);
         let mut open = out.open_line();
         for r in &self.runs {
@@ -525,9 +692,17 @@ impl Diff {
     }
 
     /// A hunk starts, of any format: the files its headers named looked up, both sides' states
-    /// fresh, no change block's words.
-    fn start(&mut self, theme: &SyntaxTheme) {
+    /// fresh, no change block's words. Without `SHOWN` only files that may tell of the next ones are.
+    fn start<const SHOWN: bool>(&mut self, theme: &SyntaxTheme) {
         self.unhunked = false;
+        if !SHOWN
+            && let Some((old, new)) = &self.named
+            && old.iter().chain(new).all(|p| leaves_nothing(p))
+        {
+            self.named = None;
+            self.files = [File::Unnamed; 2];
+            self.asks = [Asks::Nothing; 2];
+        }
         self.resolve(theme);
         (self.left, self.other) = (None, None);
         (self.old, self.new) = (State::default(), State::default());
@@ -1691,6 +1866,19 @@ fn language(path: &str, c_family: Option<Lang>) -> Option<Lang> {
         .or_else(|| Lang::strip_ignored_suffix(name).and_then(Lang::from_file_name))
 }
 
+/// Extensions most diffs' files have that name no assembly and none of the C family's languages.
+const LEAVE_NOTHING: [&str; 26] = [
+    "rs", "md", "toml", "json", "yaml", "yml", "txt", "js", "ts", "tsx", "jsx", "py", "go", "java",
+    "kt", "rb", "php", "cs", "html", "css", "scss", "xml", "sh", "sql", "lock", "svg",
+];
+
+/// Whether the file at `path` tells nothing of the files after it in a diff ([`Carried`]), by its
+/// extension alone: only the C family's and assembly do.
+fn leaves_nothing(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| LEAVE_NOTHING.contains(&ext))
+}
+
 /// The architecture an assembly file's name gives (`.s`, `.S`, `.asm`; bat's), a suffix bat
 /// ignores off first; `None` for any other name.
 fn assembly(name: &str) -> Option<Lang> {
@@ -1811,5 +1999,31 @@ fn clipped(open: &mut OpenLine<'_>, runs: &[Run], from: u32, to: u32) {
     }
     if start < to {
         open.push(to, NONE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_c_familys_and_assembly_files_tell_of_the_next() {
+        let tells = |path: &str| {
+            let name = path.rsplit('/').next().unwrap();
+            let family = [Lang::C, Lang::Cpp, Lang::ObjC, Lang::ObjCpp];
+            Lang::is_include(name)
+                || assembly(name).is_some()
+                || filetype::is_inc(name)
+                || language(path, None).is_some_and(|l| family.contains(&l) || l.is_assembly())
+        };
+        for ext in LEAVE_NOTHING {
+            for path in ["a", "a.h", "a.s", "a.c", "arch/x86/a", "CMakeLists", ""] {
+                let path = format!("{path}.{ext}");
+                assert!(leaves_nothing(&path) && !tells(&path), "{path}");
+            }
+        }
+        for path in ["a.h", "a.c", "a.S", "a.mm", "a.c.bak", "x.rs/a.c"] {
+            assert!(!leaves_nothing(path) && tells(path), "{path}");
+        }
     }
 }
