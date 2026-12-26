@@ -16,7 +16,7 @@ use std::ops::Range;
 use ada_hex::view::Geometry;
 
 use super::splice::stays_in_line;
-use super::{MAX_MATCHES, Match, Regex, SearchMap, UnitKind};
+use super::{MAX_MATCHES, Match, Regex, SearchMap, UnitKind, pieces};
 use crate::doc::{BlockKind, CodeBlock, Doc, UnitId, line_starts};
 use crate::layout::{block_needs_expanding, expand_tabs_onto, needs_expanding, seek};
 use crate::text::Text;
@@ -124,6 +124,11 @@ impl Lines {
         self.starts.len()
     }
 
+    /// How long the file's text is.
+    pub fn bytes(&self) -> usize {
+        self.text.len()
+    }
+
     /// The first line past `from` that starts `bytes` or more after it, or the line count.
     pub fn line_past(&self, from: usize, bytes: usize) -> usize {
         let Some(&start) = self.starts.get(from) else {
@@ -177,7 +182,7 @@ impl Lines {
         true
     }
 
-    /// [`Lines::find_lines`] in a view, of a pattern that writes the bytes `hex`: those among a row's
+    /// [`Lines::find_in`] in a view, of a pattern that writes the bytes `hex`: those among a row's
     /// digits, and the text `re` matches beside them, in the tree, the offsets and the characters.
     ///
     /// Each row is searched from its start, so what is found in it doesn't depend on `lines`. Bytes that
@@ -275,8 +280,46 @@ impl Lines {
 
     /// Every match of `re` in lines `lines`, put after `out`'s, [`MAX_MATCHES`] in all: a pattern
     /// that [stays in a line](stays_in_line), or one in a file whose text is what shows, matched
-    /// in all its lines.
+    /// in all its lines. A long text is searched by several threads for the first kind (SRCH-013).
     pub fn find_lines(&self, re: &Regex, lines: Range<UnitId>, out: &mut Vec<Match>) {
+        let room = MAX_MATCHES.saturating_sub(out.len());
+        if room == 0 {
+            return;
+        }
+        let Some((threads, cuts)) = self.cuts(re, &lines) else {
+            return self.find_in(re, lines, out);
+        };
+        let found = pieces::find(threads, cuts.len() - 1, room, |k, out| {
+            self.find_in(re, cuts[k]..cuts[k + 1], out);
+        });
+        out.reserve(found.iter().map(Vec::len).sum::<usize>().min(room));
+        for piece in found {
+            let room = MAX_MATCHES - out.len();
+            out.extend_from_slice(&piece[..piece.len().min(room)]);
+        }
+    }
+
+    /// How many threads search `lines`, where the pieces they do start, and the last one's end. `None`
+    /// where this thread searches them alone.
+    fn cuts(&self, re: &Regex, lines: &Range<UnitId>) -> Option<(usize, Vec<UnitId>)> {
+        let end = (lines.end as usize).min(self.starts.len());
+        let mut line = lines.start as usize;
+        let from = *self.starts.get(line)? as usize;
+        let to = (self.starts.get(end)).map_or(self.text.len(), |&s| s as usize);
+        let threads = pieces::threads(re, to.saturating_sub(from));
+        if threads < 2 || !stays_in_line(re.as_str()) {
+            return None;
+        }
+        let mut cuts = vec![lines.start];
+        while line < end {
+            line = self.line_past(line, pieces::PIECE).min(end);
+            cuts.push(line as UnitId);
+        }
+        Some((threads, cuts))
+    }
+
+    /// [`Lines::find_lines`] on this thread.
+    fn find_in(&self, re: &Regex, lines: Range<UnitId>, out: &mut Vec<Match>) {
         let first = lines.start;
         let Some(&from) = self.starts.get(first as usize) else {
             return;
@@ -483,5 +526,49 @@ mod tests {
         assert!(map.find_from(&re, 0, &mut found));
         assert_eq!(found.len(), MAX_MATCHES);
         assert_eq!(found, map.as_units().find(&re));
+    }
+
+    /// Searched in pieces, a text's lines have the matches they have searched as one, wherever the
+    /// lines asked for start and end: with copied lines, `\r\n`, blank lines, one longer than a
+    /// piece, and no `\n` at the end.
+    #[test]
+    fn pieces_have_the_matches_of_the_whole() {
+        let mut text = String::new();
+        for i in 0..60 {
+            text += match i % 7 {
+                0 => "\tset x = \u{e9}s\n",
+                1 => "xx x\r\n",
+                2 => "\n",
+                3 => "a line of words, some of them axe and xenon\n",
+                _ => "tax 12\n",
+            };
+            if i == 30 {
+                text += &"long x ".repeat(2 * pieces::PIECE / 7);
+                text.push('\n');
+            }
+        }
+        for text in [text.as_str(), text.trim_end()] {
+            let map = Lines::of(&code(text, None)).unwrap();
+            let lines = map.len() as UnitId;
+            for pattern in [
+                "x", "s", "xenon", r"\bx\b", "[a-z]+", "x .", "zq", r"\d+", "x|",
+            ] {
+                let re = compile(pattern).unwrap();
+                if crate::cores() > 1 {
+                    let (_, cuts) = map.cuts(&re, &(0..lines)).expect("a long text");
+                    assert!(cuts.len() > 4 && cuts.is_sorted(), "{cuts:?}");
+                    assert_eq!((cuts[0], cuts[cuts.len() - 1]), (0, lines));
+                }
+                for range in [0..lines, 5..lines, 0..lines - 3, 9..40] {
+                    let (mut pieces, mut one) = (Vec::new(), Vec::new());
+                    map.find_lines(&re, range.clone(), &mut pieces);
+                    map.find_in(&re, range.clone(), &mut one);
+                    assert_eq!(pieces, one, "{pattern} in {range:?}");
+                }
+            }
+            // one that may match across lines is searched as one
+            let re = compile(r"x\s").unwrap();
+            assert_eq!(map.cuts(&re, &(0..lines)), None);
+        }
     }
 }

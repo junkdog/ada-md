@@ -38,6 +38,11 @@ impl Regex {
         self.hex.as_deref()
     }
 
+    /// Whether it's plain text, looked for about as fast as memory is read.
+    pub fn is_plain(&self) -> bool {
+        self.hex.is_none() && !self.pattern.contains(regex_syntax::is_meta_character)
+    }
+
     /// Its matches in `text`, in order, none over another.
     pub fn find_iter<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Match> + 'a {
         self.meta.find_iter(text)

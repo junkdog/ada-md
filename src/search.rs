@@ -10,6 +10,7 @@
 mod around;
 mod file;
 mod pattern;
+mod pieces;
 mod splice;
 
 pub use around::{Around, Kept, merge};
@@ -204,6 +205,12 @@ impl SearchMap {
             Some(lines) => lines.len() as UnitId,
             None => self.units.len() as UnitId,
         }
+    }
+
+    /// How many threads search it for `re`, a pattern that [stays in a line](stays_in_line): only a
+    /// long file's text is cut for several (SRCH-013).
+    fn threads(&self, re: &Regex) -> usize {
+        (self.file.as_ref()).map_or(1, |lines| pieces::threads(re, lines.bytes()))
     }
 
     /// The first unit past `from` that starts `bytes` or more after it, or the unit count.

@@ -594,7 +594,8 @@ fn event_loop(
 const REST_SLICE: u64 = 96 << 10;
 
 /// The searchable text a search whose frame is out goes on through between two looks for a
-/// message (SRCH-012): ~0.2–0.5 ms of a frequent pattern's matches.
+/// message (SRCH-012): ~0.2–0.5 ms of a frequent pattern's matches. In a long file, each thread that
+/// searches it takes as much (SRCH-013).
 const SEARCH_SLICE: usize = 1 << 20;
 
 /// Queue `msg` read from the channel. A resize drag produces a burst, and so do typing a search

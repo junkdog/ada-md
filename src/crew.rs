@@ -24,6 +24,15 @@ pub fn with_help<R>(helpers: usize, job: &(dyn Fn() + Sync), main: impl FnOnce()
 /// What `piece` makes of 0 to `n`, in that order, on this thread and up to a core each of the crew's:
 /// each thread claims the next that none has.
 pub fn pieces<T: Send + Sync>(n: usize, piece: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    pieces_on(crate::threads_for(n), n, piece)
+}
+
+/// [`pieces`] on `threads` threads at most, this one among them.
+pub fn pieces_on<T: Send + Sync>(
+    threads: usize,
+    n: usize,
+    piece: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let done: Vec<OnceLock<T>> = (0..n).map(|_| OnceLock::new()).collect();
     let job = || {
@@ -36,7 +45,7 @@ pub fn pieces<T: Send + Sync>(n: usize, piece: impl Fn(usize) -> T + Sync) -> Ve
         }
     };
     // a helper's panic is this thread's here, before its empty slot is read
-    with_help(crate::threads_for(n).saturating_sub(1), &job, job);
+    with_help(threads.min(n).saturating_sub(1), &job, job);
     let made = |slot: OnceLock<T>| slot.into_inner().expect("a piece claimed is made");
     done.into_iter().map(made).collect()
 }

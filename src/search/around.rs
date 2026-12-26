@@ -10,13 +10,21 @@
 
 use std::ops::Range;
 
-use super::{MAX_MATCHES, Match, Regex, SearchMap, Unit, UnitKind};
+use super::{MAX_MATCHES, Match, Regex, SearchMap, Unit, UnitKind, pieces};
 use crate::doc::{LinkId, UnitId};
 use crate::layout::Layout;
 
 /// The bytes searched at a time going back from the screen: the matches nearest it are the last of
 /// a piece, so each is searched to its end, and has fewer than are kept.
 const PIECE: usize = MAX_MATCHES / 2;
+
+/// The bytes of a piece where the last one had few matches: 1,600 small ones took twice the CPU one
+/// search of 80 MB does. One that has all that are kept all the same is searched again in small ones.
+const LARGE: usize = if cfg!(test) { 4 * PIECE } else { pieces::PIECE };
+
+/// What is searched for each thread before the next look at what was found, going back in small
+/// pieces, and in a long file whose matches are too frequent for several threads.
+const SLICE: usize = pieces::LEAST / 2;
 
 /// The units that have all of their matches among those kept, of each kind: visible, TeX, hidden.
 pub type Kept = [Range<UnitId>; 3];
@@ -75,8 +83,8 @@ impl Around {
         }
     }
 
-    /// Search more units, `bytes` of them or all those after the screen at once; true once every
-    /// match that is kept is found.
+    /// Search more units, `bytes` of them for each thread that does or all those after the screen at
+    /// once; true once every match that is kept is found.
     pub fn step(&mut self, map: &SearchMap, re: &Regex, bytes: Option<usize>) -> bool {
         if let Some(part) = self.parts.get_mut(self.at) {
             part.step(map, re, bytes);
@@ -122,6 +130,11 @@ struct Part {
     /// The first unit from which on every match before the screen was found: a piece of one unit
     /// may have more than are kept.
     whole_from: UnitId,
+    /// The matches from the screen on are so frequent that a few pieces have all that are kept: one
+    /// thread finds them as soon as several would, which search past them (SRCH-013).
+    dense: bool,
+    /// The last piece before the screen had few, so the next are [`LARGE`].
+    sparse: bool,
 }
 
 impl Part {
@@ -134,6 +147,8 @@ impl Part {
             before: 0,
             done: near..near,
             whole_from: near,
+            dense: false,
+            sparse: false,
         }
     }
 
@@ -157,19 +172,69 @@ impl Part {
 
     fn step(&mut self, map: &SearchMap, re: &Regex, bytes: Option<usize>) {
         if !self.ahead_done() {
-            let end = self.units.end;
-            let to = bytes.map_or(end, |b| map.units_past(self.done.end, b).min(end));
-            map.find_units(re, self.done.end..to, &mut self.ahead);
-            self.done.end = to;
+            self.step_ahead(map, re, bytes);
         } else if !self.is_done() {
-            let from = map
-                .units_before(self.done.start, PIECE)
-                .max(self.units.start);
-            let mut found = Vec::new();
-            map.find_units(re, from..self.done.start, &mut found);
-            if found.len() < MAX_MATCHES {
+            self.step_back(map, re, bytes);
+        }
+    }
+
+    fn step_ahead(&mut self, map: &SearchMap, re: &Regex, bytes: Option<usize>) {
+        let threads = map.threads(re);
+        // a piece alone tells how frequent the matches are
+        let first = threads > 1 && self.done.is_empty();
+        let bytes = match bytes {
+            _ if first => Some(pieces::PIECE),
+            _ if self.dense => Some(SLICE),
+            bytes => bytes.map(|b| b * threads),
+        };
+        let end = self.units.end;
+        let to = bytes.map_or(end, |b| map.units_past(self.done.end, b).min(end));
+        map.find_units(re, self.done.end..to, &mut self.ahead);
+        self.done.end = to;
+        if first {
+            self.dense = self.ahead.len() > self.limit / 5;
+        }
+    }
+
+    fn step_back(&mut self, map: &SearchMap, re: &Regex, bytes: Option<usize>) {
+        let threads = map.threads(re);
+        // of all the pieces searched now, whatever the first of them say of the next
+        let large = self.sparse;
+        let size = if large { LARGE } else { PIECE };
+        let most = match bytes {
+            // a small piece alone tells how frequent the matches are
+            _ if self.behind.is_empty() => 1,
+            None if large => usize::MAX,
+            bytes => threads * (bytes.unwrap_or(SLICE) / size).max(1),
+        };
+        // where the pieces start, going back from where the one before did
+        let mut starts = vec![self.done.start];
+        while let Some(&until) = starts.last()
+            && until > self.units.start
+            && starts.len() <= most
+        {
+            starts.push(map.units_before(until, size).max(self.units.start));
+        }
+        let room = self.room();
+        let found = pieces::find(threads, starts.len() - 1, room - self.before, |k, out| {
+            map.find_units(re, starts[k + 1]..starts[k], out);
+        });
+        for (found, &from) in found.into_iter().zip(&starts[1..]) {
+            // those past enough of them may have been left out
+            if self.before >= room {
+                break;
+            }
+            let full = found.len() >= MAX_MATCHES;
+            if full && large && from + 1 < self.done.start {
+                // its last ones, the nearest, are missing
+                self.sparse = false;
+                break;
+            }
+            if !full {
                 self.whole_from = from;
             }
+            // so few that a large piece has a small share of those kept
+            self.sparse = found.len() < room / if large { 8 } else { 64 };
             self.done.start = from;
             self.before += found.len();
             self.behind.push(found);
@@ -284,6 +349,40 @@ mod tests {
                             "{what}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// Going back from lines without a match, in large pieces, into lines so full of them that a
+    /// large piece has more than are kept, those nearest the screen are kept all the same.
+    #[test]
+    fn a_large_piece_full_of_matches_is_searched_again() {
+        let re = compile("x").unwrap();
+        let few = "no match on it\n".repeat(2 * PIECE / 15);
+        let dense = "xxxxxxxxxx\n".repeat(LARGE / 5);
+        // and with some in between, so that large pieces searched together have few, some and too many
+        let some = "x and no other\n".repeat(LARGE / 10);
+        for between in ["", &some] {
+            let text = few.clone() + &dense + between + &few;
+            for doc in [parse(&format!("```\n{text}```\n")), file::code(&text, None)] {
+                let map = SearchMap::build(&doc);
+                let units = map.unit_count();
+                let mut all = Vec::new();
+                for from in (0..units).step_by(100) {
+                    let mut found = Vec::new();
+                    map.find_units(&re, from..(from + 100).min(units), &mut found);
+                    all.append(&mut found);
+                }
+                let last = &all[all.len() - MAX_MATCHES..];
+                for bytes in [None, Some(PIECE), Some(8 * LARGE)] {
+                    let mut around = Around::at(&map, Some(units), None);
+                    while !around.step(&map, &re, bytes) {}
+                    let (found, kept) = around.finish();
+                    assert!(found == last, "{} between, {bytes:?}", between.len());
+                    let [kept, ..] = kept.expect("more than are kept");
+                    assert!(kept.start <= last[0].unit + 1, "{kept:?}");
+                    assert_eq!(kept.end, units);
                 }
             }
         }
