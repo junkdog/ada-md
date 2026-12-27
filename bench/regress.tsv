@@ -39,8 +39,9 @@ note, 1 MB: search	24475287	630581
 note, 12 KB: back and forward	797860	2882
 note, 12 KB: open	1406518	264040
 note, 12 KB: whether it's a view	1507	0
+piped code, 8 KB: its type	65098330	1171907
 print: a diff, 300 KB	72348051	-
-print: a man page, 300 KB, streamed	24845578	-
+print: a man page, 300 KB, streamed	24844231	-
 print: a man page, struck over, 300 KB	32754757	-
 print: a note, 1 MB	89199042	-
 print: a note, 1 MB, a preview	17850099	-
@@ -49,7 +50,7 @@ print: a note, 1 MB, a preview at line 2,000, matches	49391713	-
 print: a note, 12 KB	1191674	-
 print: code, 300 KB	52433831	-
 print: colored text, 300 KB	38610615	-
-print: colored text, 300 KB, streamed	38320069	-
+print: colored text, 300 KB, streamed	37729080	-
 view of 4,000 records: Tab	1643213	144004
 view of 4,000 records: a line, one focused	401382	312
 view of 4,000 records: a move in o	19142933	2097470

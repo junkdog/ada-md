@@ -64,8 +64,9 @@ pulldown-cmark = { version = "0.13.6", default-features = false, optional = true
 # `\b`), not the `\p{…}` classes nothing of ada's uses: those tables were a third of regex's size (BIN-004).
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 # regex's engine and parser, already in the tree through it, with the features it gives them: a search takes
-# them apart, so its small classes need no 0.4 MB map a key (SRCH-016).
-regex-automata = { version = "0.4", default-features = false, features = ["std", "meta"] }
+# them apart, so its small classes need no 0.4 MB map a key (SRCH-016), and the code sniffer's signals compile
+# a few at a time, forward only (PRN-021).
+regex-automata = { version = "0.4", default-features = false, features = ["std", "meta", "hybrid", "nfa-thompson", "syntax"] }
 regex-syntax = { version = "0.8", default-features = false, features = ["std"] }
 toml = { version = "1.1", default-features = false, features = ["std", "parse"] }
 unicode-segmentation = "1.13"

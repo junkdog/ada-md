@@ -402,8 +402,6 @@ fn is_html(lines: &[&str]) -> bool {
 /// The first commit's diff may be past the sample, after a long message or a `--stat=200`
 /// (PGR-002): `text` is looked on in, as far as the next commit's header.
 fn is_git_patch(lines: &[&str], text: &str) -> bool {
-    static HEADER: LazyLock<Shape> =
-        LazyLock::new(|| Shape::new(r"^(commit|From) [0-9a-f]{7,64}\b"));
     let diff = |l: &str| {
         ["diff --git ", "diff --cc ", "diff --combined "]
             .iter()
@@ -412,7 +410,7 @@ fn is_git_patch(lines: &[&str], text: &str) -> bool {
     let first = lines.first().copied().unwrap_or_default();
     let tag = first.strip_prefix("tag ").is_some_and(|n| !n.contains(' '))
         && lines.get(1).is_some_and(|l| l.starts_with("Tagger: "));
-    if !tag && !HEADER.is_match(first) {
+    if !tag && !is_commit_header(first) {
         return false;
     }
     if lines.iter().any(|l| diff(l)) {
@@ -424,7 +422,7 @@ fn is_git_patch(lines: &[&str], text: &str) -> bool {
         if diff(l) {
             return true;
         }
-        if l.starts_with(['c', 'F']) && HEADER.is_match(l) {
+        if is_commit_header(l) {
             headers += 1;
             if headers > 1 {
                 return false;
@@ -869,30 +867,92 @@ fn surely(lines: &[&str]) -> bool {
 
 /// Markdown's sure signs: a fence, a table, a link, a heading with blank lines around it, not a
 /// sentence, a setext underline. A level-1 heading is what a lone `# comment` in a configuration
-/// file or code reads as, so it needs a second sign ([`is_under_a_title`], HL-023).
+/// file or code reads as, so it needs a second sign ([`is_under_a_title`], HL-023). Read by hand:
+/// all colored text is asked, and five regexes compiled took 0.7 MiB of its print's peak (PRN-021).
 fn markdown_sure(lines: &[&str]) -> bool {
-    static FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ {0,3}(```|~~~)").unwrap());
-    static TABLE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$").unwrap());
-    static LINK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\[[^\]]+\]\([^)\s]+\)|\[\[[^\]]+\]\]").unwrap());
-    static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#{1,6}\s+\S").unwrap());
-    static SETEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^={3,}\s*$").unwrap());
     let blank = |i: usize| lines.get(i).is_none_or(|l| l.trim().is_empty());
     let mut title = false;
     let sure = lines.iter().enumerate().any(|(i, l)| {
-        let heading = HEADING.is_match(l)
+        let heading = is_heading(l)
             && blank(i + 1)
             && (i == 0 || blank(i - 1))
             && !l.trim_end().ends_with(['.', ',', ';', ':']);
         title |= heading;
-        FENCE.is_match(l)
-            || TABLE.is_match(l)
-            || LINK.is_match(l)
+        is_fence(l)
+            || is_table_rule(l)
+            || has_link(l)
             || heading && l.starts_with("##")
-            || SETEXT.is_match(l) && i > 0 && !blank(i - 1)
+            || is_underline(l) && i > 0 && !blank(i - 1)
     });
     sure || title && is_under_a_title(lines)
+}
+
+/// `^ {0,3}(```|~~~)`
+fn is_fence(line: &str) -> bool {
+    let rest = line.trim_start_matches(' ');
+    line.len() - rest.len() <= 3 && (rest.starts_with("```") || rest.starts_with("~~~"))
+}
+
+/// The line under a table's header, of two columns at least:
+/// `^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$`
+fn is_table_rule(line: &str) -> bool {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    let dashes = |cell: &str| {
+        let cell = cell.trim();
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let cell = cell.strip_suffix(':').unwrap_or(cell);
+        cell.len() >= 3 && cell.bytes().all(|b| b == b'-')
+    };
+    line.contains('|') && line.split('|').all(dashes)
+}
+
+/// A link or a wiki link: `\[[^\]]+\]\([^)\s]+\)|\[\[[^\]]+\]\]`
+fn has_link(line: &str) -> bool {
+    let mut from = 0;
+    memchr::memchr_iter(b']', line.as_bytes()).any(|end| {
+        // what's before this `]`, back to the last one
+        let text = &line[from..end];
+        from = end + 1;
+        // `open`, then a character of the link's text at least
+        let opens = |open: &str| text.find(open).is_some_and(|i| i + open.len() < text.len());
+        match line.as_bytes().get(end + 1) {
+            Some(b'(') => {
+                let to = &line[end + 2..];
+                let len = to.find(|c: char| c == ')' || c.is_whitespace());
+                len.is_some_and(|n| n > 0 && to[n..].starts_with(')')) && opens("[")
+            }
+            Some(b']') => opens("[["),
+            _ => false,
+        }
+    })
+}
+
+/// `^#{1,6}\s+\S`
+fn is_heading(line: &str) -> bool {
+    let rest = line.trim_start_matches('#');
+    (1..=6).contains(&(line.len() - rest.len()))
+        && rest.starts_with(char::is_whitespace)
+        && !rest.trim_start().is_empty()
+}
+
+/// A setext heading's underline: `^={3,}\s*$`
+fn is_underline(line: &str) -> bool {
+    let line = line.trim_end();
+    line.len() >= 3 && line.bytes().all(|b| b == b'=')
+}
+
+/// A commit's header, `git log`'s or `git format-patch`'s, with ASCII's `\b`:
+/// `^(commit|From) [0-9a-f]{7,64}\b`
+fn is_commit_header(line: &str) -> bool {
+    let hash = (line.strip_prefix("commit ")).or_else(|| line.strip_prefix("From "));
+    hash.map(str::as_bytes).is_some_and(|b| {
+        let hex = |b: &&u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        let n = b.iter().take_while(hex).count();
+        let ends = |b: &u8| !b.is_ascii_alphanumeric() && *b != b'_';
+        (7..=64).contains(&n) && b.get(n).is_none_or(ends)
+    })
 }
 
 /// Whether the lines under a `# title` are a note's: [`has_a_note_line`], or no line at all but the
@@ -1030,7 +1090,69 @@ mod tests {
         })
     }
 
-    // Under Miri each case's lines through the signals' `RegexSet` take minutes, and none of it is
+    /// The signs read by hand are what their regexes match, on every line of up to a few strings
+    /// each: some 100,000 lines a sign.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn signs_are_their_regexes() {
+        type Sign = (&'static str, fn(&str) -> bool, &'static [&'static str], u32);
+        let signs: &[Sign] = &[
+            (
+                r"^ {0,3}(```|~~~)",
+                is_fence,
+                &[" ", "`", "~", "a", "\t"],
+                7,
+            ),
+            (
+                r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$",
+                is_table_rule,
+                &["|", ":", "---", "-", "\u{a0}", "a"],
+                7,
+            ),
+            (
+                r"\[[^\]]+\]\([^)\s]+\)|\[\[[^\]]+\]\]",
+                has_link,
+                &["[", "]", "(", ")", " ", "é"],
+                7,
+            ),
+            (
+                r"^#{1,6}\s+\S",
+                is_heading,
+                &["#", "###", " ", "\u{2003}", "é"],
+                7,
+            ),
+            (r"^={3,}\s*$", is_underline, &["=", " ", "\u{a0}", "a"], 8),
+            (
+                r"^(commit|From) [0-9a-f]{7,64}(?-u:\b)",
+                is_commit_header,
+                &["commit ", "From ", "abc123", "0", "g", "é", " ", "_"],
+                5,
+            ),
+        ];
+        for &(regex, by_hand, strings, most) in signs {
+            let re = Regex::new(regex).unwrap();
+            let (mut line, mut yes) = (String::new(), 0);
+            for len in 0..=most {
+                for mut n in 0..strings.len().pow(len) {
+                    line.clear();
+                    for _ in 0..len {
+                        line.push_str(strings[n % strings.len()]);
+                        n /= strings.len();
+                    }
+                    let want = re.is_match(&line);
+                    assert_eq!(by_hand(&line), want, "{regex} on {line:?}");
+                    yes += u32::from(want);
+                }
+            }
+            assert!(yes > 0, "{regex} matched none");
+        }
+        for (n, want) in [(6, false), (7, true), (64, true), (65, false)] {
+            let line = format!("commit {}", "a".repeat(n));
+            assert_eq!(is_commit_header(&line), want, "{n}");
+        }
+    }
+
+    // Under Miri each case's lines through the signals' automata take minutes, and none of it is
     // ada's `unsafe`: the regex crate's matching
     #[test]
     #[cfg_attr(miri, ignore)]

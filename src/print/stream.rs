@@ -54,6 +54,11 @@ const SAMPLE: usize = 64 << 10;
 /// a longer piece.
 const PIECE: usize = 128 << 10;
 
+/// [`PIECE`] for text in its own colors. The thread that paints a piece holds it with its escapes and
+/// without them, and the reader, which hardly reads it, always has the most there may be waiting: at
+/// [`PIECE`] they were 4 MiB of a print's peak on eight cores (PRN-021). Smaller ones still take more CPU.
+const COLORED_PIECE: usize = PIECE / 2;
+
 /// The most lines a piece holds: a short line can print many times its size, a row of code
 /// background and all.
 const LINES: usize = 1024;
@@ -195,6 +200,13 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
         FileType::MANPAGE if stdin => Shows::Struck,
         _ => Shows::AsRead,
     };
+    let limits = match shows {
+        Shows::Colored { .. } => Limits {
+            piece: COLORED_PIECE,
+            ..Limits::DEFAULT
+        },
+        Shows::AsRead | Shows::Struck => Limits::DEFAULT,
+    };
     first.drain(..mark);
     // any other piped text without its escapes, wherever the reads cut them
     if stdin && shows == Shows::AsRead {
@@ -217,7 +229,7 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
         lang,
         shows,
         lines,
-        limits: Limits::DEFAULT,
+        limits,
     })
 }
 
@@ -632,6 +644,11 @@ fn read_pieces(
         }
         let p = piece(&buf[..=cut])?;
         buf.drain(..=cut);
+        // stdin's start, or a long line, is read out: its room goes back
+        let room = limits.piece + READ;
+        if buf.len() <= room && buf.capacity() > 4 * room {
+            buf.shrink_to(room);
+        }
         scanned = 0;
         let Some(sent) = pending.replace(p) else {
             continue;

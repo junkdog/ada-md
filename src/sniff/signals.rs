@@ -11,7 +11,10 @@
 use std::sync::LazyLock;
 
 use ada_parse::strs;
-use regex::bytes::{RegexSet, RegexSetBuilder};
+use regex_automata::hybrid::dfa::DFA;
+use regex_automata::nfa::thompson::{NFA, WhichCaptures};
+use regex_automata::util::syntax;
+use regex_automata::{Input, MatchKind, PatternSet};
 
 /// How many times a signal counts.
 const CAP: u32 = 4;
@@ -711,15 +714,69 @@ const fn place(lang: &str) -> usize {
     panic!("a signal's language isn't in ORDER")
 }
 
-/// The signals as one set, matched on bytes with ASCII classes (`\w`, `\b`, `\s`): Unicode's
-/// make the lazy DFA give up on a set this size, and a line's signals are ASCII anyway.
-static SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSetBuilder::new(REGEXES.iter())
-        .unicode(false)
-        .dfa_size_limit(32 << 20)
-        .build()
-        .unwrap()
+/// How many signals an automaton holds. All of them in one `RegexSet` left 4 MiB of heap behind
+/// (PRN-021): it parses every regex before it compiles any, and compiles each backward too, which
+/// tells where a match starts and no set asks. A few at a time peak at an eighth of that. Their
+/// lazy DFAs also have fewer states to build on a sample this short, so they match in a third of the time.
+const GROUP: usize = 12;
+
+/// The signals, [`GROUP`] an automaton, compiled once a run.
+static GROUPS: LazyLock<Vec<NFA>> = LazyLock::new(|| {
+    let list: Vec<&str> = REGEXES.iter().collect();
+    list.chunks(GROUP).map(compile).collect()
 });
+
+/// `regexes` as one automaton, matched on bytes with ASCII classes (`\w`, `\b`, `\s`): Unicode's
+/// take a lazy DFA many times the states, and a line's signals are ASCII anyway.
+fn compile(regexes: &[&str]) -> NFA {
+    let config = NFA::config()
+        .utf8(false)
+        .which_captures(WhichCaptures::None);
+    NFA::compiler()
+        .syntax(syntax::Config::new().unicode(false).utf8(false))
+        .configure(config)
+        .build_many(regexes)
+        .expect("the signals are regexes")
+}
+
+/// Tell `hit` each regex of `nfa` that matches in each of `lines`, by their places. The lazy DFA is
+/// this call's alone: a text is sniffed once.
+fn matches(nfa: &NFA, lines: &[&str], mut hit: impl FnMut(usize, usize)) {
+    let dfa = DFA::builder()
+        .configure(DFA::config().match_kind(MatchKind::All))
+        .build_from_nfa(nfa.clone())
+        .expect("a group's states fit the cache");
+    let mut cache = dfa.create_cache();
+    let mut found = PatternSet::new(nfa.pattern_len());
+    for (at, line) in lines.iter().enumerate() {
+        found.clear();
+        dfa.try_which_overlapping_matches(&mut cache, &Input::new(cut(line)), &mut found)
+            .expect("no byte stops the search, and a full cache starts over");
+        for i in found.iter() {
+            hit(at, i.as_usize());
+        }
+    }
+}
+
+/// The signals a line matched, a bit each.
+type Matched = [u64; SIGNALS.len().div_ceil(64)];
+
+/// What each of `lines` matched.
+fn matched(lines: &[&str]) -> Vec<Matched> {
+    let mut matched = vec![Matched::default(); lines.len()];
+    for (group, nfa) in GROUPS.iter().enumerate() {
+        matches(nfa, lines, |line, i| {
+            let i = group * GROUP + i;
+            matched[line][i / 64] |= 1 << (i % 64);
+        });
+    }
+    matched
+}
+
+/// The signals in `m`, in the table's order.
+fn signals_in(m: &Matched) -> impl Iterator<Item = usize> {
+    (0..SIGNALS.len()).filter(|i| m[i / 64] >> (i % 64) & 1 == 1)
+}
 
 /// The candidate `lines` show most, or `None` when none reaches [`MIN_SCORE`].
 pub(super) fn best(lines: &[&str]) -> Option<&'static str> {
@@ -737,16 +794,9 @@ pub(super) fn best(lines: &[&str]) -> Option<&'static str> {
 pub(super) fn is_nginx(lines: &[&str]) -> bool {
     const AT: usize = place(NGINX);
     let signals = || (0..SIGNALS.len()).filter(|&i| WEIGHTS[i][AT] > 0);
-    let set = RegexSetBuilder::new(signals().map(|i| &REGEXES[i]))
-        .unicode(false)
-        .build()
-        .unwrap();
+    let regexes: Vec<&str> = signals().map(|i| &REGEXES[i]).collect();
     let mut counts = [0u32; SIGNALS.len()];
-    for line in lines {
-        for i in set.matches(cut(line).as_bytes()) {
-            counts[i] += 1;
-        }
-    }
+    matches(&compile(&regexes), lines, |_, i| counts[i] += 1);
     let score = |(i, n): (usize, &u32)| u32::from(WEIGHTS[i][AT]) * (*n).min(CAP);
     signals().zip(&counts).map(score).sum::<u32>() >= MIN_SCORE
 }
@@ -757,10 +807,7 @@ pub(super) fn scores(
     lines: &[&str],
     mut hit: impl FnMut(&'static str, &str),
 ) -> Vec<(&'static str, u32)> {
-    let matched: Vec<_> = lines
-        .iter()
-        .map(|l| SET.matches(cut(l).as_bytes()))
-        .collect();
+    let matched = matched(lines);
     const MD_AT: usize = place(MD);
     const NIX_AT: usize = place(NIX);
     let only = |i: usize, lang: usize| {
@@ -771,7 +818,7 @@ pub(super) fn scores(
     // Nix alone (only then: a Python line can end `= ''` too)
     let nix = matched
         .iter()
-        .any(|m| m.iter().any(|i| WEIGHTS[i][NIX_AT] >= 3));
+        .any(|m| signals_in(m).any(|i| WEIGHTS[i][NIX_AT] >= 3));
     let mut counts = [0u32; SIGNALS.len()];
     let (mut fenced, mut nix_string) = (false, false);
     for (line, m) in lines.iter().zip(&matched) {
@@ -780,7 +827,7 @@ pub(super) fn scores(
         if nix_string && trimmed.starts_with("''") && !trimmed.starts_with("'''") {
             nix_string = false;
         }
-        for i in m {
+        for i in signals_in(m) {
             let counted = if fenced {
                 only(i, MD_AT)
             } else if nix_string {
@@ -825,6 +872,38 @@ fn cut(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The groups' matches are one set's of all the signals.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn groups_match_as_one_set() {
+        let set = regex::bytes::RegexSetBuilder::new(REGEX_LIST)
+            .unicode(false)
+            .dfa_size_limit(32 << 20)
+            .build()
+            .unwrap();
+        let texts = [
+            include_str!("signals.rs"),
+            include_str!("../sniff.rs"),
+            include_str!("../../README.md"),
+        ];
+        let mut signals = 0;
+        for text in texts {
+            let lines: Vec<&str> = text.lines().collect();
+            let mut want = Vec::new();
+            for line in &lines {
+                let matched = set.matches(cut(line).as_bytes());
+                want.extend(matched.iter().map(|i| (REGEX_LIST[i], cut(line))));
+            }
+            let mut got = Vec::new();
+            for (line, m) in lines.iter().zip(&matched(&lines)) {
+                got.extend(signals_in(m).map(|i| (REGEX_LIST[i], cut(line))));
+            }
+            assert!(got == want);
+            signals += got.len();
+        }
+        assert!(signals > 1000, "{signals}");
+    }
 
     #[test]
     fn every_candidate_is_ordered_and_named() {

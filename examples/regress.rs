@@ -124,6 +124,22 @@ impl Bench {
         &mut self,
         name: &str,
         on: &mut S,
+        ready: impl FnMut(&mut S),
+        run: impl FnMut(&mut S),
+    ) {
+        self.rounds(ROUNDS, name, on, ready, run);
+    }
+
+    /// Run `run`, what a process does once and keeps, as the cell `name`: before any cell that needs it.
+    fn first(&mut self, name: &str, mut run: impl FnMut()) {
+        self.rounds(1, name, &mut (), |()| (), |()| run());
+    }
+
+    fn rounds<S>(
+        &mut self,
+        rounds: usize,
+        name: &str,
+        on: &mut S,
         mut ready: impl FnMut(&mut S),
         mut run: impl FnMut(&mut S),
     ) {
@@ -131,7 +147,7 @@ impl Bench {
             return;
         }
         let mut best: Option<Cost> = None;
-        for _ in 0..ROUNDS {
+        for _ in 0..rounds {
             ready(on);
             let live = LIVE.load(Relaxed);
             PEAK.store(live, Relaxed);
@@ -357,6 +373,16 @@ fn records(n: u32) -> Vec<u8> {
         out.extend(b"\x62ok\xf5");
     }
     out
+}
+
+/// Piped code told by its lines, whose signals compile once a run (PRN-021): the first cell, as any
+/// sniff before it would have compiled them.
+fn sniffs(b: &mut Bench) {
+    let text = code(40);
+    b.first("piped code, 8 KB: its type", || {
+        let filetype = FileType::of(Path::new("-"), &text);
+        assert_eq!(filetype, FileType::Text { lang: Some("Rust") });
+    });
 }
 
 fn notes(b: &mut Bench) {
@@ -856,8 +882,12 @@ fn prints(b: &mut Bench) {
             return;
         }
         let text = text();
+        // as `print::stream::start` cuts them
         let limits = print::stream::Limits {
-            piece: 128 << 10,
+            piece: match filetype {
+                FileType::ANSI => 64 << 10,
+                _ => 128 << 10,
+            },
             lines: 1024,
         };
         b.cell(
@@ -1025,7 +1055,7 @@ fn main() -> ExitCode {
         cells: Vec::new(),
     };
     for group in [
-        notes, hub, diagrams, diffs, sources, logs, json, man_pages, views,
+        sniffs, notes, hub, diagrams, diffs, sources, logs, json, man_pages, views,
     ] {
         group(&mut b);
     }
