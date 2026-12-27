@@ -10,7 +10,9 @@
 # viewer's cores sleep between keys as they do under a person's hands.
 # B2_PROFILE (on by default) holds every lane core ready for the run (b2-bench-profile: EPP performance, no idle
 # state deeper than C1, the clock floor at the top; ada-optimization experiment 28, BEN-04) and writes the profile's
-# id (or off) to OUT/profile.txt: cells made under different profiles don't mix. ADA is copied into OUT and run from there.
+# id (or off) to OUT/profile.txt: cells made under different profiles don't mix. OUT/cpu.txt says how the lanes count a
+# viewer's CPU ("process", its CPU clock; none before BEN-028, its live threads alone): those don't mix either. ADA is
+# copied into OUT and run from there.
 S=${B2_ROOT:-${0:A:h}/root}; OUT=${${1:?usage: full.zsh OUT}:A}   # absolute: the lane specs run ADA from the corpus
 H=${0:A:h}; B2=$H/target/release/b2
 L=(0,2,4,6 8,10,12,14)   # as lanes.py: CCD0's two lanes
@@ -47,6 +49,7 @@ print "ada $(sha256sum < $ADA | cut -c1-16) ($(git -C $H rev-parse --short HEAD)
 # lanes.py writes them beside itself; by name, since older layouts' lane2.json and lane3.json may still be there
 python3 -I $H/lanes.py > $OUT/lanes.txt && cp $H/{lane0,lane1,lane-xl,lane-ready,lane-typed}.json $OUT/
 print ccd0 > $OUT/layout.txt
+print process > $OUT/cpu.txt
 mark "b2 start"
 pids=()
 for i in 0 1; do

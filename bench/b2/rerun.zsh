@@ -18,15 +18,16 @@
 # them: every round's `ready` starts, then every round's typed keys, with only DRV held ready.
 # abcmp.py takes each cell's A/B from the rounds' paired ratios, balanced over the sides. With B2_PROFILE=off they take
 # turns on the lanes instead (ABBA). A REF of another layout (OUT/layout.txt: "ccd0", or none for the four lanes over
-# both CCDs before) is refused, as one of another profile, unless B2_AB_ONLY.
+# both CCDs before) is refused, as one of another profile, unless B2_AB_ONLY. So is a REF whose lanes counted CPU another
+# way (OUT/cpu.txt: "process", the viewer's CPU clock, or none for its live threads alone, before BEN-028).
 # Records made under different profiles don't mix: OUT/profile.txt holds the profile's id ("on" before BEN-04's clock
 # floor, "on+clock" since; off without it), and a REF made another way is refused (a REF without the file is from
 # before the profile: off). Elsewhere both run in one hyperfine call. The reference ada ("adaref") stays out of the merge: its new/old
 # against REF is the machine's drift, and ada's against it the A/B. Writes OUT/compare.md (abcmp.py),
 # OUT/doctables.md (the vault notes' tables from the merged records) and OUT/run.log (times, Tctl and clocks).
 # B2_MERGE_ONLY=1 redoes only the merge, compare.md and doctables.md of an existing OUT. B2_AB_ONLY=1 runs the A/B
-# and writes compare.md, with no merge and no doctables.md, so it takes a REF made with or without the profile;
-# old/REF then compares across the two, which isn't drift.
+# and writes compare.md, with no merge and no doctables.md, so it takes a REF made with or without the profile, or
+# with CPU counted the old way; old/REF then compares across the two, which isn't drift.
 # B2_AB_PAR=1, with B2_AB_ONLY and the profile, runs the lanes' rounds two at a time (2026-10-31): the lanes mostly
 # wait out their quiet windows (load ~0.1), so each even round runs beside the odd one before it, on the same lanes'
 # SMT siblings (1,3,5,7 and 9,11,13,15, held ready too; the XL jobs still one at a time). Each build then has a job on every core at once, so contention lands on
@@ -61,6 +62,9 @@ print $PROFILE_ID > $OUT/profile.txt
 REF_LAYOUT=$(cat $REF/layout.txt 2>/dev/null || print 4lanes)
 [[ $REF_LAYOUT == ccd0 || -n ${B2_AB_ONLY:-} ]] || { echo "rerun: REF ran on another lane layout ($REF_LAYOUT; full.zsh runs CCD0's two lanes since BEN-002): run a full run, or B2_AB_ONLY=1" >&2; exit 1 }
 print ccd0 > $OUT/layout.txt
+REF_CPU=$(cat $REF/cpu.txt 2>/dev/null || print threads)
+[[ $REF_CPU == process || -n ${B2_AB_ONLY:-} ]] || { echo "rerun: REF's lanes counted the CPU of live threads alone (no cpu.txt; the process's clock since BEN-028): run a full run, or B2_AB_ONLY=1" >&2; exit 1 }
+print process > $OUT/cpu.txt
 cp ${ADA:?set ADA} $OUT/ada; cp ${ADA_REF:?set ADA_REF} $OUT/ada-ref
 export ADA=$OUT/ada ADA_REF=$OUT/ada-ref
 # both copies read back from disk, as full.zsh has every viewer's (BEN-001); B2_DROP_CACHES=off skips it

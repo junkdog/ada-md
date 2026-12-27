@@ -123,7 +123,7 @@ pub struct Session {
     pub t0: f64,
     pub chunks: Vec<Chunk>,
     pub marks: Vec<(f64, String)>,
-    /// The viewer's CPU ms (all live threads) when each mark was taken.
+    /// The viewer's CPU ms (`cpu_ms`) when each mark was taken.
     pub mark_cpu: Vec<Option<f64>>,
     pub eof: bool,
     /// An emulator kept current between actions, to know when to go on.
@@ -295,7 +295,7 @@ impl Session {
         t
     }
 
-    /// Writes input without a mark: in a flood, a mark's /proc reads would cost more than the key.
+    /// Writes input without a mark: a flood's keys, thousands a second, need no record each.
     pub fn write(&self, data: &[u8]) -> io::Result<()> {
         (&self.master).write_all(data)
     }
@@ -318,20 +318,24 @@ impl Session {
         self.mark_inner(label.into())
     }
 
-    /// CPU ms of the viewer's live threads, from schedstat (ns).
+    /// CPU ms of the viewer's process, from its CPU clock: the threads that have ended too, which their
+    /// `/proc/PID/task` entries take with them (BEN-028).
     pub fn cpu_ms(&self) -> io::Result<f64> {
-        let mut ns = 0u64;
-        for e in fs::read_dir(format!("/proc/{}/task", self.pid))? {
-            let p = e?.path().join("schedstat");
-            if let Ok(s) = fs::read_to_string(p) {
-                ns += s
-                    .split_whitespace()
-                    .next()
-                    .and_then(|x| x.parse::<u64>().ok())
-                    .unwrap_or(0);
-            }
+        let mut clock = 0;
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: writes only to `clock`
+        let err = unsafe { libc::clock_getcpuclockid(self.pid, &mut clock) };
+        if err != 0 {
+            return Err(io::Error::from_raw_os_error(err));
         }
-        Ok(ns as f64 / 1e6)
+        // SAFETY: writes only to `t`
+        if unsafe { libc::clock_gettime(clock, &mut t) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6)
     }
 
     pub fn ctxsw(&self) -> io::Result<u64> {

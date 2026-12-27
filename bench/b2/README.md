@@ -208,6 +208,13 @@ id to `profile.txt` (`on` before BEN-004, `on+clock` since, or `off`): records m
 mix, and `rerun.zsh` refuses a REF made another way (no `profile.txt`: off). An installed helper older than this
 directory's writes no id, and the scripts stop: reinstall it.
 
+### A viewer's CPU
+
+The lanes read it from the viewer's CPU clock (`clock_getcpuclockid`), so a thread that has ended is in it. Before
+BEN-028 (2026-12-27) it was the sum over the live threads, and a viewer that works on one-shot threads read low. `full.zsh`
+and `rerun.zsh` write `cpu.txt` (`process`); a record set without it is from before, its CPU cells don't compare with
+later ones, and `rerun.zsh` refuses it as REF unless `B2_AB_ONLY`. `b2 flood` still reads each thread by itself.
+
 ### ada-only rerun
 
 ```zsh
@@ -232,7 +239,7 @@ the merge, since the other viewers' cells no longer compare with ada's new ones:
 file's page-cache state), and without the profile the interactive cells too (two busy lanes against a full run's
 four: idle clocks). `B2_MERGE_ONLY=1` redoes only the merge, `compare.md` and `doctables.md`. `B2_AB_ONLY=1` runs
 the A/B and writes `compare.md` with no merge and no `doctables.md`, so it takes a REF made with or without the
-profile; old/REF then compares across the two and isn't drift.
+profile, or with CPU counted the old way; old/REF then compares across the two and isn't drift.
 
 ### Flood: scrolling at full speed
 
