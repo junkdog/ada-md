@@ -1513,8 +1513,7 @@ rg -n . | fzf -d : --preview-window '+{2}-/2' \
     <code>xattr -d com.apple.quarantine ada</code> first. Or build it from
     <a href="https://crates.io/crates/ada-md">crates.io</a>:</p>
   <pre><code>cargo install --locked ada-md</code></pre>
-  <p>or the latest from git: <code>cargo install --locked --git https://github.com/junkdog/ada-md ada-md</code>.
-    The archives hold <code>ada-hex</code> too, which shows binary files; with cargo, it's
+  <p>The archives hold <code>ada-hex</code> too, which shows binary files; with cargo, it's
     <code>cargo install --locked ada-hex</code>.</p>
   <p>The release binaries are linked with the code a typical run needs first, so a run takes up to about 1 MiB less
     memory on Linux, and less than half that on macOS. That takes two links, which <code>cargo install</code> can't
@@ -1539,7 +1538,7 @@ ada plot.png
 <span class="c"># as an fzf preview</span>
 fzf --preview 'ada --print {}'</code></pre>
   <p>Press <kbd>?</kbd> in ada for the keys. The
-    <a href="https://github.com/junkdog/ada-md#readme">README</a> has every key and option.</p>
+    <a href="https://github.com/junkdog/ada-md/blob/main/REFERENCE.md">reference</a> has every key and option.</p>
 </section>
 
 </main>
