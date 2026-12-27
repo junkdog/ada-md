@@ -371,7 +371,17 @@ pub fn run_style(rule: Rule, rules: &[(Str, Style)], palette: &[Style]) -> Optio
 /// ([`CodeBlock::colors`]).
 pub const ANSI: &str = "ANSI";
 
-pub use ansi::{OwnColors, keeps_own_colors, shown as ansi_shown};
+pub use ansi::{AnsiPen, OwnColors, keeps_own_colors, shown as ansi_shown};
+
+/// The highlighting, keyed `key`, of `colored`, a piece of whole lines of a longer text in its own
+/// colors, whose first line starts with `pen` (PRN-014): [`highlight`]'s for those lines of the whole
+/// text, but with a palette of their own.
+pub fn ansi_piece(key: u64, colored: &str, pen: AnsiPen, theme: &SyntaxTheme) -> CodeSpans {
+    let engine = Engine::Ansi(Box::new(ansi::Ansi::from(pen)));
+    let mut h = Highlighter::resume(key, None, engine, colored, theme);
+    while h.step(usize::MAX) {}
+    h.finish()
+}
 
 /// The background a diff's changed line is drawn on, under its language's colors (X-174), and
 /// the stronger one under the words it changed (FEAT-023). Both are a line's first runs, in rules no
@@ -1423,7 +1433,8 @@ impl<'a> Carrier<'a> {
     pub fn highlight(&mut self, key: u64, text: &str, ahead: &[&str]) -> CodeSpans {
         let expand = block_needs_expanding(text);
         let mut lines = std::mem::take(&mut self.lines);
-        if let Some(text) = Lines::new(text).0 {
+        // a blank line alone is one: a man page's piece may show no more (PRN-014)
+        if let Some(text) = Lines::more(text).0 {
             match &mut self.carried {
                 Some(Carried::Parse(rules, state, spans)) => {
                     rules.lines_resolving(

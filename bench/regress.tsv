@@ -2,7 +2,7 @@
 # Written by `cargo regress --save`.
 # on rustc 1.100.0 (0ef1bc386 2026-11-09), AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S
 JSON, 2 MB: a line down	820772	312
-JSON, 2 MB: a page down	1377468	312
+JSON, 2 MB: a page down	1418736	312
 JSON, 2 MB: open	9324663	379418
 code, 300 KB: highlight	14891488	292870
 code, 300 KB: o	19877287	176348
@@ -15,14 +15,14 @@ diff, 1.5 MB: 20 more, their links	849233	6150
 diff, 1.5 MB: a filter in o	18490876	442098
 diff, 1.5 MB: a line down	352121	312
 diff, 1.5 MB: a move in o	5343798	442092
-diff, 1.5 MB: a page down	555321	928
+diff, 1.5 MB: a page down	574655	944
 diff, 1.5 MB: n	465302	312
 diff, 1.5 MB: open	116996583	4333239
 diff, 1.5 MB: the end, first	39003297	23556
 hub, 15,000 links: Tab	426043	30000
 hub, 15,000 links: a line, one focused	138311	312
 log, 2 MB: a line down	410213	312
-log, 2 MB: a page down	917256	312
+log, 2 MB: a page down	946950	312
 log, 2 MB: o	422029	318
 log, 2 MB: open	9978385	363029
 log, 2 MB: search	11887634	345800
@@ -30,7 +30,7 @@ log, 2 MB: the end	809169	312
 man page, struck over, 300 KB: o	1915025	93792
 man page, struck over, 300 KB: open	21876005	437839
 note, 1 MB: a move in o	1484931	80320
-note, 1 MB: a page	515549	504
+note, 1 MB: a page	542659	504
 note, 1 MB: l	5580420	105300
 note, 1 MB: open	67942657	7923528
 note, 1 MB: reload	10767568	199431
@@ -40,6 +40,7 @@ note, 12 KB: back and forward	797860	2882
 note, 12 KB: open	1406518	264040
 note, 12 KB: whether it's a view	1507	0
 print: a diff, 300 KB	72348051	-
+print: a man page, 300 KB, streamed	24845578	-
 print: a man page, struck over, 300 KB	32754757	-
 print: a note, 1 MB	89199042	-
 print: a note, 1 MB, a preview	17850099	-
@@ -48,6 +49,7 @@ print: a note, 1 MB, a preview at line 2,000, matches	49391713	-
 print: a note, 12 KB	1191674	-
 print: code, 300 KB	52433831	-
 print: colored text, 300 KB	38610615	-
+print: colored text, 300 KB, streamed	38320069	-
 view of 4,000 records: Tab	1643213	144004
 view of 4,000 records: a line, one focused	401382	312
 view of 4,000 records: a move in o	19142933	2097470

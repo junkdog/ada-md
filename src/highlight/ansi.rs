@@ -120,6 +120,46 @@ impl std::hash::Hasher for StyleHasher {
     }
 }
 
+/// The pen between two lines of text in its own colors: what the sequences before it set, which a
+/// piece of a longer text starts with (PRN-014).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AnsiPen(Style);
+
+impl AnsiPen {
+    /// The pen after `text`, whole lines that start with this one. An `ESC` starts a sequence wherever
+    /// it is, in another one too, so the text is read back from its end to the last sequence that
+    /// resets the pen, and on from there: most text ends in one, and hardly any of it is read.
+    #[must_use]
+    pub fn after(self, text: &str) -> Self {
+        let b = text.as_bytes();
+        let from = memchr::memrchr_iter(0x1b, b)
+            .find(|&i| sgr_at(&b[i..]).is_some_and(resets))
+            .unwrap_or(0);
+        let mut pen = self.0;
+        for i in memchr::memchr_iter(0x1b, &b[from..]) {
+            if let Some(params) = sgr_at(&b[from + i..]) {
+                sgr(params, &mut pen);
+            }
+        }
+        AnsiPen(pen)
+    }
+}
+
+/// The parameters of the SGR sequence `b`, which starts with an `ESC`, starts with, if it does: as
+/// [`Strip`] reads one.
+fn sgr_at(b: &[u8]) -> Option<&[u8]> {
+    let params = b.strip_prefix(b"\x1b[")?;
+    let end = params.iter().position(|c| !matches!(c, 0x20..=0x3f))?;
+    (params[end] == b'm').then(|| &params[..end])
+}
+
+/// Whether an SGR sequence's parameters are read ([`sgr`]) and start with a reset, so that the pen
+/// after them is the same whatever it was.
+fn resets(params: &[u8]) -> bool {
+    matches!(params, b"" | b"0")
+        || params.starts_with(b"0;") && params.iter().all(|c| matches!(c, b'0'..=b'9' | b';'))
+}
+
 /// Reads a block's lines' SGR sequences into runs, carrying the pen from line to line.
 #[derive(Debug, Default)]
 pub(super) struct Ansi {
@@ -133,6 +173,14 @@ pub(super) struct Ansi {
 }
 
 impl Ansi {
+    /// Reads lines whose first starts with `pen`.
+    pub(super) fn from(pen: AnsiPen) -> Self {
+        Self {
+            pen: pen.0,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn palette(&self) -> &[Style] {
         &self.palette
     }
@@ -230,11 +278,16 @@ impl Ansi {
 
 /// The text `colored`, a document's in its own colors, shows (PGR-007): each line as a terminal
 /// shows it (`Shown`), its escapes gone; the same lines as `colored`'s, but for a last line of
-/// escapes alone, which shows as none (`lines_of`).
+/// escapes alone, which shows as none (`lines_of`). Borrowed only when it is all of `colored`, as
+/// [`crate::filetype::FileType::shown_text`]'s callers take it.
 pub fn shown(colored: &str) -> Cow<'_, str> {
+    let all = colored.len();
     let colored = lines_of(colored);
     if memchr::memchr3(0x1b, b'\r', 0x08, colored.as_bytes()).is_none() {
-        return Cow::Borrowed(colored);
+        return match colored.len() == all {
+            true => Cow::Borrowed(colored),
+            false => Cow::Owned(colored.to_owned()),
+        };
     }
     // whether a line may write over itself: when it has a backspace, text after a `\r`, or an
     // erase after one
@@ -444,6 +497,8 @@ impl Shown {
                         }
                     }
                     (b'K', false) if !cr && param(p, 0) == 0 => self.fill = pen.bg,
+                    // no erase there is
+                    (b'K', false) if param(p, 0) > 2 => {}
                     (b'K' | b'C' | b'D' | b'G' | b'`' | b'a', false) => return false,
                     _ => {}
                 }
@@ -1110,6 +1165,44 @@ mod tests {
         );
     }
 
+    /// PRN-014: the pen after a text, read back from its end, is the one its lines leave.
+    #[test]
+    fn the_pen_after_a_text_is_its_last_lines() {
+        let parts = [
+            "a",
+            "\n",
+            "\x1b[31m",
+            "\x1b[1m",
+            "\x1b[m",
+            "\x1b[0m",
+            "\x1b[0;44m",
+            "\x1b[0;4:3m",
+            "\x1b[0;!m",
+            "\x1b[0",
+            "\x1b[?0m",
+            "\x1b[;3m",
+            "\x1b]8;;x",
+            "\x1b\\",
+            "\r",
+            "\x1b[2D",
+            "0m",
+        ];
+        // Miri takes minutes for them all
+        let step = if cfg!(miri) { 97 } else { 1 };
+        let n = parts.len();
+        for i in (0..n * n * n).step_by(step) {
+            let text = [parts[i / n / n], parts[i / n % n], parts[i % n]].concat();
+            for start in ["", "\x1b[7;35m"] {
+                let start = AnsiPen::default().after(start);
+                let (mut line, mut pen) = (Shown::default(), start.0);
+                for l in text.split('\n') {
+                    line.read(l, &mut pen, true);
+                }
+                assert_eq!(start.after(&text), AnsiPen(pen), "{text:?}");
+            }
+        }
+    }
+
     #[test]
     fn colors_of_every_form() {
         let mut pen = Style::new();
@@ -1371,6 +1464,8 @@ mod tests {
             let spans = super::super::highlight(1, super::super::ANSI, text, &st);
             assert_eq!(spans.line_count(), lines, "{text:?}");
             let shown = super::shown(text);
+            // what is borrowed is taken for all of the text (a man page showed its last escapes)
+            assert!(matches!(shown, Cow::Owned(_)) || shown == text, "{text:?}");
             assert_eq!(
                 crate::doc::code_lines(&shown).count() as u32,
                 lines,

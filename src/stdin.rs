@@ -191,7 +191,8 @@ impl<R: Read> Read for Utf16<R> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Strip {
     at: At,
-    /// The last byte read in a sequence: a CSI's last parameter byte, at its final one.
+    /// The last byte read in a sequence: a CSI's last parameter byte, at its final one, or its
+    /// first `;`, before which its first parameter may be any.
     last: u8,
     moved: bool,
     erased: bool,
@@ -243,7 +244,9 @@ impl Strip {
             if was == At::Csi && next != At::Csi {
                 self.note(b);
             }
-            self.last = b;
+            if was != At::Csi || self.last != b';' {
+                self.last = b;
+            }
             self.at = next;
             if keep {
                 buf[w] = b;
@@ -255,13 +258,13 @@ impl Strip {
     }
 
     /// A CSI sequence's final byte `b`: a move along the line (`C`, `D`, `G`, `` ` ``, `a`), an
-    /// erase (`K`), of the line's start or all of it (`1`, `2`) a move too.
+    /// erase (`K`), of the line's start or all of it (`1`, `2`, or either and a `;`) a move too.
     fn note(&mut self, b: u8) {
         match b {
             b'C' | b'D' | b'G' | b'`' | b'a' => self.moved = true,
             b'K' => {
                 self.erased = true;
-                self.moved |= matches!(self.last, b'1' | b'2');
+                self.moved |= matches!(self.last, b'1' | b'2' | b';');
             }
             _ => {}
         }

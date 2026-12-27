@@ -12,7 +12,11 @@
 //! it leave it, without lexing them (HL-026, [`DiffPieces`]).
 //! Any other ada-parse language's state the reader carries by highlighting each piece itself,
 //! in order, before handing it on (PRN-003): one thread lexes, the rest lay out and paint.
+//! Text in its own colors is read on the threads that paint it, the reader finding the pen each piece
+//! starts with; a piped man page is a carried language, once its struck characters are read (PRN-014,
+//! `Shows`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -28,7 +32,7 @@ use crate::app;
 use crate::doc::{self, BlockKind};
 use crate::filetype::{self, FileType};
 use crate::highlight::{
-    self, Carrier, CodeSpans, DiffPiece, DiffPieces, Highlights, Lexer, SyntaxTheme,
+    self, AnsiPen, Carrier, CodeSpans, DiffPiece, DiffPieces, Highlights, Lexer, SyntaxTheme,
 };
 use crate::layout::{self, Layout, LayoutParams, LineNumbers};
 use crate::stdin::{Strip, Stripped};
@@ -87,14 +91,54 @@ pub struct Stream {
     first: Vec<u8>,
     rest: Box<dyn Read + Send>,
     lang: Option<&'static str>,
+    shows: Shows,
     /// The file's line count, which sets the width of line numbers; 0 without them.
     lines: u32,
     limits: Limits,
 }
 
+/// How a stream's text shows (PRN-014): the piece-by-piece half of [`FileType::shown_text`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shows {
+    /// As it's read, its escapes gone by then.
+    AsRead,
+    /// In its own colors (FEAT-022): a piece keeps its escapes until it's painted. A `piped` one's
+    /// control strings may end in a lone `0x9C` byte ([`crate::stdin::text`]).
+    Colored { piped: bool },
+    /// Without its characters struck over: a piped man page (X-188).
+    Struck,
+}
+
+impl Shows {
+    /// `bytes`, whole lines of the input, as text.
+    fn text(self, bytes: &[u8]) -> Text {
+        let text = match utf8::str(bytes) {
+            Some(text) => Cow::Borrowed(text),
+            None if matches!(self, Shows::Struck | Shows::Colored { piped: true }) => {
+                crate::stdin::text(bytes.to_vec()).into()
+            }
+            None => String::from_utf8_lossy(bytes),
+        };
+        match (self, text) {
+            (Shows::Struck, text) => highlight::ansi_shown(&text).into_owned().into(),
+            (_, Cow::Borrowed(text)) => text.into(),
+            (_, Cow::Owned(text)) => text.into(),
+        }
+    }
+
+    /// What `text`, as [`Shows::text`] has it, shows once it's painted.
+    fn shown(self, text: &str) -> Cow<'_, str> {
+        match self {
+            Shows::Colored { .. } => highlight::ansi_shown(text),
+            Shows::AsRead | Shows::Struck => text.into(),
+        }
+    }
+}
+
 /// Read the start of `path` (`-` for stdin) and tell whether it streams: a text file, or code
 /// in a language ada lexes itself, of 1 MiB (`FIRST`) or more, shown as `forced` or as what it
-/// holds. With line numbers (`numbered`) the lines are counted first, which stdin can't do.
+/// holds. With line numbers (`numbered`) the lines are counted first, which stdin can't do, nor text
+/// in its own colors, whose last line may show as none.
 pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
     let stdin = path == Path::new("-");
     if stdin && numbered {
@@ -142,17 +186,18 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
     // the whole print's type: sniffing looks only at the first few KB and the first line
     let sniffed = || FileType::of(path, &String::from_utf8_lossy(&first[mark..]));
     let filetype = forced.unwrap_or_else(sniffed);
-    // text in its own colors prints whole, its pen carried from line to line (FEAT-022)
     let FileType::Text { lang } = filetype else {
         return whole(first);
     };
-    // so does a man page (X-188): its characters struck over each other go as a whole page's do
-    if filetype == FileType::ANSI || stdin && filetype == FileType::MANPAGE {
-        return whole(first);
-    }
+    let shows = match filetype {
+        FileType::ANSI if numbered => return whole(first),
+        FileType::ANSI => Shows::Colored { piped: stdin },
+        FileType::MANPAGE if stdin => Shows::Struck,
+        _ => Shows::AsRead,
+    };
     first.drain(..mark);
     // any other piped text without its escapes, wherever the reads cut them
-    if stdin {
+    if stdin && shows == Shows::AsRead {
         let mut strip = Strip::default();
         let kept = strip.bytes(&mut first);
         first.truncate(kept);
@@ -170,6 +215,7 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
         first,
         rest,
         lang,
+        shows,
         lines,
         limits: Limits::DEFAULT,
     })
@@ -179,7 +225,8 @@ pub fn start(path: &Path, forced: Option<FileType>, numbered: bool) -> Start {
 /// bytes of it read before the rest, and line numbers counted as the whole print counts them. The fuzzer's way in (F-07): it checks the
 /// output against [`super::render`] of the whole file. `lang` must be one a lexer highlights
 /// (`None`, `"log"`, `"JSON"`, or any other ada-parse language, as `"Diff"` or `"bash"`, or
-/// `git blame`'s, as `"Git Blame (Rust)"`).
+/// `git blame`'s, as `"Git Blame (Rust)"`). Text in its own colors ([`FileType::ANSI`]) and a man page
+/// ([`FileType::MANPAGE`]) print as piped ones, which have no line numbers.
 #[doc(hidden)]
 pub fn write_bytes(
     bytes: &[u8],
@@ -195,6 +242,11 @@ pub fn write_bytes(
         first: bytes[..first].to_vec(),
         rest: Box::new(io::Cursor::new(bytes[first..].to_vec())),
         lang,
+        shows: match (FileType::Text { lang }) {
+            FileType::ANSI => Shows::Colored { piped: true },
+            FileType::MANPAGE => Shows::Struck,
+            _ => Shows::AsRead,
+        },
         lines: count_lines(bytes)?,
         limits: Limits {
             piece: limits.piece.max(1),
@@ -298,6 +350,9 @@ pub(super) struct Piece {
     pub(super) spans: Option<CodeSpans>,
     /// How a diff's piece is highlighted, on the thread that paints it.
     pub(super) diff: Option<DiffPiece>,
+    /// The pen its first line starts with, when `text` still has the escapes of text in its own
+    /// colors: the thread that paints it reads them.
+    pub(super) pen: Option<AnsiPen>,
 }
 
 /// What every piece is painted with.
@@ -313,7 +368,10 @@ pub(super) struct Paint<'a> {
 impl Paint<'_> {
     /// Paint a piece; `spare` is a layout no longer needed, and comes back for the next piece.
     pub(super) fn piece(&self, piece: Piece, spare: Layout) -> (Vec<u8>, Layout) {
-        let text = piece.text.clone();
+        let text = match piece.pen {
+            Some(_) => highlight::ansi_shown(&piece.text).into_owned().into(),
+            None => piece.text.clone(),
+        };
         let doc = doc::file::code_piece(text, self.lang, piece.first_line, piece.index as u64);
         let BlockKind::Code(code) = &doc.blocks[0].kind else {
             unreachable!("a piece is one code block");
@@ -324,7 +382,11 @@ impl Paint<'_> {
                 highlight::key(code).map(|key| diff.highlight(key, &code.text, &self.syntax))
             }
             (Lexer::Carry(_), None, None) => None,
-            (lexer, None, None) => lexer.highlight(code, &self.syntax, piece.state).0,
+            (lexer, None, None) => match piece.pen {
+                Some(pen) => highlight::key(code)
+                    .map(|key| highlight::ansi_piece(key, &piece.text, pen, &self.syntax)),
+                None => lexer.highlight(code, &self.syntax, piece.state).0,
+            },
         };
         let mut highlights = Highlights::default();
         if let Some(spans) = spans {
@@ -387,6 +449,7 @@ impl Stream {
             Stream {
                 first,
                 rest,
+                shows,
                 limits,
                 ..
             },
@@ -413,8 +476,8 @@ impl Stream {
                 }
                 _ => Carried::Nothing,
             };
-            let reader =
-                s.spawn(move || read_pieces(rest, first, limits, lexer, carry, &tokens, &jobs_tx));
+            let how = (limits, shows, lexer);
+            let reader = s.spawn(move || read_pieces(rest, first, how, carry, &tokens, &jobs_tx));
             for _ in 0..workers {
                 let (jobs, done_tx) = (&jobs, done_tx.clone());
                 s.spawn(move || {
@@ -495,8 +558,7 @@ enum Carried<'a> {
 fn read_pieces(
     mut input: impl Read,
     mut buf: Vec<u8>,
-    limits: Limits,
-    lexer: &Lexer,
+    (limits, shows, lexer): (Limits, Shows, &Lexer),
     mut carry: Carried,
     tokens: &Receiver<()>,
     jobs: &SyncSender<Piece>,
@@ -514,24 +576,24 @@ fn read_pieces(
         tokens.recv().is_ok() && jobs.send(piece).is_ok()
     };
     let (mut index, mut line, mut state) = (0, 1, ada_parse::State::default());
+    let mut pen = matches!(shows, Shows::Colored { .. }).then(AnsiPen::default);
     // a piece is a document of its own, its offsets `u32`s (PAR-001); under the cap, the last
     // empty line can still join it
     let mut piece = |text: &[u8]| {
         if text.len() as u64 >= app::MAX_DOC_BYTES {
             return Err(line_too_long());
         }
-        let text = match utf8::str(text) {
-            Some(text) => Text::from(text),
-            None => Text::from(String::from_utf8_lossy(text).into_owned()),
-        };
+        let text = shows.text(text);
         let p = Piece {
             index,
             first_line: line,
             state,
             spans: None,
             diff: None,
+            pen,
             text,
         };
+        pen = pen.map(|pen| pen.after(&p.text));
         index += 1;
         let newlines = memchr::memchr_iter(b'\n', p.text.as_bytes()).count();
         line = u32::try_from(newlines)
@@ -611,8 +673,12 @@ fn read_pieces(
             return Ok(());
         }
     }
+    // escapes after the last newline make no line (PGR-008)
+    if shows != Shows::AsRead && shows.shown(&shows.text(&buf)).is_empty() {
+        buf.clear();
+    }
     // what's left after the last cut: nothing, the last empty line, or the last piece
-    let last = match pending {
+    let mut last = match pending {
         Some(mut p) if buf.is_empty() || buf == b"\n" => {
             if !buf.is_empty() {
                 p.text = format!("{}\n", p.text).into();
@@ -625,10 +691,12 @@ fn read_pieces(
             }
             piece(&buf)?
         }
-        // the whole input a blank line, which the whole print has no row for: the fuzzer's only
-        None if buf == b"\n" => piece(b"")?,
         None => piece(&buf)?,
     };
+    // the whole input a blank line, which the whole print has no row for: the fuzzer's only
+    if last.index == 0 && shows.shown(&last.text) == "\n" {
+        last.text = Text::default();
+    }
     send(last, &[]);
     Ok(())
 }
@@ -729,6 +797,7 @@ mod tests {
             first: bytes[..split].to_vec(),
             rest: Box::new(Cursor::new(bytes[split..].to_vec())),
             lang,
+            shows: Shows::AsRead,
             lines,
             limits,
         };
@@ -872,6 +941,138 @@ mod tests {
         text.push_str("}\n");
         same(text.as_bytes(), Some("JSON"), 100, LineNumbers::Code);
         same(text.as_bytes(), Some("JSON"), 31, LineNumbers::Off);
+    }
+
+    /// Print `bytes`, piped, as `filetype` whole and a piece at a time, cut at each of `cuts` (bytes and
+    /// lines), and check that they agree.
+    fn same_piped(bytes: &[u8], filetype: FileType, cuts: &[(usize, usize)]) {
+        let theme = Theme::builtin();
+        let FileType::Text { lang } = filetype else {
+            panic!("{filetype:?}");
+        };
+        let text = crate::stdin::text(bytes.to_vec());
+        let doc = filetype.parse(Path::new("-"), &text, Default::default());
+        let params = LayoutParams {
+            bare: true,
+            ..params(40, LineNumbers::Off)
+        };
+        let whole = render(&doc, &theme, filetype.params(params), Options::default());
+        for &(piece, lines) in cuts {
+            let limits = Limits { piece, lines };
+            let mut out = Vec::new();
+            write_bytes(bytes, lang, 0, limits, &theme, params, &mut out).unwrap();
+            let out = String::from_utf8(out).unwrap();
+            assert!(
+                out == whole,
+                "{filetype:?}, {limits:?}, {text:?}: whole\n{whole:?}\nstreamed\n{out:?}"
+            );
+        }
+    }
+
+    /// Cuts at every line, and wider ones.
+    const EVERYWHERE: [(usize, usize); 4] = [(1, 1), (30, 9), (64, 2), (700, 9)];
+
+    /// PRN-014: the pen a piece starts with, whatever set it: lines before it that reset it or don't,
+    /// that move over themselves, erase, or fill their row.
+    #[test]
+    fn text_in_its_own_colors_streams() {
+        let lines = [
+            "\x1b[31mred\x1b[m plain",
+            "\x1b[1;32mopen, bold",
+            "still \x1b[4munderlined\x1b[24m",
+            "\x1b[48;5;17mon blue\x1b[K",
+            "",
+            "\x1b[K",
+            "10%\r\x1b[33m100%",
+            "a\tb\x1b[3D\x1b[7mc\x1b[27m",
+            "\x1b[0;38;2;1;2;3mrgb \x1b]8;;http://a\x1b[35m link\x1b\\",
+            "crlf\x1b[39m\r",
+            "a\t\x1b[1;0Kb\t",
+            "a\t\x1b[3K",
+            "\x1b[3",
+            "1m no sequence \x1b[?1m\x1b[0",
+            "\x1b[00mzeros",
+            "X\x08Xo\x08o _\x08u \x1b[95m",
+            "a line longer than the width it is wrapped at, in its color still",
+        ];
+        let text: String = (0..85)
+            .map(|i| lines[i * 7 % lines.len()].to_owned() + "\n")
+            .collect();
+        for ending in ["", "\n", "\n\n", "\x1b[m", "\n\x1b[m", "\x1b[m\n", "tail"] {
+            let text = format!("{text}{ending}");
+            // Miri takes minutes for them all
+            if cfg!(miri) && ending != "\n\x1b[m" {
+                continue;
+            }
+            same_piped(text.as_bytes(), FileType::ANSI, &EVERYWHERE);
+            same_piped(text.as_bytes(), FileType::MANPAGE, &EVERYWHERE);
+        }
+        // each beside every other: how a line reads may not hang on lines past a cut
+        for a in lines {
+            for b in lines.iter().filter(|_| !cfg!(miri)) {
+                same_piped(format!("{a}\n{b}").as_bytes(), FileType::ANSI, &[(1, 1)]);
+            }
+        }
+        // a control string that a lone 0x9C ends, and bytes that aren't UTF-8
+        let bytes = b"\x1b[31m\x1b]0;t\x9cshown\n\xff\xfe\n\x1b]0;t\x9cb\n".repeat(3);
+        same_piped(&bytes, FileType::ANSI, &EVERYWHERE);
+    }
+
+    /// Text that shows as nothing, or as blank lines, once its escapes are read.
+    #[test]
+    fn colored_blank_lines_print_as_the_whole_does() {
+        for text in [
+            "\x1b[m",
+            "\x1b[m\n",
+            "\x1b[m\n\x1b[m",
+            "\n\x1b[m",
+            "\x1b[m\n\n",
+            "\x1b[m\n\x1b[m\n",
+            "a\n\x1b[m\n",
+            "a\n\x1b[m",
+            "\x1b[41m\x1b[K\n\x1b[K",
+            "\r\t",
+        ] {
+            for filetype in [FileType::ANSI, FileType::MANPAGE] {
+                same_piped(text.as_bytes(), filetype, &EVERYWHERE);
+            }
+        }
+    }
+
+    /// PRN-014: a page's bold and underline, struck over, and its lexer's state past the cuts.
+    #[test]
+    fn a_man_page_streams() {
+        let bold = |s: &str| {
+            s.chars()
+                .fold(String::new(), |o, c| o + &format!("{c}\x08{c}"))
+        };
+        let mut text = String::from("ADA(1)      User Commands      ADA(1)\n\n");
+        for i in 0..12 {
+            let name = bold(["NAME", "SYNOPSIS", "OPTIONS"][i % 3]);
+            let flag = bold("--flag");
+            let _ = writeln!(
+                text,
+                "{name}\n       ada {flag} _\x08f_\x08i_\x08l_\x08e\n\n       {flag}=N  see ls(1), \"x\"\n"
+            );
+        }
+        assert_eq!(FileType::of(Path::new("-"), &text), FileType::MANPAGE);
+        same_piped(text.as_bytes(), FileType::MANPAGE, &EVERYWHERE);
+    }
+
+    /// PRN-014: a file `-l ansi` names streams, but with line numbers.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_colored_file_streams() {
+        let path = std::env::temp_dir().join(format!("ada-stream-ansi-{}", std::process::id()));
+        fs::write(&path, "\x1b[31mred\n".repeat(FIRST / 9 + 1)).unwrap();
+        let started = |numbered| start(&path, Some(FileType::ANSI), numbered);
+        let (plain, numbered) = (started(false), started(true));
+        fs::remove_file(&path).unwrap();
+        let Start::Stream(stream) = plain else {
+            panic!("printed whole");
+        };
+        assert_eq!(stream.shows, Shows::Colored { piped: false });
+        assert!(matches!(numbered, Start::Whole(_)));
     }
 
     /// `reps` times: a few lines of `plain`, then `open`, `inside` lines past several pieces

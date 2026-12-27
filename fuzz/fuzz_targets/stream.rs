@@ -11,7 +11,9 @@
 //! and invalid UTF-8 at a cut, a line longer than a piece. Any width, with or without line numbers,
 //! and any split of what `start` reads first from the rest. The same text through
 //! `--color-only` must come out a line for each line in, each its text, with no escape but colors;
-//! and once more as text in its own colors when it has escapes (SEC-003). Nothing may panic.
+//! and once more as text in its own colors when it has escapes (SEC-003). Such text streams too, in its
+//! own colors and as a piped man page (PRN-014): the pen, or a page's state, open across a cut. Nothing
+//! may panic.
 //!
 //! ```zsh
 //! cargo +nightly fuzz run -s none -a stream -- -dict=fuzz/tokens.dict -max_len=65536
@@ -87,13 +89,44 @@ fuzz_target!(|data: &[u8]| {
     };
     let first = text.len() * usize::from(*first) / 255;
 
+    let limits = Limits { piece, lines };
     let filetype = FileType::Text { lang };
     let shown = String::from_utf8_lossy(text);
-    let doc = filetype.parse(Path::new("fuzz"), &shown, Default::default());
+    let file = (Path::new("fuzz"), &*shown);
+    streamed(text, file, filetype, (first, limits), params);
+    color_only(&shown, lang);
+    // as `-l ansi` and git's own colors have it: escapes read, or a line written over
+    if shown.contains(['\x1b', '\x08', '\r']) {
+        color_only(&shown, Some(ANSI));
+        // and as a pipe's, in its own colors and as a man page (PRN-014), which have no line numbers
+        let piped = ada::stdin::text(text.to_vec());
+        let params = LayoutParams {
+            line_numbers: LineNumbers::Off,
+            ..params
+        };
+        for filetype in [FileType::ANSI, FileType::MANPAGE] {
+            let piped = (Path::new("-"), &*piped);
+            streamed(text, piped, filetype, (first, limits), params);
+        }
+    }
+});
+
+/// `bytes`, which `path` holds and reads as `text`, must stream as the whole of it prints, `first` of
+/// them read before the rest and cut at `limits`.
+fn streamed(
+    bytes: &[u8],
+    (path, text): (&Path, &str),
+    filetype: FileType,
+    (first, limits): (usize, Limits),
+    params: LayoutParams,
+) {
+    let FileType::Text { lang } = filetype else {
+        unreachable!("a file of lines");
+    };
+    let doc = filetype.parse(path, text, Default::default());
     let whole = render(&doc, theme(), filetype.params(params), Options::default());
     let mut out = Vec::new();
-    let limits = Limits { piece, lines };
-    write_bytes(text, lang, first, limits, theme(), params, &mut out).expect("write");
+    write_bytes(bytes, lang, first, limits, theme(), params, &mut out).expect("write");
     let streamed = String::from_utf8(out).expect("streamed output is UTF-8");
     if streamed != whole {
         let (a, b): (Vec<_>, Vec<_>) = (whole.lines().collect(), streamed.lines().collect());
@@ -103,21 +136,16 @@ fuzz_target!(|data: &[u8]| {
             .position(|(a, b)| a != b)
             .unwrap_or(a.len().min(b.len()));
         panic!(
-            "{lang:?}, {} bytes, piece {piece}, lines {lines}, first {first}, {params:?}: whole {} rows, \
-             streamed {}; first difference at row {at}:\n{:?}\n{:?}",
-            text.len(),
+            "{lang:?}, {} bytes, {limits:?}, first {first}, {params:?}: whole {} rows, streamed {}; \
+             first difference at row {at}:\n{:?}\n{:?}",
+            bytes.len(),
             a.len(),
             b.len(),
             a.get(at),
             b.get(at),
         );
     }
-    color_only(&shown, lang);
-    // as `-l ansi` and git's own colors have it: escapes read, or a line written over
-    if shown.contains(['\x1b', '\x08', '\r']) {
-        color_only(&shown, Some(ANSI));
-    }
-});
+}
 
 /// `--color-only` (X-174, FEAT-023), git's `interactive.diffFilter`: one line out for each line
 /// in, as `git add -p` pairs them up, and each line its text in colors, tabs expanded (blanks at

@@ -841,11 +841,46 @@ fn prints(b: &mut Bench) {
     print("print: code, 300 KB", "a.rs", &|| code(1_380));
     print("print: a diff, 300 KB", "a.diff", &|| log_p(460));
     // git's own colors (PGR-014)
-    print("print: colored text, 300 KB", "-", &|| {
+    let colored = || {
         let color = |(i, l): (usize, &str)| format!("\x1b[{}m{l}\x1b[m\n", 31 + i % 6);
         log(3_400).lines().enumerate().map(color).collect()
-    });
+    };
+    print("print: colored text, 300 KB", "-", &colored);
     print("print: a man page, struck over, 300 KB", "-", &man_page);
+    // both a piece at a time, as piped ones of 1 MiB and up print (PRN-014)
+    let mut stream = |name: &str, filetype: FileType, text: &dyn Fn() -> String| {
+        let FileType::Text { lang } = filetype else {
+            unreachable!("a file of lines");
+        };
+        if !b.takes(name) {
+            return;
+        }
+        let text = text();
+        let limits = print::stream::Limits {
+            piece: 128 << 10,
+            lines: 1024,
+        };
+        b.cell(
+            name,
+            &mut (),
+            |()| (),
+            |()| {
+                let (bytes, out) = (text.as_bytes(), &mut io::sink());
+                print::stream::write_bytes(bytes, lang, 0, limits, &theme, params, out)
+                    .expect("a print");
+            },
+        );
+    };
+    stream(
+        "print: colored text, 300 KB, streamed",
+        FileType::ANSI,
+        &colored,
+    );
+    stream(
+        "print: a man page, 300 KB, streamed",
+        FileType::MANPAGE,
+        &man_page,
+    );
     // fzf's previews of a note, as `main` reads them: only as far as the rows go (PRN-010, PRN-013)
     let mut preview = |name: &str, line: Option<u32>, pattern: Option<&str>| {
         if !b.takes(name) {
