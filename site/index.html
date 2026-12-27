@@ -104,17 +104,16 @@
 
   <div id="notes" class="group wrap">
     <h2>Your notes, drawn properly <a class="anchor" href="#notes" aria-label="link to this section">#</a></h2>
-    <p>Everything markdown can hold, laid out for the terminal you have.</p>
+    <p>Markdown, laid out for the terminal you have.</p>
   </div>
 
   <article id="tables" class="card">
     <div class="text">
       <h3>Tables you can work with <a class="anchor" href="#tables" aria-label="link to this section">#</a></h3>
       <p><strong>Sorting knows its units:</strong> <code>350 µs</code>, <code>12 ms</code>, <code>1.2 s</code>,
-        <code>1m 30s</code> and <code>6 days</code> sort as the durations they are, <code>1,440</code> as a
-        number and <code>€420</code> as money. In a long table, <strong>the header row stays on screen</strong>
-        as it scrolls.</p>
-      <p class="keys"><kbd>s</kbd> sort by a column <kbd>C-←</kbd> <kbd>C-→</kbd> another table <kbd>t</kbd> auto, grid, records</p>
+        <code>1m 30s</code> and <code>6 days</code> sort as durations, <code>1,440</code> as a
+        number and <code>€420</code> as money. Scroll a long table without losing its header row.</p>
+      <p class="keys"><kbd>s</kbd> sort by a column <kbd>C-←</kbd> <kbd>C-→</kbd> previous / next table while sorting <kbd>t</kbd> cycle layout: auto / grid / records</p>
     </div>
     <div class="media-2">
       <figure>
@@ -134,15 +133,15 @@
     </div>
     <div class="text">
       <h4 id="resize">At any width <a class="anchor" href="#resize" aria-label="link to this section">#</a></h4>
-      <p>Prose rewraps and tables re-lay out the moment the terminal changes size. A table too wide to fit
-        <strong>turns into records</strong>, a card per row; widen the terminal and the grid comes back.</p>
+      <p>When the terminal changes size, prose rewraps and tables reflow. A table too wide to fit
+        turns into records, a card per row; widen the terminal and the grid comes back.</p>
     </div>
     <figure>
       <a class="term term-wide" href="#zoom-resize">
         <div class="term-bar"><i></i><i></i><i></i><span>ada shenanigans.md</span></div>
         <img src="media/resize.webp" width="1000" height="420" loading="lazy" alt="a seven-column table re-laid out as the terminal narrows, turning into records, then back into a grid">
       </a>
-      <figcaption>A real resize: ada in a tmux pane, the border moving.</figcaption>
+      <figcaption>Resizing a tmux pane reflows the table in real time.</figcaption>
     </figure>
   </article>
 
@@ -151,9 +150,9 @@
       <div class="text">
         <h3>Mermaid, drawn as text <a class="anchor" href="#diagrams" aria-label="link to this section">#</a></h3>
         <p>Sequence diagrams, flowcharts, state and class diagrams in a <code>```mermaid</code> block are <strong>drawn in
-          the note</strong>, in your theme's colors, in any terminal and in <code>--print</code>. A sequence
-          diagram's cast stays on top as you scroll.
-          <!-- flowchart:begin --><a href="#mermaid-perf">A 120-node flowchart draws in 5.7 ms, where md-tui's renderer takes 17 s.</a><!-- flowchart:end --></p>
+          the note</strong>, using your theme's colors in any terminal and in <code>--print</code>. A sequence
+          diagram's participants stay on top as you scroll.
+          <!-- flowchart:begin --><a href="#mermaid-perf">A 120-node flowchart draws in 5.7 ms, compared with 17 s for md-tui.</a><!-- flowchart:end --></p>
         <p class="keys"><kbd>←</kbd> <kbd>→</kbd> scroll a wide diagram</p>
       </div>
       <figure>
@@ -166,10 +165,10 @@
 
     <article id="gantt" class="card">
       <div class="text">
-        <h3>Mermaid gantt charts <a class="anchor" href="#gantt" aria-label="link to this section">#</a></h3>
-        <p>A <code>gantt</code> chart in a <code>```mermaid</code> block draws its tasks as bars on a date axis that
-          <strong>fits the width</strong>, colored by their tags: done, active, critical, milestones.
-          <code>after</code>, durations and excluded days work as in Mermaid.</p>
+        <h3>Gantt charts that fit your terminal <a class="anchor" href="#gantt" aria-label="link to this section">#</a></h3>
+        <p>Gantt charts turn tasks into bars on a date axis <strong>sized to your terminal</strong>, with colors for
+          done, active and critical tasks and milestones. <code>after</code>, durations and excluded days behave as
+          they do in Mermaid.</p>
       </div>
       <figure>
         <a class="term" href="#zoom-gantt">
@@ -189,10 +188,10 @@
     </figure>
     <div class="text">
       <h3>Math, typeset as text <a class="anchor" href="#math" aria-label="link to this section">#</a></h3>
-      <p><code>$…$</code> and <code>$$…$$</code> are set in Unicode, <strong>in any terminal and in
-        <code>--print</code></strong>: Greek, scripts, roots and fractions on the line, and in display math,
-        matrices, <code>cases</code> and aligned rows drawn tall.</p>
-      <p>TeX it can't read stays as written, and search still finds the TeX behind the math.</p>
+      <p><code>$…$</code> and <code>$$…$$</code> are typeset as Unicode text, <strong>in any terminal and in
+        <code>--print</code></strong>. Inline math supports Greek, scripts, roots and fractions; display math adds
+        matrices, <code>cases</code> and aligned rows.</p>
+      <p>Unsupported TeX stays as written, and search still finds the original TeX behind the math.</p>
     </div>
   </article>
 
@@ -202,14 +201,13 @@
         <div class="term-bar"><i></i><i></i><i></i><span>ada ada.md</span></div>
         <img src="img/kitty-images.png" width="680" height="420" loading="lazy" alt="a note with a photo of Ada shown inline, in kitty">
       </a>
-      <figcaption>In kitty.</figcaption>
     </figure>
     <div class="text">
-      <h3>Images <a class="anchor" href="#images" aria-label="link to this section">#</a></h3>
-      <p>png, jpeg and gif (its first frame), <strong>right in the note</strong>, over kitty, sixel or iTerm2, with half-blocks as the
-        fallback, and inside tmux. A link to an image opens it full screen.</p>
-      <p><strong>Piped straight in:</strong> ada tells an image by its first bytes, so
-        <code>curl -s …/cat.png | ada --print</code> draws it right in the terminal, no format to name.</p>
+      <h3>Images, right in the note <a class="anchor" href="#images" aria-label="link to this section">#</a></h3>
+      <p>PNG, JPEG and GIF images appear inline using kitty, sixel or iTerm2, with half-blocks as the fallback and
+        support inside tmux. GIFs show their first frame, and an image link opens full screen.</p>
+      <p><strong>Piped straight in:</strong> ada detects images from their contents, so
+        <code>curl -s …/cat.png | ada --print</code> needs no format flag.</p>
     </div>
   </article>
 
@@ -221,12 +219,11 @@
   <article id="links" class="card">
     <div class="text">
       <h3>Links you can walk <a class="anchor" href="#links" aria-label="link to this section">#</a></h3>
-      <p>Relative paths, <code>[[wiki links]]</code>, anchors and <code>src/main.rs#L42</code>. <strong>Back
-        returns to the same spot</strong>, with the same link focused.</p>
-      <p><strong>Links that survive moves:</strong> a wiki link is found by name anywhere in the vault, as in
-        Obsidian. An Obsidian vault needs no setup; any other folder of notes, one line in
-        <code>config.toml</code>.</p>
-      <p class="keys"><kbd>Tab</kbd> focus <kbd>Enter</kbd> follow <kbd>BS</kbd> back <kbd>L</kbd> forward
+      <p>Follow relative paths, <code>[[wiki links]]</code>, anchors and locations such as <code>src/main.rs#L42</code>.
+        Back returns to the same spot, with the same link focused.</p>
+      <p><strong>Wiki links survive moves:</strong> ada finds the note by name anywhere in the vault, as Obsidian does.
+        Obsidian vaults need no setup; other folders need one line in <code>config.toml</code>.</p>
+      <p class="keys"><kbd>Tab</kbd> focus a link <kbd>Enter</kbd> follow it <kbd>BS</kbd> back <kbd>L</kbd> forward
         <kbd>o</kbd> outline <kbd>l</kbd> links</p>
     </div>
     <div class="media-2">
@@ -251,9 +248,10 @@
     <article id="search" class="card">
       <div class="text">
         <h3>Search that sees through markup <a class="anchor" href="#search" aria-label="link to this section">#</a></h3>
-        <p>A regex matches the text as you read it, <strong>across bold, italic and plain</strong>, as you type.
-          Link targets match too, and it's smart-case.</p>
-        <p class="keys"><kbd>/</kbd> search <kbd>n</kbd> <kbd>N</kbd> next, previous</p>
+        <p><strong>Search the text you see, not the markup:</strong> <code>foo bar</code> finds <code>**foo** _bar_</code>.
+          Regexes update as you type and match across bold, italic and plain text. Link targets match too, and search
+          is smart-case.</p>
+        <p class="keys"><kbd>/</kbd> search <kbd>n</kbd> next match <kbd>N</kbd> previous match</p>
       </div>
       <figure>
         <a class="term" href="#zoom-search">
@@ -266,10 +264,9 @@
     <article id="code-outline" class="card">
       <div class="text">
         <h3>An outline for code <a class="anchor" href="#code-outline" aria-label="link to this section">#</a></h3>
-        <p>In a source file, <kbd>o</kbd> lists its <strong>types, functions and fields</strong>, read from
-          what the highlighter already knows of them. Type to filter; <kbd>Enter</kbd> lands on one with its
-          doc comment above it.</p>
-        <p class="keys"><kbd>o</kbd> definitions <kbd>BS</kbd> back</p>
+        <p>Jump to a <strong>type, function or field</strong> in a source file, with its doc comment in view.
+          Type to filter the outline.</p>
+        <p class="keys"><kbd>o</kbd> outline <kbd>Enter</kbd> jump <kbd>BS</kbd> back</p>
       </div>
       <figure>
         <a class="term" href="#zoom-code-outline">
@@ -293,14 +290,14 @@
     <article id="git-pager" class="card">
       <div class="text">
         <h3>git's pager <a class="anchor" href="#git-pager" aria-label="link to this section">#</a></h3>
-        <p>Diffs and <code>git blame</code> in <strong>their files' languages</strong>, the changed words picked
-          out. The outline lists the commits and their files, each with how it changed, and
-          <strong>a file's path opens the file</strong> at its first change; <kbd>BS</kbd> comes back. As
-          <code>interactive.diffFilter</code>, <code>git add -p</code> gets the same colors.</p>
+        <p>Diffs and <code>git blame</code> are highlighted in <strong>each file's language</strong>, with changed words
+          marked. The outline lists commits and files with their additions and removals. When the local file is
+          available, its path opens at the first change; <kbd>BS</kbd> returns to the diff. <code>git add -p</code> can
+          use the same colors through <code>interactive.diffFilter</code>.</p>
         <pre><code>git config --global core.pager 'ada -F'
 git config --global interactive.diffFilter \
   'ada --color-only'</code></pre>
-        <p class="keys"><kbd>o</kbd> commits and files <kbd>Enter</kbd> open a path <kbd>n</kbd> <kbd>N</kbd> next, previous file</p>
+        <p class="keys"><kbd>o</kbd> commits and files <kbd>Enter</kbd> open path <kbd>n</kbd> <kbd>N</kbd> next / previous file or commit</p>
       </div>
       <figure>
         <a class="term" href="#zoom-git">
@@ -313,9 +310,9 @@ git config --global interactive.diffFilter \
     <article id="gutter" class="card">
       <div class="text">
         <h3>A git gutter <a class="anchor" href="#gutter" aria-label="link to this section">#</a></h3>
-        <p>The gutter marks what git says changed, in a rendered note as in code: <strong>added and modified lines,
-          staged and unstaged</strong>, each in its own color.</p>
-        <p class="keys"><kbd>]c</kbd> <kbd>[c</kbd> next, previous change</p>
+        <p><strong>See what changed without leaving the file.</strong> The gutter marks added and modified lines,
+          staged and unstaged, in rendered notes and code, each in its own color.</p>
+        <p class="keys"><kbd>]c</kbd> next change <kbd>[c</kbd> previous change</p>
       </div>
       <figure>
         <a class="term" href="#zoom-gutter">
@@ -329,12 +326,11 @@ git config --global interactive.diffFilter \
   <div class="pair">
     <article id="man-pager" class="card">
       <div class="text">
-        <h3>man's pager <a class="anchor" href="#man-pager" aria-label="link to this section">#</a></h3>
-        <p>A man page is highlighted from <code>man</code>'s own output: <strong>options and their
-          parameters</strong>, the synopsis, commands, environment variables and references to other pages.
-          The outline lists its sections and subsections.</p>
+        <h3>Man pages that are easier to scan <a class="anchor" href="#man-pager" aria-label="link to this section">#</a></h3>
+        <p><strong>Options and their parameters</strong>, the synopsis, commands, environment variables and references
+          to other pages are highlighted. The outline lists sections and subsections.</p>
         <pre><code>export MANPAGER='ada -F'</code></pre>
-        <p class="keys"><kbd>o</kbd> sections <kbd>/</kbd> search</p>
+        <p class="keys"><kbd>o</kbd> section outline <kbd>/</kbd> search</p>
       </div>
       <figure>
         <a class="term" href="#zoom-man">
@@ -347,12 +343,12 @@ git config --global interactive.diffFilter \
     <article id="follow" class="card">
       <div class="text">
         <h3>Follows as it grows <a class="anchor" href="#follow" aria-label="link to this section">#</a></h3>
-        <p>A pipe shows its lines as they come, and <code>-f</code> or <kbd>F</kbd> keeps the view on the end
-          as a log grows, as <code>tail -f</code> does, <strong>highlighted as it arrives</strong>. Scroll up
-          and the status bar counts what comes in below; a file rotated under it is read again from its start.</p>
+        <p>Pipes show lines as they arrive. Follow mode keeps a growing log in view, <strong>highlighted as it
+          updates</strong>. Scroll up to stop following and see a count of new lines below; ada reopens a followed file
+          if it is rotated or replaced.</p>
         <pre><code>kubectl logs -f api | ada
 ada -f /var/log/app.log</code></pre>
-        <p class="keys"><kbd>F</kbd> follow <kbd>G</kbd> back to the end</p>
+        <p class="keys"><kbd>F</kbd> follow / stop <kbd>G</kbd> jump to the end and follow</p>
       </div>
       <figure>
         <a class="term" href="#zoom-follow">
@@ -366,11 +362,11 @@ ada -f /var/log/app.log</code></pre>
   <article id="preview" class="card">
     <div class="text">
       <h3>One previewer for fzf <a class="anchor" href="#preview" aria-label="link to this section">#</a></h3>
-      <p><strong>One tool in place of <code>bat</code> and <code>kitten icat</code>.</strong>
-        <code>ada --print</code> fills the pane at its size: notes rendered, tables and all, code, logs and JSON
-        highlighted, and images, in kitty's graphics protocol in kitty and Ghostty and in half-blocks elsewhere.</p>
-      <p>A preview stops 2,000 rows in, so an 80 MB log previews as fast as a small file:
-        <!-- preview:begin --><a href="#previewer-perf">1.6 ms, where bat takes 82.2 ms</a><!-- preview:end -->.</p>
+      <p><strong>Replace <code>bat</code> and <code>kitten icat</code> with one tool.</strong>
+        <code>ada --print</code> renders notes and tables, highlights code, logs and JSON, and shows images—all at the
+        pane's size. Images use kitty's graphics protocol in kitty and Ghostty, with half-blocks elsewhere.</p>
+      <p>Each preview reads at most 2,000 rows past the starting line, so an 80 MB log previews as quickly as a small file:
+        <!-- preview:begin --><a href="#previewer-perf">1.6 ms, compared with 82.2 ms for bat</a><!-- preview:end -->.</p>
       <pre><code>fzf --preview 'ada --print {}'
 <span class="c"># from rg matches: the matched line lands mid-pane</span>
 rg -n . | fzf -d : --preview-window '+{2}-/2' \
@@ -388,12 +384,11 @@ rg -n . | fzf -d : --preview-window '+{2}-/2' \
   <div class="pair">
     <article id="binary" class="card">
       <div class="text">
-        <h3>Certificates, keys and CBOR <a class="anchor" href="#binary" aria-label="link to this section">#</a></h3>
-        <p>Open a certificate and see its issuer, dates and names <strong>as a readable tree</strong>, with the raw
-          bytes in hex below. Each field is a link to its bytes. Keys and CBOR data work the same way, and any
-          other binary file opens as plain hex. This needs <code>ada-hex</code>, a second program included in
-          the release downloads.</p>
-        <p class="keys"><kbd>Tab</kbd> next field <kbd>Enter</kbd> its bytes <kbd>BS</kbd> back <kbd>y</kbd> copy the bytes <kbd>o</kbd> outline</p>
+        <h3>Binary files, field by field <a class="anchor" href="#binary" aria-label="link to this section">#</a></h3>
+        <p>Certificates, keys and CBOR open as <strong>readable trees</strong>, with each field linked to its raw bytes
+          in hex. Other binary files open as plain hex. Binary views use <code>ada-hex</code>, included in the release
+          downloads.</p>
+        <p class="keys"><kbd>Tab</kbd> next field <kbd>Enter</kbd> view bytes <kbd>BS</kbd> back <kbd>y</kbd> copy the bytes <kbd>o</kbd> outline</p>
       </div>
       <figure>
         <a class="term" href="#zoom-binary">
@@ -405,12 +400,11 @@ rg -n . | fzf -d : --preview-window '+{2}-/2' \
 
     <article id="encoded" class="card">
       <div class="text">
-        <h3>Reads what's encoded <a class="anchor" href="#encoded" aria-label="link to this section">#</a></h3>
-        <p><kbd>a</kbd> labels the <strong>JSON, base64, hex, PEM and JWTs</strong> on screen, in a log's line
-          or a Kubernetes secret. Pick one by its letter or a click to view it: JSON pretty-printed, a token's
-          payload, a certificate as its tree. In a repository it labels commits' hashes too, and shows their
-          diffs.</p>
-        <p class="keys"><kbd>a</kbd> pick what's on screen <kbd>BS</kbd> back</p>
+        <h3>Decode what's on screen <a class="anchor" href="#encoded" aria-label="link to this section">#</a></h3>
+        <p>Ada labels <strong>JSON, base64, hex, PEM and JWTs</strong> on screen, in a log's line or a Kubernetes secret.
+          Open a label's menu by its letter or with a click to pretty-print JSON, inspect a JWT's header and payload,
+          or view a certificate as a tree. In a repository, ada also labels commit hashes and shows their diffs.</p>
+        <p class="keys"><kbd>a</kbd> label what's on screen <kbd>BS</kbd> back</p>
       </div>
       <figure>
         <a class="term" href="#zoom-encoded">
@@ -423,16 +417,16 @@ rg -n . | fzf -d : --preview-window '+{2}-/2' \
 
   <div id="yours" class="group wrap">
     <h2>Make it yours <a class="anchor" href="#yours" aria-label="link to this section">#</a></h2>
-    <p><kbd>,</kbd> opens the settings: each change shows behind the popup at once, and <kbd>s</kbd> saves it.</p>
+    <p>Press <kbd>,</kbd> to open the settings. Changes appear behind the popup immediately; press <kbd>s</kbd> to save them.</p>
   </div>
 
   <article id="themes" class="card">
     <div class="text">
       <h3>Fourteen themes, and yours <a class="anchor" href="#themes" aria-label="link to this section">#</a></h3>
-      <p>The ten dark ones are below; <strong>the light ones</strong> are <code>gruvbox-light</code>,
-        <code>catppuccin-latte</code>, <code>tokyonight-day</code> and <code>rose-pine-dawn</code>.
-        <kbd>T</kbd> previews each as you move through the list, and <kbd>C-←</kbd> <kbd>C-→</kbd> switch between dark
-        and light. Your own start from any of them and change only what they need.</p>
+      <p>The ten dark ones are below; the light ones are <code>gruvbox-light</code>,
+        <code>catppuccin-latte</code>, <code>tokyonight-day</code> and <code>rose-pine-dawn</code>. Press <kbd>T</kbd>
+        to open the picker and preview themes as you browse. In the picker, <kbd>C-←</kbd> <kbd>C-→</kbd> switch between
+        dark and light. <strong>Custom themes</strong> can extend a built-in and override only the styles you need.</p>
     </div>
     <ul class="gallery">
       <li><a href="#zoom-theme-gruvbox-dark"><img src="media/theme-gruvbox-dark.png" width="680" height="420" loading="lazy" alt=""></a><code>gruvbox-dark</code></li>
@@ -453,13 +447,10 @@ rg -n . | fzf -d : --preview-window '+{2}-/2' \
     <ul class="also">
       <li id="keys"><h4>Your keys <a class="anchor" href="#keys" aria-label="link to this section">#</a></h4><p>Remap any action, including two-key sequences like <code>"g g"</code>, in
         <code>config.toml</code>.</p></li>
-      <li id="live-reload"><h4>Live reload <a class="anchor" href="#live-reload" aria-label="link to this section">#</a></h4><p>Reads the file again the moment it changes, keeping its place, or with <code>live_reload = "notify"</code> marks the change until <kbd>r</kbd>. <kbd>e</kbd> opens
-        <code>$EDITOR</code> at the line on screen.</p></li>
-      <li id="callouts"><h4>Callouts, footnotes, task lists <a class="anchor" href="#callouts" aria-label="link to this section">#</a></h4><p>GitHub's and Obsidian's callouts, every kind with its
-        icon and title, footnotes you can follow, and checkboxes, Obsidian's <code>[/]</code> in progress and
-        its other task statuses too.</p></li>
-      <li id="record"><h4>Record and replay <a class="anchor" href="#record" aria-label="link to this section">#</a></h4><p><code>--record</code> a session and <code>--replay</code> it to the same
-        frames: a bug report that reproduces.</p></li>
+      <li id="live-reload"><h4>Live reload <a class="anchor" href="#live-reload" aria-label="link to this section">#</a></h4><p>Ada reloads the file as soon as it changes, keeping your place. With <code>live_reload = "notify"</code>, ada marks the change until you press <kbd>r</kbd>. Press <kbd>e</kbd> to open
+        <code>$VISUAL</code> or <code>$EDITOR</code> at the current line.</p></li>
+      <li id="callouts"><h4>Callouts, footnotes, task lists <a class="anchor" href="#callouts" aria-label="link to this section">#</a></h4><p>Render GitHub and Obsidian callouts with their icons and titles, follow footnotes, and show task statuses—including Obsidian's <code>[/]</code> for in progress.</p></li>
+      <li id="record"><h4>Record and replay <a class="anchor" href="#record" aria-label="link to this section">#</a></h4><p>Record a session with <code>--record FILE</code>; <code>--replay FILE</code> plays back the exact same frames, even after the files change. Turn a bug into a reproducible report.</p></li>
     </ul>
   </div>
 

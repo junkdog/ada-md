@@ -300,9 +300,9 @@ def figures():
     older run than the section it links to."""
     prev = parse(f"{PLOTS}/previewer.dat")[0]["previewer, a preview, wall"]["huge.log"]  # the card's 80 MB log
     flow = parse(f"{PLOTS}/mermaid.dat")[0]["mermaid, a 120-node flowchart"]["all"]  # ms, as its chart
-    return {"preview": f'<a href="#previewer-perf">{spoken(prev["ada"])}, where bat takes {spoken(prev["bat"])}</a>',
+    return {"preview": f'<a href="#previewer-perf">{spoken(prev["ada"])}, compared with {spoken(prev["bat"])} for bat</a>',
             "flowchart": f'<a href="#mermaid-perf">A 120-node flowchart draws in {spoken(flow["ada"])}, '
-                         f"where md-tui's renderer takes {spoken(flow['mermaid-text'])}.</a>"}
+                         f"compared with {spoken(flow['mermaid-text'])} for md-tui.</a>"}
 
 
 page = open(PAGE).read()
