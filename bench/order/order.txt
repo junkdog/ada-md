@@ -215,17 +215,14 @@ memchr::arch::x86_64::memchr::count_raw::find_avx2
 ada::highlight::key_of
 ada::layout::code::needs_expanding
 <ada::highlight::ParseRules>::resolve_into
-<ada::highlight::ParseRules>::resolve
 <ada::highlight::ParseRules>::keep
 core::ptr::drop_glue::<alloc::vec::Vec<std::sync::once_lock::OnceLock<alloc::boxed::Box<[ada::layout::table::ColMeasure]>>>>
 <ada::layout::Builder>::repeat
-<ada::highlight::ParseRules>::lazy
 <ada::highlight::ParseRules>::cached
 <alloc::raw_vec::RawVec<ada::doc::Anchor>>::grow_one
 <ada_parse::lang::Lang>::from_token
 <ada_parse::lang::Lang>::scopes
 <core::iter::adapters::chain::Chain<core::option::IntoIter<&str>, core::str::iter::Split<char>> as core::iter::traits::iterator::Iterator>::next
-ada::highlight::lex_block
 <ada::highlight::Resolving as ada_parse::emit::Rules>::table
 <ada::highlight::Resolving as ada_parse::emit::Rules>::resolve
 <alloc::raw_vec::RawVec<(ada_parse::lang::Lang, u64, alloc::sync::Arc<[ada_parse::emit::Rule]>)>>::grow_one
@@ -424,11 +421,14 @@ ada::print::run_past
 <ada::print::Past<std::io::stdio::StdoutLock> as core::io::write::Write>::write_all
 <ada_parse::lang::Lang>::by_stem
 <std::io::stdio::StdoutLock as core::io::write::Write>::write
+<ada_parse::bash::Scan<ada_parse::emit::Runs>>::comment
+<ada::highlight::ParseRules>::lines_resolving
+<ada::highlight::runs::LineRuns>::read
+ada::filetype::script_by_text
 <std::io::stdio::StdoutLock as core::io::write::Write>::write_all
 <alloc::string::String as core::fmt::Display>::fmt
 <std::path::Components as core::iter::traits::iterator::Iterator>::next
 <std::path::Component as core::cmp::PartialEq>::eq
-crossterm::terminal::enable_raw_mode
 <std::sys::process::unix::unix::Process>::wait
 <std::process::Command>::output
 std::sys::random::linux::hashmap_random_keys
@@ -851,7 +851,6 @@ ada::search::pattern::build
 <alloc::vec::Vec<regex_syntax::hir::Hir> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<regex_syntax::hir::Hir, core::iter::adapters::map::Map<core::slice::iter::Iter<regex_syntax::hir::Hir>, ada::search::pattern::rewritten>>>::from_iter
 ada::search::pattern::written_out
 <core::iter::adapters::flatten::FlatMap<core::iter::adapters::filter::Filter<regex_syntax::hir::ClassUnicodeIter, ada::search::pattern::sequences::{closure#0}>, regex_syntax::utf8::Utf8Sequences, ada::search::pattern::sequences::{closure#1}> as core::iter::traits::iterator::Iterator>::next
-core::ptr::drop_glue::<core::array::iter::IntoIter<regex_syntax::hir::Hir, 1>>
 <ada::app::run::Frames as core::io::write::Write>::write_all
 <regex_automata::util::pool::inner::Pool<regex_automata::meta::regex::Cache, alloc::boxed::Box<dyn core::ops::function::Fn<(), Output = regex_automata::meta::regex::Cache> + core::marker::Send + core::panic::unwind_safe::RefUnwindSafe + core::panic::unwind_safe::UnwindSafe + core::marker::Sync>>>::with_capacity
 <regex_automata::nfa::thompson::compiler::Compiler>::patch
@@ -914,10 +913,19 @@ ada::app::update_msg
 ada::app::nav::resolve_cmd
 <ada::app::Document>::set_change
 core::ptr::drop_glue::<alloc::vec::drain::Drain<ada::app::Cmd>>
-ada::app::run::event_loop::{closure#11}
 <alloc::vec::Vec<(i32, signal_hook_registry::Slot)> as core::clone::Clone>::clone
 <signal_hook_registry::half_lock::WriteGuard<signal_hook_registry::SignalData>>::store
 signal_hook_registry::register_sigaction_impl
+std::sys::backtrace::__rust_begin_short_backtrace::<ada::app::run::on_hangup<std::io::stdio::Stdout, ada::app::run::event_loop::{closure#6}>::{closure#0}, ()>
+core::ptr::drop_glue::<core::option::Option<ada::highlight::by_line::LineLexer>>
+<ada::app::State>::worker_highlights
+ada::app::run::take
+ada::app::run::capture_mouse
+ada::app::run::event_loop::{closure#12}
+<std::thread::lifecycle::spawn_unchecked<ada::app::run::on_hangup<std::io::stdio::Stdout, ada::app::run::event_loop::{closure#6}>::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+<regex_automata::nfa::thompson::builder::Builder>::clear
+<regex_automata::nfa::thompson::builder::Builder>::build
+<regex_syntax::parser::Parser>::parse
 <std::sys::sync::mutex::futex::Mutex>::lock_contended
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 std::fs::buffer_capacity_required
@@ -1076,6 +1084,9 @@ ada_parse::java::scopes
 core::ptr::drop_glue::<ada::app::keymap::Keymap>
 core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::run::Reply>>
 core::ptr::drop_glue::<std::sync::mpmc::counter::Counter<std::sync::mpmc::list::Channel<ada::app::run::Reply>>>
+<ada_parse::java::Scan<ada_parse::emit::Runs>>::method
+<ada_parse::java::Scan<ada_parse::emit::Runs>>::call_ahead
+<ada_parse::java::Scan<ada_parse::emit::Runs>>::array_mods
 <alloc::raw_vec::RawVec<usize>>::grow_one
 <ada::crew::Crew>::finish
 core::ptr::drop_glue::<ada::layout::Kept>
@@ -1109,13 +1120,11 @@ core::slice::sort::shared::smallsort::insertion_sort_shift_left::<&ada::doc::Foo
 <ada::doc::parse::out::Out>::footnote
 <ada::doc::parse::blocks::Pass>::html
 <core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::iter::adapters::flatten::FlatMap<core::option::IntoIter<&str>, core::str::iter::Split<char>, ada::doc::code_lines::{closure#1}>, ada::doc::code_lines::{closure#2}>, <ada::layout::diagram::Lines>::of::{closure#0}> as core::iter::traits::iterator::Iterator>::next
-<u8 as core::slice::cmp::SliceContains>::slice_contains
 ada::layout::code::keeps_controls
 ada::layout::wrap::pieced_width
 <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::try_fold::flatten::<core::str::iter::Split<char>, (), core::ops::control_flow::ControlFlow<&str>, core::iter::traits::iterator::Iterator::find::check<&str, &mut ada_parse::powershell::scopes::{closure#1}>::{closure#0}>::{closure#0}
 <hashbrown::raw::RawTable<(alloc::string::String, u32)>>::reserve_rehash::<hashbrown::map::make_hasher<alloc::string::String, u32, ada::diagram::graph::Ids>::{closure#0}>
 ada::links::scheme
-<ada_parse::bash::Scan<ada_parse::emit::Runs>>::comment
 <alloc::vec::Vec<&str>>::extend_desugared::<core::iter::adapters::filter::Filter<core::str::iter::Split<char>, ada_parse::python::scopes::{closure#0}::{closure#0}>>
 ada_parse::rust::scopes
 <ada_parse::bash::Scan<ada_parse::emit::Runs>>::post
@@ -1131,7 +1140,6 @@ round
 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&u32>
 <hashbrown::raw::RawTable<(u32, u32)>>::reserve_rehash::<hashbrown::map::make_hasher<u32, u32, std::hash::random::RandomState>::{closure#0}>
 <ada::highlight::diff::Diff>::split
-<ada::highlight::diff::Diff>::line
 <ada::highlight::diff::Diff>::resolve
 <ada::highlight::diff::Diff>::assembly
 <ada::highlight::diff::Ahead>::next_raw
@@ -1218,7 +1226,6 @@ ada_parse::regex::embedded
 <ada_parse::bash::Scan<ada_parse::emit::Runs>>::funcparens
 <ada_parse::bash::Scan<ada_parse::emit::Runs>>::param
 <ada_parse::bash::Scan<ada_parse::emit::Runs>>::dq
-<ada_parse::bash::Scan<ada_parse::emit::Runs>>::sq
 ada_parse::typescript::block_runs
 ada_parse::python::block_runs
 ada_parse::rust::block_runs
@@ -1266,7 +1273,6 @@ ada_parse::json::escape_len
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::type_operand_follows
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::tok_far
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::run
-ada_parse::typescript::types::fn_typed
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::class_member
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::head_name
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::context_word
@@ -1277,7 +1283,6 @@ ada_parse::typescript::types::fn_typed
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::comment_text
 <ada_parse::typescript::Scan<ada_parse::emit::Runs>>::type_member
 ada_parse::typescript::types::fn_type_params
-ada_parse::typescript::types::annotated_fn
 <ada_parse::toml_scan::Scan<ada_parse::emit::Runs>>::key
 <ada_parse::toml_scan::Scan<ada_parse::emit::Runs>>::comment
 <ada_parse::toml_scan::Scan<ada_parse::emit::Runs>>::basic
@@ -1313,6 +1318,23 @@ __rustc::__rust_alloc_zeroed
 <alloc::boxed::Box<str>>::try_clone_from_ref_in
 <ada_parse::rust::Scan<ada_parse::emit::Runs>>::contextual
 <ada_parse::rust::Scan<ada_parse::emit::Runs>>::open_curly
+<ada::highlight::diff::Diff>::loose
+<ada::highlight::diff::Diff>::body
+<ada_parse::bash::Scan<ada_parse::emit::Runs>>::fast_program
+<ada_parse::bash::Scan<ada_parse::emit::Runs>>::jq
+<ada_parse::bash::Scan<ada_parse::emit::Runs>>::jq_text
+<ada_parse::emit::Shifted as ada_parse::emit::Rules>::table
+ada_parse::jq::hosted::<ada_parse::emit::Runs>
+<ada_parse::jq::Scan<ada_parse::emit::Runs>>::code_shared
+<ada_parse::emit::Shifted as ada_parse::emit::Rules>::resolve
+<ada_parse::bash::Scan<ada_parse::emit::Runs>>::operator
+<ada_parse::bash::Scan<ada_parse::emit::Runs>>::jq_word
+<ada_parse::bash::Scan<ada_parse::emit::Runs>>::jq_option
+ada_parse::bash::jq::is_jq
+<ada_parse::bash::Scan<ada_parse::emit::Runs>>::fast_jq
+<ada_parse::typescript::Scan<ada_parse::emit::Runs>>::fn_typed
+<ada_parse::typescript::Scan<ada_parse::emit::Runs>>::annotated_fn
+ada_parse::jq::scopes
 ada::layout::code::layout_file
 core::ptr::drop_glue::<std::sync::mpsc::SyncSender<alloc::vec::Vec<u8>>>
 ada_parse::rust::colon_paren
@@ -1348,7 +1370,6 @@ ada_tlv::asn1::starts
 ada_tlv::hex::decode
 ada_tlv::pem::starts_der
 core::slice::memchr::memchr_aligned
-<std::sync::mpmc::array::Channel<alloc::vec::Vec<(std::path::PathBuf, core::option::Option<u64>)>>>::recv::{closure#1}
 core::ptr::drop_glue::<alloc::vec::Vec<std::sync::mpsc::Receiver<alloc::vec::Vec<u8>>>>
 std::thread::current::current_or_unnamed
 ada_parse::lines_scanned
