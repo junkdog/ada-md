@@ -28,6 +28,7 @@ pub mod json;
 pub mod kitty;
 pub mod layout;
 pub mod links;
+pub mod object;
 pub mod pager;
 pub mod piped;
 pub mod pixels;

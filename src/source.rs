@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::filetype::FileType;
-use crate::{encoded, git, hexview, json, stdin};
+use crate::{encoded, git, hexview, json, object, stdin};
 
 /// Stdin's name where a path stands for it: on the command line, in a recording, and for the
 /// code that takes a path.
@@ -60,6 +60,9 @@ pub enum Span {
 pub enum Action {
     /// JSON written out a key or a value a line, or the JSON a string holds escaped (ACT-003).
     Json,
+    /// A value that is almost JSON, as Rust, Python, JavaScript and Java print theirs, written out the same way
+    /// (ACT-036).
+    Object,
     /// The commit a hash names, as `git show` writes it (ACT-005).
     Show,
     /// The bytes that base64, hex or PEM writes, as `ada-hex` shows them (ACT-007); inflated, as text is, when
@@ -73,8 +76,9 @@ pub enum Action {
 }
 
 impl Action {
-    const ALL: [Action; 5] = [
+    const ALL: [Action; 6] = [
         Action::Json,
+        Action::Object,
         Action::Show,
         Action::Bytes,
         Action::Text,
@@ -85,6 +89,7 @@ impl Action {
     pub fn name(self) -> &'static str {
         match self {
             Action::Json => "json",
+            Action::Object => "object",
             Action::Show => "show",
             Action::Bytes => "bytes",
             Action::Text => "text",
@@ -100,6 +105,7 @@ impl Action {
     fn label(self) -> &'static str {
         match self {
             Action::Json => "JSON",
+            Action::Object => "object",
             Action::Show => "commit",
             Action::Bytes => "bytes",
             Action::Text => "text",
@@ -107,8 +113,7 @@ impl Action {
         }
     }
 
-    /// The type of the documents it makes; none for text that may be of any
-    /// ([`FileType::of_decoded`]).
+    /// The type of the documents it makes; none where their text says it ([`Action::type_of`]).
     pub fn filetype(self) -> Option<FileType> {
         match self {
             Action::Json | Action::Token => Some(FileType::Text {
@@ -116,8 +121,18 @@ impl Action {
             }),
             Action::Show => Some(FileType::DIFF),
             Action::Bytes => Some(FileType::VIEW),
-            Action::Text => None,
+            Action::Object | Action::Text => None,
         }
+    }
+
+    /// The type of `text`, a document it made.
+    pub fn type_of(self, text: &str) -> FileType {
+        self.filetype().unwrap_or_else(|| match self {
+            Action::Object => FileType::Text {
+                lang: Some(object::lang(text).label()),
+            },
+            _ => FileType::of_decoded(text),
+        })
     }
 
     /// The document `name` it makes of `span`, whose escapes are gone, from `file` or, without one,
@@ -130,6 +145,7 @@ impl Action {
         let decoded = || encoded::decode(span).ok_or_else(|| "not encoded".to_owned());
         match self {
             Action::Json => json::pretty(span).map_err(unwritten),
+            Action::Object => object::pretty(span).map_err(unwritten),
             Action::Show => git::show(file, span),
             Action::Bytes => {
                 let decoded = decoded()?;

@@ -150,7 +150,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `r` | read the file again |
 | `e` | edit in `$VISUAL` or `$EDITOR` at the current line |
 | `y` | copy the selection, the focused link, or the code block on screen |
-| `a` | label the JSON and the encoded data (base64, hex, PEM, JWTs, percent-encoded text, strings with escaped line ends) on screen, and in a repository the commits' hashes; a label's letter opens its menu: view the JSON pretty-printed, the data decoded or the commit's diff, or copy it |
+| `a` | label the JSON, values that are almost JSON (as Rust, Python, JavaScript and Java print them) and the encoded data (base64, hex, PEM, JWTs, percent-encoded text, strings with escaped line ends) on screen, and in a repository the commits' hashes; a label's letter opens its menu: view the JSON pretty-printed, the data decoded or the commit's diff, or copy it |
 | `F2` `,` | the settings, changed in place |
 | `S` | save the settings in effect to the config file |
 | `M` | the mouse, or the terminal's own selection |
@@ -178,7 +178,12 @@ the screen, and JSON escaped inside a string too. Its view is a document like an
 and copy from; `BS` goes back to the line, the JSON selected there, and `a` labels again for the
 next one. A click on the JSON opens the same menu, and with text you selected yourself, `a` opens it for the JSON in the selection, one written over several lines included.
 
-Encoded data goes the same way:
+Values that are almost JSON go the same way, from 40 bytes and two keys on: a struct as Rust's `{:?}` prints it, a
+Python dict or dataclass, a JavaScript object, a Java record or map (`Bowl { size: 3 }`, `{'size': 3}`,
+`Bowl(size=3)`, `{size=3}`). Each key gets a line, and nothing else in the value changes. A list or a call without
+keys in it stays on its line when it's short.
+
+Encoded data does too:
 
 - **Base64** that holds text, JSON, ASN.1, CBOR or an image. One over several lines is found by selecting it.
 - **Hex** from 8 bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`, `\x30\x82`).
@@ -192,7 +197,7 @@ Encoded data goes the same way:
 - **Percent-encoded text**, from two `%XX` on: a URL's path, its query, a form's fields or a value alone. A query
   shows a parameter a line. In a URL that is a link the label is for the data; `Enter` and a click still follow the link.
 
-What is inside one of the last two, or inside JSON, has no label of its own: it has one in the view, and a
+What is inside one of the last two, inside JSON or almost JSON, has no label of its own: it has one in the view, and a
 click on it here opens its menu.
 
 Text and JSON show decoded, a JWT as its header and payload, and a certificate (in a Kubernetes

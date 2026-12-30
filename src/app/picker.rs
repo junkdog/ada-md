@@ -1,6 +1,6 @@
-//! The picker (ACT-002): `a` labels the JSON and the encoded data (ACT-007) on screen, text written
-//! with escapes too (ACT-033, ACT-035), and in a repository the commits' hashes (ACT-005); a label opens
-//! the menu of what can be done with it, and a click off the links opens the menu for what is under it.
+//! The picker (ACT-002): `a` labels the JSON, what is almost JSON (ACT-036) and the encoded data (ACT-007) on
+//! screen, text written with escapes too (ACT-033, ACT-035), and in a repository the commits' hashes (ACT-005); a
+//! label opens the menu of what can be done with it, and a click off the links opens the menu for what is under it.
 //! With text selected, `a` opens the menu for what is in the selection.
 //!
 //! All are looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
@@ -21,6 +21,7 @@ use crate::encoded::{self, Form, Holds, Room};
 use crate::filetype::FileType;
 use crate::git;
 use crate::json::{self, Found};
+use crate::object;
 use crate::select::{self, Selection, cut_copy};
 use crate::source::{Action, Derived, MAX_STEPS, Source, Span};
 use crate::stdin::Strip;
@@ -44,7 +45,7 @@ pub struct Picker {
     pub menu: Option<Menu>,
 }
 
-/// JSON, a commit's hash or encoded data on screen that can be picked.
+/// JSON or almost, a commit's hash or encoded data on screen that can be picked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub label: String,
@@ -72,7 +73,7 @@ impl Is {
         for what in std::iter::once(&mut self.what).chain(&mut self.or) {
             let range = match what {
                 What::Json(found) => &mut found.range,
-                What::Commit { range, .. } => range,
+                What::Object(range) | What::Commit { range, .. } => range,
                 What::Encoded(found) => &mut found.range,
             };
             *range = range.start + by..range.end + by;
@@ -91,7 +92,12 @@ impl From<What> for Is {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum What {
     Json(Found),
-    Commit { range: Range<usize>, hash: String },
+    /// Almost JSON.
+    Object(Range<usize>),
+    Commit {
+        range: Range<usize>,
+        hash: String,
+    },
     Encoded(encoded::Found),
 }
 
@@ -99,12 +105,12 @@ impl What {
     fn range(&self) -> &Range<usize> {
         match self {
             What::Json(found) => &found.range,
-            What::Commit { range, .. } => range,
+            What::Object(range) | What::Commit { range, .. } => range,
             What::Encoded(found) => &found.range,
         }
     }
 
-    /// `JSON · 12 KB`, `commit 9d552f3`, `base64 · CBOR, 340 B`, `base64 of gzip · JSON, 2 KB`.
+    /// `JSON · 12 KB`, `object · 80 B`, `commit 9d552f3`, `base64 · CBOR, 340 B`, `base64 of gzip · JSON, 2 KB`.
     fn title(&self) -> String {
         match self {
             What::Json(found) => {
@@ -114,6 +120,7 @@ impl What {
                 };
                 format!("{what} · {}", size(found.range.len()))
             }
+            What::Object(range) => format!("object · {}", size(range.len())),
             What::Commit { hash, .. } => format!("commit {}", git::short(hash)),
             What::Encoded(found) if found.form == Form::String => {
                 format!("text in a string · {}", size(found.len))
@@ -145,6 +152,7 @@ impl What {
                 &[Act::View, Act::Copy, Act::CopyPretty]
             }
             What::Json(_) => &[Act::View, Act::Copy, Act::CopyPretty, Act::CopyMinified],
+            What::Object(_) => &[Act::ViewObject, Act::Copy, Act::CopyPretty],
             What::Commit { .. } => &[Act::Show, Act::CopyHash],
             What::Encoded(found) => match (found.form, found.holds) {
                 (Form::Jwt, _) => &[Act::ViewToken, Act::CopyToken, Act::Copy],
@@ -181,7 +189,7 @@ impl What {
     /// What the bytes that it writes are called.
     fn holds(&self) -> &'static str {
         match self {
-            What::Json(_) | What::Commit { .. } => "",
+            What::Json(_) | What::Object(_) | What::Commit { .. } => "",
             What::Encoded(found) => found.holds.name(),
         }
     }
@@ -190,6 +198,7 @@ impl What {
     fn name(&self) -> &'static str {
         match self {
             What::Json(_) => "JSON",
+            What::Object(_) => "object",
             What::Commit { .. } => "hash",
             What::Encoded(found) => found.form.name(),
         }
@@ -282,6 +291,7 @@ pub struct Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     View,
+    ViewObject,
     Copy,
     CopyPretty,
     CopyMinified,
@@ -302,6 +312,7 @@ impl Act {
     fn action(self) -> Option<Action> {
         match self {
             Act::View => Some(Action::Json),
+            Act::ViewObject => Some(Action::Object),
             Act::Show => Some(Action::Show),
             Act::ViewAsn1 | Act::ViewCbor | Act::ViewBytes => Some(Action::Bytes),
             Act::ViewText => Some(Action::Text),
@@ -320,7 +331,7 @@ impl Act {
 impl Choice {
     pub fn label(self) -> &'static str {
         match self.act {
-            Act::View => "view pretty-printed",
+            Act::View | Act::ViewObject => "view pretty-printed",
             Act::Copy => "copy as written",
             Act::CopyPretty => "copy pretty-printed",
             Act::CopyMinified => "copy minified",
@@ -665,14 +676,17 @@ impl Target {
     }
 }
 
-/// What may have others in it: the JSON in `text`, its strings of several lines and what is percent-encoded,
-/// in order, one that has another first. With `nested` all of them, else only those in no other.
+/// What may have others in it: the JSON in `text`, what is almost JSON, its strings of several lines and what is
+/// percent-encoded, in order, one that has another first. With `nested` all of them, else only those in no other.
 fn around(text: &str, nested: bool, room: &Room) -> Vec<What> {
-    let mut found: Vec<_> = json::find(text).into_iter().map(What::Json).collect();
+    let json = json::find(text);
+    let objects = object::find(text, &json, nested);
     let texts = encoded::texts(text, room);
-    if texts.is_empty() {
+    let mut found: Vec<_> = json.into_iter().map(What::Json).collect();
+    if objects.is_empty() && texts.is_empty() {
         return found;
     }
+    found.extend(objects.into_iter().map(What::Object));
     found.extend(texts.into_iter().map(What::Encoded));
     found.sort_by_key(|what| (what.range().start, Reverse(what.range().end)));
     if nested {
@@ -695,8 +709,8 @@ fn around(text: &str, nested: bool, room: &Room) -> Vec<What> {
     out
 }
 
-/// What can be picked in `text`, some of `doc`'s, in its order: JSON, encoded data, and in a
-/// repository commits' hashes. One inside a JSON value or a text with escapes comes after it with
+/// What can be picked in `text`, some of `doc`'s, in its order: JSON and almost, encoded data, and in a
+/// repository commits' hashes. One inside a value of those or a text with escapes comes after it with
 /// `nested`, else not at all: its label would be inside another. `room` is for what is compressed.
 fn targets_in(doc: &Document, text: &str, nested: bool, room: &Room) -> Vec<Is> {
     // a diff's `index` line has its files' hashes, no commit's, and a view's lines are bytes in hex
@@ -959,7 +973,7 @@ impl State {
         seen_in(doc, &view, &seen, at)
     }
 
-    /// The JSON in the selection, the longest where there is more, or else the longest encoded data,
+    /// The JSON or almost in the selection, the longest where there is more, or else the longest encoded data,
     /// or else the first hash, on the cells the selection shows on. All of it, or all but a line around it, may
     /// be encoded data over several lines, which nothing else tells.
     fn target_selected(&self) -> Option<Target> {
@@ -980,7 +994,7 @@ impl State {
         }
         // a hash's length says nothing: the first of them
         let rank = |is: &Is| match &is.what {
-            What::Json(json) => (2, json.range.len()),
+            What::Json(_) | What::Object(_) => (2, is.what.range().len()),
             What::Encoded(found) => (1, found.range.len()),
             What::Commit { .. } => (0, 0),
         };
@@ -1229,6 +1243,7 @@ impl State {
             let decoded = || encoded::decode(&span).ok_or(json::Error::NotJson);
             let pretty = || match target.is.what {
                 What::Encoded(_) => decoded()?.pretty(),
+                What::Object(_) => object::pretty(&span),
                 _ => json::pretty(&span),
             };
             // as it is: its JSON has an action of its own
@@ -1238,7 +1253,13 @@ impl State {
                 Ok(text.into_owned())
             };
             let (text, what) = match act {
-                Act::CopyPretty => (pretty(), "the JSON pretty-printed".to_owned()),
+                Act::CopyPretty => {
+                    let what = match target.is.what {
+                        What::Object(_) => "the object pretty-printed",
+                        _ => "the JSON pretty-printed",
+                    };
+                    (pretty(), what.to_owned())
+                }
                 Act::CopyMinified => (json::minified(&span), "the JSON minified".to_owned()),
                 Act::CopyText => (text(), format!("the {name} decoded")),
                 Act::CopyToken => (pretty(), "the JWT's header and payload".to_owned()),
@@ -1455,6 +1476,62 @@ mod tests {
         update(&mut state, doc_loaded("logs/app.log", LOG));
         update(&mut state, Msg::Forward);
         assert_eq!(shown(&state).0, pretty);
+    }
+
+    /// ACT-036: what is almost JSON is one value, whatever is in it, and is viewed in the language it's nearest
+    /// to; JSON beside it stays JSON.
+    #[test]
+    fn what_is_almost_json_is_viewed_and_copied() {
+        let bowl = "Bowl { of: \"steel\", owner: Some(Cat { name: \"Ada\", id: 7 }), json: \"{\\\"a\\\":1}\" }";
+        let dict = "{'bowl': 'steel', 'portions': [40, 40, 25], 'ok': None}";
+        let text = format!("got {bowl} and {{\"a\":1}}\nresp {dict}\nP {{ x: 1, y: 2 }}\n");
+        let mut state = loaded("app.log", &text, 160, 12);
+        assert_eq!(labeled(&mut state), [bowl, "{\"a\":1}", dict]);
+        update(&mut state, Msg::PickClose);
+
+        view(&mut state, "a");
+        let pretty = "Bowl {\n  of: \"steel\",\n  owner: Some(Cat {\n    name: \"Ada\",\n    id: 7\n  }),\n  \
+                      json: \"{\\\"a\\\":1}\"\n}\n";
+        assert_eq!(shown(&state), (pretty, "object · app.log:1".into()));
+        let lang = |state: &State| state.doc.as_ref().unwrap().filetype;
+        assert_eq!(lang(&state), FileType::Text { lang: Some("Rust") });
+        let cmds = update(&mut state, Msg::Back);
+        update(&mut state, loader_answer(&cmds, &text));
+        assert_eq!(selected(&state).as_deref(), Some(bowl));
+
+        update(&mut state, Msg::PickOpen);
+        typed(&mut state, "d");
+        assert_eq!(titles(&state), ["object · 55 B"]);
+        let cmds = act(&mut state, "copy pretty");
+        let pretty = "{\n  'bowl': 'steel',\n  'portions': [40, 40, 25],\n  'ok': None\n}\n";
+        assert_eq!(copied(&cmds), Some(pretty));
+        assert_eq!(
+            state.status.as_deref(),
+            Some("copied the object pretty-printed, 64 B")
+        );
+
+        // a click on the JSON in one offers that first
+        let at = cell(&state, "\\\"a");
+        click(&mut state, at);
+        assert_eq!(titles(&state), ["JSON in a string · 11 B", "object · 80 B"]);
+        update(&mut state, Msg::PickClose);
+
+        // in a string of JSON it is found by a click, and where it's a line of its own
+        let line = "{\"msg\":\"got Bowl { of: \\\"steel\\\", portions: [40, 40, 25] }\"}";
+        let mut state = loaded("app.log", line, 160, 12);
+        assert_eq!(labeled(&mut state), [line]);
+        update(&mut state, Msg::PickClose);
+        let at = cell(&state, "portions");
+        click(&mut state, at);
+        assert_eq!(titles(&state), ["object · 46 B", "JSON · 60 B"]);
+        let cmds = act(&mut state, "view");
+        load(&mut state, &cmds);
+        let pretty = "Bowl {\n  of: \"steel\",\n  portions: [40, 40, 25]\n}\n";
+        assert_eq!(shown(&state).0, pretty);
+        // selected over several lines
+        let mut state = loaded("n.rs", &format!("let b =\n{pretty}"), 80, 12);
+        select(&mut state, "Bowl", "}");
+        assert_eq!(titles(&state), ["object · 48 B"]);
     }
 
     /// Nothing of a derived document's is the file's: not its watch, its gutter or its check as it

@@ -315,6 +315,24 @@ pub fn inside(text: &str, outer: &Found, at: usize) -> Option<Found> {
     escaped(text, from).0
 }
 
+/// The strings in `outer`, found in `text`, that hold no JSON escaped, their quotes included.
+pub(crate) fn strings(text: &str, outer: &Found) -> Vec<Range<usize>> {
+    let mut strings = Vec::new();
+    if outer.escaped {
+        return strings;
+    }
+    let _ = walk(text, outer.range.start, |token| {
+        if let Token::Text(r) = token
+            && text.as_bytes()[r.start] == b'"'
+            && escaped(text, r.start).0.is_none()
+        {
+            strings.push(r);
+        }
+        true
+    });
+    strings
+}
+
 /// Whether `text`, all of it but the blanks around it, is one object or array.
 pub fn is_value(text: &str) -> bool {
     let text = text.trim();

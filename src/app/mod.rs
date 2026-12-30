@@ -844,11 +844,11 @@ impl Document {
         // stdin typed by its text, typed again as it grows (PGR-013)
         let sniffed = forced.is_none() && source.is_stdin() && !crate::hexview::is_view(&text);
         let typing = sniffed.then(|| Typing::of(path, &text));
-        let filetype = match &typing {
-            Some(typing) => typing.filetype(),
+        let filetype = match (&typing, source.derived()) {
+            (Some(typing), _) => typing.filetype(),
             // the path is its origin's, which says nothing of it
-            None if forced.is_none() && source.derived().is_some() => FileType::of_decoded(&text),
-            None => FileType::read_as(forced, path, &text),
+            (None, Some(derived)) if forced.is_none() => derived.action.type_of(&text),
+            _ => FileType::read_as(forced, path, &text),
         };
         let doc = match head {
             Some(rows) => {

@@ -26,6 +26,8 @@
 //!   - the input compressed as gzip and as zlib, in base64 and in hex, is found whole, and is the input inflated;
 //!     read as a stream of deflate itself, it inflates or not, in bounds (ACT-034)
 //!   - an input that is a whole image, in base64 and in hex, is found whole, and is the image (ACT-040)
+//!   - the values that are almost JSON in a text are in order, apart and none of them JSON, and are written out
+//!     with other blanks alone; one without what a line's end may cut is written the same again (ACT-036)
 //!   - with their format named, bytes written as hex or base64 show as they do themselves, cut ones too
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
 //!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
@@ -50,7 +52,9 @@ use ada::filetype::FileType;
 use ada::hexview;
 use ada::highlight::{SyntaxTheme, highlight};
 use ada::images;
+use ada::json;
 use ada::layout::{LayoutParams, LineNumbers, TableMode};
+use ada::object;
 use ada::print::{self, Options};
 use ada::search::{self, SearchMap};
 use ada::text::Text;
@@ -715,6 +719,33 @@ fn with_escapes(text: &str) {
     }
 }
 
+/// What is almost JSON in `text` (ACT-036): each is written out, its letters as they were.
+fn objects(text: &str) {
+    let json = json::find(text);
+    let letters = |text: &str| -> String { text.split_ascii_whitespace().collect() };
+    let mut from = 0;
+    for range in object::find(text, &json, false) {
+        assert!(from <= range.start && range.start < range.end, "{range:?}");
+        from = range.end;
+        assert!(json.iter().all(|j| j.range != range), "{range:?}");
+        let span = &text[range];
+        let pretty = object::pretty(span).unwrap_or_else(|e| panic!("{e:?}: {span:?}"));
+        // one with its quotes escaped is written as its string says it
+        if !span.contains('\\') {
+            assert_eq!(letters(&pretty), letters(span));
+        }
+        // a quote whose other is on another line is an apostrophe, and none once the two are on one
+        if !span.contains(['\\', '\'', '`']) {
+            assert_eq!(object::pretty(&pretty).as_ref(), Ok(&pretty), "{span:?}");
+        }
+        let _ = object::lang(&pretty);
+    }
+    // in the strings of JSON too
+    for range in object::find(text, &json, true) {
+        assert!(object::pretty(&text[range.clone()]).is_ok(), "{range:?}");
+    }
+}
+
 /// `bytes` compressed, in base64 and in hex, are found in a line as what they are compressed as, and are themselves
 /// inflated (ACT-034).
 fn compressed(bytes: &[u8]) {
@@ -875,6 +906,7 @@ fuzz_target!(|data: &[u8]| {
         printed(&view_of(data), theme);
         if let Ok(text) = std::str::from_utf8(data) {
             encoded_in(text);
+            objects(text);
             document(text, syntax);
             let claimed = format!("{}{text}", view::MAGIC);
             document(&claimed, syntax);

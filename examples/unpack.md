@@ -28,6 +28,42 @@ In a paragraph, as here:
 
 The feeder answered {"portion": 25, "left": "none"} and went back to sleep.
 
+## Almost JSON
+
+What programs print of their own values, and object literals: shown a key a line, everything in them as it was written. From 40 bytes and two keys on.
+
+As Rust's `{:?}` prints a struct.
+
+**Menu:** `object · 113 B`
+
+```log
+2026-12-30T07:00:07Z DEBUG feeder: state=Feeder { bowl: "steel", portions: [40, 40, 25], owner: Some(Owner { name: "Adrian", away: false }), next: 5400s }
+```
+
+As Python prints a dict.
+
+**Menu:** `object · 85 B`
+
+```log
+2026-12-30 07:00:08 INFO feeder: got {'bowl': 'steel', 'portions': [40, 40, 25], 'at': datetime.time(7, 0), 'owner': None}
+```
+
+As Java prints an object, its strings without quotes.
+
+**Menu:** `object · 87 B`
+
+```log
+07:00:09.120 INFO  [main] Feeder - fed Feeding{bowl=steel, portion=40, on=Wed, 30 Dec 2026, by=Owner[name=Adrian, away=false]}
+```
+
+An object of JavaScript's, minified.
+
+**Menu:** `object · 84 B`
+
+```js
+const feeder = {bowl:"steel",portions:[40,40,25],owner:{name:"Adrian",away:!1},onEmpty:()=>meow(3)};
+```
+
 ## Strings of several lines
 
 A stack trace, SQL or a script in a log, its line ends escaped: shown as the lines it holds. Two lines or fewer are left as they are.

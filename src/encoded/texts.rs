@@ -139,9 +139,11 @@ fn percents(text: &str, room: &Room) -> Vec<Found> {
         let quote = start.checked_sub(1).map(|i| b[i]);
         if let Some(quote @ (b'"' | b'\'')) = quote
             && let Some(end) = memchr(quote, &b[start..]).map(|i| start + i)
-            && let Some(data) = data_url(&text[start..end])
+            // read again by itself it has no blanks after it
+            && let url = text[start..end].trim_ascii_end()
+            && let Some(data) = data_url(url)
         {
-            found.push(data.found(start..end));
+            found.push(data.found(start..start + url.len()));
             from = end;
             continue;
         }
@@ -440,6 +442,8 @@ mod tests {
             shown(line),
             "<svg viewBox='0 0 8 8'><path fill='#fff'/></svg>"
         );
+        // the blanks before its quote are no part of it
+        assert_eq!(shown("url('data:,%3Ca b/%3E  ')"), "<a b/>");
         // with nothing around it, its blanks encoded too
         let line = "url(data:image/svg+xml,%3Csvg%20id=%27a%27/%3E)";
         assert_eq!(shown(line), "<svg id='a'/>");
