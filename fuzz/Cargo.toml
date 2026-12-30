@@ -21,6 +21,9 @@ ada-md = { path = ".." }
 ada-parse = { path = "../ada-parse" }
 ada-hex = { path = "../ada-hex" }
 ada-tlv = { path = "../ada-tlv" }
+# `view`'s compressed inputs (ACT-034), by the crates ada reads them with
+fdeflate = "0.3"
+crc32fast = "1.5"
 
 [[bin]]
 name = "render"

@@ -23,6 +23,8 @@
 //!   - so are they as a literal of Python's; and a text shows the same in UTF-16, when it shows as items (ACT-028)
 //!   - a text percent-encoded, alone and in a query, or as a JSON string, is found whole when it is found, and
 //!     decodes to the text (ACT-033, ACT-035)
+//!   - the input compressed as gzip and as zlib, in base64 and in hex, is found whole, and is the input inflated;
+//!     read as a stream of deflate itself, it inflates or not, in bounds (ACT-034)
 //!   - with their format named, bytes written as hex or base64 show as they do themselves, cut ones too
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
 //!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
@@ -42,7 +44,7 @@
 use std::path::Path;
 use std::sync::Once;
 
-use ada::encoded::{self, Form, Found, Holds};
+use ada::encoded::{self, Form, Found, Holds, Packed, Room};
 use ada::filetype::FileType;
 use ada::hexview;
 use ada::highlight::{SyntaxTheme, highlight};
@@ -377,7 +379,7 @@ fn written(bytes: &[u8]) {
     };
     let in_a_line = |text: &str, form: Form| {
         let line = format!("12:00 INFO body=\"{text}\", done\n");
-        let found = encoded::find(&line);
+        let found = encoded::find(&line, &Room::default());
         let at = 17..17 + text.len();
         assert!(
             (found.iter())
@@ -458,7 +460,8 @@ fn written(bytes: &[u8]) {
         if format == Format::Asn1 {
             for name in ["key_", "my-key-"] {
                 let line = format!("body=\"{name}{text}\"");
-                let (from, found) = (6 + name.len(), encoded::find(&line));
+                let found = encoded::find(&line, &Room::default());
+                let from = 6 + name.len();
                 assert!(
                     found.iter().any(|f| f.range.end == from + text.len()),
                     "{found:?} in {line:?}"
@@ -668,7 +671,8 @@ fn with_escapes(text: &str) {
     let percents: String = text.bytes().map(|b| format!("%{b:02X}")).collect();
     let one = |line: &str, form: Form| {
         // a string of a line or two is none, but what is in it may be
-        let found = (encoded::texts(line).into_iter()).find(|found| found.form == form)?;
+        let mut found = encoded::texts(line, &Room::default()).into_iter();
+        let found = found.find(|found| found.form == form)?;
         let decoded = encoded::decode(&line[found.range.clone()]).expect("found");
         Some((found, decoded))
     };
@@ -709,14 +713,58 @@ fn with_escapes(text: &str) {
     }
 }
 
+/// `bytes` compressed, in base64 and in hex, are found in a line as what they are compressed as, and are themselves
+/// inflated (ACT-034).
+fn compressed(bytes: &[u8]) {
+    let zlib = fdeflate::compress_to_vec(bytes);
+    let deflate = &zlib[2..zlib.len() - 4];
+    let head = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    let sum = crc32fast::hash(bytes).to_le_bytes();
+    let len = (bytes.len() as u32).to_le_bytes();
+    let gzip = [&head[..], deflate, &sum, &len].concat();
+    for (packed, written) in [(Packed::Gzip, gzip), (Packed::Zlib, zlib)] {
+        // these start with a letter in each case (`H4`, `eA`), and no hex has the first
+        let digits: String = written.iter().map(|b| format!("{b:02x}")).collect();
+        for (form, text) in [(Form::Base64, to_base64(&written)), (Form::Hex, digits)] {
+            let line = format!("12:00 INFO body=\"{text}\", done\n");
+            let found = encoded::find(&line, &Room::default());
+            let found = found.iter().find(|f| f.range == (17..17 + text.len()));
+            let told = found.is_some_and(|f| (f.form, f.packed) == (form, Some(packed)));
+            // nothing to show, which hex is the bytes of all the same
+            assert_eq!(told, !bytes.is_empty(), "{found:?} in {line:?}");
+            if told {
+                let decoded = encoded::decode(&text).expect("found");
+                assert_eq!((decoded.form, decoded.packed), (form, Some(packed)));
+                assert!(decoded.bytes == bytes, "{packed:?}: {text:?}");
+            }
+        }
+    }
+    // a stream that nobody wrote: libFuzzer's build of the decoder passes over zlib's checksum
+    let stream = [&[0x78, 0x01], bytes, &[0; 4]].concat();
+    for text in [to_base64(&stream), to_base64(bytes)] {
+        if let Some(decoded) = encoded::decode(&text)
+            && let Some(packed) = decoded.packed
+        {
+            assert!(!decoded.bytes.is_empty() && decoded.bytes.len() <= 64 << 20);
+            let is_xml = decoded.holds == Holds::Text && decoded.bytes.starts_with(b"<");
+            assert!(packed != Packed::Deflate || is_xml, "{text:?}");
+        }
+    }
+}
+
 /// What is found encoded in `text`, and in all of it.
 fn encoded_in(text: &str) {
     let again = |found: &Found| {
         let span = &text[found.range.clone()];
         let decoded = encoded::decode(span).unwrap_or_else(|| panic!("{found:?}: {span:?}"));
         assert_eq!(
-            (decoded.form, decoded.holds, decoded.bytes.len()),
-            (found.form, found.holds, found.len),
+            (
+                decoded.form,
+                decoded.packed,
+                decoded.holds,
+                decoded.bytes.len()
+            ),
+            (found.form, found.packed, found.holds, found.len),
             "{span:?}"
         );
         // what is offered as text is
@@ -726,7 +774,8 @@ fn encoded_in(text: &str) {
         }
     };
     // what is in a text with escapes is found apart from it (ACT-033, ACT-035)
-    for all in [encoded::find(text), encoded::texts(text)] {
+    let room = Room::default();
+    for all in [encoded::find(text, &room), encoded::texts(text, &room)] {
         let mut from = 0;
         for found in all {
             assert!(from <= found.range.start && found.range.start < found.range.end);
@@ -796,6 +845,7 @@ fuzz_target!(|data: &[u8]| {
     around.extend((data.len() as u16).to_be_bytes());
     around.extend(data);
     written(&around);
+    compressed(data);
     taken(data, None);
     searched(data);
     THEME.with(|(theme, syntax)| {

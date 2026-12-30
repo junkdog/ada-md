@@ -55,6 +55,10 @@ gif = "0.14"
 # Already in the tree through image. It decodes a row at a time, so a PNG is shrunk as it decodes
 # and never held whole (`pixels`), and it encodes printed kitty images (`kitty`).
 png = "0.18"
+# Already in the tree and the binary through png: its decoder and gzip's checksum, for what is compressed in
+# base64 or hex (ACT-034, `encoded::packed`). flate2, there too, would bring a decoder of its own.
+fdeflate = "0.3"
+crc32fast = "1.5"
 # Already in the tree through regex. Code blocks' line counts, and line starts where AVX2 isn't
 # (PAR-003).
 memchr = "2.8"

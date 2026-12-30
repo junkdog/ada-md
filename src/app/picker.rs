@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::{Cmd, Document, State};
 use crate::doc::{BlockKind, LineRange, UnitId};
-use crate::encoded::{self, Form, Holds};
+use crate::encoded::{self, Form, Holds, Room};
 use crate::filetype::FileType;
 use crate::git;
 use crate::json::{self, Found};
@@ -104,7 +104,7 @@ impl What {
         }
     }
 
-    /// `JSON · 12 KB`, `commit 9d552f3`, `base64 · CBOR, 340 B`.
+    /// `JSON · 12 KB`, `commit 9d552f3`, `base64 · CBOR, 340 B`, `base64 of gzip · JSON, 2 KB`.
     fn title(&self) -> String {
         match self {
             What::Json(found) => {
@@ -133,7 +133,11 @@ impl What {
                     Form::Percent => "percent-encoded",
                     form => form.name(),
                 };
-                format!("{form} · {holds}{}", size(found.len))
+                let (of, packed) = match found.packed {
+                    Some(packed) => (" of ", packed.name()),
+                    None => ("", ""),
+                };
+                format!("{form}{of}{packed} · {holds}{}", size(found.len))
             }
         }
     }
@@ -195,7 +199,7 @@ fn either(hashes: impl Iterator<Item = What>, encoded: Vec<encoded::Found>) -> V
     for bytes in encoded {
         let (start, end) = (bytes.range.start, bytes.range.end);
         found.extend(from_fn(|| hashes.next_if(|h| h.range().end <= start)).map(Is::from));
-        let told = bytes.holds != Holds::Bytes;
+        let told = bytes.is_told();
         let same = hashes.next_if(|h| *h.range() == bytes.range);
         let bytes = What::Encoded(bytes);
         found.push(match same {
@@ -655,9 +659,9 @@ impl Target {
 
 /// What may have others in it: the JSON in `text`, its strings of several lines and what is percent-encoded,
 /// in order, one that has another first. With `nested` all of them, else only those in no other.
-fn around(text: &str, nested: bool) -> Vec<What> {
+fn around(text: &str, nested: bool, room: &Room) -> Vec<What> {
     let mut found: Vec<_> = json::find(text).into_iter().map(What::Json).collect();
-    let texts = encoded::texts(text);
+    let texts = encoded::texts(text, room);
     if texts.is_empty() {
         return found;
     }
@@ -685,19 +689,19 @@ fn around(text: &str, nested: bool) -> Vec<What> {
 
 /// What can be picked in `text`, some of `doc`'s, in its order: JSON, encoded data, and in a
 /// repository commits' hashes. One inside a JSON value or a text with escapes comes after it with
-/// `nested`, else not at all: its label would be inside another.
-fn targets_in(doc: &Document, text: &str, nested: bool) -> Vec<Is> {
+/// `nested`, else not at all: its label would be inside another. `room` is for what is compressed.
+fn targets_in(doc: &Document, text: &str, nested: bool, room: &Room) -> Vec<Is> {
     // a diff's `index` line has its files' hashes, no commit's, and a view's lines are bytes in hex
     if doc.is_view() || text.starts_with("index ") && doc.filetype == FileType::DIFF {
         let json = json::find(text).into_iter().map(What::Json);
         return json.map(Is::from).collect();
     }
-    let around = around(text, nested);
+    let around = around(text, nested, room);
     // their ends are no part of a word, so what is beside one is found the same without it
     let others = |range: Range<usize>| {
         let (part, start) = (&text[range.clone()], range.start);
         let hashes = doc.in_repo.then(|| hashes(part)).into_iter().flatten();
-        let found = either(hashes, encoded::find(part)).into_iter();
+        let found = either(hashes, encoded::find(part, room)).into_iter();
         found.map(move |is| is.after(start))
     };
     let mut found = Vec::new();
@@ -743,6 +747,7 @@ fn seen_in(
         }
     }
     let (mut targets, mut left, mut skipped) = (Vec::<Target>::new(), MAX_READ, false);
+    let room = Room::default();
     let row = |i: usize| view.layout.seg_row(i);
     let lines_of = |segs: &Segs| {
         (segs.iter())
@@ -794,7 +799,7 @@ fn seen_in(
             continue;
         };
         left = rest;
-        let mut found = targets_in(doc, text, at.is_some());
+        let mut found = targets_in(doc, text, at.is_some(), &room);
         if let Some((_, line)) = &of_block {
             let is_beside = |r: &Range<usize>| r.end <= line.start || line.end <= r.start;
             found.retain(|is| is_beside(is.what.range()));
@@ -958,7 +963,7 @@ impl State {
         if text.len() > MAX_READ {
             return None;
         }
-        let mut found = targets_in(doc, &text, false);
+        let mut found = targets_in(doc, &text, false, &Room::default());
         let body = encoded::body(&text).filter(|_| !doc.is_view());
         if let Some(body) = body
             && found.iter().all(|is| *is.what.range() != body.range)
@@ -1246,6 +1251,7 @@ mod tests {
 
     use super::*;
     use crate::app::{Computed, Config, Effects, Msg, ScrollBy, Size, loader_answer, update};
+    use crate::encoded::packed::tests::{gzip_of, gzipped, to_base64};
     use crate::encoded::tests::{DER, JWT};
     use crate::filetype::FileType;
     use crate::geom::Rect;
@@ -1606,8 +1612,8 @@ mod tests {
         let doc_gen = state.doc.as_ref().unwrap().generation;
         update(&mut state, Msg::InRepo { doc_gen });
         let doc = state.doc.as_ref().unwrap();
-        let beside = targets_in(doc, &line, false);
-        let mut all = targets_in(doc, &line, true);
+        let beside = targets_in(doc, &line, false, &Room::default());
+        let mut all = targets_in(doc, &line, true, &Room::default());
         assert_eq!(all.len(), beside.len() + 8, "two in each of four values");
         let values: Vec<_> = json::find(&line).into_iter().map(|f| f.range).collect();
         all.retain(|is| {
@@ -2137,6 +2143,45 @@ mod tests {
         let at = cell(&state, json);
         click(&mut state, at);
         assert_eq!(titles(&state), ["base64 · JSON, 17 B", "JSON · 32 B"]);
+    }
+
+    /// ACT-034: what is compressed is shown and copied inflated, by its kind. Helm's release, base64 twice
+    /// over in a Kubernetes secret, is two views deep.
+    #[test]
+    fn compressed_data_is_viewed_and_copied() {
+        let release = gzipped("{\"name\":\"feeder\",\"version\":3}");
+        let twice = to_base64(release.as_bytes());
+        let bytes = to_base64(&gzip_of(&[0xff; 40]));
+        let text = format!("release: {twice}\nlog {}\nraw {bytes}\n", gzipped("a\nb\n"));
+        let mut state = loaded("app.log", &text, 200, 24);
+        labeled(&mut state);
+        let length = release.len();
+        assert_eq!(
+            titles(&state),
+            [
+                &*format!("base64 · text, {length} B"),
+                "base64 of gzip · text, 4 B",
+                "base64 of gzip · 40 B",
+            ]
+        );
+        typed(&mut state, "s");
+        let cmds = act(&mut state, "copy decoded");
+        assert_eq!(copied(&cmds), Some("a\nb\n"));
+        assert_eq!(
+            state.status.take().unwrap(),
+            "copied the base64 decoded, 4 B"
+        );
+
+        view(&mut state, "a");
+        assert_eq!(shown(&state).0, release);
+        assert_eq!(labeled(&mut state), [&*release]);
+        assert_eq!(titles(&state), ["base64 of gzip · JSON, 29 B"]);
+        update(&mut state, Msg::PickClose);
+        view(&mut state, "a");
+        assert_eq!(
+            shown(&state).0,
+            "{\n  \"name\": \"feeder\",\n  \"version\": 3\n}\n"
+        );
     }
 
     /// ACT-012: a file as GitHub's contents API has it, base64 in lines with a written `\n` between them, is

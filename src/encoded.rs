@@ -11,6 +11,8 @@
 //! Text written with escapes, a string with line ends in it or what a URL has percent-encoded, is found
 //! apart from those ([`texts`]), as it may have some of them in it.
 //!
+//! Bytes that are compressed are inflated, and hold what comes out (`packed`, ACT-034).
+//!
 //! [`find`], [`whole`] and [`body`] find them, and [`decode`] reads a found one again: a document made of one
 //! (`source`) keeps its place alone, not what it was taken for. A file or stdin that is nothing else shows
 //! as what it holds (ACT-010): [`may_be_items`] tells by its start, [`is_items`] by all of it.
@@ -24,8 +26,10 @@ use memchr::memmem;
 
 use crate::{json, stdin};
 
+pub(crate) mod packed;
 mod texts;
 
+pub use packed::{Packed, Room};
 pub use texts::texts;
 
 /// The fewest letters of base64 that are looked at.
@@ -199,8 +203,22 @@ pub struct Found {
     pub range: Range<usize>,
     pub form: Form,
     pub holds: Holds,
-    /// How many bytes it holds; a token's, its header's and its payload's.
+    /// How those bytes are compressed in the ones written.
+    pub packed: Option<Packed>,
+    /// How many bytes it holds, inflated; a token's, its header's and its payload's.
     pub len: usize,
+}
+
+impl Found {
+    /// Whether what it holds is known: a checksum says so of what was compressed, whatever it is.
+    pub fn is_told(&self) -> bool {
+        self.holds != Holds::Bytes || self.packed.is_some()
+    }
+
+    /// Whether it is text as written, which a part of a value or a name may read as too.
+    fn is_plain_text(&self) -> bool {
+        self.holds == Holds::Text && self.packed.is_none()
+    }
 }
 
 /// A text decoded.
@@ -208,6 +226,8 @@ pub struct Found {
 pub struct Decoded {
     pub form: Form,
     pub holds: Holds,
+    /// How `bytes` were compressed in the ones written.
+    pub packed: Option<Packed>,
     /// A token's are its header's and its payload's, a line each.
     pub bytes: Vec<u8>,
     /// The parameters of a query, decoded: a name each, and most often a value.
@@ -215,12 +235,32 @@ pub struct Decoded {
 }
 
 impl Decoded {
-    fn new(form: Form, bytes: Vec<u8>) -> Decoded {
-        Decoded {
+    /// `bytes`, which `form` writes, or what is compressed in them.
+    fn new(form: Form, bytes: Vec<u8>, room: &Room) -> Decoded {
+        let decoded = Decoded {
             form,
             holds: Holds::of(&bytes),
+            packed: None,
             bytes,
             params: Vec::new(),
+        };
+        let inflated = match decoded.holds {
+            Holds::Bytes => packed::inflate(&decoded.bytes, room),
+            _ => None,
+        };
+        match inflated {
+            Some((packed, bytes)) => decoded.inflated(packed, bytes),
+            None => decoded,
+        }
+    }
+
+    /// It with `bytes`, which were compressed in its own.
+    fn inflated(self, packed: Packed, bytes: Vec<u8>) -> Decoded {
+        Decoded {
+            holds: Holds::of(&bytes),
+            packed: Some(packed),
+            bytes,
+            ..self
         }
     }
 
@@ -229,6 +269,7 @@ impl Decoded {
             range,
             form: self.form,
             holds: self.holds,
+            packed: self.packed,
             len: self.bytes.len(),
         }
     }
@@ -248,6 +289,7 @@ impl Decoded {
             })
         };
         match self.holds {
+            _ if self.packed.is_some() => true,
             Holds::Cbor => has_map(&self.bytes),
             Holds::Text => self.bytes.len() >= MIN_NAMED_TEXT || self.bytes.is_ascii(),
             Holds::Asn1 | Holds::Pem | Holds::Json => true,
@@ -283,17 +325,17 @@ impl Decoded {
 /// What `text`, all of it but the blanks around it, holds encoded.
 pub fn decode(text: &str) -> Option<Decoded> {
     // the blanks the decoders pass over, `ada-hex`'s too: a file is handed to it as it is
-    let text = text.trim_ascii();
+    let (text, room) = (text.trim_ascii(), &Room::default());
     pem_block(text)
         .or_else(|| token(text))
         .or_else(|| {
-            literal(text, 0)
+            literal(text, 0, room)
                 .filter(|(_, end)| *end == text.len())
                 .map(|(d, _)| d)
         })
-        .or_else(|| hex_bytes(text))
-        .or_else(|| base64_text(text))
-        .or_else(|| texts::decode(text))
+        .or_else(|| hex_bytes(text, room))
+        .or_else(|| base64_text(text, room))
+        .or_else(|| texts::decode(text, room))
 }
 
 /// All of `text`, as [`decode`] reads it: base64 or hex over several lines is known by nothing else.
@@ -412,8 +454,8 @@ pub fn begins_pem(text: &[u8]) -> bool {
 }
 
 /// The encoded bytes in `text`, in order and none in another, those over several lines of it only as
-/// PEM.
-pub fn find(text: &str) -> Vec<Found> {
+/// PEM. What is compressed is found while there is `room` for it.
+pub fn find(text: &str, room: &Room) -> Vec<Found> {
     if text.len() < MIN_BASE64 {
         return Vec::new();
     }
@@ -421,12 +463,16 @@ pub fn find(text: &str) -> Vec<Found> {
     // is a digest. But a whole item or JSON is surer than the hex in it, which its zeros may be:
     // `/8AAAAAAAAAAAAAAA/`
     let (texts, items): (Vec<_>, Vec<_>) =
-        (base64s(text).into_iter()).partition(|found| found.holds == Holds::Text);
+        (base64s(text, room).into_iter()).partition(Found::is_plain_text);
     // and a literal that is one itself hides what is in it, which its view has, but any other doesn't
-    let (mut found, literals): (Vec<_>, Vec<_>) = (literals(text).into_iter())
-        .partition(|found| matches!(found.holds, Holds::Asn1 | Holds::Cbor | Holds::Json));
+    let (mut found, literals): (Vec<_>, Vec<_>) =
+        (literals(text, room).into_iter()).partition(|found| {
+            let item = matches!(found.holds, Holds::Asn1 | Holds::Cbor | Holds::Json);
+            item || found.packed.is_some()
+        });
     let blocks = pem_blocks(text).collect();
-    for more in [blocks, tokens(text), items, literals, hexes(text), texts] {
+    let hexes = hexes(text, room);
+    for more in [blocks, tokens(text), items, literals, hexes, texts] {
         found = merge(found, more);
     }
     found
@@ -500,7 +546,13 @@ fn pem_block(text: &str) -> Option<Decoded> {
     let blocks = pem::blocks(format!("{begin}\n{body}\n{end}").as_bytes());
     let [block] = <[pem::Block; 1]>::try_from(blocks).ok()?;
     // not an OpenSSH key, a PGP message or an encrypted one
-    is_whole(&block).then(|| Decoded::new(Form::Pem, block.bytes))
+    is_whole(&block).then(|| Decoded {
+        form: Form::Pem,
+        holds: Holds::Asn1,
+        packed: None,
+        bytes: block.bytes,
+        params: Vec::new(),
+    })
 }
 
 /// `body`, a block's lines, without what a program's source writes around them, a string a line: `"…\n"`,
@@ -719,13 +771,14 @@ fn token(text: &str) -> Option<Decoded> {
     Some(Decoded {
         form: Form::Jwt,
         holds: Holds::Json,
+        packed: None,
         bytes: format!("{header}\n{}", object(payload)?).into_bytes(),
         params: Vec::new(),
     })
 }
 
 /// The literals of bytes in `text`.
-fn literals(text: &str) -> Vec<Found> {
+fn literals(text: &str, room: &Room) -> Vec<Found> {
     let b = text.as_bytes();
     let (mut found, mut from) = (Vec::new(), 0);
     // each is read to the next quote like its own, where another may start
@@ -735,7 +788,7 @@ fn literals(text: &str) -> Vec<Found> {
         };
         // `rb'…'` has no escapes
         let is_start = b[at] == b'b' && (at == 0 || !is_word(b[at - 1]) && b[at - 1] != b'\\');
-        if is_start && let Some((decoded, end)) = literal(text, at) {
+        if is_start && let Some((decoded, end)) = literal(text, at, room) {
             found.push(decoded.found(at..end));
             from = end;
         }
@@ -745,7 +798,7 @@ fn literals(text: &str) -> Vec<Found> {
 
 /// The bytes of the literal at `at` of `text`, as Python prints them and Rust writes them, and where it ends:
 /// `b'0\x11\x02'`, whose printable ones are themselves. One without any `\x` is a text to read as it is.
-fn literal(text: &str, at: usize) -> Option<(Decoded, usize)> {
+fn literal(text: &str, at: usize, room: &Room) -> Option<(Decoded, usize)> {
     let b = text.as_bytes();
     let (b'b', quote @ (b'\'' | b'"')) = (*b.get(at)?, *b.get(at + 1)?) else {
         return None;
@@ -754,7 +807,7 @@ fn literal(text: &str, at: usize) -> Option<(Decoded, usize)> {
     let (bytes, end) = [false, true]
         .into_iter()
         .find_map(|in_json| literal_bytes(b, at + 2, quote, in_json))?;
-    (bytes.len() >= MIN_HEX).then(|| (Decoded::new(Form::Hex, bytes), end))
+    (bytes.len() >= MIN_HEX).then(|| (Decoded::new(Form::Hex, bytes, room), end))
 }
 
 /// The bytes written from `at` of `b` to the next `quote`, with a `\x` among them, and past that quote.
@@ -811,7 +864,7 @@ fn literal_bytes(b: &[u8], mut at: usize, quote: u8, in_json: bool) -> Option<(V
 }
 
 /// The hex in `text`: words of digits, and rows of bytes.
-fn hexes(text: &str) -> Vec<Found> {
+fn hexes(text: &str, room: &Room) -> Vec<Found> {
     let mut words = words(text).peekable();
     let (mut found, mut back) = (Vec::new(), None);
     while let Some(word) = back.take().or_else(|| words.next()) {
@@ -821,7 +874,7 @@ fn hexes(text: &str) -> Vec<Found> {
         }
         let mut row = Row::new(text.as_bytes(), word);
         while words.next_if(|next| row.takes(next)).is_some() {}
-        if let Some(hex) = row.found(text) {
+        if let Some(hex) = row.found(text, room) {
             found.push(hex);
         } else if row.count > 1 {
             // the first of the next row, which its blank joined to this one: `22 1D:5A`
@@ -959,14 +1012,14 @@ impl<'a> Row<'a> {
     }
 
     /// The hex it is, without a neighbor where only that leaves an item.
-    fn found(&self, text: &str) -> Option<Found> {
+    fn found(&self, text: &str, room: &Room) -> Option<Found> {
         // `hexdump` and `od` write numbers of two bytes, most often the second first
         if self.unit == Unit::Two && is_after_offset(&self.b[..self.start]) {
             return None;
         }
-        let read = |range: Range<usize>| Some(hex_bytes(&text[range.clone()])?.found(range));
+        let read = |range: Range<usize>| Some(hex_bytes(&text[range.clone()], room)?.found(range));
         let all = read(self.start..self.last.end);
-        let told = all.as_ref().is_some_and(|f| f.holds != Holds::Bytes);
+        let told = all.as_ref().is_some_and(Found::is_told);
         if told || self.count < 3 || self.apart != Some(b' ') {
             return all;
         }
@@ -1002,10 +1055,13 @@ fn is_after_offset(before: &[u8]) -> bool {
 }
 
 /// The bytes of `text`, hex.
-fn hex_bytes(text: &str) -> Option<Decoded> {
+fn hex_bytes(text: &str, room: &Room) -> Option<Decoded> {
     let b = text.as_bytes();
     let bytes = hex::decode(b).filter(|bytes| bytes.len() >= MIN_HEX)?;
-    let mut hex = Decoded::new(Form::Hex, bytes);
+    let mut hex = Decoded::new(Form::Hex, bytes, room);
+    if hex.packed.is_some() {
+        return Some(hex);
+    }
     let short = hex.bytes.len() < MIN_HEX_TEXT && b.iter().all(u8::is_ascii_alphanumeric);
     if hex.holds == Holds::Text && short {
         hex.holds = Holds::Bytes;
@@ -1019,12 +1075,12 @@ fn hex_bytes(text: &str) -> Option<Decoded> {
 }
 
 /// The base64 in `text`.
-fn base64s(text: &str) -> Vec<Found> {
+fn base64s(text: &str, room: &Room) -> Vec<Found> {
     let b = text.as_bytes();
     let decoded = |range: Range<usize>| {
         let part = &text[range];
         // hex that is a part of a word is neither: read again by itself, it would be hex
-        base64_text(part).filter(|_| hex_bytes(part).is_none())
+        base64_text(part, room).filter(|_| hex_bytes(part, room).is_none())
     };
     let read = |range: Range<usize>| Some(decoded(range.clone())?.found(range));
     let mut found = Vec::new();
@@ -1041,7 +1097,7 @@ fn base64s(text: &str) -> Vec<Found> {
             && let Some(last) = line.wrapped(b)
         {
             // a list, a line each, may read as one text, but its first line holds an item
-            let item = |one: &Found| one.holds != Holds::Text;
+            let item = |one: &Found| !one.is_plain_text();
             let all = read(start..last)
                 .filter(|all| item(all) || !read(start..end).is_some_and(|first| item(&first)));
             if let Some(all) = all {
@@ -1054,7 +1110,7 @@ fn base64s(text: &str) -> Vec<Found> {
         // what one line of several says is cut: only an item shows that it's whole
         let cut = start < wrapped;
         let mut push = |one: Found| {
-            if !cut || one.holds != Holds::Text {
+            if !cut || !one.is_plain_text() {
                 found.push(one);
             }
         };
@@ -1185,7 +1241,7 @@ impl Line {
 }
 
 /// What `text`, base64, holds, when that shows that it is any.
-fn base64_text(text: &str) -> Option<Decoded> {
+fn base64_text(text: &str, room: &Room) -> Option<Decoded> {
     if text.len() < MIN_BASE64 {
         return None;
     }
@@ -1195,7 +1251,13 @@ fn base64_text(text: &str) -> Option<Decoded> {
         return None;
     }
     let bytes = base64::decode(text.as_bytes())?;
-    Some(Decoded::new(Form::Base64, bytes)).filter(|d| d.holds != Holds::Bytes)
+    let decoded = Decoded::new(Form::Base64, bytes, room);
+    if decoded.holds != Holds::Bytes || decoded.packed.is_some() {
+        return Some(decoded);
+    }
+    // SAML's, in a URL
+    let xml = packed::inflate_xml(&decoded.bytes, room)?;
+    Some(decoded.inflated(Packed::Deflate, xml)).filter(|d| d.holds == Holds::Text)
 }
 
 fn has_both_cases(text: &[u8]) -> bool {
@@ -1216,7 +1278,7 @@ pub(crate) mod tests {
 
     /// What is found in `text`: each its form, what it holds and its text.
     fn found(text: &str) -> Vec<(Form, Holds, &str)> {
-        (find(text).into_iter())
+        (find(text, &Room::default()).into_iter())
             .map(|f| (f.form, f.holds, &text[f.range]))
             .collect()
     }
@@ -1271,7 +1333,7 @@ pub(crate) mod tests {
         assert_eq!(found(&line), [(Form::Base64, Holds::Text, bare)]);
         // an item's zeros between slashes are hex digits, but a part of it
         let item = "MBkCAQUEFP////8AAAAAAAAAAAAAAAAA////";
-        assert!(hex_bytes("8AAAAAAAAAAAAAAAAA").is_some());
+        assert!(hex_bytes("8AAAAAAAAAAAAAAAAA", &Room::default()).is_some());
         let line = format!("body=\"{item}\", done");
         assert_eq!(found(&line), [(Form::Base64, Holds::Asn1, item)]);
         // a name that is base64 of text, and its value
@@ -2046,9 +2108,13 @@ pub(crate) mod tests {
             "A\\n",
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\\n",
             "c29tZSB3b3JkcywgZW5jb2RlZCBpbiBiYXNlNjQg\\n",
+            // gzip's header, zlib's, and SAML's first letters, each to be inflated
+            "H4sIAAAAAAACA0tM ",
+            "eJxLTAQAASUAww== ",
+            "fZDNCsJADIRfpey9dq2oENqC4EXQi4oHLxLaQAvdHzcp+PiuFaVePGbmm2RIwWh6D5tBWnuk+0AsycP0lmE0SjUE ",
         ] {
             let text = part.repeat(size / part.len());
-            for found in find(&text) {
+            for found in find(&text, &Room::default()) {
                 assert!(found.range.end <= text.len());
             }
         }
@@ -2070,7 +2136,7 @@ pub(crate) mod tests {
         ] {
             let half = |part: &str| part.repeat(size / 2 / part.len());
             for text in [half(long) + &half(part), half(part) + &half(long)] {
-                for found in find(&text) {
+                for found in find(&text, &Room::default()) {
                     assert!(found.range.end <= text.len());
                 }
             }

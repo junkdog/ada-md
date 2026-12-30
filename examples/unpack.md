@@ -202,6 +202,32 @@ printf '\x30\x13\x02\x01\x07\x0c\x03\x41\x64\x61\x06\x09\x60\x86\x48\x01\x65\x03
 der = b'0\x13\x02\x01\x07\x0c\x03Ada\x06\t`\x86H\x01e\x03\x04\x02\x01'
 ```
 
+## Compressed
+
+Base64 or hex of gzip or zlib is shown as what comes out of it, here JSON.
+
+**Menu:** `base64 of gzip · JSON, 201 B`
+
+```yaml
+release: H4sIAAAAAAACA12OzQoCMQyEX6XkXET8ufQBfAnxUO0UCzVZ2qzLsuy7m9WbkEtmJvNlIY4vUKAMJDTy9EbrRZjC0VPhLBQW6hp17JZKGKrMSJZjUWzSpdTq9AnXFajuLpOtU3nARZfi7F3k9O8L/xTJ0TGMuKPVyLGOW+VCW8iqvxeGGqSpvWTW9bT3NofzzVNDNjQFbSPW9QON9bylyQAAAA==
+```
+
+The same as Helm keeps a release in a Kubernetes secret, in base64 once more: view the text, and press `a` again there.
+
+**Menu:** `base64 · text, 220 B`
+
+```yaml
+release: SDRzSUFBQUFBQUFDQTEyT3pRb0NNUXlFWDZYa1hFVDh1ZlFCZkFueFVPMFVDelZaMnF6THN1eTdtOVdia0V0bUp2TmxJWTR2VUtBTUpEVHk5RWJyUlpqQzBWUGhMQlFXNmhwMTdKWktHS3JNU0paalVXelNwZFRxOUFuWEZhanVMcE90VTNuQVJaZmk3RjNrOU84TC94VEowVEdNdUtQVnlMR09XK1ZDVzhpcXZ4ZUdHcVNwdldUVzliVDNOb2Z6elZORE5qUUZiU1BXOVFPTjlieWx5UUFBQUE9PQ==
+```
+
+A SAML request in a URL, which is compressed with no header to tell it by: found when it holds XML.
+
+**Menu:** `base64 of deflate · text, 293 B`
+
+```http
+GET /sso?SAMLRequest=fZDNCsJADIRfpey9dq2oENqC4EXQi4oHLxLaQAvdHzcp%2BPiuFaVePGbmm2RIwWh6D5tBWnuk%2B0AsycP0lmE0SjUECw65Y7BoiEFqOG0Oe8hnGnxw4mrXq0nkfwKZKUjnrEp221LdsMG1Si4UOGqlikg0mAfaWRa0EiWdr9J5ni70Wa9Ba9DLq0q2sWdnUcZUK%2BIZsqxr%2FIweaHxPGbNTVfEqBOO%2BUH2oePJLGRIssin1nn4fUj0B&RelayState=7 HTTP/1.1
+```
+
 ## PEM
 
 A block is one value over all its lines.

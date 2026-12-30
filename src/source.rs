@@ -62,7 +62,8 @@ pub enum Action {
     Json,
     /// The commit a hash names, as `git show` writes it (ACT-005).
     Show,
-    /// The bytes that base64, hex or PEM writes, as `ada-hex` shows them (ACT-007).
+    /// The bytes that base64, hex or PEM writes, as `ada-hex` shows them (ACT-007); inflated, as text is, when
+    /// they are compressed (ACT-034).
     Bytes,
     /// The text that base64 or hex writes, JSON pretty-printed (ACT-007), or that a string's escapes
     /// (ACT-033) or a URL's do, a query a parameter a line (ACT-035).

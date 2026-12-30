@@ -182,6 +182,8 @@ Encoded data goes the same way:
 
 - **Base64** that holds text, JSON, ASN.1 or CBOR. One over several lines is found by selecting it.
 - **Hex** from 8 bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`, `\x30\x82`).
+- **Compressed data** in base64 or hex: gzip and zlib, shown as what they hold, up to 64 MB of it, and the SAML
+  requests in URLs. A Helm release in a Kubernetes secret is base64 twice over: view it, and press `a` again.
 - **PEM** blocks, in a program's or a JSON string too, and **JWTs**.
 - **Strings of several lines**, their ends escaped (`"…\n\tat …\n…"`): a stack trace, SQL or a script in a log, from
   three lines on.

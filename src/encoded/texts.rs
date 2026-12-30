@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use memchr::{memchr, memchr2, memchr2_iter, memmem};
 
-use super::{Decoded, Form, Found, Holds, find, text_of, without_bom};
+use super::{Decoded, Form, Found, Holds, Room, find, text_of, without_bom};
 use crate::json;
 
 /// The fewest line ends between the lines of a string: two lines are read as they are.
@@ -17,28 +17,29 @@ const MIN_BREAKS: usize = 2;
 /// The fewest bytes written `%XX`.
 const MIN_PERCENTS: usize = 2;
 
-/// The strings and the percent-encoded text in `text`, in order and none in another.
-pub fn texts(text: &str) -> Vec<Found> {
-    let mut found = strings(text);
+/// The strings and the percent-encoded text in `text`, in order and none in another. One that is something
+/// compressed is told so while there is `room` for it.
+pub fn texts(text: &str, room: &Room) -> Vec<Found> {
+    let mut found = strings(text, room);
     // no string's quotes are in a URL, but a string may hold one
     let apart = |p: &Found| {
         let i = found.partition_point(|s| s.range.end <= p.range.start);
         found.get(i).is_none_or(|s| p.range.end <= s.range.start)
     };
-    let more: Vec<_> = percents(text).into_iter().filter(apart).collect();
+    let more: Vec<_> = percents(text, room).into_iter().filter(apart).collect();
     found.extend(more);
     found.sort_by_key(|f| f.range.start);
     found
 }
 
 /// What `text`, all of it, holds as one of [`texts`].
-pub(super) fn decode(text: &str) -> Option<Decoded> {
-    string(text).or_else(|| url(text))
+pub(super) fn decode(text: &str, room: &Room) -> Option<Decoded> {
+    string(text, room).or_else(|| url(text, room))
 }
 
 /// `text`, a `data:` URL or a part of any other.
-fn url(text: &str) -> Option<Decoded> {
-    data_url(text).or_else(|| percent(text))
+fn url(text: &str, room: &Room) -> Option<Decoded> {
+    data_url(text).or_else(|| percent(text, room))
 }
 
 /// `text`, which `form` writes, if it is any that shows.
@@ -59,12 +60,13 @@ fn decoded(form: Form, text: String) -> Option<Decoded> {
     Some(Decoded {
         form,
         holds,
+        packed: None,
         bytes: text.into_bytes(),
         params: Vec::new(),
     })
 }
 
-fn strings(text: &str) -> Vec<Found> {
+fn strings(text: &str, room: &Room) -> Vec<Found> {
     let b = text.as_bytes();
     let mut found = Vec::new();
     // most lines have no escape at all
@@ -82,7 +84,7 @@ fn strings(text: &str) -> Vec<Found> {
         let Some(end) = json::string_end(text, start) else {
             continue;
         };
-        if let Some(string) = string(&text[start..end]) {
+        if let Some(string) = string(&text[start..end], room) {
             found.push(string.found(start..end));
             from = end;
         }
@@ -92,7 +94,7 @@ fn strings(text: &str) -> Vec<Found> {
 
 /// The text of `span`, a string in its quotes, when it has lines. One that is encoded itself, as a certificate
 /// is, or JSON, is left to what finds those.
-fn string(span: &str) -> Option<Decoded> {
+fn string(span: &str, room: &Room) -> Option<Decoded> {
     // before anything is copied
     if memchr(b'\\', span.as_bytes()).is_none() || json::string_end(span, 0) != Some(span.len()) {
         return None;
@@ -103,7 +105,7 @@ fn string(span: &str) -> Option<Decoded> {
     if breaks < MIN_BREAKS || super::pem::starts_der(lines.as_bytes()) || json::is_value(lines) {
         return None;
     }
-    if super::base64_text(lines).is_some() || super::hex_bytes(lines).is_some() {
+    if super::base64_text(lines, room).is_some() || super::hex_bytes(lines, room).is_some() {
         return None;
     }
     decoded(Form::String, held)
@@ -128,7 +130,7 @@ fn url_len<'a>(bytes: impl Iterator<Item = &'a u8>, [open, close]: [u8; 2]) -> u
     bytes.take_while(is_url).count()
 }
 
-fn percents(text: &str) -> Vec<Found> {
+fn percents(text: &str, room: &Room) -> Vec<Found> {
     let b = text.as_bytes();
     let (mut found, mut from) = (Vec::new(), 0);
     while let Some(at) = memchr(b'%', &b[from..]).map(|i| from + i) {
@@ -153,7 +155,7 @@ fn percents(text: &str) -> Vec<Found> {
         for run in urls(b, start..end) {
             for part in parts(&text[run.clone()]) {
                 let part = run.start + part.start..run.start + part.end;
-                if let Some(decoded) = url(&text[part.clone()]) {
+                if let Some(decoded) = url(&text[part.clone()], room) {
                     found.push(decoded.found(part));
                 }
             }
@@ -212,7 +214,7 @@ fn is_name(c: u8) -> bool {
 }
 
 /// The text of `part`, one of a URL's [`parts`]: a query's or a form's with its parameters.
-fn percent(part: &str) -> Option<Decoded> {
+fn percent(part: &str, room: &Room) -> Option<Decoded> {
     let b = part.as_bytes();
     let escapes = memchr::memchr_iter(b'%', b).count();
     let is_url = url_len(b.iter(), *b"()") == b.len();
@@ -227,12 +229,12 @@ fn percent(part: &str) -> Option<Decoded> {
     let fields = query.filter(|_| is_query).unwrap_or(part);
     let held = unpercent(fields, is_query)?;
     // the escapes of base64 are read with it, by `find`
-    let within = find(part);
+    let within = find(part, room);
     let apart = memchr::memchr_iter(b'%', b)
         .filter(|at| !within.iter().any(|f| f.range.contains(at)))
         .count();
     // all of it may be base64 that `find` doesn't take for one value, its lines not as long as each other
-    if apart < MIN_PERCENTS || super::base64_text(part).is_some() {
+    if apart < MIN_PERCENTS || super::base64_text(part, room).is_some() {
         return None;
     }
     let mut decoded = decoded(Form::Percent, held)?;
@@ -297,6 +299,10 @@ pub(super) fn pretty(params: &[(String, Option<String>)]) -> Result<String, json
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn texts(text: &str) -> Vec<Found> {
+        super::texts(text, &Room::default())
+    }
 
     /// What is found in `text`: each its form, what it holds and its text.
     fn found(text: &str) -> Vec<(Form, Holds, &str)> {
@@ -364,7 +370,7 @@ mod tests {
         let lines = "q = café au lait\nfilter = {\n  \"a\": [\n    1,\n    2\n  ]\n}\npage = 2\nall\nnext = \n";
         assert_eq!(shown(&line), lines);
         // copied as it is, on one line
-        let decoded = decode("?a=x%20y&b=%26").unwrap();
+        let decoded = decode("?a=x%20y&b=%26", &Room::default()).unwrap();
         assert_eq!(decoded.text().unwrap(), "a=x y&b=&");
         // a form's fields, and a fragment's
         assert_eq!(shown("body a=%20x&b=%C3%A9"), "a =  x\nb = é\n");
