@@ -21,7 +21,7 @@ they hold, with their bytes as hex under it, from their names or on stdin: `ada 
 | `claims.cbor` | a CWT's claims, a CBOR map (RFC 8392, appendix A.1) | its first bytes |
 
 These three open as the text they are. `a` labels the encoded data in them; a label's letter, then `Enter`, shows it
-decoded:
+decoded. [`unpack.md`](../unpack.md) has a sample of every kind of value `a` finds.
 
 | File | What is in it |
 |---|---|

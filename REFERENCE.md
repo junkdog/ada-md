@@ -186,7 +186,8 @@ Encoded data goes the same way:
 
 Text and JSON show decoded, a JWT as its header and payload, and a certificate (in a Kubernetes
 secret, PEM in base64) or other bytes as [`ada-hex`](#other-files) shows them, when it's installed.
-[`examples/encoded`](examples/encoded) has some of each to try.
+[`examples/unpack.md`](examples/unpack.md) has a sample of each kind to try `a` on, and
+[`examples/encoded`](examples/encoded) files of encoded data.
 
 ## Configuration
 

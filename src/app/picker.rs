@@ -2342,6 +2342,42 @@ mod tests {
         }
     }
 
+    /// `examples/unpack.md` has the labels it says, each under the title of its menu, and no others.
+    #[test]
+    fn the_examples_of_what_is_picked() {
+        let text = include_str!("../../examples/unpack.md");
+        let menus: Vec<&str> = (text.lines())
+            .filter_map(|l| l.strip_prefix("**Menu:** `")?.strip_suffix('`'))
+            .collect();
+        let mut state = loaded("examples/unpack.md", text, 100, 1000);
+        let doc_gen = state.doc.as_ref().unwrap().generation;
+        update(&mut state, Msg::InRepo { doc_gen });
+        update(&mut state, Msg::PickOpen);
+        // a hash is cut there, as it would have a label too
+        let found = titles(&state).into_iter();
+        let found: Vec<_> = found.map(|t| t.replace("e373047", "e37…")).collect();
+        assert_eq!(found, menus);
+        update(&mut state, Msg::PickClose);
+
+        // a value in the JSON, by a click
+        let at = cell(&state, "eyJib3dsIjoic3RlZWwiLCJwb3J0aW9uIjo0MH0=");
+        click(&mut state, at);
+        let inside = ["base64 · JSON, 29 B", menus.last().unwrap()];
+        assert_eq!(titles(&state), inside);
+        update(&mut state, Msg::PickClose);
+
+        // what has no label until it is selected
+        let lines = &text[text.find("## Over several lines").unwrap()..];
+        for (from, to, title) in [
+            ("{", "}", "JSON · 33 B"),
+            ("MFkw", "KEFA==", "base64 · ASN.1, 91 B"),
+        ] {
+            let mut state = loaded("n.md", lines, 100, 60);
+            select(&mut state, from, to);
+            assert_eq!(titles(&state), [title]);
+        }
+    }
+
     /// `S-Backspace` counts a view as another file, and one the cache has let go of is made again
     /// from the file.
     #[test]
