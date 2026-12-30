@@ -1424,8 +1424,9 @@ fn relayout_lines(
     };
     let source = doc.line_starts.last().map_or(0, |&s| s as usize);
     let text_room = if whole { 0 } else { 2 * source };
+    // freed first, as `room` does
+    #[allow(unknown_lints, clippy::new_instead_of_clear)]
     if text.capacity() < text_room - text_room / 8 {
-        // as `room` does
         text = String::new();
         text.reserve(text_room);
     }
@@ -2041,6 +2042,8 @@ impl<'a> Builder<'a> {
 /// buffer that holds less grows it by doubling, so a reload a few bytes longer than the text laid
 /// out in its spare doubled XL's text and spans, 3.85 → 7.70 and 2.89 → 5.78 MiB (MEM-020); the
 /// room is an estimate with slack, and a layout that runs past it grows as a fresh one does.
+// `.clear()` would keep the memory this frees; clippy before 1.101 doesn't know the lint
+#[allow(unknown_lints, clippy::new_instead_of_clear)]
 fn room<T>(v: &mut Vec<T>, n: usize) {
     debug_assert!(v.is_empty());
     if v.capacity() < n - n / 8 {

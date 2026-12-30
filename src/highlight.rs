@@ -777,6 +777,8 @@ impl BlockScratch {
 
     /// Hand the vectors back to the thread for its next block, those that grew large dropped.
     fn put(mut self) {
+        // `.clear()` would keep the memory this frees; clippy before 1.101 doesn't know the lint
+        #[allow(unknown_lints, clippy::new_instead_of_clear)]
         fn keep<T>(v: &mut Vec<T>, most: usize) {
             if v.capacity() > most {
                 *v = Vec::new();
