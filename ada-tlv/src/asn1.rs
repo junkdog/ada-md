@@ -445,7 +445,7 @@ fn plausible(tag: Tag, bytes: &[u8]) -> bool {
         }
         REAL => real(bytes),
         UTC_TIME => time(bytes, false).is_some(),
-        GENERALIZED_TIME => time(bytes, true).is_some(),
+        GENERALIZED_TIME => is_general_time(bytes),
         BMP_STRING => bytes.len().is_multiple_of(2),
         UNIVERSAL_STRING => bytes.len().is_multiple_of(4),
         _ => false,
@@ -478,8 +478,6 @@ pub fn broken(tag: Tag, bytes: &[u8]) -> Option<&'static str> {
             let mut arcs = bytes.split_inclusive(ends);
             bytes.last().is_some_and(ends) && arcs.all(|arc| arc[0] != 0x80)
         }
-        // a fraction of more digits than `time` reads
-        GENERALIZED_TIME if bytes.len() > 40 => true,
         _ => plausible(tag, bytes),
     };
     (!is_value).then_some("no valid value")
@@ -491,10 +489,13 @@ fn real(bytes: &[u8]) -> bool {
         [] => true,
         // infinities, not a number and minus zero
         [0x40..=0x43] => true,
-        // decimal, in one of three forms
+        // decimal, in one of three forms (ISO 6093): blanks, then a number as Rust reads one, its mark a
+        // comma or a dot
         [1..=3, ref digits @ ..] => {
             let written = |b: &u8| b.is_ascii_digit() || b" +-.,Ee".contains(b);
-            !digits.is_empty() && digits.iter().all(written)
+            let number = std::str::from_utf8(digits).unwrap_or_default();
+            let number = number.trim_start_matches(' ').replace(',', ".");
+            digits.iter().all(written) && number.parse::<f64>().is_ok()
         }
         // binary, in base 2, 8 or 16: an exponent of a length the first byte or the second says, then a number
         [first @ 0x80..=0xff, ref rest @ ..] if first & 0x30 != 0x30 => {
@@ -604,17 +605,17 @@ pub fn time(bytes: &[u8], general: bool) -> Option<String> {
         (_, 8) => format!("{minute}:{}", scaled(fraction, 60)?),
         _ => scaled(fraction, 3600)?,
     };
-    let zone = match zone.as_bytes() {
-        b"Z" => "Z".to_owned(),
+    let zone = match zone {
+        "Z" => "Z".to_owned(),
         // local time
-        b"" if general => String::new(),
-        [sign @ (b'+' | b'-'), h1, h2, m1, m2]
-            if [h1, h2, m1, m2].iter().all(|b| b.is_ascii_digit()) =>
-        {
-            let c = |b: &u8| char::from(*b);
-            format!("{}{}{}:{}{}", c(sign), c(h1), c(h2), c(m1), c(m2))
+        "" if general => String::new(),
+        _ => {
+            let (sign, offset) = zone.split_at_checked(1)?;
+            let digits = offset.len() == 4 && offset.bytes().all(|b| b.is_ascii_digit());
+            let (hours, minutes) = offset.split_at_checked(2).filter(|_| digits)?;
+            let is_offset = matches!(sign, "+" | "-") && hours <= "23" && minutes <= "59";
+            is_offset.then(|| format!("{sign}{hours}:{minutes}"))?
         }
-        _ => return None,
     };
     Some(format!("{year}-{month}-{day}T{hour}:{written}{zone}"))
 }
@@ -623,11 +624,24 @@ fn is_leap(year: u32) -> bool {
     year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400)
 }
 
+/// The most digits of a fraction that [`scaled`] reads.
+const SCALED: usize = 30;
+
+/// Whether `bytes` are a `GeneralizedTime`, one of a fraction with more digits than [`time`] scales too.
+fn is_general_time(bytes: &[u8]) -> bool {
+    let mark = bytes.iter().position(|b| b".,".contains(b));
+    let from = mark.map_or(bytes.len(), |i| i + 1);
+    let digits = bytes[from..].iter().take_while(|b| b.is_ascii_digit());
+    let (digits, end) = bytes[from..].split_at(digits.count());
+    let digits = &digits[..digits.len().min(SCALED)];
+    time(&[&bytes[..from], digits, end].concat(), true).is_some()
+}
+
 /// The decimal `fraction` of `unit` seconds, an hour's or a minute's: `30:00` of `5` and an hour, `30` of a
 /// minute, with what is left of a second after them. `None` for one of more digits than any clock's.
 fn scaled(fraction: &str, unit: u128) -> Option<String> {
     let digits = fraction.len();
-    if digits > 30 {
+    if digits > SCALED {
         return None;
     }
     let one = 10_u128.pow(digits as u32);
@@ -900,7 +914,14 @@ mod tests {
             &[0x16, 1, 0x80],
             &[0x1e, 1, 0],
             b"\x17\x0d260231120000Z",
+            b"\x17\x11261221231200+0160",
             &[0x1f, 31, 0],
+            // a REAL in decimal without a digit, with two signs or two marks
+            b"\x09\x02\x01+",
+            b"\x09\x04\x01+-1",
+            b"\x09\x06\x021.2.3",
+            // a time longer than any, and none
+            &[&[0x18, 41][..], &[b'A'; 41]].concat(),
         ] {
             assert_eq!(of(item), Some("no valid value"), "{item:02x?}");
         }
@@ -914,6 +935,12 @@ mod tests {
             &[0x82, 0],
             &[0x0f, 1, 0],
             b"\x1f\x1f\x0a2026-12-22",
+            // a REAL as each of the three forms has it (ISO 6093)
+            b"\x09\x04\x01 42",
+            b"\x09\x05\x02-1,5",
+            b"\x09\x07\x0315.E-1",
+            // a fraction of an hour of more digits than any clock's
+            &[&[0x18, 52][..], b"2026122123.", &[b'9'; 40], b"Z"].concat(),
         ] {
             assert_eq!(of(item), None, "{item:02x?}");
         }
@@ -954,6 +981,8 @@ mod tests {
         }
         let long = |digits: usize| format!("2026122123.{}Z", "9".repeat(digits));
         assert!(general(&long(30)).is_some() && general(&long(31)).is_none());
+        // one too long to scale is a time all the same
+        assert!(is_general_time(long(31).as_bytes()) && !is_general_time(&[b'9'; 41]));
         for bad in [
             "",
             "261321231200Z",
@@ -963,6 +992,8 @@ mod tests {
             "é",
             "261221231200",
             "20",
+            "261221231200+0160",
+            "261221231200-2400",
         ] {
             assert_eq!(utc(bad), None, "{bad:?}");
         }

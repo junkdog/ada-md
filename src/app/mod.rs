@@ -739,9 +739,9 @@ pub struct Document {
     in_repo: bool,
     /// The image files links lead to, indexed by [`LinkId`], once their headers are read.
     pub images: Vec<Option<ImageFile>>,
-    /// The file changed on disk since it was read, with `live_reload = "notify"` (FEAT-014):
-    /// the status bar marks it until it is read again.
-    pub changed: bool,
+    /// Which of its files, its own and those it transcludes, changed on disk since they were read,
+    /// with `live_reload = "notify"` (FEAT-014): the status bar marks it until it is read again.
+    pub changed: Vec<PathBuf>,
     /// A diff's files and commits, read on the first `n` or `o`.
     diff_files: std::sync::OnceLock<Vec<diffs::DiffFile>>,
     /// A man page's sections and subsections, read on the first `o` (X-188).
@@ -899,7 +899,7 @@ impl Document {
             change: None,
             in_repo: false,
             images,
-            changed: false,
+            changed: Vec::new(),
             diff_files: std::sync::OnceLock::new(),
             chapters: std::sync::OnceLock::new(),
             symbols: std::sync::OnceLock::new(),
@@ -1664,12 +1664,7 @@ impl State {
             bare: false,
             line_numbers: self.line_numbers,
             glyphs_gen: self.glyphs_gen,
-            // an image may take 60 % of the viewport
-            images: self.graphics.map(|g| ImageFit {
-                cell: g.cell,
-                max_rows: (self.viewport_height() * 3 / 5).max(1) as u16,
-                screen_rows: self.viewport_height() as u16,
-            }),
+            images: (self.graphics).map(|g| ImageFit::on(g.cell, self.viewport_height() as u16)),
         }
     }
 

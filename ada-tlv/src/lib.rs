@@ -168,10 +168,13 @@ impl Format {
         })
     }
 
-    /// What a file that `start` is only the first bytes of holds, as [`Format::of_file`] would tell by all of
-    /// it, as far as they say: `size` is the file's, when it is known. CBOR and DER are what goes on at the
-    /// `start`'s end and may end with the file, and text may be cut inside a character.
+    /// What a file that starts with `start` holds, as [`Format::of_file`] would tell by all of it, as far as
+    /// they say: `size` is the file's, when it is known. Unless `start` is all of it, CBOR and DER are what
+    /// goes on at its end and may end with the file, and text may be cut inside a character.
     pub fn of_start(extension: Option<&str>, start: &[u8], size: Option<u64>) -> Option<Format> {
+        if size == Some(start.len() as u64) {
+            return Format::of_file(extension, start);
+        }
         let named = extension.and_then(Format::by_extension);
         let told = match *start {
             [0xd9, 0xd9, 0xf7, ..] => Some(Format::Cbor),
@@ -446,6 +449,16 @@ mod tests {
         assert_eq!(told(None), None);
         let der = [0x30, 60, 2, 1, 5, 2, 1, 6, 2, 1, 7, 4];
         assert_eq!(Format::of_start(None, &der, None), Some(Format::Asn1));
+        // a start that is all of the file, which few items tell too
+        for (all, told) in [
+            (&[0x82, 1, 2][..], Some(Format::Cbor)),
+            (&[0x30, 3, 2, 1, 5], Some(Format::Asn1)),
+            (b"words", None),
+        ] {
+            let size = Some(all.len() as u64);
+            assert_eq!(Format::of_file(None, all), told);
+            assert_eq!(Format::of_start(None, all, size), told, "{all:02x?}");
+        }
     }
 
     #[test]

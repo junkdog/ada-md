@@ -20,8 +20,8 @@ every file's bytes as hex, colored by what they are. Reads stdin when FILE is `-
 options:
   -f, --format NAME  read FILE as asn1, cbor, cwt (a CWT or its claims) or hex (hex alone), not
                      as what it looks like
-  -s, --skip N       start N bytes into FILE; a tree counts its offsets from there. N is decimal,
-                     or hex after 0x
+  -s, --skip N       start N bytes into FILE. A tree's offsets are 0 there, hex alone's are
+                     FILE's. N is decimal, or hex after 0x
   -n, --length N     read N bytes at most
       --name NAME    what the view's title calls stdin
       --color WHEN   auto (a terminal), always or never

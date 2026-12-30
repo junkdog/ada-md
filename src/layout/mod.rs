@@ -216,6 +216,17 @@ pub struct ImageFit {
     pub screen_rows: u16,
 }
 
+impl ImageFit {
+    /// On a screen of `screen_rows`, 60 % of which an image may take.
+    pub fn on(cell: Size, screen_rows: u16) -> Self {
+        ImageFit {
+            cell,
+            max_rows: (u32::from(screen_rows) * 3 / 5).max(1) as u16,
+            screen_rows,
+        }
+    }
+}
+
 impl LayoutParams {
     pub fn prose_width(&self) -> u16 {
         self.max_width.map_or(self.width, |m| m.min(self.width))

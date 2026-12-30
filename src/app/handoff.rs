@@ -28,8 +28,9 @@ impl State {
         })
     }
 
-    /// The watched file changed on disk: read it again, or, with `notify` (FEAT-014), mark it
-    /// until `r` does. A change back to the time of the text on screen takes the mark away.
+    /// A watched file changed on disk: read the document again, or, with `notify` (FEAT-014), mark
+    /// it until `r` does. The mark goes once each of its files is back at the time of the text on
+    /// screen.
     pub(super) fn file_changed(&mut self, path: &Path, mtime: Option<u64>) -> Vec<Cmd> {
         // a followed file is read on from its end (FEAT-027)
         if let Some(cmds) = self.followed_changed(path) {
@@ -41,20 +42,23 @@ impl State {
         // the file, or a note it transcludes (OBS-007): either reads the file again
         let changed = match doc.embeds.0.iter().find(|n| n.path == path) {
             _ if doc.source.file() == Some(path) => doc.mtime != mtime,
-            Some(note) => note.mtime != mtime || doc.changed,
+            Some(note) => note.mtime != mtime,
             None => return Vec::new(),
         };
         match self.config.live_reload {
             LiveReload::Auto if changed => self.reload(),
             LiveReload::Notify => {
-                if changed && !doc.changed {
+                if changed && doc.changed.is_empty() {
                     let key = self.config.keys.keys(Action::Reload).first();
                     self.status = Some(match key {
                         Some(key) => format!("changed on disk: {key} reloads"),
                         None => "changed on disk".to_owned(),
                     });
                 }
-                doc.changed = changed;
+                doc.changed.retain(|p| p != path);
+                if changed {
+                    doc.changed.push(path.to_owned());
+                }
                 Vec::new()
             }
             _ => Vec::new(),
@@ -284,6 +288,49 @@ mod tests {
         assert!(state.status.as_deref() == Some("reloaded"));
     }
 
+    /// With `notify`, the mark stays while any of the files differs from what was read of it, and goes
+    /// when none does.
+    #[test]
+    fn the_mark_is_for_each_of_a_notes_files() {
+        use crate::doc::{Embeds, embed::Note};
+        use crate::links::LocalTarget;
+
+        let config = Config {
+            live_reload: LiveReload::Notify,
+            ..Config::default()
+        };
+        let mut state = State::new(Theme::builtin(), config);
+        let note = |name: &str| Note {
+            from: "a.md".into(),
+            target: LocalTarget::Wiki(name.into()),
+            path: format!("{name}.md").into(),
+            mtime: Some(7),
+            text: "words\n".into(),
+        };
+        update(
+            &mut state,
+            Msg::DocLoaded {
+                path: "a.md".into(),
+                mtime: Some(5),
+                text: "![[b]]\n\n![[c]]\n".into(),
+                vault: crate::doc::Vault::None,
+                embeds: Embeds(vec![note("b"), note("c")].into()),
+                doc: Computed(None),
+            },
+        );
+        let mut marked = |path: &str, mtime| {
+            let mtime = Some(mtime);
+            let path = path.into();
+            assert!(update(&mut state, Msg::FileChanged { path, mtime }).is_empty());
+            !state.doc.as_ref().unwrap().changed.is_empty()
+        };
+        assert!(marked("b.md", 8));
+        assert!(!marked("b.md", 7), "back to what was read");
+        assert!(marked("b.md", 8) && marked("a.md", 6));
+        assert!(marked("a.md", 5), "the other is still changed");
+        assert!(marked("c.md", 9) && marked("b.md", 7) && !marked("c.md", 7));
+    }
+
     #[test]
     fn loads_watch_the_file() {
         let mut state = State::new(Theme::builtin(), Config::default());
@@ -376,7 +423,7 @@ mod tests {
             path: "a.md".into(),
             mtime: Some(mtime),
         };
-        let marked = |state: &State| state.doc.as_ref().unwrap().changed;
+        let marked = |state: &State| !state.doc.as_ref().unwrap().changed.is_empty();
 
         assert!(update(&mut state, changed(9)).is_empty(), "no load");
         assert!(marked(&state));

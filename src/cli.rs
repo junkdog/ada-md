@@ -1,6 +1,6 @@
 //! Hand-rolled flag parsing (ADR-10).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use crate::doc::Flavor;
@@ -319,17 +319,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
             continue;
         }
         let (flag, inline) = match text.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => {
-                (flag.to_owned(), Some(value.to_owned()))
+            Some((flag, _)) if flag.starts_with("--") => {
+                (flag.to_owned(), Some(after_equals(&arg)))
             }
             _ => (text.into_owned(), None),
         };
-        let mut value = |name: &str| -> Result<String, String> {
+        // as it was given: a path needn't be UTF-8
+        let mut os_value = |name: &str| -> Result<OsString, String> {
             inline
                 .clone()
-                .or_else(|| args.next().map(|v| v.to_string_lossy().into_owned()))
+                .or_else(|| args.next())
                 .ok_or_else(|| format!("{name} needs a value"))
         };
+        let mut value = |name: &str| os_value(name).map(|v| v.to_string_lossy().into_owned());
         match flag.as_str() {
             "-p" | "--print" => out.print = true,
             "-F" | "--quit-if-one-screen" => out.quit_if_one_screen = true,
@@ -373,8 +375,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 out.images = ImageMode::Force(proto);
             }
             "--no-reload" => out.no_reload = true,
-            "--record" => out.record = Some(value(&flag)?.into()),
-            "--replay" => out.replay = Some(value(&flag)?.into()),
+            "--record" => out.record = Some(os_value(&flag)?.into()),
+            "--replay" => out.replay = Some(os_value(&flag)?.into()),
             "--replay-live" => out.replay_live = true,
             "--replay-fast" => out.replay_fast = true,
             "--headless" => out.headless = true,
@@ -405,6 +407,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         return Err("--record and --replay can't be combined".into());
     }
     Ok(out)
+}
+
+/// What `arg` has after its first `=`.
+fn after_equals(arg: &OsStr) -> OsString {
+    let bytes = arg.as_encoded_bytes();
+    let at = memchr::memchr(b'=', bytes).map_or(bytes.len(), |i| i + 1);
+    // SAFETY: the bytes are an `OsStr`'s, cut right after a `=` or at their end, where they may be
+    unsafe { OsStr::from_encoded_bytes_unchecked(&bytes[at..]) }.to_owned()
 }
 
 fn number<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T, String> {
@@ -453,6 +463,23 @@ mod tests {
             args(&["--", "-dash.md"]).unwrap().input,
             Some(Input::Path("-dash.md".into()))
         );
+    }
+
+    /// A recording's path is the file's name as it is, which needn't be UTF-8.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_isnt_utf_8() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let os = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+        let path = Some(PathBuf::from(os(b"a=\xff.rec")));
+        for args in [
+            vec![os(b"--record"), os(b"a=\xff.rec")],
+            vec![os(b"--record=a=\xff.rec")],
+        ] {
+            assert_eq!(parse(args).unwrap().record, path);
+        }
+        assert_eq!(parse([os(b"--replay=a=\xff.rec")]).unwrap().replay, path);
     }
 
     #[test]

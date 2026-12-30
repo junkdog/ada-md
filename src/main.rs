@@ -564,11 +564,7 @@ fn print_doc(
         bare: false,
         line_numbers: config.line_numbers,
         glyphs_gen: theme.glyphs.generation(),
-        images: cell.map(|cell| ImageFit {
-            cell,
-            max_rows: (height * 3 / 5).max(1),
-            screen_rows: height,
-        }),
+        images: cell.map(|cell| ImageFit::on(cell, height)),
     };
     // an empty pattern (fzf's query before a key) marks nothing; a bad one, typed halfway, warns
     let matches = match args.matching.as_deref().filter(|p| !p.is_empty()) {

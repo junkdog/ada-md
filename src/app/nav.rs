@@ -1017,10 +1017,10 @@ impl State {
             if !nav.source.is_stdin() && !(check && same.is_some()) {
                 self.status = Some("reloaded".into());
             }
-            self.redraw |= check && same.as_ref().is_none_or(|d| d.changed);
+            self.redraw |= check && same.as_ref().is_none_or(|d| !d.changed.is_empty());
             if let Some(doc) = same {
                 let written = mem::replace(&mut doc.mtime, mtime) != mtime;
-                doc.changed = false;
+                doc.changed.clear();
                 if check {
                     // git, its images and the watch were asked for as it came back: the watch
                     // again where the file was written meanwhile

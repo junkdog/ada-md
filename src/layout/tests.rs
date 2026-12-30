@@ -1216,6 +1216,14 @@ fn corpus_invariants() {
     assert!(notes > 0);
 }
 
+/// Of any height, one that `--height` says too.
+#[test]
+fn an_image_takes_60_percent_of_the_screen() {
+    for (screen, most) in [(0, 1), (10, 6), (21_846, 13_107), (u16::MAX, 39_321)] {
+        assert_eq!(ImageFit::on(Size::new(10, 20), screen).max_rows, most);
+    }
+}
+
 #[test]
 fn block_images_reserve_rows_once_their_size_is_known() {
     let theme = Theme::builtin();

@@ -70,6 +70,7 @@ fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
 fn begins(line: &[u8]) -> Option<&str> {
     // files put together have a mark each
     let label = without_bom(line.trim_ascii())
+        .trim_ascii_start()
         .strip_prefix(b"-----BEGIN ")?
         .strip_suffix(b"-----")?;
     let label = std::str::from_utf8(label).ok()?;
@@ -149,8 +150,11 @@ impl<'a> Open<'a> {
                 return;
             }
         }
-        // PGP's checksum, after the base64
-        if line.len() == 5 && line[0] == b'=' {
+        // PGP's checksum, after the base64: three bytes
+        if self.label.starts_with("PGP ")
+            && let [b'=', sum @ ..] = line
+            && base64::decode(sum).is_some_and(|sum| sum.len() == 3)
+        {
             return;
         }
         let end = line.iter().rposition(|&b| b != b'=').map_or(0, |i| i + 1);
@@ -364,8 +368,19 @@ MAMCAQU=
         let marked = format!("\u{feff}{}", pem("MAMCAQU="));
         assert!(starts_der(marked.as_bytes()));
         assert_eq!(read(&marked.repeat(2)), vec![(DER.to_vec(), None); 2]);
-        let pgp = pem("Version: 1\n\nhQEM\n=njUN");
+        // blanks after the mark
+        let blank = marked.replace('\u{feff}', " \u{feff}  ");
+        assert!(starts_der(blank.as_bytes()));
+        assert_eq!(read(&blank), [(DER.to_vec(), None)]);
+        let pgp = pem("Version: 1\n\nhQEM\n=njUN").replace(" X-", " PGP MESSAGE-");
         assert_eq!(read(&pgp), [(vec![0x85, 1, 12], None)]);
+        // no checksum: of four other characters, or in a block of another kind
+        let line = |n| [(DER.to_vec(), Some(Broken::Line(n)))];
+        assert_eq!(read(&pem("MAMCAQU=\n=njUN")), line(3));
+        assert_eq!(
+            read(&pgp.replace("=njUN", "=*!!!"))[0].1,
+            Some(Broken::Line(5))
+        );
         let signed = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nsome words\n";
         assert_eq!(read(&format!("{signed}{pgp}")).len(), 1);
     }

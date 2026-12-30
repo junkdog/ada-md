@@ -104,6 +104,12 @@ pub fn run(
                 read_utf16(&mut decoder, &read, &mut buf);
                 utf16 = Some(decoder);
             }
+            // cut inside a character
+            if ended && let Some(decoder) = &mut utf16 {
+                let mut text = String::new();
+                decoder.end(&mut text);
+                buf.extend_from_slice(text.as_bytes());
+            }
             if out.typed.is_none() && is_bytes(path, &buf, all, forced) {
                 let why = "--print --follow prints text, not a binary file's view";
                 let name = match input {

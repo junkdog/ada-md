@@ -521,7 +521,7 @@ fn status_bar(buf: &mut Grid, area: Rect, state: &State) {
     let name = format!(" {} ", elide_start(&name, width / 2));
     let mut pieces = vec![(name, theme.style(StyleKey::StatusFile))];
     // changed on disk since it was read, with `live_reload = "notify"` (FEAT-014)
-    if state.view.is_none() && state.doc.as_ref().is_some_and(|d| d.changed) {
+    if state.view.is_none() && (state.doc.as_ref()).is_some_and(|d| !d.changed.is_empty()) {
         pieces.push((
             CHANGED_MARK.to_owned(),
             theme.style(StyleKey::StatusChanged),

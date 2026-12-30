@@ -22,6 +22,7 @@ use super::code::{Columns, TAB_STOP, expand_tabs, expand_tabs_in, needs_expandin
 use super::wrap::text_width;
 use super::{Builder, Layout, NO_LINK, Row, RowKind, SearchSeg, Span, push_spaced, seek};
 use crate::doc::{CodeBlock, CodeId, CodeLink, InlineStyle, LineRange, LinkId, UnitId};
+use crate::geom::cells;
 use crate::text::Text;
 use crate::theme::StyleKey;
 
@@ -914,7 +915,7 @@ fn link_hits(b: &mut Builder<'_>, file: &FileRows, first: u32) {
                 let (s, e) = (bytes.start.max(from), bytes.end.min(to));
                 if s < e {
                     let col = file.col(from > 0);
-                    let at = |i| col.saturating_add(text_width(&shown[from..i]) as u16);
+                    let at = |i| col.saturating_add(cells(text_width(&shown[from..i])));
                     let joined = s == from && from > 0;
                     let window = (!file.wraps).then_some(col);
                     b.code_hit(row.start.row, at(s)..at(e), *link, joined, window);

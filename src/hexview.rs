@@ -272,10 +272,8 @@ pub fn takes(path: &Path, bytes: &[u8], forced: Option<FileType>) -> bool {
     if is_note(path) {
         return is_no_note(bytes);
     }
-    let format = match bytes.len() <= TELLS {
-        true => Format::of_file(extension(path), bytes),
-        false => Format::of_start(extension(path), &bytes[..TELLS], Some(bytes.len() as u64)),
-    };
+    let start = &bytes[..bytes.len().min(TELLS)];
+    let format = Format::of_start(extension(path), start, Some(bytes.len() as u64));
     format.is_some() || starts_view(bytes)
 }
 

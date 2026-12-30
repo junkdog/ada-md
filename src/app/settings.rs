@@ -664,12 +664,12 @@ impl State {
     fn set_live_reload(&mut self, mode: LiveReload) -> Vec<Cmd> {
         let was = std::mem::replace(&mut self.config.live_reload, mode);
         self.status = Some(format!("live reload: {}", mode.name()));
-        let marked = self.doc.as_ref().is_some_and(|d| d.changed);
+        let marked = (self.doc.as_ref()).is_some_and(|d| !d.changed.is_empty());
         match (was, mode) {
             _ if was == mode => Vec::new(),
             (_, LiveReload::Off) => {
                 if let Some(doc) = &mut self.doc {
-                    doc.changed = false;
+                    doc.changed.clear();
                 }
                 vec![Cmd::Unwatch]
             }
@@ -1205,13 +1205,13 @@ mod tests {
         assert_eq!(state.status.as_deref(), Some("live reload: notify"));
         update(&mut state, changed(9));
         assert!(
-            state.doc.as_ref().unwrap().changed,
+            !state.doc.as_ref().unwrap().changed.is_empty(),
             "marked, behind the popup"
         );
 
         // off: no watch, and no mark
         assert_eq!(update(&mut state, Msg::SettingsFlip), [Cmd::Unwatch]);
-        assert!(!state.doc.as_ref().unwrap().changed);
+        assert!(state.doc.as_ref().unwrap().changed.is_empty());
         assert!(state.watch_cmd().is_none());
         assert!(update(&mut state, changed(10)).is_empty());
 

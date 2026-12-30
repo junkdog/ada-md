@@ -72,12 +72,11 @@
 use crate::Out;
 use crate::prim::char_len;
 
-// The state, seven bits: the groups open (up to 15 kept), a class open and one nested in it,
-// `\Q…\E`.
+// The state, seven bits: the groups open (up to 15 kept), a class open and one nested in it (those
+// nested in that one are the scan's, `Scan::deep`), `\Q…\E`.
 pub(crate) const DEPTH: u8 = 0x0f;
 pub(crate) const SET: u8 = 0x10;
 const NEST: u8 = 0x20;
-const NESTS: u8 = NEST;
 const QUOTE: u8 = 0x40;
 /// The bits of the state: a host keeping it in a byte of its own has the top bit free.
 pub(crate) const STATE: u8 = 0x7f;
@@ -271,6 +270,7 @@ pub(crate) fn embedded(
         host,
         at: *at,
         st: state,
+        deep: 0,
     };
     let mut p = p;
     while p < n && !(p > s.from && s.host_at(p)) {
@@ -297,6 +297,9 @@ struct Scan<'b, 'o, 's, 'e> {
     /// Where the spans so far end.
     at: usize,
     st: u8,
+    /// The classes open in the nested one: kept up to the host's next turn, as the state has no bits
+    /// for them.
+    deep: u8,
 }
 
 /// A character of the regex: its byte as the regex reads it (`\\` in a cooked string is one
@@ -925,6 +928,14 @@ impl Scan<'_, '_, '_, '_> {
         }
     }
 
+    /// A class opens in the one that is.
+    fn nest(&mut self) {
+        match self.st & NEST {
+            0 => self.st |= NEST,
+            _ => self.deep = self.deep.saturating_add(1),
+        }
+    }
+
     /// One token or one character in a class at `p`.
     fn set(&mut self, p: usize) -> usize {
         // a character with no meaning to the class or the host, and no range's `-` after it
@@ -947,7 +958,9 @@ impl Scan<'_, '_, '_, '_> {
         match u.c {
             b']' => {
                 let r = self.tok(p, e, L::SetEnd);
-                if self.st & NESTS != 0 {
+                if self.deep > 0 {
+                    self.deep -= 1;
+                } else if self.st & NEST != 0 {
                     self.st -= NEST;
                 } else {
                     self.st &= !SET;
@@ -965,9 +978,7 @@ impl Scan<'_, '_, '_, '_> {
                 None => self.range(p, u).unwrap_or(e),
             },
             b'[' if self.nested_sets() => {
-                if self.st & NESTS != NESTS {
-                    self.st += NEST;
-                }
+                self.nest();
                 self.tok(p, e, L::SetBegin);
                 match self.is(e, b'^') {
                     Some(n) => self.tok(e, n, L::Negation),
@@ -988,9 +999,7 @@ impl Scan<'_, '_, '_, '_> {
                 && let Some(n) = self.is(e, b'[') =>
             {
                 self.tok(p, e, L::Difference);
-                if self.st & NESTS != NESTS {
-                    self.st += NEST;
-                }
+                self.nest();
                 self.tok(e, n, L::SetBegin);
                 match self.is(n, b'^') {
                     Some(m) => self.tok(n, m, L::Negation),
@@ -2129,6 +2138,25 @@ mod tests {
             t.iter().any(|(x, s)| *x == text && s == scope),
             "{text:?} {scope:?} in {t:?}"
         );
+    }
+
+    /// Classes nested in a nested one each end at their own `]`, not the outermost at the second.
+    #[test]
+    fn classes_nested_deeper_than_two() {
+        for (dialect, text, [word, digit]) in [
+            (Dialect::Java, r"[a[^b[cd]e]\\w]\\d", [r"\\w", r"\\d"]),
+            (Dialect::Ruby, r"[a[^b[cd]e]\w]\d", [r"\w", r"\d"]),
+            (Dialect::DotNet, r"[a-[^b-[cd]]\w]\d", [r"\w", r"\d"]),
+        ] {
+            let t = lex_in(text, dialect == Dialect::Java, dialect);
+            let ends = |scope: &str| t.iter().filter(|(_, s)| s.contains(scope)).count();
+            assert_eq!(ends("character-class.begin"), 3, "{dialect:?} {t:?}");
+            assert_eq!(ends("character-class.end"), 3, "{dialect:?} {t:?}");
+            let set = "constant.other.character-class.set.regexp";
+            let scopes = |text: &str| &t.iter().find(|(x, _)| *x == text).unwrap().1;
+            assert!(scopes(word).contains(set), "{dialect:?} {t:?}");
+            assert!(!scopes(digit).contains(set), "{dialect:?} {t:?}");
+        }
     }
 
     #[test]
