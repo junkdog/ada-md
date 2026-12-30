@@ -180,8 +180,10 @@ next one. A click on the JSON opens the same menu, and with text you selected yo
 
 Encoded data goes the same way:
 
-- **Base64** that holds text, JSON, ASN.1 or CBOR. One over several lines is found by selecting it.
+- **Base64** that holds text, JSON, ASN.1, CBOR or an image. One over several lines is found by selecting it.
 - **Hex** from 8 bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`, `\x30\x82`).
+- **Images** in base64 or hex: a PNG, JPEG or GIF, in a `data:` URL too, shown full screen as [a linked one](#images) is.
+  `BS` goes back to the text, and `Enter` opens your image viewer. With images off its bytes are shown.
 - **Compressed data** in base64 or hex: gzip and zlib, shown as what they hold, up to 64 MB of it, and the SAML
   requests in URLs. A Helm release in a Kubernetes secret is base64 twice over: view it, and press `a` again.
 - **PEM** blocks, in a program's or a JSON string too, and **JWTs**.

@@ -195,7 +195,12 @@ impl Derived {
 
     /// `JSON · app.log:1203`: what it is, and where it's from.
     fn name(&self) -> String {
-        let (label, from) = (self.action.label(), self.from.short_name());
+        self.called(self.action.label())
+    }
+
+    /// Its name with `label` as what it is.
+    pub(crate) fn called(&self, label: &str) -> String {
+        let from = self.from.short_name();
         match self.span {
             Span::Whole => format!("{label} · {from}"),
             Span::Bytes { line, .. } => format!("{label} · {from}:{line}"),

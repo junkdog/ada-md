@@ -1,7 +1,7 @@
 //! Images in the document, and the full-screen image view (P6, architecture §9). Once a
 //! document's links are resolved, the headers of the images they lead to are read, so layout
 //! can reserve rows for block images. Those are decoded as they come near the viewport, and
-//! `Enter` on any link to an image shows it full screen.
+//! `Enter` on any link to an image shows it full screen, as the picker does one written in base64 (ACT-040).
 
 use std::path::PathBuf;
 
@@ -34,7 +34,8 @@ impl ImageFile {
 /// The full-screen view of one image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageView {
-    pub link: LinkId,
+    /// What an unpacked image (ACT-040) is called, whose file's name says nothing: `JPEG · notes.md:12`.
+    pub name: Option<String>,
     pub file: ImageFile,
 }
 
@@ -179,8 +180,27 @@ impl State {
     pub(super) fn open_view(&mut self, link: LinkId) -> Option<Vec<Cmd>> {
         self.graphics?;
         let file = self.doc.as_ref()?.images.get(link as usize)?.clone()?;
-        self.view = Some(ImageView { link, file });
+        self.view = Some(ImageView { name: None, file });
         Some(self.image_jobs())
+    }
+
+    /// Write the image that `text` holds encoded to a file (ACT-040), to show it as [`State::open_view`] does.
+    pub(super) fn unpack_image(&self, name: String, text: String) -> Cmd {
+        Cmd::UnpackImage {
+            asked: self.intents,
+            name,
+            text,
+        }
+    }
+
+    /// The image is in its file: show it, unless the user has done something else since it was `asked` for.
+    pub(super) fn image_unpacked(&mut self, asked: u64, name: String, file: ImageFile) -> Vec<Cmd> {
+        if asked != self.intents || self.graphics.is_none() {
+            return Vec::new();
+        }
+        let name = Some(name);
+        self.view = Some(ImageView { name, file });
+        self.image_jobs()
     }
 
     /// `Enter` in the view: hand the image to the system's viewer.

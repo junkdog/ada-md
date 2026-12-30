@@ -25,6 +25,7 @@
 //!     decodes to the text (ACT-033, ACT-035)
 //!   - the input compressed as gzip and as zlib, in base64 and in hex, is found whole, and is the input inflated;
 //!     read as a stream of deflate itself, it inflates or not, in bounds (ACT-034)
+//!   - an input that is a whole image, in base64 and in hex, is found whole, and is the image (ACT-040)
 //!   - with their format named, bytes written as hex or base64 show as they do themselves, cut ones too
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
 //!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
@@ -48,6 +49,7 @@ use ada::encoded::{self, Form, Found, Holds, Packed, Room};
 use ada::filetype::FileType;
 use ada::hexview;
 use ada::highlight::{SyntaxTheme, highlight};
+use ada::images;
 use ada::layout::{LayoutParams, LineNumbers, TableMode};
 use ada::print::{self, Options};
 use ada::search::{self, SearchMap};
@@ -752,6 +754,25 @@ fn compressed(bytes: &[u8]) {
     }
 }
 
+/// `bytes`, when they are all of an image, in base64 and in hex are found in a line as one, and are themselves decoded
+/// (ACT-040).
+fn pictured(bytes: &[u8]) {
+    let Some(ext) = images::whole_ext(bytes) else {
+        return;
+    };
+    let digits: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    for (form, text) in [(Form::Base64, to_base64(bytes)), (Form::Hex, digits)] {
+        let line = format!("12:00 INFO photo=\"{text}\", done\n");
+        let found = encoded::find(&line, &Room::default());
+        let is_it = |f: &Found| {
+            let (range, holds) = (18..18 + text.len(), Holds::Image(ext));
+            f.range == range && (f.form, f.holds, f.len) == (form, holds, bytes.len())
+        };
+        assert!(found.iter().any(is_it), "{found:?} in {line:?}");
+        assert!(encoded::decode(&text).expect("found").bytes == bytes);
+    }
+}
+
 /// What is found encoded in `text`, and in all of it.
 fn encoded_in(text: &str) {
     let again = |found: &Found| {
@@ -846,6 +867,7 @@ fuzz_target!(|data: &[u8]| {
     around.extend(data);
     written(&around);
     compressed(data);
+    pictured(data);
     taken(data, None);
     searched(data);
     THEME.with(|(theme, syntax)| {

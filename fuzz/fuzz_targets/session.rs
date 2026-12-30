@@ -49,6 +49,7 @@ use ada::app::{
     self, Cmd, Computed, Config, Cursor, Dir, Effects, Keymap, Msg, ScrollBy, Size, State,
 };
 use ada::config;
+use ada::encoded::{self, Holds};
 use ada::geom::Size as Cells;
 use ada::grid::{Grid, Screen};
 use ada::highlight;
@@ -698,6 +699,34 @@ fn answer(
             }
             Some(Msg::ImagesProbed { doc_gen, probes })
         }
+        // one of the world's images in place of the file ada would write (ACT-040), now and then as asked for
+        // before the user's last intent, which it isn't shown after
+        Cmd::UnpackImage { asked, name, text } => {
+            let holds = encoded::decode(&text).map(|decoded| decoded.holds);
+            assert!(
+                matches!(holds, Some(Holds::Image(_))),
+                "{holds:?}: {text:?}"
+            );
+            let path = match u.int_in_range(0..=7)? {
+                7 => None,
+                i => Some(world.files[2 + i % 3].clone()),
+            };
+            let late = !u.ratio(7, 8)?;
+            Some(match path.map(|path| (ada::images::probe(&path), path)) {
+                Some((Probe::Image { w, h, mtime }, path)) => Msg::ImageUnpacked {
+                    asked: asked - u64::from(late),
+                    name,
+                    path,
+                    mtime,
+                    w,
+                    h,
+                },
+                _ => Msg::OpenFailed {
+                    target: name,
+                    error: "fuzz".into(),
+                },
+            })
+        }
         Cmd::DecodeImage(job) => {
             // real decodes only for the small files; others fail as the worker would report.
             // Drawn for a terminal, nearly always: only a real decode paints a kitty placeholder
@@ -1160,10 +1189,13 @@ fn reach() -> bool {
 
 /// How far a session got: the images it asked the probe and the decoder for, the ones that
 /// arrived decoded, and the kitty placeholders [`shows`] checked; the encoded bytes picked to be
-/// viewed (ACT-007), and the messages after which an item's bytes were tinted (ACT-006).
+/// viewed (ACT-007), the images unpacked to be shown and those that were (ACT-040), and the messages after which
+/// an item's bytes were tinted (ACT-006).
 #[derive(Default)]
 struct Reach {
     picked: u32,
+    unpacked: u32,
+    viewed: u32,
     tinted: u32,
     probes: u32,
     decodes: u32,
@@ -1202,12 +1234,14 @@ impl Drop for Session<'_> {
                 ready,
                 placed,
                 picked,
+                unpacked,
+                viewed,
                 tinted,
             } = self.reach;
             let proto = self.proto.map_or("none", Proto::name);
             eprintln!(
                 "reach {proto} probes={probes} decodes={decodes} ready={ready} placed={placed} \
-                 picked={picked} tinted={tinted}"
+                 picked={picked} unpacked={unpacked} viewed={viewed} tinted={tinted}"
             );
         }
     }
@@ -1236,6 +1270,7 @@ impl Session<'_> {
         let opens = matches!(msg, Msg::ConfigRead { .. });
         let listing = msg.may_list_themes();
         let (picks, picked) = (msg.picks(), msg == Msg::PickDo);
+        let unpacked = matches!(msg, Msg::ImageUnpacked { .. });
         let boxed = self.state.save.clone();
         let mut read = Vec::new();
         let cmds = app::update(&mut self.state, msg);
@@ -1267,6 +1302,7 @@ impl Session<'_> {
             self.reach.picked += u32::from(bytes);
         }
         self.reach.tinted += u32::from(self.state.landed_bytes.is_some());
+        self.reach.viewed += u32::from(unpacked && self.state.view.is_some());
         // the input thread hears whether a change in the settings opened the theme list
         if listing {
             self.keymap.theme_list(self.state.outline.is_some());
@@ -1300,6 +1336,7 @@ impl Session<'_> {
             match &cmd {
                 Cmd::ProbeImages { paths, .. } => self.reach.probes += paths.len() as u32,
                 Cmd::DecodeImage(_) => self.reach.decodes += 1,
+                Cmd::UnpackImage { .. } => self.reach.unpacked += 1,
                 _ => {}
             }
             let inline = matches!(cmd, Cmd::ReadConfig(_));

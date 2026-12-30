@@ -119,16 +119,11 @@ impl What {
                 format!("text in a string · {}", size(found.len))
             }
             What::Encoded(found) => {
-                let holds = match found.holds {
-                    _ if found.form == Form::Jwt => "",
-                    Holds::Query => "query, ",
-                    Holds::Asn1 => "ASN.1, ",
-                    Holds::Cbor => "CBOR, ",
-                    Holds::Pem => "PEM, ",
-                    Holds::Json => "JSON, ",
-                    Holds::Text => "text, ",
-                    Holds::Bytes => "",
+                let holds = match found.form {
+                    Form::Jwt => "",
+                    _ => found.holds.name(),
                 };
+                let comma = if holds.is_empty() { "" } else { ", " };
                 let form = match found.form {
                     Form::Percent => "percent-encoded",
                     form => form.name(),
@@ -137,12 +132,12 @@ impl What {
                     Some(packed) => (" of ", packed.name()),
                     None => ("", ""),
                 };
-                format!("{form}{of}{packed} · {holds}{}", size(found.len))
+                format!("{form}{of}{packed} · {holds}{comma}{}", size(found.len))
             }
         }
     }
 
-    /// What can be done with it, the view first.
+    /// What can be done with it, the view first: an image's needs a terminal that shows them.
     fn acts(&self) -> &'static [Act] {
         match self {
             // minified as written already
@@ -162,6 +157,7 @@ impl What {
                 }
                 (_, Holds::Asn1) => &[Act::ViewAsn1, Act::Copy],
                 (_, Holds::Cbor) => &[Act::ViewCbor, Act::Copy],
+                (_, Holds::Image(_)) => &[Act::ViewImage, Act::ViewBytes, Act::Copy],
                 (_, Holds::Pem) => &[Act::ViewAsn1, Act::ViewText, Act::CopyText, Act::Copy],
                 (_, Holds::Json) => &[
                     Act::ViewText,
@@ -178,7 +174,16 @@ impl What {
 
     /// What makes a document of it.
     fn action(&self) -> Action {
-        self.acts()[0].action().unwrap_or(Action::Json)
+        let made = self.acts().iter().find_map(|act| act.action());
+        made.unwrap_or(Action::Json)
+    }
+
+    /// What the bytes that it writes are called.
+    fn holds(&self) -> &'static str {
+        match self {
+            What::Json(_) | What::Commit { .. } => "",
+            What::Encoded(found) => found.holds.name(),
+        }
     }
 
     /// What a copy of it as written is called.
@@ -284,6 +289,7 @@ enum Act {
     CopyHash,
     ViewAsn1,
     ViewCbor,
+    ViewImage,
     ViewBytes,
     ViewText,
     CopyText,
@@ -292,7 +298,7 @@ enum Act {
 }
 
 impl Act {
-    /// What makes the document it shows; none for a copy.
+    /// What makes the document it shows; none for a copy, nor for an image, which has a view of its own.
     fn action(self) -> Option<Action> {
         match self {
             Act::View => Some(Action::Json),
@@ -300,7 +306,8 @@ impl Act {
             Act::ViewAsn1 | Act::ViewCbor | Act::ViewBytes => Some(Action::Bytes),
             Act::ViewText => Some(Action::Text),
             Act::ViewToken => Some(Action::Token),
-            Act::Copy
+            Act::ViewImage
+            | Act::Copy
             | Act::CopyPretty
             | Act::CopyMinified
             | Act::CopyHash
@@ -321,6 +328,7 @@ impl Choice {
             Act::CopyHash => "copy the hash",
             Act::ViewAsn1 => "view as ASN.1",
             Act::ViewCbor => "view as CBOR",
+            Act::ViewImage => "view the image",
             Act::ViewBytes => "view the bytes",
             Act::ViewText => "view decoded",
             Act::CopyText => "copy decoded",
@@ -1004,8 +1012,10 @@ impl State {
 
     /// Open the menu of `targets` at the screen's cell `at`.
     fn pick_menu(&mut self, targets: Vec<Target>, at: (u16, u16)) {
+        let shows_images = self.graphics.is_some();
         let choices = (targets.iter().enumerate())
             .flat_map(|(target, t)| t.acts().map(move |act| Choice { target, act }))
+            .filter(|choice| shows_images || choice.act != Act::ViewImage)
             .collect();
         self.picker = Some(Picker {
             targets,
@@ -1155,6 +1165,15 @@ impl State {
         self.visible_jobs()
     }
 
+    /// Select what is viewed as the menu had it `lit`, for when its view is come back from (ACT-039), unless the
+    /// user has selected something.
+    fn select_picked(&mut self, lit: Option<Selection>) {
+        if self.selection.is_none() {
+            self.selection = lit;
+            self.by_picker = self.selection.is_some();
+        }
+    }
+
     /// `Enter` in the menu: do the selected action, which closes it.
     pub(super) fn pick_do(&mut self) -> Vec<Cmd> {
         let Some(picker) = &self.picker else {
@@ -1168,10 +1187,27 @@ impl State {
         else {
             return Vec::new();
         };
+        let lit = || {
+            let view = doc.built_select_view(self.code_x)?;
+            target.selection(&view, &doc.text)
+        };
+        if act == Act::ViewImage {
+            let made = target.made(target.is.what.action());
+            let name = made.called(target.is.what.holds());
+            let text = made.span_text(&doc.text).map(Cow::into_owned);
+            let lit = lit();
+            let mut cmds = self.pick_close();
+            self.select_picked(lit);
+            self.status = None;
+            match text {
+                Ok(text) => cmds.push(self.unpack_image(name, text)),
+                Err(why) => self.status = Some(why),
+            }
+            return cmds;
+        }
         if let Some(action) = act.action() {
             let source = Source::Derived(Arc::new(target.made(action)));
-            let view = doc.built_select_view(self.code_x);
-            let lit = view.and_then(|view| target.selection(&view, &doc.text));
+            let lit = lit();
             self.picker = None;
             // the document is being read again: what it says there may be gone
             if self.nav.is_some() {
@@ -1184,11 +1220,7 @@ impl State {
                 return Vec::new();
             }
             self.status = None;
-            // selected as the menu had it lit, for when its view is come back from (ACT-039)
-            if self.selection.is_none() {
-                self.selection = lit;
-                self.by_picker = self.selection.is_some();
-            }
+            self.select_picked(lit);
             return self.view_derived(source);
         }
         let name = target.is.what.name();
@@ -2182,6 +2214,146 @@ mod tests {
             shown(&state).0,
             "{\n  \"name\": \"feeder\",\n  \"version\": 3\n}\n"
         );
+    }
+
+    /// The labels of the open menu.
+    fn choices(state: &State) -> Vec<&'static str> {
+        let menu = state.picker.as_ref().and_then(|p| p.menu.as_ref());
+        let choices = &menu.expect("a menu").choices;
+        choices.iter().map(|choice| choice.label()).collect()
+    }
+
+    /// A note with an image in base64 on its third line, on a terminal that shows images.
+    fn with_an_image() -> (State, String) {
+        let photo = to_base64(&crate::images::tests::bytes_of("png", 40, 60));
+        let text = format!("name: Ada\nage: 5\nphoto: {photo}\n");
+        let mut state = loaded("pets/ada.yaml", &text, 80, 24);
+        let graphics = Msg::Graphics {
+            proto: crate::images::Proto::Halfblocks,
+            cell: Size { w: 10, h: 20 },
+            wire: Default::default(),
+        };
+        update(&mut state, graphics);
+        update(&mut state, Msg::PickOpen);
+        typed(&mut state, "a");
+        (state, photo)
+    }
+
+    /// ACT-040: an image is shown in the image view, which goes back to the text it is in.
+    #[test]
+    fn an_image_is_viewed_and_back() {
+        let (mut state, photo) = with_an_image();
+        let bytes = encoded::decode(&photo).unwrap().bytes.len();
+        assert_eq!(titles(&state), [format!("base64 · PNG, {bytes} B")]);
+        let all = ["view the image", "view the bytes", "copy as written"];
+        assert_eq!(choices(&state), all);
+
+        let mut effects = Effects::new(None);
+        let mut cmds = update(&mut state, Msg::PickDo);
+        assert_eq!(state.picking(), Picking::Closed);
+        assert!(state.view.is_none(), "not before it is in its file");
+        let asked = cmds.pop().expect("a command");
+        let unpacked = effects.run(asked.clone()).expect("an answer");
+        // the same one again has the same file
+        assert_eq!(effects.run(asked).as_ref(), Some(&unpacked));
+        let cmds = update(&mut state, unpacked);
+        let view = state.view.clone().expect("the image view");
+        assert_eq!(view.file.px, (40, 60));
+        assert!(view.file.path.is_file());
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::DecodeImage(_))));
+        // named for the text, until it is decoded and after
+        let name = "PNG · ada.yaml:3";
+        let screen = frame(&state);
+        assert!(screen[23].starts_with(&format!(" {name} ")), "{screen:#?}");
+        assert!(screen[23].contains("40×60"), "{screen:#?}");
+        for cmd in cmds {
+            update(&mut state, effects.run(cmd).expect("decoded"));
+        }
+        assert!(frame(&state).join("").contains('▀'));
+        let external = update(&mut state, Msg::Follow);
+        assert_eq!(
+            external,
+            [Cmd::OpenWithSystem(view.file.path.clone().into())]
+        );
+
+        // back in the text, the value selected as its menu had it, and the next `a` labels again
+        update(&mut state, Msg::Back);
+        assert!(state.view.is_none() && state.nav.is_none());
+        assert_eq!(shown(&state).1, "pets/ada.yaml");
+        assert_eq!(selected(&state).as_deref(), Some(&*photo));
+        assert_eq!(labeled(&mut state), [photo]);
+        // its file stays until ada ends, which drops nothing
+        assert!(view.file.path.is_file());
+        effects.close();
+        assert!(!view.file.path.parent().unwrap().exists());
+    }
+
+    /// An answer that comes after the user has gone on is for nothing, and one that says why it can't shows.
+    #[test]
+    fn an_image_that_comes_late_or_not_at_all() {
+        let answer = |state: &mut State, asked| {
+            let msg = Msg::ImageUnpacked {
+                asked,
+                name: "PNG · ada.yaml:3".into(),
+                path: "image.png".into(),
+                mtime: None,
+                w: 40,
+                h: 60,
+            };
+            update(state, msg);
+            state.view.take().is_some()
+        };
+        let ask = |state: &mut State| match update(state, Msg::PickDo).pop() {
+            Some(Cmd::UnpackImage { asked, .. }) => asked,
+            other => panic!("{other:?}"),
+        };
+        let (mut state, _) = with_an_image();
+        let first = ask(&mut state);
+        // the terminal's size is no doing of the user's
+        let size = Size { w: 70, h: 20 };
+        update(&mut state, Msg::Resize { size });
+        assert!(answer(&mut state, first));
+        let by = ScrollBy::Rows(1);
+        update(&mut state, Msg::Scroll { by });
+        assert!(!answer(&mut state, first));
+        // nor is the first shown for the second
+        update(&mut state, Msg::PickOpen);
+        typed(&mut state, "a");
+        let second = ask(&mut state);
+        assert!(!answer(&mut state, first));
+        assert!(answer(&mut state, second));
+
+        let text = "bm90IGFuIGltYWdlIGF0IGFsbA==".to_owned();
+        let cmd = state.unpack_image("PNG · ada.yaml:3".into(), text);
+        let failed = Effects::new(None).run(cmd).unwrap();
+        update(&mut state, failed);
+        assert!(state.view.is_none());
+        let why = "can't open PNG · ada.yaml:3: not an image";
+        assert_eq!(state.status.as_deref(), Some(why));
+    }
+
+    /// Where the terminal shows no images, its bytes are what can be viewed; and all else there is does as it would.
+    #[test]
+    fn an_image_with_images_off() {
+        let (mut state, photo) = with_an_image();
+        let cmds = act(&mut state, "copy as");
+        assert_eq!(copied(&cmds), Some(&*photo));
+        update(&mut state, Msg::PickOpen);
+        typed(&mut state, "a");
+        let cmds = act(&mut state, "view the bytes");
+        let made = cmds.iter().find_map(|c| match c {
+            Cmd::LoadDoc { source, .. } => source.derived(),
+            _ => None,
+        });
+        assert_eq!(made.map(|made| made.action), Some(Action::Bytes));
+
+        let text = format!("photo: {photo}\n");
+        let mut state = loaded("ada.yaml", &text, 80, 24);
+        update(&mut state, Msg::PickOpen);
+        typed(&mut state, "a");
+        assert_eq!(choices(&state), ["view the bytes", "copy as written"]);
+        let cmds = update(&mut state, Msg::PickDo);
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::LoadDoc { .. })));
     }
 
     /// ACT-012: a file as GitHub's contents API has it, base64 in lines with a written `\n` between them, is

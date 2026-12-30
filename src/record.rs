@@ -139,6 +139,7 @@ messages! {
     "git-since" => GitSince { doc_gen, commit, known, diff },
     "in-repo" => InRepo { doc_gen },
     "images-probed" => ImagesProbed { doc_gen, probes },
+    "image-unpacked" => ImageUnpacked { asked, name, path, mtime, w, h },
     "editor-exited" => EditorExited { status },
     "file-changed" => FileChanged { path, mtime },
     "stdin-grew" => StdinGrew { ended },
@@ -1301,6 +1302,14 @@ mod tests {
                     },
                     Probe::Failed("The image format \"Gif\" is not supported".into()),
                 ],
+            },
+            Msg::ImageUnpacked {
+                asked: 5,
+                name: "JPEG · \"a\".md:330".into(),
+                path: "/run/user/1000/ada-12-0/image-00d5a1.jpg".into(),
+                mtime: Some(1_760_535_362_123),
+                w: 128,
+                h: 96,
             },
             Msg::ImageReady {
                 path: "img/cat.png".into(),

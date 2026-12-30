@@ -419,6 +419,11 @@ pub fn content_hash(text: &str) -> u64 {
     foldhash::quality::FixedState::with_seed(0).hash_one(text)
 }
 
+/// [`content_hash`] of bytes: what an unpacked image's file is named by (ACT-040).
+pub fn bytes_hash(bytes: &[u8]) -> u64 {
+    foldhash::quality::FixedState::with_seed(0).hash_one(bytes)
+}
+
 /// The lines of a code block's text, without the final newline.
 pub fn code_lines(text: &str) -> impl Iterator<Item = &str> {
     let text = text.strip_suffix('\n').unwrap_or(text);

@@ -2,8 +2,8 @@
 //! line, a JSON string or a selection, and what they hold.
 //!
 //! What a text decodes to decides whether it is encoded: a run of base64's letters is as often a long
-//! name, so it's one only when it holds a whole DER or CBOR item, JSON or text. Hex needs no such
-//! proof, being bytes whatever they are (a digest), unless it may be a number.
+//! name, so it's one only when it holds a whole DER or CBOR item, a whole image (ACT-040), JSON or text.
+//! Hex needs no such proof, being bytes whatever they are (a digest), unless it may be a number.
 //!
 //! In a JSON string or a URL some of it is written with escapes (`escape`): a `\n` where base64's lines end,
 //! `\/` or `%2B` for a letter. Base64 and PEM are read over them, and any other value starts after one.
@@ -24,7 +24,7 @@ use ada_tlv::cbor::Head;
 use ada_tlv::{Format, What, base64, hex, pem, without_bom};
 use memchr::memmem;
 
-use crate::{json, stdin};
+use crate::{filetype, images, json, stdin};
 
 pub(crate) mod packed;
 mod texts;
@@ -91,6 +91,8 @@ impl Form {
 pub enum Holds {
     Asn1,
     Cbor,
+    /// A PNG, JPEG or GIF, by its extension.
+    Image(&'static str),
     /// Text that is PEM of DER, as a Kubernetes secret has a certificate.
     Pem,
     Json,
@@ -109,11 +111,28 @@ impl Holds {
             Some(cbor @ Format::Cbor) if cbor.read(bytes).items.len() > 2 => return Holds::Cbor,
             _ => {}
         }
+        if let Some(ext) = images::whole_ext(bytes) {
+            return Holds::Image(ext);
+        }
         match text_of(bytes) {
             Some(text) if json::is_value(&text) => Holds::Json,
             Some(_) if is_pem(bytes) => Holds::Pem,
             Some(_) => Holds::Text,
             None => Holds::Bytes,
+        }
+    }
+
+    /// What it is called; nothing for bytes that aren't told.
+    pub fn name(self) -> &'static str {
+        match self {
+            Holds::Asn1 => "ASN.1",
+            Holds::Cbor => "CBOR",
+            Holds::Image(ext) => filetype::image_name(ext),
+            Holds::Pem => "PEM",
+            Holds::Json => "JSON",
+            Holds::Text => "text",
+            Holds::Query => "query",
+            Holds::Bytes => "",
         }
     }
 
@@ -123,7 +142,7 @@ impl Holds {
             // which reads PEM too
             Holds::Asn1 | Holds::Pem => "asn1",
             Holds::Cbor => "cbor",
-            Holds::Json | Holds::Text | Holds::Query | Holds::Bytes => "hex",
+            Holds::Image(_) | Holds::Json | Holds::Text | Holds::Query | Holds::Bytes => "hex",
         }
     }
 }
@@ -292,7 +311,7 @@ impl Decoded {
             _ if self.packed.is_some() => true,
             Holds::Cbor => has_map(&self.bytes),
             Holds::Text => self.bytes.len() >= MIN_NAMED_TEXT || self.bytes.is_ascii(),
-            Holds::Asn1 | Holds::Pem | Holds::Json => true,
+            Holds::Asn1 | Holds::Image(_) | Holds::Pem | Holds::Json => true,
             Holds::Query | Holds::Bytes => false,
         }
     }
@@ -384,7 +403,7 @@ pub fn is_items(text: &str) -> bool {
             Holds::Asn1 | Holds::Pem => true,
             // one digest in 7,500 reads as CBOR, and a file of one is common
             Holds::Cbor => !DIGESTS.contains(&found.len),
-            Holds::Json | Holds::Text | Holds::Query | Holds::Bytes => false,
+            Holds::Image(_) | Holds::Json | Holds::Text | Holds::Query | Holds::Bytes => false,
         })
 }
 
@@ -467,7 +486,10 @@ pub fn find(text: &str, room: &Room) -> Vec<Found> {
     // and a literal that is one itself hides what is in it, which its view has, but any other doesn't
     let (mut found, literals): (Vec<_>, Vec<_>) =
         (literals(text, room).into_iter()).partition(|found| {
-            let item = matches!(found.holds, Holds::Asn1 | Holds::Cbor | Holds::Json);
+            let item = matches!(
+                found.holds,
+                Holds::Asn1 | Holds::Cbor | Holds::Image(_) | Holds::Json
+            );
             item || found.packed.is_some()
         });
     let blocks = pem_blocks(text).collect();
@@ -1316,6 +1338,82 @@ pub(crate) mod tests {
         }
     }
 
+    /// ACT-040: an image is told in either alphabet and in hex, in a `data:` URL, in JSON and stuck to a name; a
+    /// part of one isn't.
+    #[test]
+    fn images_are_told() {
+        use crate::encoded::packed::tests::{gzip_of, to_base64};
+        use crate::images::tests::bytes_of;
+        for ext in ["png", "jpg", "gif"] {
+            let bytes = bytes_of(ext, 40, 30);
+            let holds = Holds::Image(ext);
+            let text = to_base64(&bytes);
+            let url_text = text.replace('+', "-").replace('/', "_");
+            for text in [&*text, &*url_text, text.trim_end_matches('=')] {
+                for line in [
+                    format!("photo: {text}"),
+                    format!("background: url(data:image/{ext};base64,{text});"),
+                    format!("<img src=\"data:image/{ext};base64,{text}\" alt=\"a pet\">"),
+                    format!("{{\"photo\":\"{text}\",\"n\":1}}"),
+                    // but for the `_` a JPEG starts with in a URL, which is as much the name's
+                    format!(
+                        "photo{}{text}",
+                        if text.starts_with('_') { "=" } else { "_" }
+                    ),
+                ] {
+                    assert_eq!(found(&line), [(Form::Base64, holds, text)], "{line}");
+                }
+                assert_eq!(decode(text).unwrap().bytes, bytes);
+            }
+            // a JSON string's and a URL's letters
+            for escaped in [text.replace('/', "\\/"), text.replace('+', "%2B")] {
+                let line = format!("\"{escaped}\"");
+                assert_eq!(found(&line), [(Form::Base64, holds, &*escaped)], "{line}");
+            }
+            let digits: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let literal: String = bytes.iter().map(|b| format!("\\x{b:02x}")).collect();
+            for text in [digits, format!("b'{literal}'")] {
+                let line = format!("x = {text}");
+                assert_eq!(found(&line), [(Form::Hex, holds, &*text)], "{line}");
+            }
+            let gzip = decode(&to_base64(&gzip_of(&bytes))).unwrap();
+            assert_eq!((gzip.holds, gzip.packed), (holds, Some(Packed::Gzip)));
+
+            // wrapped, no line of it is one, but all of them are
+            let lines: Vec<&str> = (0..text.len())
+                .step_by(76)
+                .map(|at| &text[at..text.len().min(at + 76)])
+                .collect();
+            for line in &lines {
+                assert_eq!(found(line), [], "{line}");
+            }
+            let wrapped = lines.join("\n");
+            assert_eq!(whole(&wrapped).unwrap().holds, holds);
+            assert_eq!(
+                body(&format!("photo: |\n{wrapped}\n")).unwrap().holds,
+                holds
+            );
+            // a file of one stays the text it is
+            assert!(!is_items(&wrapped));
+            // cut, or of no size by its header
+            assert_eq!(found(&text[..text.len() / 8 * 4]), []);
+            let size = match ext {
+                "png" => 16..24,
+                "gif" => 6..10,
+                _ => {
+                    let frame = memmem::find(&bytes, &[0xff, 0xc0]).unwrap();
+                    frame + 5..frame + 9
+                }
+            };
+            let mut broken = bytes;
+            broken[size].fill(0);
+            assert_eq!(found(&to_base64(&broken)), []);
+        }
+        // an SVG is text
+        let svg = to_base64(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        assert_eq!(found(&svg), [(Form::Base64, Holds::Text, &*svg)]);
+    }
+
     #[test]
     fn base64_beside_its_own_letters() {
         let text = "c29tZSB3b3JkcywgZW5jb2RlZA==";
@@ -2112,6 +2210,8 @@ pub(crate) mod tests {
             "H4sIAAAAAAACA0tM ",
             "eJxLTAQAASUAww== ",
             "fZDNCsJADIRfpey9dq2oENqC4EXQi4oHLxLaQAvdHzcp+PiuFaVePGbmm2RIwWh6D5tBWnuk+0AsycP0lmE0SjUE ",
+            // an image, its header to be read
+            "R0lGODlhAQABAAAAACwAAAAAAQABAAACAkQBADs= ",
         ] {
             let text = part.repeat(size / part.len());
             for found in find(&text, &Room::default()) {

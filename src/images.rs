@@ -30,7 +30,7 @@ use image::{ImageDecoder, ImageReader};
 use crate::grid::Grid;
 use crate::pixels::{self, HalfBlock};
 use crate::sixel::{self, Dither};
-use crate::{iterm, kitty, probe};
+use crate::{filetype, guard, iterm, kitty, probe};
 
 use crate::app::{self, Computed, Msg};
 
@@ -348,6 +348,47 @@ pub fn header_of(bytes: &[u8]) -> Result<(u32, u32), String> {
         .with_guessed_format()
         .map_err(|e| e.to_string())
         .and_then(header)
+}
+
+/// The extension of the image that `bytes` are, all of one (ACT-040): they start as it does, its header reads, and
+/// its end is there. Base64 is often wrapped at 76 letters, and the first line alone has a PNG's whole header.
+pub fn whole_ext(bytes: &[u8]) -> Option<&'static str> {
+    let ext = filetype::image_ext(bytes)?;
+    let ends = match ext {
+        "png" => bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82"),
+        // a spinner's maker wrote `nul`s after it, and its last block ends in one
+        "gif" => {
+            let nuls = bytes.iter().rev().take_while(|&&b| b == 0).count();
+            bytes.ends_with(b";") || bytes[..bytes.len() - nuls].ends_with(b"\0;")
+        }
+        _ => jpeg_ends(bytes),
+    };
+    // F-05: another's code, on bytes nobody vouches for
+    let reads = || guard::catch(|| header_of(bytes).is_ok()) == Some(true);
+    (ends && reads()).then_some(ext)
+}
+
+/// Whether the JPEG `bytes` start as has its end mark. A phone writes its own data after that, and the image's
+/// metadata may hold a small JPEG with a mark of its own, so it is come to a segment at a time.
+fn jpeg_ends(bytes: &[u8]) -> bool {
+    let ends = || {
+        // past the mark that starts it
+        let mut at = 2;
+        loop {
+            // a segment starts here, or a scan's data goes on up to the next mark
+            at += memchr::memchr(0xff, bytes.get(at..)?)?;
+            at += bytes[at..].iter().take_while(|&&b| b == 0xff).count();
+            let mark = *bytes.get(at)?;
+            at += 1;
+            match mark {
+                0xd9 => return Some(()),
+                // an `ff` of the data, and marks with nothing after them
+                0 | 1 | 0xd0..=0xd8 => {}
+                _ => at += usize::from(u16::from_be_bytes(*bytes.get(at..)?.first_chunk()?)),
+            }
+        }
+    };
+    ends().is_some()
 }
 
 /// The upright size `reader`'s header gives, which has to be some pixels.
@@ -1008,6 +1049,70 @@ pub(crate) mod tests {
             image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7) as u8, (y * 5) as u8, 90]));
         img.save(&path).unwrap();
         path
+    }
+
+    /// An image of `w`×`h` pixels as a file of extension `ext` has it.
+    pub(crate) fn bytes_of(ext: &str, w: u32, h: u32) -> Vec<u8> {
+        let format = image::ImageFormat::from_extension(ext).unwrap();
+        let img =
+            image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7) as u8, (y * 5) as u8, 90]));
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    /// ACT-040: only all of an image is one.
+    #[test]
+    fn a_whole_image_is_told_from_a_part() {
+        for ext in ["png", "jpg", "gif"] {
+            let bytes = bytes_of(ext, 40, 30);
+            assert_eq!(whole_ext(&bytes), Some(ext));
+            for end in 0..bytes.len() {
+                // a byte of a GIF's data may be its end mark
+                let ends = ext == "gif" && bytes[..end].ends_with(b";");
+                assert!(
+                    ends || whole_ext(&bytes[..end]).is_none(),
+                    "{ext} cut at {end}"
+                );
+            }
+        }
+        // the parts of one, but no header
+        assert_eq!(whole_ext(b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB`\x82"), None);
+        assert_eq!(whole_ext(b"\xff\xd8\xff\xd9"), None);
+        assert_eq!(whole_ext(b"GIF89a;"), None);
+        assert_eq!(whole_ext(b"<svg></svg>"), None);
+        assert_eq!(whole_ext(b""), None);
+    }
+
+    /// Loading spinners, often written in a stylesheet, have `nul`s after the end mark.
+    #[test]
+    fn a_gifs_end_may_have_nuls_after_it() {
+        let bytes = bytes_of("gif", 40, 30);
+        assert_eq!(whole_ext(&[&bytes, &[0; 9][..]].concat()), Some("gif"));
+        assert_eq!(whole_ext(&[&bytes, &b"\0a"[..]].concat()), None);
+        let cut = &bytes[..bytes.len() - 1];
+        assert_eq!(whole_ext(cut), None);
+        assert_eq!(whole_ext(&[cut, &[0; 9]].concat()), None);
+    }
+
+    /// A phone writes on after a JPEG's end mark, and a small JPEG in its metadata has one of its own.
+    #[test]
+    fn a_jpegs_end_is_its_own() {
+        let bytes = bytes_of("jpg", 40, 30);
+        assert_eq!(
+            whole_ext(&[&bytes, &b"more\xff\xd8"[..]].concat()),
+            Some("jpg")
+        );
+        let small = bytes_of("jpg", 8, 8);
+        let len = (small.len() as u16 + 2).to_be_bytes();
+        let with = [&bytes[..2], &[0xff, 0xe1], &len, &small, &bytes[2..]].concat();
+        assert_eq!(whole_ext(&with), Some("jpg"));
+        for end in 0..with.len() {
+            assert_eq!(whole_ext(&with[..end]), None, "cut at {end}");
+        }
+        // marks may have more `ff` before them, and a segment that says it is shorter than its length ends
+        assert!(jpeg_ends(b"\xff\xd8\xff\xff\xfe\0\x04ab\xff\xff\xff\xd9"));
+        assert!(!jpeg_ends(b"\xff\xd8\xff\xfe\0\0\xff\xfe\0\0"));
     }
 
     /// An environment of `vars`.

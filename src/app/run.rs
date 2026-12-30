@@ -269,6 +269,7 @@ pub fn run_tui(
     }
     // The recording is a `BufWriter`: its drop writes the tail.
     drop(recorder);
+    effects.close();
     std::mem::forget((terminal, state, effects));
     result
 }

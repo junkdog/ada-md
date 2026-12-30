@@ -163,8 +163,11 @@ fn image_view(buf: &mut Grid, area: Rect, state: &State, view: &ImageView) {
         Some(Entry::Ready(image)) => images::render(image, buf, area, x, y),
         Some(Entry::Failed(why)) => frame(buf, area, &state.theme, (x, y), size, why),
         _ => {
-            let name = view.file.path.file_name().unwrap_or_default();
-            let label = name.to_string_lossy();
+            let file = view.file.path.file_name().unwrap_or_default();
+            let label = match &view.name {
+                Some(name) => name.into(),
+                None => file.to_string_lossy(),
+            };
             frame(buf, area, &state.theme, (x, y), size, &label);
         }
     }
@@ -514,7 +517,10 @@ fn status_bar(buf: &mut Grid, area: Rect, state: &State) {
     }
 
     let name = match (&state.view, &state.doc) {
-        (Some(view), _) => view.file.path.display().to_string(),
+        (Some(view), _) => match &view.name {
+            Some(name) => name.clone(),
+            None => view.file.path.display().to_string(),
+        },
         (None, Some(doc)) => doc.source.name().into_owned(),
         (None, None) => String::new(),
     };

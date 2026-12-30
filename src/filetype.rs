@@ -639,6 +639,15 @@ pub fn image_ext(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// What the format of [`image_ext`]'s `ext` is called.
+pub fn image_name(ext: &str) -> &'static str {
+    match ext {
+        "png" => "PNG",
+        "gif" => "GIF",
+        _ => "JPEG",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

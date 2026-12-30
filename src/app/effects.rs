@@ -16,15 +16,17 @@ use ada_tlv::utf16::{self, Decoder};
 use super::follow::{Compared, Shed};
 use super::load;
 use super::spares::Spares;
-use super::{Cmd, Computed, Msg};
+use super::{Cmd, Computed, ImageFile, Msg};
 use crate::config;
 use crate::doc::{Vault, embed};
+use crate::encoded::{self, Holds};
 use crate::filetype::FileType;
 use crate::git;
 use crate::hexview::{self, Told};
 use crate::highlight::{self, Request};
-use crate::images::{self, mtime_of};
+use crate::images::{self, Probe, mtime_of};
 use crate::links::{BuiltinResolver, GitPrefix, LocalTarget, Resolver};
+use crate::piped::UnpackedImages;
 use crate::source::{Derived, Source};
 use crate::stdin::{Chunk, Chunks, Utf16};
 use crate::text::{Tail, Text};
@@ -56,6 +58,8 @@ pub struct Effects {
     /// The image worker's queue, once the probe has answered; without a worker, images are decoded
     /// inline.
     images: Option<Sender<images::Job>>,
+    /// The files of the images viewed out of a text (ACT-040).
+    unpacked: Arc<UnpackedImages>,
     /// The loader's queue, from the first watch or navigation on. Its watcher posts the changes to
     /// the file on screen.
     loader: Option<Sender<load::Job>>,
@@ -79,9 +83,15 @@ impl Effects {
             git_prefix: None,
             encoder: None,
             images: None,
+            unpacked: Arc::default(),
             loader: None,
             watched: None,
         }
+    }
+
+    /// Remove the files written for the images unpacked: ada ends without dropping this.
+    pub fn close(&self) {
+        self.unpacked.close();
     }
 
     /// Read `rest`, the rest of stdin after what the viewer shows, once the workers start: its
@@ -256,6 +266,25 @@ impl Effects {
                 };
                 Some(job.run(self.encoder()))
             }
+            Cmd::UnpackImage { asked, name, text } => {
+                let files = Arc::clone(&self.unpacked);
+                self.aside(move || {
+                    Some(match unpack_image(&text, &files) {
+                        Ok(file) => Msg::ImageUnpacked {
+                            asked,
+                            name,
+                            path: file.path,
+                            mtime: file.mtime,
+                            w: file.px.0,
+                            h: file.px.1,
+                        },
+                        Err(error) => Msg::OpenFailed {
+                            target: name,
+                            error,
+                        },
+                    })
+                })
+            }
             Cmd::Watch {
                 path,
                 mtime,
@@ -333,6 +362,23 @@ impl Effects {
             }
         });
         None
+    }
+}
+
+/// The file, among `files`, of the image that `text` holds encoded.
+fn unpack_image(text: &str, files: &UnpackedImages) -> Result<ImageFile, String> {
+    let decoded = encoded::decode(text).ok_or("not encoded")?;
+    let Holds::Image(ext) = decoded.holds else {
+        return Err("not an image".to_owned());
+    };
+    let path = files.file_of(&decoded.bytes, ext)?;
+    match images::probe(&path) {
+        Probe::Image { w, h, mtime } => Ok(ImageFile {
+            path,
+            mtime,
+            px: (w, h),
+        }),
+        Probe::Failed(why) => Err(why),
     }
 }
 

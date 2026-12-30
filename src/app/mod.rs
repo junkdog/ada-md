@@ -345,6 +345,16 @@ pub enum Msg {
         doc_gen: u64,
         probes: Vec<Probe>,
     },
+    /// The image `Cmd::UnpackImage` asked for is in a file, `w`×`h` pixels upright (ACT-040). `OpenFailed` when it
+    /// isn't.
+    ImageUnpacked {
+        asked: u64,
+        name: String,
+        path: PathBuf,
+        mtime: Option<u64>,
+        w: u32,
+        h: u32,
+    },
     /// The editor `Cmd::SpawnEditor` started has exited; `-1` when a signal ended it.
     EditorExited {
         status: i32,
@@ -409,6 +419,7 @@ impl Msg {
                 | Msg::GitSince { .. }
                 | Msg::InRepo { .. }
                 | Msg::ImagesProbed { .. }
+                | Msg::ImageUnpacked { .. }
                 | Msg::EditorExited { .. }
                 | Msg::FileChanged { .. }
                 | Msg::StdinGrew { .. }
@@ -541,6 +552,13 @@ pub enum Cmd {
         paths: Vec<PathBuf>,
     },
     DecodeImage(images::Job),
+    /// Write the image that `text` holds, in base64 or hex, to a file of its own, off the UI thread (ACT-040).
+    /// `asked` says at which of the user's intents, and `name` what it's called.
+    UnpackImage {
+        asked: u64,
+        name: String,
+        text: String,
+    },
     /// Run the editor on `file` at `line`, in the foreground, with the terminal handed over.
     SpawnEditor {
         file: PathBuf,
@@ -1433,6 +1451,8 @@ pub struct State {
     /// The line a commit's diff led to, as the commit left the file, until git says where it is now
     /// (ACT-004), or the user moves on.
     landing: Option<u32>,
+    /// How many things the user has done: what one of them asked for may come after the next (ACT-040).
+    intents: u64,
     /// The definition last picked from `o` (FEAT-036), while the view stays where it led.
     picked: Option<find::Picked>,
     /// Following the input (FEAT-027): the view stays on the end as lines arrive.
@@ -1534,6 +1554,7 @@ impl State {
             landed: None,
             landed_bytes: None,
             landing: None,
+            intents: 0,
             picked: None,
             following,
             below: 0,
@@ -2482,6 +2503,7 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
         state.landed = None;
         state.landed_bytes = None;
         state.landing = None;
+        state.intents += 1;
     }
     // The image view takes the keys that close it, and `Enter`; any other intent closes it and
     // goes ahead, so the keymap's idea of the mode stays right.
@@ -2579,6 +2601,17 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::ImagesProbed { doc_gen, probes } => {
             state.images_probed(doc_gen, &probes);
             state.visible_jobs()
+        }
+        Msg::ImageUnpacked {
+            asked,
+            name,
+            path,
+            mtime,
+            w,
+            h,
+        } => {
+            let px = (w, h);
+            state.image_unpacked(asked, name, ImageFile { path, mtime, px })
         }
         Msg::ImageReady {
             path,
