@@ -21,6 +21,8 @@
 //!     read back as they were, open as a view when they are all of a file, and show as the bytes themselves do
 //!     but for the title, which says how they were written
 //!   - so are they as a literal of Python's; and a text shows the same in UTF-16, when it shows as items (ACT-028)
+//!   - a text percent-encoded, alone and in a query, or as a JSON string, is found whole when it is found, and
+//!     decodes to the text (ACT-033, ACT-035)
 //!   - with their format named, bytes written as hex or base64 show as they do themselves, cut ones too
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
 //!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
@@ -660,6 +662,53 @@ fn in_utf16(text: &str) {
     }
 }
 
+/// `text` with each of its bytes percent-encoded (ACT-035), a query's value too, and as a JSON string (ACT-033):
+/// what is found is all of it, and says the same.
+fn with_escapes(text: &str) {
+    let percents: String = text.bytes().map(|b| format!("%{b:02X}")).collect();
+    let one = |line: &str, form: Form| {
+        // a string of a line or two is none, but what is in it may be
+        let found = (encoded::texts(line).into_iter()).find(|found| found.form == form)?;
+        let decoded = encoded::decode(&line[found.range.clone()]).expect("found");
+        Some((found, decoded))
+    };
+    let shows = one(&format!("at {percents} on"), Form::Percent).map(|(found, decoded)| {
+        assert_eq!(found.range, 3..3 + percents.len(), "{text:?}");
+        assert_eq!(decoded.bytes, text.as_bytes());
+    });
+    if shows.is_some() {
+        let line = format!("at /x?a=1&b={percents} on");
+        let (found, decoded) = one(&line, Form::Percent).expect("found alone");
+        assert_eq!((found.range.start, found.holds), (5, Holds::Query));
+        assert_eq!(decoded.bytes, format!("a=1&b={text}").as_bytes());
+        assert!(decoded.pretty().unwrap().starts_with("a = 1\nb = "));
+    }
+    let string: String = (text.chars())
+        .map(|c| match c {
+            '"' | '\\' => format!("\\{c}"),
+            '\n' => "\\n".to_owned(),
+            c if c < ' ' => format!("\\u{:04x}", u32::from(c)),
+            c => c.to_string(),
+        })
+        .collect();
+    let lines = text.trim();
+    // what is encoded itself, or JSON, is found as that
+    let is_other = pem::starts_der(lines.as_bytes())
+        || ada::json::is_value(lines)
+        || encoded::decode(lines).is_some();
+    match one(&format!("at \"{string}\" on"), Form::String) {
+        Some((found, decoded)) => {
+            assert_eq!(found.range, 3..5 + string.len(), "{text:?}");
+            assert_eq!(decoded.bytes, text.as_bytes());
+        }
+        // it is text that shows, as the other says
+        None if shows.is_some() => {
+            assert!(is_other || lines.matches('\n').count() < 2, "{text:?}");
+        }
+        None => {}
+    }
+}
+
 /// What is found encoded in `text`, and in all of it.
 fn encoded_in(text: &str) {
     let again = |found: &Found| {
@@ -676,12 +725,16 @@ fn encoded_in(text: &str) {
             assert!(decoded.pretty().is_ok(), "{span:?}");
         }
     };
-    let mut from = 0;
-    for found in encoded::find(text) {
-        assert!(from <= found.range.start && found.range.start < found.range.end);
-        from = found.range.end;
-        again(&found);
+    // what is in a text with escapes is found apart from it (ACT-033, ACT-035)
+    for all in [encoded::find(text), encoded::texts(text)] {
+        let mut from = 0;
+        for found in all {
+            assert!(from <= found.range.start && found.range.start < found.range.end);
+            from = found.range.end;
+            again(&found);
+        }
     }
+    with_escapes(text);
     let whole = encoded::whole(text);
     whole.iter().for_each(again);
     // all of it, or all but a line around it (ACT-015)

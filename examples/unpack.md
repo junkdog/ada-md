@@ -28,6 +28,40 @@ In a paragraph, as here:
 
 The feeder answered {"portion": 25, "left": "none"} and went back to sleep.
 
+## Strings of several lines
+
+A stack trace, SQL or a script in a log, its line ends escaped: shown as the lines it holds. Two lines or fewer are left as they are.
+
+**Menu:** `text in a string · 75 B`
+
+```log
+2026-12-30T07:00:06Z ERROR feeder: trace="BowlError: empty\n\tat Bowl.fill(Bowl.java:7)\n\tat Feeder.run(Feeder.java:31)\n"
+```
+
+## Percent-encoded
+
+A query or a form's fields, shown a parameter a line, JSON in one pretty-printed.
+
+**Menu:** `percent-encoded · query, 49 B`
+
+```http
+GET /search?q=caf%C3%A9%20for%20cats&near=%7B%22port%22%3Atrue%2C%22km%22%3A2%7D&page=2 HTTP/1.1
+```
+
+A path, or a value alone.
+
+**Menu:** `percent-encoded · text, 36 B`
+
+```text
+https://ada.example/men%C3%BC/t%C3%A5rta.pdf
+```
+
+**Menu:** `percent-encoded · JSON, 29 B`
+
+```text
+ctx=%7B%22bowl%22%3A%22steel%22%2C%22portion%22%3A40%7D
+```
+
 ## Base64
 
 Of JSON, as a Kubernetes secret has it.

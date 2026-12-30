@@ -1,7 +1,7 @@
-//! The picker (ACT-002): `a` labels the JSON and the encoded data (ACT-007) on screen, and in a
-//! repository the commits' hashes (ACT-005); a label opens the menu of what can be done with it, and
-//! a click off the links opens the menu for what is under it. With text selected, `a` opens the menu
-//! for what is in the selection.
+//! The picker (ACT-002): `a` labels the JSON and the encoded data (ACT-007) on screen, text written
+//! with escapes too (ACT-033, ACT-035), and in a repository the commits' hashes (ACT-005); a label opens
+//! the menu of what can be done with it, and a click off the links opens the menu for what is under it.
+//! With text selected, `a` opens the menu for what is in the selection.
 //!
 //! All are looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
 //! over many of them or runs out of sight sideways is found whole; a block of PEM, a unit a line, in
@@ -10,6 +10,7 @@
 //! value broken over two lines, unless it's PEM) isn't offered.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::iter::from_fn;
 use std::ops::Range;
 use std::sync::Arc;
@@ -114,9 +115,13 @@ impl What {
                 format!("{what} · {}", size(found.range.len()))
             }
             What::Commit { hash, .. } => format!("commit {}", git::short(hash)),
+            What::Encoded(found) if found.form == Form::String => {
+                format!("text in a string · {}", size(found.len))
+            }
             What::Encoded(found) => {
                 let holds = match found.holds {
                     _ if found.form == Form::Jwt => "",
+                    Holds::Query => "query, ",
                     Holds::Asn1 => "ASN.1, ",
                     Holds::Cbor => "CBOR, ",
                     Holds::Pem => "PEM, ",
@@ -124,7 +129,11 @@ impl What {
                     Holds::Text => "text, ",
                     Holds::Bytes => "",
                 };
-                format!("{} · {holds}{}", found.form.name(), size(found.len))
+                let form = match found.form {
+                    Form::Percent => "percent-encoded",
+                    form => form.name(),
+                };
+                format!("{form} · {holds}{}", size(found.len))
             }
         }
     }
@@ -140,6 +149,13 @@ impl What {
             What::Commit { .. } => &[Act::Show, Act::CopyHash],
             What::Encoded(found) => match (found.form, found.holds) {
                 (Form::Jwt, _) => &[Act::ViewToken, Act::CopyToken, Act::Copy],
+                // text is what was written, whose bytes say no more
+                (Form::String | Form::Percent, Holds::Json) => {
+                    &[Act::ViewText, Act::CopyText, Act::CopyPretty, Act::Copy]
+                }
+                (Form::String | Form::Percent, _) | (_, Holds::Query) => {
+                    &[Act::ViewText, Act::CopyText, Act::Copy]
+                }
                 (_, Holds::Asn1) => &[Act::ViewAsn1, Act::Copy],
                 (_, Holds::Cbor) => &[Act::ViewCbor, Act::Copy],
                 (_, Holds::Pem) => &[Act::ViewAsn1, Act::ViewText, Act::CopyText, Act::Copy],
@@ -637,16 +653,47 @@ impl Target {
     }
 }
 
+/// What may have others in it: the JSON in `text`, its strings of several lines and what is percent-encoded,
+/// in order, one that has another first. With `nested` all of them, else only those in no other.
+fn around(text: &str, nested: bool) -> Vec<What> {
+    let mut found: Vec<_> = json::find(text).into_iter().map(What::Json).collect();
+    let texts = encoded::texts(text);
+    if texts.is_empty() {
+        return found;
+    }
+    found.extend(texts.into_iter().map(What::Encoded));
+    found.sort_by_key(|what| (what.range().start, Reverse(what.range().end)));
+    if nested {
+        return found;
+    }
+    let mut out: Vec<What> = Vec::with_capacity(found.len());
+    for what in found {
+        match out.last() {
+            Some(last) if what.range().start < last.range().end => {
+                // over its end: a string between two others, from the one's last quote to the next's first
+                let over = what.range().end > last.range().end;
+                if over && matches!(what, What::Json(_)) && !matches!(last, What::Json(_)) {
+                    out.pop();
+                    out.push(what);
+                }
+            }
+            _ => out.push(what),
+        }
+    }
+    out
+}
+
 /// What can be picked in `text`, some of `doc`'s, in its order: JSON, encoded data, and in a
-/// repository commits' hashes. One inside a JSON value comes after it with `nested`, else not at
-/// all: its label would be inside another.
+/// repository commits' hashes. One inside a JSON value or a text with escapes comes after it with
+/// `nested`, else not at all: its label would be inside another.
 fn targets_in(doc: &Document, text: &str, nested: bool) -> Vec<Is> {
-    let json = json::find(text).into_iter().map(What::Json);
     // a diff's `index` line has its files' hashes, no commit's, and a view's lines are bytes in hex
     if doc.is_view() || text.starts_with("index ") && doc.filetype == FileType::DIFF {
+        let json = json::find(text).into_iter().map(What::Json);
         return json.map(Is::from).collect();
     }
-    // JSON's ends are no part of a word, so what is beside it is found the same without it
+    let around = around(text, nested);
+    // their ends are no part of a word, so what is beside one is found the same without it
     let others = |range: Range<usize>| {
         let (part, start) = (&text[range.clone()], range.start);
         let hashes = doc.in_repo.then(|| hashes(part)).into_iter().flatten();
@@ -656,20 +703,20 @@ fn targets_in(doc: &Document, text: &str, nested: bool) -> Vec<Is> {
     let mut found = Vec::new();
     if nested {
         let mut others = others(0..text.len()).peekable();
-        for json in json {
-            let start = json.range().start;
+        for what in around {
+            let start = what.range().start;
             found.extend(from_fn(|| others.next_if(|o| o.what.range().start < start)));
-            found.push(json.into());
+            found.push(what.into());
         }
         found.extend(others);
         return found;
     }
-    // what is in the JSON, often most of a long line, isn't looked in
+    // what is in one, often most of a long line, isn't looked in
     let mut from = 0;
-    for json in json {
-        let Range { start, end } = *json.range();
+    for what in around {
+        let Range { start, end } = *what.range();
         found.extend(others(from..start));
-        found.push(json.into());
+        found.push(what.into());
         from = end;
     }
     found.extend(others(from..text.len()));
@@ -766,12 +813,18 @@ fn seen_in(
             .take_while(|is| is.what.range().start < shown.end)
             .filter(|is| is.what.range().end > shown.start);
         let in_unit = |range: &Range<usize>| Some((unit, range.start as u32..range.end as u32));
-        let mut from = 0;
+        let (mut from, mut before) = (0, None);
         for is in found {
             let range = is.what.range().clone();
             let cells_of = cells(&range);
             if cells_of.is_empty() {
                 continue;
+            }
+            // one that starts what the last is starts where that does
+            if let Some((start, at)) = before
+                && start == range.start
+            {
+                from = at;
             }
             let Some((span, end)) = written.find(&text[range.clone()], from) else {
                 // a paragraph has a block's lines as one
@@ -789,6 +842,7 @@ fn seen_in(
                 Some(_) => end - range.len() + 1,
                 None => end,
             };
+            before = Some((range.start, end - range.len()));
             let within = std::mem::replace(&mut from, next);
             let mut target = Target::new(doc, span, is);
             target.cells = cells_of;
@@ -2106,6 +2160,72 @@ mod tests {
         click(&mut state, at);
         let cmds = act(&mut state, "copy as");
         assert_eq!(copied(&cmds), Some(&*content));
+    }
+
+    /// ACT-033 and ACT-035: a string's lines and a query's parameters are shown a line each. What is in
+    /// one has no label of its own, but is there for a click, and in the view.
+    #[test]
+    fn text_with_escapes_is_viewed_and_copied() {
+        let trace = r#""Error: 9d552f3\n\tat a.B (b.js:1)\n\tat c.D (d.js:2)""#;
+        let json = "eyJhIjoxLCJiIjpbMSwyXX0=";
+        let query = format!("?q=%C3%A9%20x&state={}", json.replace('=', "%3D"));
+        let text = format!("err={trace} on /cb{query}\n{{\"trace\":{trace}}}\n");
+        let mut state = loaded("app.log", &text, 160, 24);
+        let doc_gen = state.doc.as_ref().unwrap().generation;
+        update(&mut state, Msg::InRepo { doc_gen });
+        let object = format!("{{\"trace\":{trace}}}");
+        assert_eq!(labeled(&mut state), [trace, &query, &object]);
+        let in_string = "text in a string · 48 B";
+        let in_query = "percent-encoded · query, 37 B";
+        assert_eq!(titles(&state), [in_string, in_query, "JSON · 64 B"]);
+        update(&mut state, Msg::PickClose);
+
+        // the innermost first
+        for (needle, titled) in [
+            ("9d552f3", vec!["commit 9d552f3", in_string]),
+            ("(b.js", vec![in_string]),
+            ("eyJh", vec!["base64 · JSON, 17 B", in_query]),
+        ] {
+            let at = cell(&state, needle);
+            click(&mut state, at);
+            assert_eq!(titles(&state), titled, "{needle}");
+            update(&mut state, Msg::PickClose);
+        }
+        // in JSON too
+        let (_, row) = cell(&state, "{\"trace\"");
+        click(&mut state, (30, row));
+        assert_eq!(titles(&state), [in_string, "JSON · 64 B"]);
+        let cmds = act(&mut state, "copy decoded");
+        let lines = "Error: 9d552f3\n\tat a.B (b.js:1)\n\tat c.D (d.js:2)";
+        assert_eq!(copied(&cmds), Some(lines));
+        assert_eq!(
+            state.status.take().unwrap(),
+            "copied the string decoded, 48 B"
+        );
+
+        view(&mut state, "a");
+        assert_eq!(shown(&state), (lines, "text · app.log:1".to_owned()));
+        update(&mut state, Msg::Back);
+        update(&mut state, doc_loaded("app.log", &text));
+        view(&mut state, "s");
+        let params = format!("q = é x\nstate = {json}\n");
+        assert_eq!(shown(&state).0, params);
+        // a parameter's value has a label there
+        assert_eq!(labeled(&mut state), [json]);
+    }
+
+    /// Where two start at one place, each is found there, a second one like the first too.
+    #[test]
+    fn a_click_on_the_second_of_two_alike() {
+        let query = "a=eyJhIjoxLCJiIjpbMSwyXX0%3D&b=%20x%20";
+        let text = format!("{query} {query}\n");
+        let mut state = loaded("app.log", &text, 160, 24);
+        let (_, row) = cell(&state, "a=eyJ");
+        click(&mut state, (query.len() as u16 + 8, row));
+        let spans: Vec<_> = (state.picker.as_ref().unwrap().targets.iter())
+            .map(|t| t.span.read(&text).unwrap())
+            .collect();
+        assert_eq!(spans, ["eyJhIjoxLCJiIjpbMSwyXX0%3D", query]);
     }
 
     /// ACT-007: bytes are `ada-hex`'s to show, whose view is a document as a file's is, but that `e`

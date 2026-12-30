@@ -70,6 +70,12 @@ fn string(b: &[u8], at: usize) -> Result<usize, Stopped> {
     }
 }
 
+/// Where the string opening at `text[at]` ends, if it's one.
+pub(crate) fn string_end(text: &str, at: usize) -> Option<usize> {
+    let b = text.as_bytes();
+    (b.get(at) == Some(&b'"')).then(|| string(b, at).ok())?
+}
+
 /// Where the number, `true`, `false` or `null` at `b[at]` ends.
 fn word(b: &[u8], at: usize) -> Result<usize, Stopped> {
     for w in ["true", "false", "null"] {
@@ -203,7 +209,7 @@ fn read(text: &str, at: usize) -> (Option<Found>, usize) {
 
 /// What the string `span`, its quotes included, says: its escapes read. Half a surrogate pair is
 /// U+FFFD.
-fn unescape(span: &str) -> Option<String> {
+pub(crate) fn unescape(span: &str) -> Option<String> {
     let inner = span.strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::with_capacity(inner.len());
     let mut rest = inner;
@@ -350,7 +356,8 @@ pub fn pretty(span: &str) -> Result<String, Error> {
     pretty_to(span, MAX_PRETTY)
 }
 
-fn pretty_to(span: &str, max: usize) -> Result<String, Error> {
+/// [`pretty`], of `max` bytes at most but for the newline.
+pub(crate) fn pretty_to(span: &str, max: usize) -> Result<String, Error> {
     let json = held(span)?;
     let mut depth = 0;
     // an opener waits for what follows it, as an empty object or array stays on its line

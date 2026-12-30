@@ -150,7 +150,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `r` | read the file again |
 | `e` | edit in `$VISUAL` or `$EDITOR` at the current line |
 | `y` | copy the selection, the focused link, or the code block on screen |
-| `a` | label the JSON and the encoded data (base64, hex, PEM, JWTs) on screen, and in a repository the commits' hashes; a label's letter opens its menu: view the JSON pretty-printed, the data decoded or the commit's diff, or copy it |
+| `a` | label the JSON and the encoded data (base64, hex, PEM, JWTs, percent-encoded text, strings with escaped line ends) on screen, and in a repository the commits' hashes; a label's letter opens its menu: view the JSON pretty-printed, the data decoded or the commit's diff, or copy it |
 | `F2` `,` | the settings, changed in place |
 | `S` | save the settings in effect to the config file |
 | `M` | the mouse, or the terminal's own selection |
@@ -183,6 +183,13 @@ Encoded data goes the same way:
 - **Base64** that holds text, JSON, ASN.1 or CBOR. One over several lines is found by selecting it.
 - **Hex** from 8 bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`, `\x30\x82`).
 - **PEM** blocks, in a program's or a JSON string too, and **JWTs**.
+- **Strings of several lines**, their ends escaped (`"…\n\tat …\n…"`): a stack trace, SQL or a script in a log, from
+  three lines on.
+- **Percent-encoded text**, from two `%XX` on: a URL's path, its query, a form's fields or a value alone. A query
+  shows a parameter a line. In a URL that is a link the label is for the data; `Enter` and a click still follow the link.
+
+What is inside one of the last two, or inside JSON, has no label of its own: it has one in the view, and a
+click on it here opens its menu.
 
 Text and JSON show decoded, a JWT as its header and payload, and a certificate (in a Kubernetes
 secret, PEM in base64) or other bytes as [`ada-hex`](#other-files) shows them, when it's installed.

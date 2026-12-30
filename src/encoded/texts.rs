@@ -1,0 +1,475 @@
+//! Text written with escapes, found in text: a string with line ends in it (ACT-033), as a JSON log has a
+//! stack trace, and what a URL has percent-encoded (ACT-035).
+//!
+//! Each holds text and nothing else, so it is told by how much of it is escaped, not by what it decodes to.
+//! And each may hold what `find` finds: it is around that, as JSON is, not beside it.
+
+use std::ops::Range;
+
+use memchr::{memchr, memchr2, memchr2_iter, memmem};
+
+use super::{Decoded, Form, Found, Holds, find, text_of, without_bom};
+use crate::json;
+
+/// The fewest line ends between the lines of a string: two lines are read as they are.
+const MIN_BREAKS: usize = 2;
+
+/// The fewest bytes written `%XX`.
+const MIN_PERCENTS: usize = 2;
+
+/// The strings and the percent-encoded text in `text`, in order and none in another.
+pub fn texts(text: &str) -> Vec<Found> {
+    let mut found = strings(text);
+    // no string's quotes are in a URL, but a string may hold one
+    let apart = |p: &Found| {
+        let i = found.partition_point(|s| s.range.end <= p.range.start);
+        found.get(i).is_none_or(|s| p.range.end <= s.range.start)
+    };
+    let more: Vec<_> = percents(text).into_iter().filter(apart).collect();
+    found.extend(more);
+    found.sort_by_key(|f| f.range.start);
+    found
+}
+
+/// What `text`, all of it, holds as one of [`texts`].
+pub(super) fn decode(text: &str) -> Option<Decoded> {
+    string(text).or_else(|| url(text))
+}
+
+/// `text`, a `data:` URL or a part of any other.
+fn url(text: &str) -> Option<Decoded> {
+    data_url(text).or_else(|| percent(text))
+}
+
+/// `text`, which `form` writes, if it is any that shows.
+fn decoded(form: Form, text: String) -> Option<Decoded> {
+    // a `nul` would have it read as UTF-16
+    if text.contains('\0') {
+        return None;
+    }
+    let held = text_of(without_bom(text.as_bytes()))?;
+    // `%5B%5D` is `[]`
+    if !held.contains(char::is_alphanumeric) {
+        return None;
+    }
+    let holds = match json::is_value(&held) {
+        true => Holds::Json,
+        false => Holds::Text,
+    };
+    Some(Decoded {
+        form,
+        holds,
+        bytes: text.into_bytes(),
+        params: Vec::new(),
+    })
+}
+
+fn strings(text: &str) -> Vec<Found> {
+    let b = text.as_bytes();
+    let mut found = Vec::new();
+    // most lines have no escape at all
+    if memchr(b'\\', b).is_none() {
+        return found;
+    }
+    let mut from = 0;
+    while let Some(start) = memchr(b'"', &b[from..]).map(|i| from + i) {
+        from = start + 1;
+        // one inside a string, which would be read to that string's end from each
+        if start > 0 && b[start - 1] == b'\\' {
+            continue;
+        }
+        // a quote that ends a string starts none, but nothing tells which it is: each is read to the next
+        let Some(end) = json::string_end(text, start) else {
+            continue;
+        };
+        if let Some(string) = string(&text[start..end]) {
+            found.push(string.found(start..end));
+            from = end;
+        }
+    }
+    found
+}
+
+/// The text of `span`, a string in its quotes, when it has lines. One that is encoded itself, as a certificate
+/// is, or JSON, is left to what finds those.
+fn string(span: &str) -> Option<Decoded> {
+    // before anything is copied
+    if memchr(b'\\', span.as_bytes()).is_none() || json::string_end(span, 0) != Some(span.len()) {
+        return None;
+    }
+    let held = json::unescape(span)?;
+    let lines = held.trim();
+    let breaks = memchr::memchr_iter(b'\n', lines.as_bytes()).count();
+    if breaks < MIN_BREAKS || super::pem::starts_der(lines.as_bytes()) || json::is_value(lines) {
+        return None;
+    }
+    if super::base64_text(lines).is_some() || super::hex_bytes(lines).is_some() {
+        return None;
+    }
+    decoded(Form::String, held)
+}
+
+/// How many of `bytes`, from the first on, may be a URL's: not a bracket that has no other, `open` first, as
+/// it is around the URL.
+fn url_len<'a>(bytes: impl Iterator<Item = &'a u8>, [open, close]: [u8; 2]) -> usize {
+    let mut depth = 0u32;
+    let is_url = |&&c: &&u8| match c {
+        _ if c == open => {
+            depth += 1;
+            true
+        }
+        _ if c == close => {
+            let has_other = depth > 0;
+            depth = depth.saturating_sub(1);
+            has_other
+        }
+        c => c.is_ascii_alphanumeric() || b"-._~%:/?#@!$&*+,;=".contains(&c),
+    };
+    bytes.take_while(is_url).count()
+}
+
+fn percents(text: &str) -> Vec<Found> {
+    let b = text.as_bytes();
+    let (mut found, mut from) = (Vec::new(), 0);
+    while let Some(at) = memchr(b'%', &b[from..]).map(|i| from + i) {
+        let start = at - url_len(b[from..at].iter().rev(), *b")(");
+        // what an image in a style sheet has in it is written with blanks and quotes
+        let quote = start.checked_sub(1).map(|i| b[i]);
+        if let Some(quote @ (b'"' | b'\'')) = quote
+            && let Some(end) = memchr(quote, &b[start..]).map(|i| start + i)
+            && let Some(data) = data_url(&text[start..end])
+        {
+            found.push(data.found(start..end));
+            from = end;
+            continue;
+        }
+        let (mut start, mut end) = (start, start);
+        while end <= at {
+            end = start + url_len(b[start..].iter(), *b"()");
+            // at a bracket whose other isn't there
+            start = if end <= at { end + 1 } else { start };
+        }
+        from = end;
+        for run in urls(b, start..end) {
+            for part in parts(&text[run.clone()]) {
+                let part = run.start + part.start..run.start + part.end;
+                if let Some(decoded) = url(&text[part.clone()]) {
+                    found.push(decoded.found(part));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// `run` of `b` with the fields of a row that are around its URLs apart: `1,cat,https://…,https://…,2`. Those
+/// after a query are a part of it, as it may have a `,`.
+fn urls(b: &[u8], run: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let mut from = run.start;
+    let starts = memmem::find_iter(&b[run.clone()], b",http").map(move |i| run.start + i);
+    let ends = starts.chain(std::iter::once(run.end));
+    ends.map(move |end| {
+        let url = std::mem::replace(&mut from, end + 1)..end;
+        let comma = memchr2(b',', b'?', &b[url.clone()]).map(|i| url.start + i);
+        match comma.filter(|&i| b[i] == b',' && b[url.clone()].starts_with(b"http")) {
+            Some(end) => url.start..end,
+            None => url,
+        }
+    })
+}
+
+/// What is read apart in `run`, a URL or a part of one: what is before its query, the query with its `?`, and
+/// the fragment with its `#`.
+fn parts(run: &str) -> impl Iterator<Item = Range<usize>> {
+    // a sentence's
+    let len = run.trim_end_matches(['.', ',', ';', ':', '!', '?']).len();
+    let run = &run.as_bytes()[..len];
+    let fragment = memchr(b'#', run).unwrap_or(len);
+    let query = memchr(b'?', &run[..fragment]).unwrap_or(fragment);
+    // a field's name, `url=https%3A…`, is no part of its value; several of them are a form's
+    let path = &run[..query];
+    let value = match (memchr(b'&', path), memchr2(b'=', b'%', path)) {
+        (None, Some(i)) if path[i] == b'=' && path[..i].iter().all(|&c| is_name(c)) => i + 1,
+        _ => 0,
+    };
+    [value..query, query..fragment, fragment..len]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+}
+
+/// What `text`, a `data:` URL that isn't base64, has after its comma.
+fn data_url(text: &str) -> Option<Decoded> {
+    let (kind, data) = text.strip_prefix("data:")?.split_once(',')?;
+    let escapes = memchr::memchr_iter(b'%', data.as_bytes()).count();
+    if escapes < MIN_PERCENTS || kind.ends_with(";base64") || data.contains(['\n', '\\']) {
+        return None;
+    }
+    decoded(Form::Percent, unpercent(data, false)?)
+}
+
+fn is_name(c: u8) -> bool {
+    super::is_word(c) || matches!(c, b'-' | b'.')
+}
+
+/// The text of `part`, one of a URL's [`parts`]: a query's or a form's with its parameters.
+fn percent(part: &str) -> Option<Decoded> {
+    let b = part.as_bytes();
+    let escapes = memchr::memchr_iter(b'%', b).count();
+    let is_url = url_len(b.iter(), *b"()") == b.len();
+    if escapes < MIN_PERCENTS || !is_url || !parts(part).eq(std::iter::once(0..b.len())) {
+        return None;
+    }
+    let query = part.strip_prefix(['?', '#']);
+    let is_query = match query {
+        Some(query) => query.contains('='),
+        None => part.contains('&') && part.contains('='),
+    };
+    let fields = query.filter(|_| is_query).unwrap_or(part);
+    let held = unpercent(fields, is_query)?;
+    // the escapes of base64 are read with it, by `find`
+    let within = find(part);
+    let apart = memchr::memchr_iter(b'%', b)
+        .filter(|at| !within.iter().any(|f| f.range.contains(at)))
+        .count();
+    // all of it may be base64 that `find` doesn't take for one value, its lines not as long as each other
+    if apart < MIN_PERCENTS || super::base64_text(part).is_some() {
+        return None;
+    }
+    let mut decoded = decoded(Form::Percent, held)?;
+    if is_query {
+        decoded.holds = Holds::Query;
+        let params = fields.split('&').filter(|p| !p.is_empty());
+        decoded.params = params
+            .map(|param| {
+                // HTML's `&amp;`
+                let param = param.strip_prefix("amp;").unwrap_or(param);
+                let (name, value) = match param.split_once('=') {
+                    Some((name, value)) => (name, Some(unpercent(value, true)?)),
+                    None => (param, None),
+                };
+                Some((unpercent(name, true)?, value))
+            })
+            .collect::<Option<_>>()?;
+    }
+    Some(decoded)
+}
+
+/// What `text` says, each `%XX` a byte of UTF-8; none if one isn't. In a query a `+` is a blank.
+fn unpercent(text: &str, is_query: bool) -> Option<String> {
+    let b = text.as_bytes();
+    let (mut out, mut from) = (Vec::with_capacity(b.len()), 0);
+    for at in memchr2_iter(b'%', b'+', b) {
+        let (byte, end) = match b[at] {
+            b'+' if is_query => (b' ', at + 1),
+            b'+' => continue,
+            _ => {
+                let digit = |i: usize| char::from(*b.get(i)?).to_digit(16);
+                ((digit(at + 1)? << 4 | digit(at + 2)?) as u8, at + 3)
+            }
+        };
+        out.extend(&b[from..at]);
+        out.push(byte);
+        from = end;
+    }
+    out.extend(&b[from..]);
+    String::from_utf8(out).ok()
+}
+
+/// `params` a line each, `name = value`, a value that is JSON pretty-printed.
+pub(super) fn pretty(params: &[(String, Option<String>)]) -> Result<String, json::Error> {
+    let mut out = String::new();
+    for (name, value) in params {
+        out.push_str(name);
+        if let Some(value) = value {
+            out.push_str(" = ");
+            // each is small, but may be nested deep
+            let left = json::MAX_PRETTY.saturating_sub(out.len());
+            match json::is_value(value) {
+                true => out.push_str(json::pretty_to(value, left)?.trim_end()),
+                false => out.push_str(value),
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is found in `text`: each its form, what it holds and its text.
+    fn found(text: &str) -> Vec<(Form, Holds, &str)> {
+        (texts(text).into_iter())
+            .map(|f| (f.form, f.holds, &text[f.range]))
+            .collect()
+    }
+
+    /// What the one found in `text` shows as.
+    fn shown(text: &str) -> String {
+        let [one] = &texts(text)[..] else {
+            panic!("{:?}", found(text));
+        };
+        let decoded = super::super::decode(&text[one.range.clone()]).unwrap();
+        let read = (decoded.form, decoded.holds, decoded.bytes.len());
+        assert_eq!(read, (one.form, one.holds, one.len));
+        decoded.pretty().unwrap()
+    }
+
+    #[test]
+    fn a_string_of_several_lines() {
+        let trace = r#""java.lang.Error: \"x\"\n\tat a.B.c(B.java:7)\r\n\tat a.D.e(D.java:9)\n""#;
+        let line = format!("12:00 ERROR msg=\"no\" trace={trace} n=\"1\"");
+        assert_eq!(found(&line), [(Form::String, Holds::Text, trace)]);
+        assert_eq!(
+            shown(&line),
+            "java.lang.Error: \"x\"\n\tat a.B.c(B.java:7)\r\n\tat a.D.e(D.java:9)\n"
+        );
+        for none in [
+            r#""one\ntwo""#,
+            // line ends around one line, or alone
+            r#""\n\none\n\n""#,
+            r#""\n\n\n""#,
+            // not JSON's escapes, or no end
+            r#""a\nb\nc\x1b""#,
+            r#""a\nb\nc"#,
+            r#""a\nb\u0000\nc""#,
+            r"a\nb\nc",
+            // what is between two strings
+            r#""a" \n + \n + \n "b""#,
+        ] {
+            let text = found(none);
+            assert!(text.iter().all(|f| f.2 != none), "{text:?}");
+        }
+    }
+
+    /// What is encoded itself keeps its own label, as it had before.
+    #[test]
+    fn a_string_that_is_something_else() {
+        let pem = "-----BEGIN PUBLIC KEY-----\\nMFkw\\nEwYH\\n-----END PUBLIC KEY-----\\n";
+        let base64 = "TUlUIExpY2Vuc2U6IHBlcm1pc3Npb24gaXMgaGVyZWJ5IGdyYW50ZWQsIGZy\\n\
+            ZWUgb2YgY2hhcmdlLCB0byBhbnkgcGVyc29uIH5+fj4+Pj8/PyBvYnRhaW5p\\n\
+            bmcgYSBjb3B5IG9mIHRoaXMgc29mdHdhcmUgYW5kIGl0cyBmaWxlcy4=";
+        for held in [pem, base64, r#"{\n\"a\": 1,\n\"b\": 2\n}"#] {
+            assert_eq!(found(&format!("x=\"{held}\"")), [], "{held}");
+        }
+    }
+
+    #[test]
+    fn a_query_is_a_parameter_a_line() {
+        let query =
+            "?q=caf%C3%A9+au%20lait&filter=%7B%22a%22%3A%5B1%2C2%5D%7D&amp;page=2&all&next=";
+        let line = format!("\"GET /search{query} HTTP/1.1\" 200");
+        assert_eq!(found(&line), [(Form::Percent, Holds::Query, query)]);
+        let lines = "q = café au lait\nfilter = {\n  \"a\": [\n    1,\n    2\n  ]\n}\npage = 2\nall\nnext = \n";
+        assert_eq!(shown(&line), lines);
+        // copied as it is, on one line
+        let decoded = decode("?a=x%20y&b=%26").unwrap();
+        assert_eq!(decoded.text().unwrap(), "a=x y&b=&");
+        // a form's fields, and a fragment's
+        assert_eq!(shown("body a=%20x&b=%C3%A9"), "a =  x\nb = é\n");
+        assert_eq!(shown("https://x.y/cb#a=%20x&b=y%20"), "a =  x\nb = y \n");
+    }
+
+    #[test]
+    fn percent_encoded_text() {
+        for (line, shows) in [
+            ("GET /men%C3%BC/caf%C3%A9.pdf HTTP/1.1", "/menü/café.pdf"),
+            ("see <https://x.y/%E6%97%A5>.", "https://x.y/日"),
+            ("url=https%3A%2F%2Fx.y%2F, ok", "https://x.y/"),
+            // JSON alone, and a `+` that no query has
+            ("ctx=%7B%22a%22%3A1%7D;", "{\n  \"a\": 1\n}\n"),
+            ("a+b%20%26", "a+b &"),
+            // the brackets around it, and its own
+            ("[x](https://x.y/a%20b%20(c))", "https://x.y/a b (c)"),
+            ("x) y)%20z%20", " z "),
+            // a row's fields
+            ("1,cat,https://x.y/a%20b%20c,DK,2", "https://x.y/a b c"),
+        ] {
+            assert_eq!(shown(line), shows, "{line}");
+        }
+        // each URL of a row, and a path and its query
+        let row = "https://a.b/%C3%A9,https://a.b/%C3%A6?q=%20%20";
+        let each: Vec<_> = found(row).into_iter().map(|f| f.2).collect();
+        assert_eq!(
+            each,
+            ["https://a.b/%C3%A9", "https://a.b/%C3%A6", "?q=%20%20"]
+        );
+        for none in [
+            "100%",
+            "a%20b",
+            "%5B%5D",
+            "%d%s %20s%-20s",
+            "%ae%cd",
+            "%00%00ab",
+            "%C3%28%C3%28",
+            "%zz%20%20",
+            "50%25%",
+        ] {
+            assert_eq!(found(none), [], "{none}");
+        }
+    }
+
+    /// Base64 whose letters are escaped is base64, but one value of a query like any other.
+    #[test]
+    fn base64_in_a_query() {
+        // {"bowl":"steel","p":4}
+        let base64 = "eyJib3dsIjoic3RlZWwiLCJwIjo0fQ%3D%3D";
+        assert_eq!(found(&format!("/cb?state={base64}&code=7")), []);
+        let line = format!("/cb?state={base64}&to=%2Fa%2Fb");
+        assert_eq!(
+            shown(&line),
+            "state = eyJib3dsIjoic3RlZWwiLCJwIjo0fQ==\nto = /a/b\n"
+        );
+        // in lines of any length, which `find` doesn't join: base64 when all of it is picked
+        let lines = "eyJib3dsIjoi%0Ac3RlZWwi%0ALCJwIjo0fQ%3D%3D";
+        assert_eq!(found(lines), []);
+        assert_eq!(super::super::decode(lines).unwrap().form, Form::Base64);
+    }
+
+    #[test]
+    fn an_image_in_a_style_sheet() {
+        let line = "background: url(\"data:image/svg+xml,%3csvg viewBox='0 0 8 8'%3e%3cpath fill='%23fff'/%3e%3c/svg%3e\");";
+        assert_eq!(
+            shown(line),
+            "<svg viewBox='0 0 8 8'><path fill='#fff'/></svg>"
+        );
+        // with nothing around it, its blanks encoded too
+        let line = "url(data:image/svg+xml,%3Csvg%20id=%27a%27/%3E)";
+        assert_eq!(shown(line), "<svg id='a'/>");
+    }
+
+    /// The outer of two: a string that has a URL in it.
+    #[test]
+    fn none_in_another() {
+        let line = r#"x "a\nb\nhttps://x.y/%C3%A9\n" /%C3%A9"#;
+        let forms: Vec<_> = texts(line).into_iter().map(|f| f.form).collect();
+        assert_eq!(forms, [Form::String, Form::Percent]);
+    }
+
+    /// Each is read once or twice, however many quotes, brackets and escapes there are.
+    #[test]
+    fn long_lines_are_quick() {
+        let start = std::time::Instant::now();
+        for part in [
+            "\"",
+            "\\\"",
+            "\\n\"",
+            "\"\\n",
+            "%20",
+            "%20)",
+            "(%20",
+            ")%20(",
+            "'%20",
+            "'data:,%20 ",
+            "?%20",
+            ",http%20",
+            "=%20&",
+            "%",
+            "\"a\\nb\\nc\"",
+        ] {
+            let _ = texts(&part.repeat((1 << 20) / part.len()));
+        }
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+}

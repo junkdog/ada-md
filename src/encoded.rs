@@ -8,6 +8,9 @@
 //! In a JSON string or a URL some of it is written with escapes (`escape`): a `\n` where base64's lines end,
 //! `\/` or `%2B` for a letter. Base64 and PEM are read over them, and any other value starts after one.
 //!
+//! Text written with escapes, a string with line ends in it or what a URL has percent-encoded, is found
+//! apart from those ([`texts`]), as it may have some of them in it.
+//!
 //! [`find`], [`whole`] and [`body`] find them, and [`decode`] reads a found one again: a document made of one
 //! (`source`) keeps its place alone, not what it was taken for. A file or stdin that is nothing else shows
 //! as what it holds (ACT-010): [`may_be_items`] tells by its start, [`is_items`] by all of it.
@@ -20,6 +23,10 @@ use ada_tlv::{Format, What, base64, hex, pem, without_bom};
 use memchr::memmem;
 
 use crate::{json, stdin};
+
+mod texts;
+
+pub use texts::texts;
 
 /// The fewest letters of base64 that are looked at.
 const MIN_BASE64: usize = 16;
@@ -56,6 +63,10 @@ pub enum Form {
     Pem,
     /// A JSON web token: its header, its payload and its signature, a `.` between them.
     Jwt,
+    /// A JSON string of several lines, their ends escaped (ACT-033).
+    String,
+    /// A part of a URL, or a form's fields, some of its bytes `%XX` (ACT-035).
+    Percent,
 }
 
 impl Form {
@@ -65,6 +76,8 @@ impl Form {
             Form::Hex => "hex",
             Form::Pem => "PEM",
             Form::Jwt => "JWT",
+            Form::String => "string",
+            Form::Percent => "percent-encoded text",
         }
     }
 }
@@ -78,6 +91,8 @@ pub enum Holds {
     Pem,
     Json,
     Text,
+    /// Parameters, of a URL's query or a form: only percent-encoded text does.
+    Query,
     /// Nothing that is told.
     Bytes,
 }
@@ -104,7 +119,7 @@ impl Holds {
             // which reads PEM too
             Holds::Asn1 | Holds::Pem => "asn1",
             Holds::Cbor => "cbor",
-            Holds::Json | Holds::Text | Holds::Bytes => "hex",
+            Holds::Json | Holds::Text | Holds::Query | Holds::Bytes => "hex",
         }
     }
 }
@@ -195,6 +210,8 @@ pub struct Decoded {
     pub holds: Holds,
     /// A token's are its header's and its payload's, a line each.
     pub bytes: Vec<u8>,
+    /// The parameters of a query, decoded: a name each, and most often a value.
+    params: Vec<(String, Option<String>)>,
 }
 
 impl Decoded {
@@ -203,6 +220,7 @@ impl Decoded {
             form,
             holds: Holds::of(&bytes),
             bytes,
+            params: Vec::new(),
         }
     }
 
@@ -233,7 +251,7 @@ impl Decoded {
             Holds::Cbor => has_map(&self.bytes),
             Holds::Text => self.bytes.len() >= MIN_NAMED_TEXT || self.bytes.is_ascii(),
             Holds::Asn1 | Holds::Pem | Holds::Json => true,
-            Holds::Bytes => false,
+            Holds::Query | Holds::Bytes => false,
         }
     }
 
@@ -247,7 +265,7 @@ impl Decoded {
         }
     }
 
-    /// The text it holds, JSON pretty-printed.
+    /// The text it holds, JSON pretty-printed, and a query a parameter a line.
     pub fn pretty(&self) -> Result<String, json::Error> {
         let text = self.text().ok_or(json::Error::NotJson)?;
         match (self.form, self.holds) {
@@ -256,6 +274,7 @@ impl Decoded {
                 Ok(json::pretty(header)? + "\n" + &json::pretty(payload)?)
             }
             (_, Holds::Json) => json::pretty(&text),
+            (_, Holds::Query) => texts::pretty(&self.params),
             _ => Ok(text.into_owned()),
         }
     }
@@ -274,6 +293,7 @@ pub fn decode(text: &str) -> Option<Decoded> {
         })
         .or_else(|| hex_bytes(text))
         .or_else(|| base64_text(text))
+        .or_else(|| texts::decode(text))
 }
 
 /// All of `text`, as [`decode`] reads it: base64 or hex over several lines is known by nothing else.
@@ -322,7 +342,7 @@ pub fn is_items(text: &str) -> bool {
             Holds::Asn1 | Holds::Pem => true,
             // one digest in 7,500 reads as CBOR, and a file of one is common
             Holds::Cbor => !DIGESTS.contains(&found.len),
-            Holds::Json | Holds::Text | Holds::Bytes => false,
+            Holds::Json | Holds::Text | Holds::Query | Holds::Bytes => false,
         })
 }
 
@@ -700,6 +720,7 @@ fn token(text: &str) -> Option<Decoded> {
         form: Form::Jwt,
         holds: Holds::Json,
         bytes: format!("{header}\n{}", object(payload)?).into_bytes(),
+        params: Vec::new(),
     })
 }
 

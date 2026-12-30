@@ -64,7 +64,8 @@ pub enum Action {
     Show,
     /// The bytes that base64, hex or PEM writes, as `ada-hex` shows them (ACT-007).
     Bytes,
-    /// The text that base64 or hex writes, JSON pretty-printed (ACT-007).
+    /// The text that base64 or hex writes, JSON pretty-printed (ACT-007), or that a string's escapes
+    /// (ACT-033) or a URL's do, a query a parameter a line (ACT-035).
     Text,
     /// A JSON web token's header and payload, pretty-printed (ACT-007).
     Token,

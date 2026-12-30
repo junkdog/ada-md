@@ -37,8 +37,8 @@ Take the [feature tour](https://junkdog.github.io/ada-md/) or jump into the
 - **Git and pager integration:** replace less, bat and delta; render diffs and blame in each file's
   language, page man pages and pipes, and preview files in fzf.
 - **Inline images:** kitty, sixel and iTerm2 protocols, with images in `--print` and fzf previews too.
-- **Inspect and decode:** JSON, base64, hex, PEM and JWTs, plus certificate, key and CBOR trees linked
-  to their hex bytes.
+- **Inspect and decode:** JSON, base64, hex, PEM, JWTs, URL queries and escaped stack traces, plus
+  certificate, key and CBOR trees linked to their hex bytes.
 
 Also included: live reload, callouts and footnotes, fourteen built-in themes plus custom themes, and
 remappable keys.

@@ -98,6 +98,13 @@ hex_spaced="30 11 02 01 05 04 0c ff "
 hex_colons="30:11:02:01:05:04:0c:ff"
 hex_0x="0x30, 0x11, 0x02, "
 jwt="eyJhbGciOiJub25lIn0.eyJhIjoxfQ."
+# text written with escapes (ACT-033, ACT-035)
+string_lines="\\n\\tat "
+percent_text="%C3%A9%20"
+percent_json="%7B%22a%22%3A1%7D"
+percent_break="%0A"
+query="?a=%20x%20&b=+"
+data_url="'data:,%20 %20'"
 # a view's header and fields
 view_scopes="scopes comment;string\x0a"
 view_bytes="bytes 3 16 10 60\x0a\x0a"
