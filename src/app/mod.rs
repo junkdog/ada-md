@@ -1473,8 +1473,10 @@ pub struct State {
     config_for: Option<ConfigUse>,
     /// The options read only at start, as they'll be saved for the next one.
     pub next_start: NextStart,
-    /// Text selected with the mouse (ADR-38).
+    /// Text selected with the mouse (ADR-38), or a value the picker made a view of (ACT-039).
     pub selection: Option<Selection>,
+    /// The picker selected it: the next `a` labels again, and a click opens the menu for another.
+    by_picker: bool,
     /// The press a drag selects from, while the button is down.
     drag: Option<selecting::Drag>,
     /// The last press cleared a selection: the click it makes opens no menu.
@@ -1554,6 +1556,7 @@ impl State {
             config_for: None,
             next_start,
             selection: None,
+            by_picker: false,
             drag: None,
             deselected: false,
             picker: None,

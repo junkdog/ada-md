@@ -110,7 +110,7 @@ impl State {
     pub(super) fn yank(&mut self) -> Vec<Cmd> {
         if let Some(cmds) = self.copy_selection() {
             if self.config.copy_on == CopyOn::Yank {
-                self.selection = None;
+                self.clear_selection();
             }
             return cmds;
         }

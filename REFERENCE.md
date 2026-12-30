@@ -175,8 +175,8 @@ with `Shift` held; `M` hands them the mouse, and `mouse = false` starts that way
 
 `a` finds JSON anywhere in the text, in a log's line or a note's paragraph, however far it runs off
 the screen, and JSON escaped inside a string too. Its view is a document like any other, to search
-and copy from; `BS` goes back to the line. A click on the JSON opens the same menu, and with text
-selected, `a` opens it for the JSON in the selection, one written over several lines included.
+and copy from; `BS` goes back to the line, the JSON selected there, and `a` labels again for the
+next one. A click on the JSON opens the same menu, and with text you selected yourself, `a` opens it for the JSON in the selection, one written over several lines included.
 
 Encoded data goes the same way:
 

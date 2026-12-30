@@ -328,6 +328,20 @@ impl<'a> View<'a> {
         })
     }
 
+    /// The selection from byte `from` of a unit to byte `to` of one, the end not in it, each where
+    /// its unit shows on row `row`, or nearest it.
+    pub fn between(&self, from: (UnitId, u32), to: (UnitId, u32), row: u32) -> Selection {
+        let pos = |(unit, off): (UnitId, u32)| {
+            let mut on_row = self.layout.row_segs(row..row + 1);
+            let near = on_row.find(|&i| self.seg(i).unit == unit);
+            near.map_or(Pos { unit, off, nth: 0 }, |near| self.pos_near(near, off))
+        };
+        Selection {
+            anchor: pos(from),
+            head: pos(to),
+        }
+    }
+
     /// The end of the character at `at`, for an anchor the selection runs back from.
     fn past(&self, at: At) -> At {
         let s = self.seg(at.seg);

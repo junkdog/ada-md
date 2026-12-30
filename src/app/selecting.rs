@@ -13,10 +13,40 @@ pub(super) struct Drag {
     at: (u16, u16),
 }
 
+/// The selection of a place in the history, for when it's come back to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Kept {
+    /// The document it is in: read again, it may say something else there.
+    doc_gen: u64,
+    selection: Selection,
+    by_picker: bool,
+}
+
 impl State {
     pub(super) fn clear_selection(&mut self) {
         self.selection = None;
         self.drag = None;
+        self.by_picker = false;
+    }
+
+    /// The selection, to have again when the document is come back to.
+    pub(super) fn kept_selection(&self) -> Option<Kept> {
+        Some(Kept {
+            doc_gen: self.doc.as_ref()?.generation,
+            selection: self.selection?,
+            by_picker: self.by_picker,
+        })
+    }
+
+    /// Select what was selected when the document was left, if it is the same one still.
+    pub(super) fn select_again(&mut self, kept: Option<Kept>) {
+        let doc = self.doc.as_mut();
+        if let Some((kept, doc)) = kept.zip(doc).filter(|(k, d)| k.doc_gen == d.generation) {
+            // it is painted by the searchable text, which a document left behind gives up
+            doc.select_view(self.code_x);
+            self.selection = Some(kept.selection);
+            self.by_picker = kept.by_picker;
+        }
     }
 
     /// Whether the mouse selects now: not over a popup, the prompt or the image view, nor while
@@ -45,7 +75,7 @@ impl State {
     /// A press: clears the selection, and starts a new one from the text under it; the second
     /// and third in quick succession select the word, or the whole unit.
     pub(super) fn press(&mut self, col: u16, row: u16, count: u8) {
-        self.deselected = self.selection.is_some();
+        self.deselected = self.selection.is_some() && !self.by_picker;
         self.clear_selection();
         if !self.may_select() {
             return;

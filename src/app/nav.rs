@@ -14,6 +14,7 @@ use std::sync::Arc;
 use ada_hex::view::{Bytes, To};
 
 use super::load::Discard;
+use super::selecting::Kept;
 use super::{Cmd, Dir, Discarded, Document, Loaded, Prepared, ScrollAnchor, State, diffs};
 use crate::doc::{AnchorId, AnchorKind, BlockKind, Doc, LineRange, LinkId, LinkKind};
 use crate::filetype::FileType;
@@ -71,13 +72,16 @@ pub enum LinkState {
     Broken(String),
 }
 
-/// A place in the history: enough to come back to the same scroll position and focus, even if
-/// the width changed meanwhile.
+/// A place in the history: enough to come back to the same scroll position, focus and selection,
+/// even if the width changed meanwhile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     source: Source,
     anchor: Option<ScrollAnchor>,
     focus: Option<LinkId>,
+    /// What was selected as another document took its place. A step within the document leaves
+    /// the selection as it is.
+    selected: Option<Kept>,
     /// The commit's change its gutter shows ([`Document::change`]).
     change: Option<Arc<Change>>,
 }
@@ -584,6 +588,7 @@ impl State {
             source: doc.source.clone(),
             anchor: ScrollAnchor::capture(&doc.layout, self.scroll),
             focus: self.focus,
+            selected: self.kept_selection(),
             change: doc.change.clone(),
         })
     }
@@ -888,6 +893,7 @@ impl State {
             self.shift_history(op);
             let mut cmds = self.show_cached(at, entry.change.clone());
             self.restore(&entry);
+            self.select_again(entry.selected);
             // one made from another stays as it was made until `r` (ADR-53)
             if entry.source.derived().is_some() {
                 return cmds;

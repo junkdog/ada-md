@@ -20,7 +20,7 @@ use crate::encoded::{self, Form, Holds};
 use crate::filetype::FileType;
 use crate::git;
 use crate::json::{self, Found};
-use crate::select::{self, cut_copy};
+use crate::select::{self, Selection, cut_copy};
 use crate::source::{Action, Derived, MAX_STEPS, Source, Span};
 use crate::stdin::Strip;
 
@@ -52,6 +52,9 @@ pub struct Target {
     /// Its document, and its place in the text of it.
     from: Source,
     span: Span,
+    /// The search unit it's in and its bytes there; none for a block of PEM over several, nor for
+    /// what was found in a selection.
+    unit: Option<(UnitId, Range<u32>)>,
     is: Is,
 }
 
@@ -606,8 +609,31 @@ impl Target {
             cells: Vec::new(),
             from: doc.source.clone(),
             span,
+            unit: None,
             is,
         }
+    }
+
+    /// The selection of all of it, off the screen too, in `text`, its document's, which `view` shows.
+    fn selection(&self, view: &select::View, text: &str) -> Option<Selection> {
+        let row = self.cells.first()?.0;
+        if let Some((unit, range)) = &self.unit {
+            return Some(view.between((*unit, range.start), (*unit, range.end), row));
+        }
+        // a block of PEM, a unit a line: from its first to its last, but for what is beside it there
+        let unit_of = |line: u32| {
+            let row = view.layout.row_for_line(line)?;
+            let seg = view.layout.row_segs(row..row + 1).next()?;
+            let unit = view.layout.seg(seg).unit;
+            Some((unit, view.map.unit_text(unit)))
+        };
+        let first = self.span.line();
+        let newlines = memchr::memchr_iter(b'\n', self.span.read(text)?.as_bytes()).count();
+        let (from, begin) = unit_of(first)?;
+        let (to, end) = unit_of(first + newlines as u32)?;
+        let start = begin.find("-----BEGIN ")? as u32;
+        let end = end.rfind("-----")? as u32 + 5;
+        Some(view.between((from, start), (to, end), row))
     }
 }
 
@@ -739,6 +765,7 @@ fn seen_in(
         let found = (found.into_iter())
             .take_while(|is| is.what.range().start < shown.end)
             .filter(|is| is.what.range().end > shown.start);
+        let in_unit = |range: &Range<usize>| Some((unit, range.start as u32..range.end as u32));
         let mut from = 0;
         for is in found {
             let range = is.what.range().clone();
@@ -748,9 +775,10 @@ fn seen_in(
             }
             let Some((span, end)) = written.find(&text[range.clone()], from) else {
                 // a paragraph has a block's lines as one
-                if let Some(target) = pem_in(&blocks, &is, &text[range]) {
+                if let Some(target) = pem_in(&blocks, &is, &text[range.clone()]) {
                     targets.push(Target {
                         cells: cells_of,
+                        unit: in_unit(&range),
                         ..target
                     });
                 }
@@ -764,6 +792,7 @@ fn seen_in(
             let within = std::mem::replace(&mut from, next);
             let mut target = Target::new(doc, span, is);
             target.cells = cells_of;
+            target.unit = in_unit(&range);
             if let Some((r, c)) = at {
                 if !target.is_at(r, c) {
                     continue;
@@ -773,9 +802,13 @@ fn seen_in(
                     && let Some(inner) = json::inside(text, json, pos.off as usize)
                     && let Some((span, _)) = written.find(&text[inner.range.clone()], within)
                 {
-                    let cells = cells(&inner.range);
+                    let (cells, unit) = (cells(&inner.range), in_unit(&inner.range));
                     let inner = Target::new(doc, span, What::Json(inner).into());
-                    targets.push(Target { cells, ..inner });
+                    targets.push(Target {
+                        cells,
+                        unit,
+                        ..inner
+                    });
                 }
             }
             targets.push(target);
@@ -948,11 +981,15 @@ impl State {
         });
     }
 
-    /// `a`: label the targets on screen, or open the menu for the one selected.
+    /// `a`: label the targets on screen, or open the menu for the one selected, unless the picker
+    /// selected it itself: back from its view, the next one may be picked.
     pub(super) fn pick_open(&mut self) {
         self.picker = None;
         if !self.may_pick() {
             return;
+        }
+        if self.by_picker {
+            self.clear_selection();
         }
         if self.selection.is_none() {
             return self.pick_labels();
@@ -1074,6 +1111,8 @@ impl State {
         };
         if let Some(action) = act.action() {
             let source = Source::Derived(Arc::new(target.made(action)));
+            let view = doc.built_select_view(self.code_x);
+            let lit = view.and_then(|view| target.selection(&view, &doc.text));
             self.picker = None;
             // the document is being read again: what it says there may be gone
             if self.nav.is_some() {
@@ -1086,6 +1125,11 @@ impl State {
                 return Vec::new();
             }
             self.status = None;
+            // selected as the menu had it lit, for when its view is come back from (ACT-039)
+            if self.selection.is_none() {
+                self.selection = lit;
+                self.by_picker = self.selection.is_some();
+            }
             return self.view_derived(source);
         }
         let name = target.is.what.name();
@@ -2375,6 +2419,104 @@ mod tests {
             let mut state = loaded("n.md", lines, 100, 60);
             select(&mut state, from, to);
             assert_eq!(titles(&state), [title]);
+        }
+    }
+
+    /// What is selected, as it copies.
+    fn selected(state: &State) -> Option<String> {
+        let view = state.doc.as_ref()?.built_select_view(state.code_x)?;
+        Some(view.copy(state.selection.as_ref()?).text)
+    }
+
+    /// ACT-039: back from its view, a picked value is selected as its menu had it lit, and the next
+    /// one is picked as if it weren't.
+    #[test]
+    fn a_picked_value_is_selected_back_from_its_view() {
+        let json = "{\"id\":7,\"tags\":[\"a\",\"b\"]}";
+        let mut state = loaded("app.log", LOG, 80, 12);
+        view(&mut state, "a");
+        assert_eq!(selected(&state), None);
+        let cmds = update(&mut state, Msg::Back);
+        assert_eq!(selected(&state).as_deref(), Some(json));
+        // the file reads the same
+        update(&mut state, loader_answer(&cmds, LOG));
+        assert_eq!(selected(&state).as_deref(), Some(json));
+        // a view the cache has is shown at once
+        assert_eq!(labeled(&mut state).len(), 2);
+        assert_eq!(state.selection, None);
+        typed(&mut state, "a");
+        update(&mut state, Msg::PickDo);
+        assert_eq!(shown(&state).1, "JSON · app.log:2");
+        let cmds = update(&mut state, Msg::Back);
+        update(&mut state, loader_answer(&cmds, LOG));
+
+        // a click goes to another, and `Esc` clears it before it quits
+        let at = cell(&state, "ok");
+        click(&mut state, at);
+        assert_eq!(titles(&state), ["JSON in a string · 15 B"]);
+        let cmds = update(&mut state, Msg::PickDo);
+        load(&mut state, &cmds);
+        let cmds = update(&mut state, Msg::Back);
+        update(&mut state, loader_answer(&cmds, LOG));
+        assert_eq!(selected(&state).as_deref(), Some(r#""{\"ok\":true}""#));
+        assert!(update(&mut state, Msg::Cancel).is_empty());
+        assert!(state.selection.is_none() && !state.quit);
+
+        // a file that changed meanwhile may say something else there
+        let mut state = loaded("app.log", LOG, 80, 12);
+        view(&mut state, "a");
+        let cmds = update(&mut state, Msg::Back);
+        assert!(state.selection.is_some());
+        update(&mut state, loader_answer(&cmds, &format!("new\n{LOG}")));
+        assert_eq!(state.selection, None);
+    }
+
+    /// ACT-039: what the user selected is selected still, back from its view, and `a` is for it.
+    #[test]
+    fn a_selection_is_kept_back_from_a_view() {
+        let mut state = loaded("app.log", LOG, 80, 12);
+        select(&mut state, "got", "ms");
+        let (was, menu) = (state.selection, titles(&state));
+        assert!(was.is_some());
+        let cmds = act(&mut state, "view");
+        load(&mut state, &cmds);
+        assert_eq!(state.selection, None);
+        // at another width too
+        let size = Size { w: 40, h: 12 };
+        update(&mut state, Msg::Resize { size });
+        let cmds = update(&mut state, Msg::Back);
+        update(&mut state, loader_answer(&cmds, LOG));
+        assert_eq!(state.selection, was);
+        update(&mut state, Msg::PickOpen);
+        assert_eq!(titles(&state), menu);
+    }
+
+    /// ACT-039: all of a value is selected, with some of it off the screen: a line that wraps, and a
+    /// block of PEM in a log, a string a line and a paragraph.
+    #[test]
+    fn all_of_a_picked_value_is_selected() {
+        let long = format!("{{\"a\":[{}1]}}", "1,".repeat(300));
+        let pem = include_str!("../../examples/encoded/cert.pem").trim_end();
+        let source = pem.replace('\n', "\\n\"\n  \"");
+        for (path, text, held) in [
+            ("a.log", format!("x\ngot {long} in 3 ms\n"), &long),
+            ("a.log", format!("x\n{pem}\ny\n"), &pem.to_owned()),
+            ("a.c", format!("x =\n  \"{source}\\n\";\n"), &source),
+            (
+                "n.md",
+                format!("it is\n{pem}\nthere\n"),
+                &pem.replace('\n', " "),
+            ),
+        ] {
+            for down in [0, 4] {
+                let mut state = loaded(path, &text, 40, 6);
+                let by = ScrollBy::Rows(down);
+                update(&mut state, Msg::Scroll { by });
+                assert_eq!(labeled(&mut state).len(), 1, "{text}");
+                typed(&mut state, "a");
+                update(&mut state, Msg::PickDo);
+                assert_eq!(selected(&state).as_ref(), Some(held), "{down} in {text}");
+            }
         }
     }
 
