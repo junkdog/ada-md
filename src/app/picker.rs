@@ -1,8 +1,8 @@
 //! The picker (ACT-002): `a` labels the JSON, what is almost JSON (ACT-036) and the encoded data (ACT-007) on
-//! screen, text written with escapes too (ACT-033, ACT-035), and in a repository the commits' hashes (ACT-005); a
-//! label opens the menu of what can be done with it, and a click off the links opens the menu for what is under it.
-//! With text selected, `a` opens the menu for what is in the selection. Minified JavaScript and CSS (ACT-038), a
-//! file or a fence of it, has one label for all of it.
+//! screen, XML (ACT-037) and text written with escapes too (ACT-033, ACT-035), and in a repository the commits'
+//! hashes (ACT-005); a label opens the menu of what can be done with it, and a click off the links opens the menu
+//! for what is under it. With text selected, `a` opens the menu for what is in the selection. Minified JavaScript
+//! and CSS (ACT-038), a file or a fence of it, has one label for all of it, and XML in HTML has none.
 //!
 //! All are looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
 //! over many of them or runs out of sight sideways is found whole; a block of PEM, a unit a line, in
@@ -31,6 +31,7 @@ use crate::object;
 use crate::select::{self, Selection, cut_copy};
 use crate::source::{Action, Derived, MAX_STEPS, Source, Span};
 use crate::stdin::Strip;
+use crate::xml;
 
 /// The most text a key press looks for targets in: a longer line is left out.
 const MAX_READ: usize = 8 << 20;
@@ -51,7 +52,7 @@ pub struct Picker {
     pub menu: Option<Menu>,
 }
 
-/// JSON or almost, a commit's hash or encoded data on screen that can be picked.
+/// JSON or almost, XML, a commit's hash or encoded data on screen that can be picked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub label: String,
@@ -79,6 +80,7 @@ impl Is {
         for what in std::iter::once(&mut self.what).chain(&mut self.or) {
             let range = match what {
                 What::Json(found) => &mut found.range,
+                What::Xml(found) => &mut found.range,
                 What::Object(range) | What::Commit { range, .. } | What::Code { range, .. } => {
                     range
                 }
@@ -102,6 +104,7 @@ enum What {
     Json(Found),
     /// Almost JSON.
     Object(Range<usize>),
+    Xml(xml::Found),
     Commit {
         range: Range<usize>,
         hash: String,
@@ -118,6 +121,7 @@ impl What {
     fn range(&self) -> &Range<usize> {
         match self {
             What::Json(found) => &found.range,
+            What::Xml(found) => &found.range,
             What::Object(range) | What::Commit { range, .. } | What::Code { range, .. } => range,
             What::Encoded(found) => &found.range,
         }
@@ -134,6 +138,13 @@ impl What {
                 format!("{what} · {}", size(found.range.len()))
             }
             What::Object(range) => format!("object · {}", size(range.len())),
+            What::Xml(found) => {
+                let what = match found.escaped {
+                    true => "XML in a string",
+                    false => "XML",
+                };
+                format!("{what} · {}", size(found.range.len()))
+            }
             What::Code { range, .. } => format!("{} · {}", self.name(), size(range.len())),
             What::Commit { hash, .. } => format!("commit {}", git::short(hash)),
             What::Encoded(found) if found.form == Form::String => {
@@ -168,6 +179,7 @@ impl What {
             }
             What::Json(_) => &[Act::View, Act::Copy, Act::CopyPretty, Act::CopyMinified],
             What::Object(_) => &[Act::ViewObject, Act::Copy, Act::CopyPretty],
+            What::Xml(_) => &[Act::ViewXml, Act::Copy, Act::CopyPretty],
             What::Code {
                 lang: Lang::Css, ..
             } => &[Act::ViewStyle, Act::Copy, Act::CopyPretty],
@@ -176,7 +188,7 @@ impl What {
             What::Encoded(found) => match (found.form, found.holds) {
                 (Form::Jwt, _) => &[Act::ViewToken, Act::CopyToken, Act::Copy],
                 // text is what was written, whose bytes say no more
-                (Form::String | Form::Percent, Holds::Json) => {
+                (Form::String | Form::Percent, Holds::Json | Holds::Xml) => {
                     &[Act::ViewText, Act::CopyText, Act::CopyPretty, Act::Copy]
                 }
                 (Form::String | Form::Percent, _) | (_, Holds::Query) => {
@@ -186,7 +198,7 @@ impl What {
                 (_, Holds::Cbor) => &[Act::ViewCbor, Act::Copy],
                 (_, Holds::Image(_)) => &[Act::ViewImage, Act::ViewBytes, Act::Copy],
                 (_, Holds::Pem) => &[Act::ViewAsn1, Act::ViewText, Act::CopyText, Act::Copy],
-                (_, Holds::Json) => &[
+                (_, Holds::Json | Holds::Xml) => &[
                     Act::ViewText,
                     Act::CopyText,
                     Act::CopyPretty,
@@ -208,7 +220,11 @@ impl What {
     /// What the bytes that it writes are called.
     fn holds(&self) -> &'static str {
         match self {
-            What::Json(_) | What::Object(_) | What::Commit { .. } | What::Code { .. } => "",
+            What::Json(_)
+            | What::Object(_)
+            | What::Xml(_)
+            | What::Commit { .. }
+            | What::Code { .. } => "",
             What::Encoded(found) => found.holds.name(),
         }
     }
@@ -218,6 +234,7 @@ impl What {
         match self {
             What::Json(_) => "JSON",
             What::Object(_) => "object",
+            What::Xml(_) => "XML",
             What::Code {
                 lang: Lang::Css, ..
             } => "CSS",
@@ -315,6 +332,7 @@ pub struct Choice {
 enum Act {
     View,
     ViewObject,
+    ViewXml,
     ViewScript,
     ViewStyle,
     Copy,
@@ -338,6 +356,7 @@ impl Act {
         match self {
             Act::View => Some(Action::Json),
             Act::ViewObject => Some(Action::Object),
+            Act::ViewXml => Some(Action::Xml),
             Act::ViewScript => Some(Action::Script),
             Act::ViewStyle => Some(Action::Style),
             Act::Show => Some(Action::Show),
@@ -358,7 +377,9 @@ impl Act {
 impl Choice {
     pub fn label(self) -> &'static str {
         match self.act {
-            Act::View | Act::ViewObject | Act::ViewScript | Act::ViewStyle => "view pretty-printed",
+            Act::View | Act::ViewObject | Act::ViewXml | Act::ViewScript | Act::ViewStyle => {
+                "view pretty-printed"
+            }
             Act::Copy => "copy as written",
             Act::CopyPretty => "copy pretty-printed",
             Act::CopyMinified => "copy minified",
@@ -639,11 +660,21 @@ fn code_of(doc: &Document, block: CodeId) -> Option<(&CodeBlock, Lang)> {
     if doc.is_view() || doc.source.derived().is_some_and(|d| d.action.is_code()) {
         return None;
     }
+    block_of(doc, block).filter(|(_, lang)| code::is_broken(*lang))
+}
+
+/// Code block `block` and its language, if ada has a lexer of its own for that.
+fn block_of(doc: &Document, block: CodeId) -> Option<(&CodeBlock, Lang)> {
     let code = doc.doc.code_blocks().into_iter().nth(block as usize)?;
     match find_syntax(code.lang.as_deref()?)? {
-        Syntax::Own(lang) => code::is_broken(lang).then_some((code, lang)),
+        Syntax::Own(lang) => Some((code, lang)),
         Syntax::Named(_) => None,
     }
+}
+
+/// Whether code block `block` is HTML, a file's or a fence's: labels on its elements would be all over it (ACT-037).
+fn is_html(doc: &Document, block: CodeId) -> bool {
+    block_of(doc, block).is_some_and(|(_, lang)| lang == Lang::Html)
 }
 
 /// Minified code with some of its lines on screen, each a unit.
@@ -774,17 +805,35 @@ impl Target {
     }
 }
 
-/// What may have others in it: the JSON in `text`, what is almost JSON, its strings of several lines and what is
-/// percent-encoded, in order, one that has another first. With `nested` all of them, else only those in no other.
-fn around(text: &str, nested: bool, room: &Room) -> Vec<What> {
+/// What a text is looked in for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum For {
+    Labels,
+    /// Those of markup, a line of which is mostly XML: none for that, but for what is in it.
+    MarkupLabels,
+    Selection,
+    /// All that is there, those inside another too.
+    Click,
+}
+
+/// What may have others in it: the JSON in `text`, what is almost JSON, its XML, its strings of several lines and
+/// what is percent-encoded, in order, one that has another first. For a click all of them, else only those in no
+/// other.
+fn around(text: &str, why: For, room: &Room) -> Vec<What> {
+    let nested = why == For::Click;
     let json = json::find(text);
     let objects = object::find(text, &json, nested);
+    let xml = match why {
+        For::MarkupLabels => Vec::new(),
+        _ => xml::find(text),
+    };
     let texts = encoded::texts(text, room);
     let mut found: Vec<_> = json.into_iter().map(What::Json).collect();
-    if objects.is_empty() && texts.is_empty() {
+    if objects.is_empty() && xml.is_empty() && texts.is_empty() {
         return found;
     }
     found.extend(objects.into_iter().map(What::Object));
+    found.extend(xml.into_iter().map(What::Xml));
     found.extend(texts.into_iter().map(What::Encoded));
     found.sort_by_key(|what| (what.range().start, Reverse(what.range().end)));
     if nested {
@@ -796,7 +845,8 @@ fn around(text: &str, nested: bool, room: &Room) -> Vec<What> {
             Some(last) if what.range().start < last.range().end => {
                 // over its end: a string between two others, from the one's last quote to the next's first
                 let over = what.range().end > last.range().end;
-                if over && matches!(what, What::Json(_)) && !matches!(last, What::Json(_)) {
+                let is_sure = |what: &What| matches!(what, What::Json(_) | What::Xml(_));
+                if over && is_sure(&what) && !is_sure(last) {
                     out.pop();
                     out.push(what);
                 }
@@ -807,16 +857,16 @@ fn around(text: &str, nested: bool, room: &Room) -> Vec<What> {
     out
 }
 
-/// What can be picked in `text`, some of `doc`'s, in its order: JSON and almost, encoded data, and in a
-/// repository commits' hashes. One inside a value of those or a text with escapes comes after it with
-/// `nested`, else not at all: its label would be inside another. `room` is for what is compressed.
-fn targets_in(doc: &Document, text: &str, nested: bool, room: &Room) -> Vec<Is> {
+/// What can be picked in `text`, some of `doc`'s, in its order: JSON and almost, XML, encoded data, and in a
+/// repository commits' hashes. One inside a value of those or a text with escapes comes after it for a
+/// click, else not at all: its label would be inside another. `room` is for what is compressed.
+fn targets_in(doc: &Document, text: &str, why: For, room: &Room) -> Vec<Is> {
     // a diff's `index` line has its files' hashes, no commit's, and a view's lines are bytes in hex
     if doc.is_view() || text.starts_with("index ") && doc.filetype == FileType::DIFF {
         let json = json::find(text).into_iter().map(What::Json);
         return json.map(Is::from).collect();
     }
-    let around = around(text, nested, room);
+    let around = around(text, why, room);
     // their ends are no part of a word, so what is beside one is found the same without it
     let others = |range: Range<usize>| {
         let (part, start) = (&text[range.clone()], range.start);
@@ -825,7 +875,7 @@ fn targets_in(doc: &Document, text: &str, nested: bool, room: &Room) -> Vec<Is> 
         found.map(move |is| is.after(start))
     };
     let mut found = Vec::new();
-    if nested {
+    if why == For::Click {
         let mut others = others(0..text.len()).peekable();
         for what in around {
             let start = what.range().start;
@@ -882,6 +932,17 @@ fn seen_in(
         _ => Vec::new(),
     };
     let codes = dense_code(doc, view, seen);
+    // whether a row is of an HTML file or fence, asked once for each on screen
+    let mut asked: Option<(CodeId, bool)> = None;
+    let mut is_markup = |row: u32| {
+        let Some(RowKind::Code { block, .. }) = view.layout.get_row(row).map(|r| r.kind) else {
+            return false;
+        };
+        match asked {
+            Some((of, is)) if of == block => is,
+            _ => asked.insert((block, is_html(doc, block))).1,
+        }
+    };
     // where each is among the targets, once one of its lines has come
     let mut placed = vec![None; blocks.len()];
     let mut placed_code = vec![None; codes.len()];
@@ -935,7 +996,12 @@ fn seen_in(
             continue;
         };
         left = rest;
-        let mut found = targets_in(doc, text, at.is_some(), &room);
+        let why = match (at, segs.first()) {
+            (Some(_), _) => For::Click,
+            (None, Some(&(i, _))) if is_markup(row(i)) => For::MarkupLabels,
+            _ => For::Labels,
+        };
+        let mut found = targets_in(doc, text, why, &room);
         if let Some((_, line)) = &of_block {
             let is_beside = |r: &Range<usize>| r.end <= line.start || line.end <= r.start;
             found.retain(|is| is_beside(is.what.range()));
@@ -1087,9 +1153,10 @@ impl State {
         seen_in(doc, &view, &seen, at)
     }
 
-    /// The JSON or almost in the selection, the longest where there is more, or else the longest encoded data,
-    /// or else the first hash, on the cells the selection shows on; but minified code before any of those in it.
-    /// All of it, or all but a line around it, may be encoded data over several lines, which nothing else tells.
+    /// The JSON or almost, or the XML in the selection, the longest where there is more, or else the longest
+    /// encoded data, or else the first hash, on the cells the selection shows on; but minified code before any of
+    /// those in it. All of it, or all but a line around it, may be encoded data over several lines, which nothing
+    /// else tells.
     fn target_selected(&self) -> Option<Target> {
         let (doc, sel) = (self.doc.as_ref()?, self.selection.as_ref()?);
         let view = doc.built_select_view(self.code_x)?;
@@ -1099,7 +1166,7 @@ impl State {
         if text.len() > MAX_READ {
             return None;
         }
-        let mut found = targets_in(doc, &text, false, &Room::default());
+        let mut found = targets_in(doc, &text, For::Selection, &Room::default());
         let body = encoded::body(&text).filter(|_| !doc.is_view());
         if let Some(body) = body
             && found.iter().all(|is| *is.what.range() != body.range)
@@ -1120,7 +1187,7 @@ impl State {
         // a hash's length says nothing: the first of them
         let rank = |is: &Is| match &is.what {
             What::Code { range, .. } => (3, range.len()),
-            What::Json(_) | What::Object(_) => (2, is.what.range().len()),
+            What::Json(_) | What::Object(_) | What::Xml(_) => (2, is.what.range().len()),
             What::Encoded(found) => (1, found.range.len()),
             What::Commit { .. } => (0, 0),
         };
@@ -1370,6 +1437,7 @@ impl State {
             let pretty = || match target.is.what {
                 What::Encoded(_) => decoded()?.pretty(),
                 What::Object(_) => object::pretty(&span),
+                What::Xml(_) => xml::pretty(&span),
                 What::Code { lang, .. } => code::pretty(lang, &span),
                 _ => json::pretty(&span),
             };
@@ -1382,8 +1450,8 @@ impl State {
             let (text, what) = match act {
                 Act::CopyPretty => {
                     let what = match target.is.what {
-                        What::Object(_) | What::Code { .. } => name,
-                        _ => "JSON",
+                        What::Encoded(_) => target.is.what.holds(),
+                        _ => name,
                     };
                     (pretty(), format!("the {what} pretty-printed"))
                 }
@@ -1661,6 +1729,115 @@ mod tests {
         assert_eq!(titles(&state), ["object · 48 B"]);
     }
 
+    /// An envelope with base64 in it, and as it is written out.
+    const SOAP: &str = "<s:Envelope xmlns:s=\"http://x.y/s\"><s:Header/><s:Body>\
+        <key>c29tZSB3b3JkcywgZW5jb2RlZA==</key></s:Body></s:Envelope>";
+    const SOAP_LINES: &str = "<s:Envelope xmlns:s=\"http://x.y/s\">\n  <s:Header/>\n  <s:Body>\n    \
+        <key>c29tZSB3b3JkcywgZW5jb2RlZA==</key>\n  </s:Body>\n</s:Envelope>\n";
+
+    /// ACT-037: XML is one value, whatever is in it, and so is a string of JSON that is XML, for a click.
+    #[test]
+    fn xml_is_viewed_and_copied() {
+        let string = SOAP.replace('"', "\\\"");
+        let json = format!("{{\"n\":1,\"body\":\"{string}\"}}");
+        let text = format!("sent List<Fed> {SOAP} ok\nmsg=\"{string}\"\n{json}\n");
+        let mut state = loaded("app.log", &text, 200, 16);
+        let quoted = format!("\"{string}\"");
+        assert_eq!(labeled(&mut state), [SOAP, &quoted, &json]);
+        let (xml, in_string) = (
+            format!("XML · {} B", SOAP.len()),
+            format!("XML in a string · {} B", quoted.len()),
+        );
+        assert_eq!(titles(&state)[..2], [&*xml, &*in_string]);
+        update(&mut state, Msg::PickClose);
+
+        view(&mut state, "a");
+        assert_eq!(shown(&state), (SOAP_LINES, "XML · app.log:1".into()));
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!(doc.filetype, FileType::Text { lang: Some("XML") });
+        // what is in it has a label there, and none of it is offered again
+        assert_eq!(titles_labeled(&mut state), ["base64 · text, 19 B"]);
+        update(&mut state, Msg::PickClose);
+        let cmds = update(&mut state, Msg::Back);
+        update(&mut state, loader_answer(&cmds, &text));
+        assert_eq!(selected(&state).as_deref(), Some(SOAP));
+
+        update(&mut state, Msg::PickOpen);
+        typed(&mut state, "s");
+        let cmds = act(&mut state, "copy pretty");
+        assert_eq!(copied(&cmds), Some(SOAP_LINES));
+        let size = SOAP_LINES.len();
+        assert_eq!(
+            state.status.take().unwrap(),
+            format!("copied the XML pretty-printed, {size} B")
+        );
+
+        // the innermost first
+        let at = cell(&state, "c29t");
+        click(&mut state, at);
+        assert_eq!(titles(&state), ["base64 · text, 19 B", &*xml]);
+        update(&mut state, Msg::PickClose);
+        let (_, row) = cell(&state, "{\"n\"");
+        click(&mut state, (30, row));
+        let around = format!("JSON · {} B", json.len());
+        assert_eq!(titles(&state), [&*in_string, &*around]);
+        let cmds = act(&mut state, "view");
+        load(&mut state, &cmds);
+        assert_eq!(shown(&state).0, SOAP_LINES);
+    }
+
+    /// A page is XML all over: only a click and a selection find it there, in a fence too, and what is in it keeps
+    /// its label.
+    #[test]
+    fn xml_in_html_has_no_label() {
+        let xml = format!("XML · {} B", SOAP.len());
+        for (path, text) in [
+            ("a.html", format!("{SOAP}\n")),
+            ("a.md", format!("# A\n\n```html\n{SOAP}\n```\n")),
+        ] {
+            let mut state = loaded(path, &text, 160, 16);
+            assert_eq!(titles_labeled(&mut state), ["base64 · text, 19 B"]);
+            update(&mut state, Msg::PickClose);
+            let at = cell(&state, "Header");
+            click(&mut state, at);
+            assert_eq!(titles(&state), [&*xml], "{path}");
+            update(&mut state, Msg::PickClose);
+            select(&mut state, "<s:Env", "</s:Envelope>");
+            assert_eq!(titles(&state), [&*xml], "{path}");
+        }
+        // any other fence has one, and so has a file of XML; over several lines all of it is selected
+        for (path, text) in [
+            ("a.md", format!("```\n{SOAP}\n```\n\n```html\n<p>\n```\n")),
+            ("a.xml", format!("{SOAP}\n")),
+        ] {
+            let mut state = loaded(path, &text, 160, 16);
+            assert_eq!(titles_labeled(&mut state), [&*xml], "{path}");
+        }
+        let mut state = loaded("a.xml", SOAP_LINES, 160, 16);
+        select(&mut state, "<s:Env", "</s:Envelope>");
+        let size = SOAP_LINES.trim().len();
+        assert_eq!(titles(&state), [format!("XML · {size} B")]);
+    }
+
+    /// What is encoded and holds XML shows it written out at once, and copies it so.
+    #[test]
+    fn encoded_xml_is_viewed_and_copied() {
+        let base64 = to_base64(SOAP.as_bytes());
+        let text = format!("SAMLResponse={}&RelayState=7\n", base64.replace('=', "%3D"));
+        let mut state = loaded("app.log", &text, 200, 16);
+        let title = format!("base64 · XML, {} B", SOAP.len());
+        assert_eq!(titles_labeled(&mut state), [title]);
+        typed(&mut state, "a");
+        let cmds = act(&mut state, "copy pretty");
+        assert_eq!(copied(&cmds), Some(SOAP_LINES));
+        let status = state.status.take().unwrap();
+        assert!(status.starts_with("copied the XML pretty"), "{status}");
+        view(&mut state, "a");
+        assert_eq!(shown(&state).0, SOAP_LINES);
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!(doc.filetype, FileType::Text { lang: Some("XML") });
+    }
+
     /// Nothing of a derived document's is the file's: not its watch, its gutter or its check as it
     /// comes back. Picked again it is the one made before.
     #[test]
@@ -1848,8 +2025,8 @@ mod tests {
         let doc_gen = state.doc.as_ref().unwrap().generation;
         update(&mut state, Msg::InRepo { doc_gen });
         let doc = state.doc.as_ref().unwrap();
-        let beside = targets_in(doc, &line, false, &Room::default());
-        let mut all = targets_in(doc, &line, true, &Room::default());
+        let beside = targets_in(doc, &line, For::Labels, &Room::default());
+        let mut all = targets_in(doc, &line, For::Click, &Room::default());
         assert_eq!(all.len(), beside.len() + 8, "two in each of four values");
         let values: Vec<_> = json::find(&line).into_iter().map(|f| f.range).collect();
         all.retain(|is| {
@@ -2317,7 +2494,7 @@ mod tests {
         assert_eq!(
             titles(&state),
             [
-                "base64 · text, 23 B",
+                "base64 · XML, 23 B",
                 "JSON · 32 B",
                 "JWT · 61 B",
                 "base64 · JSON, 17 B",
@@ -2337,10 +2514,10 @@ mod tests {
         };
         let json_type = FileType::Text { lang: Some("JSON") };
         let (decoded, name, filetype) = shows("a");
-        assert_eq!(decoded, "<saml><id>7</id></saml>");
+        assert_eq!(decoded, "<saml>\n  <id>7</id>\n</saml>\n");
         assert_eq!(name, "text · app.log:1");
         // not what its origin's name says
-        assert_ne!(filetype, FileType::Markdown);
+        assert_eq!(filetype, FileType::Text { lang: Some("XML") });
         let (decoded, name, filetype) = shows("d");
         assert!(decoded.starts_with("{\n  \"alg\": \"HS256\""), "{decoded}");
         assert_eq!((&*name, filetype), ("JWT · app.log:2", json_type));

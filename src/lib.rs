@@ -48,6 +48,7 @@ pub mod theme;
 mod toml_walk;
 pub mod ui;
 pub mod utf8;
+pub mod xml;
 
 /// The most cores ada works on.
 pub const MOST_CORES: usize = 8;

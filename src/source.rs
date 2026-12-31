@@ -14,7 +14,7 @@ use std::sync::Arc;
 use ada_parse::Lang;
 
 use crate::filetype::FileType;
-use crate::{code, encoded, git, hexview, json, object, stdin};
+use crate::{code, encoded, git, hexview, json, object, stdin, xml};
 
 /// Stdin's name where a path stands for it: on the command line, in a recording, and for the
 /// code that takes a path.
@@ -65,6 +65,8 @@ pub enum Action {
     /// A value that is almost JSON, as Rust, Python, JavaScript and Java print theirs, written out the same way
     /// (ACT-036).
     Object,
+    /// XML written out an element a line, or the XML a string holds escaped (ACT-037).
+    Xml,
     /// Minified JavaScript broken into lines (ACT-038). Nothing in the text says what it is, so the action does.
     Script,
     /// CSS, the same way.
@@ -74,7 +76,7 @@ pub enum Action {
     /// The bytes that base64, hex or PEM writes, as `ada-hex` shows them (ACT-007); inflated, as text is, when
     /// they are compressed (ACT-034).
     Bytes,
-    /// The text that base64 or hex writes, JSON pretty-printed (ACT-007), or that a string's escapes
+    /// The text that base64 or hex writes, JSON and XML pretty-printed (ACT-007), or that a string's escapes
     /// (ACT-033) or a URL's do, a query a parameter a line (ACT-035).
     Text,
     /// A JSON web token's header and payload, pretty-printed (ACT-007).
@@ -82,9 +84,10 @@ pub enum Action {
 }
 
 impl Action {
-    const ALL: [Action; 8] = [
+    const ALL: [Action; 9] = [
         Action::Json,
         Action::Object,
+        Action::Xml,
         Action::Script,
         Action::Style,
         Action::Show,
@@ -98,6 +101,7 @@ impl Action {
         match self {
             Action::Json => "json",
             Action::Object => "object",
+            Action::Xml => "xml",
             Action::Script => "script",
             Action::Style => "style",
             Action::Show => "show",
@@ -116,6 +120,7 @@ impl Action {
         match self {
             Action::Json => "JSON",
             Action::Object => "object",
+            Action::Xml => "XML",
             Action::Script => "JavaScript",
             Action::Style => "CSS",
             Action::Show => "commit",
@@ -139,6 +144,7 @@ impl Action {
         };
         match self {
             Action::Json | Action::Token => code(Lang::Json),
+            Action::Xml => code(Lang::Xml),
             Action::Script => code(Lang::JavaScript),
             Action::Style => code(Lang::Css),
             Action::Show => Some(FileType::DIFF),
@@ -168,6 +174,7 @@ impl Action {
         match self {
             Action::Json => json::pretty(span).map_err(unwritten),
             Action::Object => object::pretty(span).map_err(unwritten),
+            Action::Xml => xml::pretty(span).map_err(unwritten),
             Action::Script => code::pretty(Lang::JavaScript, span).map_err(unwritten),
             Action::Style => code::pretty(Lang::Css, span).map_err(unwritten),
             Action::Show => git::show(file, span),

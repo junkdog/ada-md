@@ -395,11 +395,12 @@ pub(crate) mod tests {
         let xml = decode(SAML).unwrap();
         assert_eq!(
             (xml.form, xml.packed, xml.holds, xml.bytes.len()),
-            (Form::Base64, Some(Packed::Deflate), Holds::Text, 293)
+            (Form::Base64, Some(Packed::Deflate), Holds::Xml, 293)
         );
+        assert!(xml.pretty().unwrap().contains("\n  <saml"));
         assert!(xml.bytes.starts_with(b"<samlp:AuthnRequest "));
         let escaped = SAML.replace('+', "%2B").replace('/', "%2F");
-        let one = |text| (Form::Base64, Some(Packed::Deflate), Holds::Text, text);
+        let one = |text| (Form::Base64, Some(Packed::Deflate), Holds::Xml, text);
         let line = format!("GET /sso?SAMLRequest={escaped}&RelayState=7 HTTP/1.1");
         assert_eq!(found(&line), [one(&*escaped)]);
         // no percent-encoded text, unless another parameter is

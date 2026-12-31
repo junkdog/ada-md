@@ -8,7 +8,7 @@ use crate::doc::{self, Dialect, Doc, Embeds};
 use crate::highlight;
 use crate::layout::{LayoutParams, LineNumbers};
 use crate::text::Text;
-use crate::{links, sniff};
+use crate::{links, sniff, xml};
 
 /// The language of a header named `name` by its `text`: C, C++, Objective-C or Objective-C++
 /// for a `.h` (X-134; bat's set names every `.h` Objective-C); a C or a C++ CMake template for
@@ -198,9 +198,15 @@ impl FileType {
     /// The type of `text`, decoded from another document's (ACT-007): what it is told by, never
     /// markdown, which text is taken for by too little.
     pub fn of_decoded(text: &str) -> FileType {
-        match sniff::sniff(text) {
-            Some(FileType::Text { lang }) => FileType::Text { lang },
-            _ => FileType::Text { lang: None },
+        let lang = match sniff::sniff(text) {
+            Some(FileType::Text { lang }) => lang,
+            _ => None,
+        };
+        // a page is XML too, when all its tags close
+        let html = ada_parse::Lang::Html.label();
+        let is_xml = lang != Some(html) && xml::is_value(text);
+        FileType::Text {
+            lang: is_xml.then(|| ada_parse::Lang::Xml.label()).or(lang),
         }
     }
 

@@ -25,7 +25,7 @@ use ada_tlv::cbor::Head;
 use ada_tlv::{Format, What, base64, hex, pem, without_bom};
 use memchr::memmem;
 
-use crate::{filetype, images, json, stdin};
+use crate::{filetype, images, json, stdin, xml};
 
 pub(crate) mod packed;
 mod texts;
@@ -97,6 +97,8 @@ pub enum Holds {
     /// Text that is PEM of DER, as a Kubernetes secret has a certificate.
     Pem,
     Json,
+    /// One element, whatever is in it (ACT-037).
+    Xml,
     Text,
     /// Parameters, of a URL's query or a form: only percent-encoded text does.
     Query,
@@ -117,6 +119,8 @@ impl Holds {
         }
         match text_of(bytes) {
             Some(text) if json::is_value(&text) => Holds::Json,
+            // its view has no byte order mark
+            Some(text) if xml::is_value(text.strip_prefix(BOM).unwrap_or(&text)) => Holds::Xml,
             Some(_) if is_pem(bytes) => Holds::Pem,
             Some(_) => Holds::Text,
             None => Holds::Bytes,
@@ -131,6 +135,7 @@ impl Holds {
             Holds::Image(ext) => filetype::image_name(ext),
             Holds::Pem => "PEM",
             Holds::Json => "JSON",
+            Holds::Xml => "XML",
             Holds::Text => "text",
             Holds::Query => "query",
             Holds::Bytes => "",
@@ -143,7 +148,12 @@ impl Holds {
             // which reads PEM too
             Holds::Asn1 | Holds::Pem => "asn1",
             Holds::Cbor => "cbor",
-            Holds::Image(_) | Holds::Json | Holds::Text | Holds::Query | Holds::Bytes => "hex",
+            Holds::Image(_)
+            | Holds::Json
+            | Holds::Xml
+            | Holds::Text
+            | Holds::Query
+            | Holds::Bytes => "hex",
         }
     }
 }
@@ -318,7 +328,7 @@ impl Decoded {
             _ if self.packed.is_some() => true,
             Holds::Cbor => has_map(&self.bytes),
             Holds::Text => self.bytes.len() >= MIN_NAMED_TEXT || self.bytes.is_ascii(),
-            Holds::Asn1 | Holds::Image(_) | Holds::Pem | Holds::Json => true,
+            Holds::Asn1 | Holds::Image(_) | Holds::Pem | Holds::Json | Holds::Xml => true,
             Holds::Query | Holds::Bytes => false,
         }
     }
@@ -333,7 +343,7 @@ impl Decoded {
         }
     }
 
-    /// The text it holds, JSON pretty-printed, and a query a parameter a line.
+    /// The text it holds, JSON and XML pretty-printed, and a query a parameter a line.
     pub fn pretty(&self) -> Result<String, json::Error> {
         let text = self.text().ok_or(json::Error::NotJson)?;
         match (self.form, self.holds) {
@@ -342,6 +352,7 @@ impl Decoded {
                 Ok(json::pretty(header)? + "\n" + &json::pretty(payload)?)
             }
             (_, Holds::Json) => json::pretty(&text),
+            (_, Holds::Xml) => xml::pretty(&text),
             (_, Holds::Query) => texts::pretty(&self.params),
             _ => Ok(text.into_owned()),
         }
@@ -410,7 +421,12 @@ pub fn is_items(text: &str) -> bool {
             Holds::Asn1 | Holds::Pem => true,
             // one digest in 7,500 reads as CBOR, and a file of one is common
             Holds::Cbor => !DIGESTS.contains(&found.len),
-            Holds::Image(_) | Holds::Json | Holds::Text | Holds::Query | Holds::Bytes => false,
+            Holds::Image(_)
+            | Holds::Json
+            | Holds::Xml
+            | Holds::Text
+            | Holds::Query
+            | Holds::Bytes => false,
         })
 }
 
@@ -495,7 +511,7 @@ pub fn find(text: &str, room: &Room) -> Vec<Found> {
         (literals(text, room).into_iter()).partition(|found| {
             let item = matches!(
                 found.holds,
-                Holds::Asn1 | Holds::Cbor | Holds::Image(_) | Holds::Json
+                Holds::Asn1 | Holds::Cbor | Holds::Image(_) | Holds::Json | Holds::Xml
             );
             item || found.packed.is_some()
         });
@@ -1297,7 +1313,9 @@ fn base64_text(text: &str, room: &Room) -> Option<Decoded> {
     }
     // SAML's, in a URL
     let xml = packed::inflate_xml(&decoded.bytes, room)?;
-    Some(decoded.inflated(Packed::Deflate, xml)).filter(|d| d.holds == Holds::Text)
+    // text alone when it has more than one element, or an open one
+    Some(decoded.inflated(Packed::Deflate, xml))
+        .filter(|d| matches!(d.holds, Holds::Xml | Holds::Text))
 }
 
 /// What gzip or zlib has in the text that `once` holds, all of it base64 again. Of anything else that second base64
@@ -1434,9 +1452,29 @@ pub(crate) mod tests {
             broken[size].fill(0);
             assert_eq!(found(&to_base64(&broken)), []);
         }
-        // an SVG is text
+        // an SVG is XML
         let svg = to_base64(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
-        assert_eq!(found(&svg), [(Form::Base64, Holds::Text, &*svg)]);
+        assert_eq!(found(&svg), [(Form::Base64, Holds::Xml, &*svg)]);
+    }
+
+    /// ACT-037: one element, whatever is in it and however it is written; anything else that has tags is text.
+    #[test]
+    fn xml_in_base64() {
+        use crate::encoded::packed::tests::to_base64;
+        let xml = "<bowl><of>steel</of><g>40</g></bowl>";
+        let pretty = "<bowl>\n  <of>steel</of>\n  <g>40</g>\n</bowl>\n";
+        let wide: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for bytes in [xml.into(), format!("{BOM}{xml}\n").into(), wide] {
+            let text = to_base64(&bytes);
+            assert_eq!(found(&text), [(Form::Base64, Holds::Xml, &*text)]);
+            assert_eq!(decode(&text).unwrap().pretty().unwrap(), pretty);
+        }
+        for other in ["<p>one<br>two and three</p>", "<a>steel</a><b>40</b>"] {
+            assert_eq!(
+                decode(&to_base64(other.as_bytes())).unwrap().holds,
+                Holds::Text
+            );
+        }
     }
 
     #[test]

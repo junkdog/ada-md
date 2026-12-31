@@ -9,7 +9,7 @@ use std::ops::Range;
 use memchr::{memchr, memchr2, memchr2_iter, memmem};
 
 use super::{Decoded, Form, Found, Holds, Room, find, text_of, without_bom};
-use crate::json;
+use crate::{json, xml};
 
 /// The fewest line ends between the lines of a string: two lines are read as they are.
 const MIN_BREAKS: usize = 2;
@@ -53,9 +53,11 @@ fn decoded(form: Form, text: String) -> Option<Decoded> {
     if !held.contains(char::is_alphanumeric) {
         return None;
     }
-    let holds = match json::is_value(&held) {
-        true => Holds::Json,
-        false => Holds::Text,
+    let holds = match form {
+        _ if json::is_value(&held) => Holds::Json,
+        // a string that has some is shown as the lines it says: `xml` finds the ones to write out
+        Form::Percent if xml::is_value(&held) => Holds::Xml,
+        _ => Holds::Text,
     };
     Some(Decoded {
         form,
@@ -94,7 +96,7 @@ fn strings(text: &str, room: &Room) -> Vec<Found> {
 }
 
 /// The text of `span`, a string in its quotes, when it has lines. One that is encoded itself, as a certificate
-/// is, or JSON, is left to what finds those.
+/// is, or JSON or XML, is left to what finds those.
 fn string(span: &str, room: &Room) -> Option<Decoded> {
     // before anything is copied
     if memchr(b'\\', span.as_bytes()).is_none() || json::string_end(span, 0) != Some(span.len()) {
@@ -103,7 +105,10 @@ fn string(span: &str, room: &Room) -> Option<Decoded> {
     let held = json::unescape(span)?;
     let lines = held.trim();
     let breaks = memchr::memchr_iter(b'\n', lines.as_bytes()).count();
-    if breaks < MIN_BREAKS || super::pem::starts_der(lines.as_bytes()) || json::is_value(lines) {
+    if breaks < MIN_BREAKS || super::pem::starts_der(lines.as_bytes()) {
+        return None;
+    }
+    if json::is_value(lines) || xml::is_offered(lines) {
         return None;
     }
     if super::base64_text(lines, room).is_some() || super::hex_bytes(lines, room).is_some() {
@@ -280,7 +285,7 @@ fn unpercent(text: &str, is_query: bool) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// `params` a line each, `name = value`, a value that is JSON pretty-printed.
+/// `params` a line each, `name = value`, a value that is JSON or XML pretty-printed.
 pub(super) fn pretty(params: &[(String, Option<String>)]) -> Result<String, json::Error> {
     let mut out = String::new();
     for (name, value) in params {
@@ -289,9 +294,12 @@ pub(super) fn pretty(params: &[(String, Option<String>)]) -> Result<String, json
             out.push_str(" = ");
             // each is small, but may be nested deep
             let left = json::MAX_PRETTY.saturating_sub(out.len());
-            match json::is_value(value) {
-                true => out.push_str(json::pretty_to(value, left)?.trim_end()),
-                false => out.push_str(value),
+            if json::is_value(value) {
+                out.push_str(json::pretty_to(value, left)?.trim_end());
+            } else if xml::is_value(value) {
+                out.push_str(xml::pretty_to(value, left)?.trim_end());
+            } else {
+                out.push_str(value);
             }
         }
         out.push('\n');
@@ -441,13 +449,29 @@ mod tests {
         let line = "background: url(\"data:image/svg+xml,%3csvg viewBox='0 0 8 8'%3e%3cpath fill='%23fff'/%3e%3c/svg%3e\");";
         assert_eq!(
             shown(line),
-            "<svg viewBox='0 0 8 8'><path fill='#fff'/></svg>"
+            "<svg viewBox='0 0 8 8'>\n  <path fill='#fff'/>\n</svg>\n"
         );
-        // the blanks before its quote are no part of it
+        // the blanks before its quote are no part of it; and an attribute without a value isn't XML's
         assert_eq!(shown("url('data:,%3Ca b/%3E  ')"), "<a b/>");
         // with nothing around it, its blanks encoded too
         let line = "url(data:image/svg+xml,%3Csvg%20id=%27a%27/%3E)";
-        assert_eq!(shown(line), "<svg id='a'/>");
+        assert_eq!(shown(line), "<svg id='a'/>\n");
+    }
+
+    /// ACT-037: XML in a URL is written out, in a query too, and a string of several lines that is XML is `xml`'s.
+    #[test]
+    fn xml_in_a_url_or_a_string() {
+        let line = "/x?a=%3Cb%3E%3Cc/%3E%3C/b%3E&d=1%20";
+        assert_eq!(found(line)[0].1, Holds::Query);
+        assert_eq!(shown(line), "a = <b>\n  <c/>\n</b>\nd = 1 \n");
+        assert_eq!(found("x=%3Cb%3E%3Cc/%3E%3C/b%3E")[0].1, Holds::Xml);
+        let long = "y".repeat(80);
+        let xml = format!("\"<a>\\n<b/>\\n<c>{long}</c>\\n</a>\"");
+        assert_eq!(found(&xml), []);
+        // one that isn't offered as that is shown as the lines it has
+        let text = xml.replace("<b/>", "b");
+        assert_eq!(found(&text), [(Form::String, Holds::Text, &*text)]);
+        assert_eq!(shown(&text), format!("<a>\nb\n<c>{long}</c>\n</a>"));
     }
 
     /// The outer of two: a string that has a URL in it.

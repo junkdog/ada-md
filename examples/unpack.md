@@ -80,6 +80,24 @@ function feed(t,e){for(var n=0;n<t.length;n++){if(t[n].full)continue;t[n].fill(e
 .bowl,.dish{color:#3c3836;background:url(steel.png);border-radius:50%}.bowl:hover{transform:rotate(3deg);transition:transform .2s,color .1s}@media (max-width:600px){.bowl{width:100%;margin:0 auto}.dish{display:none}}
 ```
 
+## XML
+
+Shown an element a line, from 80 bytes and three elements on; one with text in it stays as it is. A long tag has an attribute a line, as the envelope's here.
+
+**Menu:** `XML · 281 B`
+
+```log
+2026-12-31T07:00:10Z DEBUG soap: sent <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:f="https://ada.example/feeder"><soap:Header/><soap:Body><f:Feed bowl="steel"><f:Cat>Ada</f:Cat><f:Portion unit="g">40</f:Portion><f:Note>not <b>before</b> 7:00</f:Note></f:Feed></soap:Body></soap:Envelope> in 12 ms
+```
+
+Escaped inside a string, `<` as `\u003c` too, as Go writes it.
+
+**Menu:** `XML in a string · 124 B`
+
+```log
+2026-12-31T07:00:11Z DEBUG http: status=200 body="<?xml version=\"1.0\"?>\n<fed at=\"07:00\">\n<cat>Ada</cat>\n<portion unit=\"g\">40</portion>\n<left>none</left>\n</fed>\n"
+```
+
 ## Strings of several lines
 
 A stack trace, SQL or a script in a log, its line ends escaped: shown as the lines it holds. Two lines or fewer are left as they are.
@@ -158,7 +176,7 @@ powershell -enc RwBlAHQALQBDAGgAaQBsAGQASQB0AGUAbQAgAEMAOgBcAEsAZQBuAG4AZQBsAA==
 
 In a `data:` URL, here an SVG image, shown as the XML it is.
 
-**Menu:** `base64 · text, 96 B`
+**Menu:** `base64 · XML, 96 B`
 
 ```css
 background: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4IiBoZWlnaHQ9IjgiPjxjaXJjbGUgY3g9IjQiIGN5PSI0IiByPSIzIi8+PC9zdmc+);
@@ -283,7 +301,7 @@ release: SDRzSUFBQUFBQUFDQTEyT3pRb0NNUXlFWDZYa1hFVDh1ZlFCZkFueFVPMFVDelZaMnF6THN
 
 A SAML request in a URL, which is compressed with no header to tell it by: found when it holds XML.
 
-**Menu:** `base64 of deflate · text, 293 B`
+**Menu:** `base64 of deflate · XML, 293 B`
 
 ```http
 GET /sso?SAMLRequest=fZDNCsJADIRfpey9dq2oENqC4EXQi4oHLxLaQAvdHzcp%2BPiuFaVePGbmm2RIwWh6D5tBWnuk%2B0AsycP0lmE0SjUECw65Y7BoiEFqOG0Oe8hnGnxw4mrXq0nkfwKZKUjnrEp221LdsMG1Si4UOGqlikg0mAfaWRa0EiWdr9J5ni70Wa9Ba9DLq0q2sWdnUcZUK%2BIZsqxr%2FIweaHxPGbNTVfEqBOO%2BUH2oePJLGRIssin1nn4fUj0B&RelayState=7 HTTP/1.1

@@ -28,6 +28,8 @@
 //!   - an input that is a whole image, in base64 and in hex, is found whole, and is the image (ACT-040)
 //!   - the values that are almost JSON in a text are in order, apart and none of them JSON, and are written out
 //!     with other blanks alone; one without what a line's end may cut is written the same again (ACT-036)
+//!   - the XML in a text is in order and apart, and is written out with other blanks alone, and the same again
+//!     (ACT-037)
 //!   - a text read as JavaScript and as CSS is broken into lines with other blanks alone, in bounds (ACT-038)
 //!   - with their format named, bytes written as hex or base64 show as they do themselves, cut ones too
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
@@ -61,6 +63,7 @@ use ada::print::{self, Options};
 use ada::search::{self, SearchMap};
 use ada::text::Text;
 use ada::theme::Theme;
+use ada::xml;
 use ada_hex::ansi::Ansi;
 use ada_hex::view::{self, To, Writer};
 use ada_hex::{As, show};
@@ -667,7 +670,8 @@ fn in_utf16(text: &str) {
         return;
     };
     let is_text = |d: &encoded::Decoded| {
-        d.form == Form::Base64 && matches!(d.holds, Holds::Text | Holds::Json | Holds::Pem)
+        let is_text = matches!(d.holds, Holds::Text | Holds::Json | Holds::Xml | Holds::Pem);
+        d.form == Form::Base64 && is_text
     };
     if is_text(&plain) && is_text(&wide) {
         assert_eq!(plain.text(), wide.text());
@@ -705,11 +709,14 @@ fn with_escapes(text: &str) {
         })
         .collect();
     let lines = text.trim();
-    // what is encoded itself, or JSON, is found as that
+    // what is encoded itself, or JSON or XML, is found as that
+    let line = format!("at \"{string}\" on");
+    let is_xml = |f: &xml::Found| f.escaped && f.range == (3..5 + string.len());
     let is_other = pem::starts_der(lines.as_bytes())
-        || ada::json::is_value(lines)
+        || json::is_value(lines)
+        || xml::find(&line).iter().any(is_xml)
         || encoded::decode(lines).is_some();
-    match one(&format!("at \"{string}\" on"), Form::String) {
+    match one(&line, Form::String) {
         Some((found, decoded)) => {
             assert_eq!(found.range, 3..5 + string.len(), "{text:?}");
             assert_eq!(decoded.bytes, text.as_bytes());
@@ -746,6 +753,32 @@ fn objects(text: &str) {
     // in the strings of JSON too
     for range in object::find(text, &json, true) {
         assert!(object::pretty(&text[range.clone()]).is_ok(), "{range:?}");
+    }
+}
+
+/// The XML in `text` (ACT-037), and `text` when it is one element, are written out with their letters as they were,
+/// and the same again.
+fn elements(text: &str) {
+    let letters = |text: &str| -> String { text.split_ascii_whitespace().collect() };
+    let written = |span: &str| {
+        let pretty = xml::pretty(span).unwrap_or_else(|e| panic!("{e:?}: {span:?}"));
+        assert_eq!(xml::pretty(&pretty).as_ref(), Ok(&pretty), "{span:?}");
+        assert!(xml::is_value(&pretty), "{span:?}");
+        pretty
+    };
+    let mut from = 0;
+    for found in xml::find(text) {
+        let range = found.range;
+        assert!(from <= range.start && range.start < range.end, "{range:?}");
+        from = range.end;
+        let span = &text[range];
+        let pretty = written(span);
+        if !found.escaped {
+            assert_eq!(letters(&pretty), letters(span));
+        }
+    }
+    if xml::is_value(text) {
+        assert_eq!(letters(&written(text)), letters(text));
     }
 }
 
@@ -807,7 +840,8 @@ fn compressed(bytes: &[u8]) {
             && let Some(packed) = decoded.packed
         {
             assert!(!decoded.bytes.is_empty() && decoded.bytes.len() <= 64 << 20);
-            let is_xml = decoded.holds == Holds::Text && decoded.bytes.starts_with(b"<");
+            let is_xml = matches!(decoded.holds, Holds::Xml | Holds::Text)
+                && decoded.bytes.starts_with(b"<");
             assert!(packed != Packed::Deflate || is_xml, "{text:?}");
         }
     }
@@ -855,7 +889,10 @@ fn encoded_in(text: &str) {
             "{span:?}"
         );
         // what is offered as text is
-        if matches!(found.holds, Holds::Json | Holds::Text | Holds::Pem) {
+        if matches!(
+            found.holds,
+            Holds::Json | Holds::Xml | Holds::Text | Holds::Pem
+        ) {
             assert!(decoded.text().is_some(), "{span:?}");
             assert!(decoded.pretty().is_ok(), "{span:?}");
         }
@@ -942,6 +979,7 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(text) = std::str::from_utf8(data) {
             encoded_in(text);
             objects(text);
+            elements(text);
             broken(text);
             document(text, syntax);
             let claimed = format!("{}{text}", view::MAGIC);
