@@ -183,7 +183,7 @@ impl State {
         self.levels[..8].copy_from_slice(&word.to_le_bytes());
     }
 
-    /// A scanner's bits beside its stack: Java's SQL marker waiting for its string (phase 4).
+    /// A scanner's bits beside its stack.
     fn flags(&self) -> u16 {
         self.arg
     }

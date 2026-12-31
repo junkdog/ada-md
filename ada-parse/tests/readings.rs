@@ -1603,6 +1603,16 @@ fn java() {
         "void main(String[] args) { println(\"\\u0041\\101\"); }\n",
         "/* block /* not nested */ /** doc */ /***/ /**/ // line /* with a block\n",
         "module com.example.mod { requires transitive java.base; exports com.example.api to other.mod; provides a.Spi with a.Impl; }\n",
+        // X-251's: a header's bound with a `.`, a declaration's `(` on the next line, a type in capitals, a comparison
+        // after a capital, values in braces, Javadoc's text that is no HTML
+        "class Own<T extends Outer.In<T>> { static byte[] RC4(int N) { return HttpRequest.GET(N, Direction.N); }\n",
+        "    Own\n",
+        "        (DTO dto, java.util.UUID id) { boolean b = Position.y - Radius < Boundary.y; }\n",
+        "    int[][] m = { { 1 }, new int[a[0]] }, last = switch (x) { default -> 1; }, more;\n",
+        "    /** By <me@example.com>, a Class<T> <pre>{@code\n",
+        "     *  @Override List<A> a; }</pre> {@return the {@code x}} {@snippet : y } */\n",
+        "    @Select({\"SELECT a\", \"FROM t\"}) @Pattern(regexp = \"a+\") String s = db.prepareStatement(X + \"LIMIT 1\");\n",
+        "}\n",
     );
     readings("java", Lang::Java, text);
 }

@@ -1,978 +1,558 @@
-//! Javadoc, and the part of HTML it includes: bat's contexts, as Java's scanner tries them (moved from
-//! `java.rs` unchanged by X-015).
+//! Javadoc, a line at a time: a line's leading `*`, block tags (`@param name`, `@throws Type`, any `@word` at a line's
+//! start), inline tags (`{@code …}` and `{@snippet …}` raw to the balanced `}`, `{@link Type#member(int) label}`, any
+//! `{@word …}`), HTML's tags with their attributes, its comments and entities. What is open at a line's end goes on
+//! ([`Scan::doc`]): a tag's text, an HTML tag, a quoted value. A `///` line (JEP 467) is Javadoc of its own with
+//! Markdown's code spans, links and fences ([`Scan::doc_line`]).
+//!
+//! bat reads HTML's whole grammar here; ada reads what Javadoc holds. A `<` opens a tag only before what can be one:
+//! `List<String>`, `Class<T>` and `a < b` are text.
 
 use super::*;
+use crate::prim::is_word;
 
-impl<'b, K: Sink> Scan<'b, '_, K> {
-    /// Whether the line is `^\s*\*?\s*@`.
-    pub(super) fn is_tag_line(&mut self) -> bool {
-        let b = self.b;
-        *self.tag_line.get_or_insert_with(|| {
-            let mut q = skip_spaces(b, 0);
-            if b.get(q) == Some(&b'*') {
-                q = skip_spaces(b, q + 1);
-            }
-            b.get(q) == Some(&b'@')
-        })
+// What is open in Javadoc's text ([`Scan::doc`]).
+/// Nothing.
+pub(super) const D_TEXT: u8 = 0;
+/// `{@code …}`, [`Scan::braces`] deep.
+const D_CODE: u8 = 1;
+/// An inline tag's text, to its `}`; before its reference (`{@link` at a line's end).
+const D_INLINE: u8 = 2;
+const D_REF: u8 = 3;
+/// An HTML tag, to its `>`; a quoted value in one.
+const D_TAG: u8 = 4;
+const D_DQ: u8 = 5;
+const D_SQ: u8 = 6;
+/// `<!-- … -->`.
+const D_COMMENT: u8 = 7;
+
+/// A tag's word's leaves by its name: the word's, its `@`'s.
+fn block_tag(w: &[u8]) -> (u16, u16) {
+    match w {
+        b"param" => (TAG_PARAM, TAG_PARAM_AT),
+        b"see" => (TAG_SEE, TAG_SEE_AT),
+        b"throws" | b"exception" => (TAG_THROWS, TAG_THROWS_AT),
+        _ => (TAG_DOC, TAG_DOC_AT),
+    }
+}
+
+/// Where a run of a tag's name's bytes from `p` ends: letters, digits, `-`, `.`, `:` between them.
+fn tag_end(b: &[u8], mut p: usize) -> usize {
+    while p < b.len() && (b[p].is_ascii_alphanumeric() || matches!(b[p], b'-' | b'_')) {
+        p += 1;
+    }
+    p
+}
+
+/// Where a reference from `p` ends (`Type`, `pkg.Type#member`, `#member(int, String)`): its name, and a parenthesized
+/// signature right after it.
+fn reference_end(b: &[u8], p: usize) -> usize {
+    let mut e = p;
+    while e < b.len() && (is_word(b, e) || matches!(b[e], b'$' | b'.' | b'#' | b'/')) {
+        e += 1;
+    }
+    // a sentence's `.`
+    while e > p && b[e - 1] == b'.' {
+        e -= 1;
+    }
+    if e > p && b.get(e) == Some(&b'(') {
+        let c = find_in(b, e, b.len(), *b")}");
+        return if b.get(c) == Some(&b')') { c + 1 } else { c };
+    }
+    e
+}
+
+/// Where the name of an HTML tag at `q`, a `<`, starts and ends; `None` for a `<` that opens none: no letter after it,
+/// or a type's arguments' (`List<String>`, `Class<T>`).
+fn html_name(b: &[u8], q: usize) -> Option<(usize, usize)> {
+    let close = b.get(q + 1) == Some(&b'/');
+    let s = q + 1 + usize::from(close);
+    let &c = b.get(s)?;
+    if !c.is_ascii_alphabetic() {
+        return None;
+    }
+    let mut e = tag_end(b, s);
+    // a prefixed one: `<xsl:for-each>`
+    if b.get(e) == Some(&b':') && b.get(e + 1).is_some_and(u8::is_ascii_alphabetic) {
+        e = tag_end(b, e + 1);
+    }
+    if !matches!(b.get(e), None | Some(b'>' | b'/' | b' ' | b'\t')) {
+        return None;
+    }
+    let generic = c.is_ascii_uppercase()
+        && !close
+        && (b[s + 1..e].iter().any(u8::is_ascii_lowercase)
+            || e == s + 1 && q > 0 && is_word(b, q - 1));
+    (!generic).then_some((s, e))
+}
+
+impl<K: Sink> Scan<'_, '_, K> {
+    /// `/**` at `p`: Javadoc's start, its first line's rest read.
+    pub(super) fn javadoc_open(&mut self, p: usize) -> usize {
+        self.put(p, p + 3, JD_BEGIN);
+        self.doc = D_TEXT;
+        self.inline = 0;
+        self.javadoc_text(p + 3, true, false)
     }
 
-    /// The `with_prototype`s of the levels below: `(?=\*/)` above `contents`, and
-    /// `(?=^\s*\*?\s*@)` from the block tags up.
-    pub(super) fn jd_withs(&mut self, p: usize) -> Option<usize> {
+    /// A line of Javadoc begun on an earlier one: its leading `*`, a block tag, its text.
+    pub(super) fn javadoc(&mut self, p: usize) -> usize {
         let b = self.b;
-        // a pop that would loop is passed over for the patterns after it
-        if self.loop_at == (p, self.depth) {
-            return None;
+        let q = indent(b);
+        let mut s = p;
+        if b.get(q) == Some(&b'*') && b.get(q + 1) != Some(&b'/') {
+            self.put_hot(p, q, W_JD);
+            self.put_hot(q, q + 1, W_JD | JD_STAR);
+            s = q + 1;
         }
-        // a `///` line's `*/` ends nothing
-        if b[p] == b'*' && b.get(p + 1) == Some(&b'/') && self.doc == 0 {
-            return Some(self.leave(p));
-        }
-        if p == 0 && self.tags > 0 && self.is_tag_line() {
-            return Some(self.leave(p));
-        }
-        None
+        self.javadoc_text(s, true, false)
     }
 
-    /// Javadoc's prototype at the line's start: `^\s*(\*)(?!/)\s*(?!\s*@)`.
-    pub(super) fn jd_star(&mut self) -> Option<usize> {
+    /// Javadoc's text from `p`, at a line's start where `lead`, to its `*/` or the line's end; Markdown's where `md`,
+    /// which no `*/` ends.
+    fn javadoc_text(&mut self, mut p: usize, lead: bool, md: bool) -> usize {
         let b = self.b;
-        let q = skip_spaces(b, 0);
-        if b.get(q) != Some(&b'*') || b.get(q + 1) == Some(&b'/') {
-            return None;
-        }
-        let e = skip_spaces(b, q + 1);
-        if b.get(e) == Some(&b'@') {
-            return None;
-        }
-        self.put(q, q + 1, W_JD | JD_STAR);
-        self.fill(e);
-        Some(e)
-    }
-
-    /// The Javadoc and HTML contexts at `p`.
-    pub(super) fn javadoc(&mut self, p: usize, c: u8, top: u8) -> Option<usize> {
-        let b = self.b;
-        if top == JD_MAIN {
-            return (c == b'*' && b.get(p + 1) == Some(&b'/')).then(|| self.close(p, 2, JD_END));
-        }
-        if let Some(r) = self.jd_withs(p) {
-            return Some(r);
-        }
-        // the prototype, but in `contents` and below the tags. bat leaves HTML's contexts out too,
-        // so that `<a href=` at a line's end had the next line's `*` for its value and the URL's
-        // quote marked illegal (X-233)
-        if p == 0
-            && !matches!(top, JD_CONTENTS | JD_HOLD)
-            && let Some(e) = self.jd_star()
-        {
-            return Some(e);
-        }
-        match top {
-            JD_CONTENTS => {
-                // `\s*(?=@)`, then `` pushing the text
-                let q = skip_spaces(b, p);
-                if b.get(q) == Some(&b'@') {
-                    return Some(self.tags_at(p, q));
+        let n = b.len();
+        self.mode = M_DOC;
+        if SOL {
+            let mut q = p;
+            loop {
+                q = find_in(b, q, n, *b"*");
+                if q >= n || b.get(q + 1) == Some(&b'/') {
+                    break;
                 }
-                Some(self.enter(p, &[JD_TEXT]))
+                q += 1;
             }
-            JD_TEXT => {
-                if p == 0 && self.is_tag_line() {
-                    // `^\s*(\*)?\s*(?=@)`
-                    let mut q = skip_spaces(b, 0);
-                    if b[q] == b'*' {
-                        self.put(q, q + 1, W_JD | JD_STAR);
-                        q = skip_spaces(b, q + 1);
+            self.put_hot(p, q.min(n), W_JD);
+            if q < n {
+                self.put(q, q + 2, JD_END);
+                self.mode = M_CODE;
+                return q + 2;
+            }
+            return n;
+        }
+        if lead {
+            let q = blanks(b, p);
+            if b.get(q) == Some(&b'@')
+                && b.get(q + 1).is_some_and(u8::is_ascii_alphabetic)
+                && self.doc != D_CODE
+            {
+                self.put(p, q, W_JD);
+                p = self.block_tag(q);
+            }
+        }
+        // the text not written yet starts here
+        let mut at = p;
+        loop {
+            if self.doc != D_TEXT {
+                self.put(at, p, W_JD);
+                let e = self.doc_open(p, md);
+                if e >= n || self.mode != M_DOC {
+                    return e;
+                }
+                if self.doc != D_TEXT {
+                    // a tag opened in a tag's text
+                    (p, at) = (e, e);
+                    continue;
+                }
+                (p, at) = (e, e);
+            }
+            let q = if md {
+                find_in(b, p, n, *b"{<&`[")
+            } else {
+                find_in(b, p, n, *b"{<&*")
+            };
+            if q >= n {
+                self.put_hot(at, n, W_JD);
+                return n;
+            }
+            match b[q] {
+                b'*' => {
+                    if b.get(q + 1) == Some(&b'/') {
+                        self.put(at, q, W_JD);
+                        return self.doc_end(q);
                     }
-                    return Some(self.tags_at(0, q));
+                    p = q + 1;
                 }
-                self.inline_formatting(p, c)
+                b'`' | b'[' => match self.markdown(q) {
+                    Some((s, e, kind)) => {
+                        self.put(at, s, W_JD);
+                        self.put(s, e, W_JD | kind);
+                        (p, at) = (e, e);
+                    }
+                    None => p = q + 1,
+                },
+                c => {
+                    self.put(at, q, W_JD);
+                    at = q;
+                    match self.doc_token(q, c) {
+                        Some(e) => (p, at) = (e, e),
+                        None => p = q + 1,
+                    }
+                }
             }
-            JD_HOLD => (p == 0 && self.is_tag_line()).then(|| self.leave(p)),
-            JD_TAGS => {
-                if c != b'@' {
+        }
+    }
+
+    /// Javadoc's `*/` at `q`.
+    fn doc_end(&mut self, q: usize) -> usize {
+        self.put(q, q + 2, JD_END);
+        self.mode = M_CODE;
+        self.doc = D_TEXT;
+        self.inline = 0;
+        q + 2
+    }
+
+    /// A block tag at `q`, an `@` first on its line: its word, a parameter's name or a reference after it. It ends what
+    /// was open but code.
+    #[inline(never)]
+    fn block_tag(&mut self, q: usize) -> usize {
+        let b = self.b;
+        self.doc = D_TEXT;
+        self.inline = 0;
+        let e = tag_end(b, q + 1);
+        let word = &b[q + 1..e];
+        let (leaf, at) = block_tag(word);
+        self.put(q, q + 1, W_JD | at);
+        self.put(q + 1, e, W_JD | leaf);
+        let s = blanks(b, e);
+        let (f, kind) = match word {
+            b"param" => {
+                let mut f = s;
+                while f < b.len()
+                    && ACT[usize::from(b[f])] != A_SPACE
+                    && !crate::has_at(b, f, b"*/")
+                {
+                    f += 1;
+                }
+                (f, JD_PARAM)
+            }
+            b"see" | b"throws" | b"exception" | b"uses" | b"provides" => {
+                (reference_end(b, s), LINK)
+            }
+            _ => return e,
+        };
+        self.put(e, s, W_JD);
+        self.put(s, f, W_JD | kind);
+        f
+    }
+
+    /// An inline tag, an HTML tag, comment or entity at `q` (`c`: `{`, `<`, `&`): where it ends, or where what it opened
+    /// starts ([`Scan::doc`]); `None` for text.
+    #[inline(never)]
+    fn doc_token(&mut self, q: usize, c: u8) -> Option<usize> {
+        let b = self.b;
+        match c {
+            b'{' => {
+                if b.get(q + 1) != Some(&b'@') || !b.get(q + 2)?.is_ascii_alphabetic() {
                     return None;
                 }
-                let tags: [(&[u8], u16, u16, &[u8]); 16] = [
-                    (b"param", TAG_PARAM, TAG_PARAM_AT, &[JD_TAG, JD_PARAM_NAME]),
-                    (b"see", TAG_SEE, TAG_SEE_AT, &[JD_TAG, JD_SEE]),
-                    (b"throws", TAG_THROWS, TAG_THROWS_AT, &[JD_TAG, JD_REF]),
-                    (b"exception", TAG_THROWS, TAG_THROWS_AT, &[JD_TAG, JD_REF]),
-                    (b"uses", TAG_USES, TAG_USES_AT, &[JD_TAG, JD_REF]),
-                    (b"provides", TAG_USES, TAG_USES_AT, &[JD_TAG, JD_REF]),
-                    (b"return", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                    (b"deprecated", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                    (b"author", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                    (b"version", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                    (b"since", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                    (b"apiNote", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                    (b"implNote", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                    (b"implSpec", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                    (b"moduleGraph", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                    (b"serial", TAG_DOC, TAG_DOC_AT, &[JD_TAG]),
-                ];
-                let w = &b[p + 1..word_end(b, p + 1)];
-                let w = match w {
-                    b"serialField" | b"serialData" => &b"serial"[..],
-                    _ => w,
+                let e = tag_end(b, q + 2);
+                let (leaf, at, open) = match &b[q + 2..e] {
+                    b"code" | b"literal" | b"snippet" => (TAG_CODE, TAG_CODE_AT, D_CODE),
+                    b"link" | b"linkplain" => (TAG_LINK, TAG_LINK_AT, D_REF),
+                    b"value" => (TAG_VALUE, TAG_VALUE_AT, D_REF),
+                    _ => (TAG_DOC, TAG_DOC_AT, D_INLINE),
                 };
-                if let Some(&(_, leaf, at, cs)) = tags.iter().find(|t| t.0 == w) {
-                    let e = word_end(b, p + 1);
-                    for &cx in cs {
-                        self.push(p, cx);
-                    }
-                    self.put(p, p + 1, W_JD | at);
-                    self.put(p + 1, e, W_JD | leaf);
-                    return Some(e);
-                }
-                Some(self.close(p, 1, W_JD))
-            }
-            JD_TAG => self.inline_formatting(p, c),
-            JD_PARAM_NAME => (!is_space(c)).then(|| {
-                let e = next_of(b, p, is_space);
-                self.close(p, e - p, W_JD | JD_PARAM)
-            }),
-            JD_SEE => match c {
-                b'\'' | b'<' => Some(self.leave(p)),
-                _ if !is_space(c) => Some(self.shift(p, &[JD_REF])),
-                _ => None,
-            },
-            JD_REF | JD_IREF => {
-                if top == JD_IREF && c == b'}' {
-                    return Some(self.leave(p));
-                }
-                let e = self.reference(p)?;
-                let to = if top == JD_REF {
-                    JD_REF_AFTER
+                self.put(q, q + 1, W_JD | INLINE_BEGIN);
+                self.put(q + 1, q + 2, W_JD | at);
+                self.put(q + 2, e, W_JD | leaf);
+                if open == D_CODE {
+                    self.braces = 0;
                 } else {
-                    JD_IREF_AFTER
-                };
-                Some(self.then(p, e - p, &[to], W_JD | LINK))
-            }
-            JD_REF_AFTER | JD_IREF_AFTER => {
-                if top == JD_IREF_AFTER && c == b'}' {
-                    return Some(self.leave(p));
+                    self.inline = self.inline.saturating_add(1);
                 }
-                if c == b'(' {
-                    let to = if top == JD_REF_AFTER {
-                        JD_REF_PARENS
-                    } else {
-                        JD_IREF_PARENS
-                    };
-                    return Some(self.then(p, 1, &[to], W_JD | LINK));
-                }
-                Some(self.leave(p))
-            }
-            JD_REF_PARENS | JD_IREF_PARENS => {
-                if top == JD_IREF_PARENS && c == b'}' {
-                    return Some(self.leave(p));
-                }
-                if c == b')' {
-                    return Some(self.close(p, 1, W_JD | LINK));
-                }
-                // `.`, to where another pattern could start
-                let e = next_of(b, p + 1, |c| matches!(c, b')' | b'}' | b'*'));
-                Some(self.token(p, e - p, W_JD | LINK))
-            }
-            JD_RAW | JD_BRACES => match c {
-                b'}' => Some(self.close(p, 1, W_JD | if top == JD_RAW { INLINE_END } else { RAW })),
-                b'{' => Some(self.open(p, 1, JD_BRACES, W_JD | RAW)),
-                _ if p == 0 && top == JD_RAW && is_space(c) => {
-                    // `^\s+`
-                    let e = skip_spaces(b, 0);
-                    self.fill(e);
-                    Some(e)
-                }
-                _ => {
-                    // `.`, to where another pattern could start
-                    let e = next_of(b, p + 1, |c| matches!(c, b'{' | b'}' | b'*'));
-                    Some(self.token(p, e - p, W_JD | RAW))
-                }
-            },
-            JD_INLINE => (c == b'}').then(|| self.close(p, 1, W_JD | INLINE_END)),
-            JD_LINK_LABEL => {
-                let e = skip_spaces(b, p);
-                self.fill(e);
-                Some(self.shift(e, &[JD_LABEL]))
-            }
-            JD_LABEL => {
-                if let Some(r) = self.html(p, c) {
-                    return Some(r);
-                }
-                (c == b'}').then(|| self.leave(p))
-            }
-            _ => self.html_context(p, c, top),
-        }
-    }
-
-    /// The block tags, pushed by a match from `p` to `q` (`contents_0` or `_3` under them).
-    pub(super) fn tags_at(&mut self, p: usize, q: usize) -> usize {
-        if q == p {
-            return self.enter(p, &[JD_HOLD, JD_TAGS]);
-        }
-        self.push(q, JD_HOLD);
-        self.push(q, JD_TAGS);
-        q
-    }
-
-    /// `reference`'s `(?:(?:ident)\.)*(?:ident)(?:#(?:ident))?|#(?:ident)` at `p`.
-    pub(super) fn reference(&self, p: usize) -> Option<usize> {
-        let b = self.b;
-        let hash = |q: usize| {
-            if b.get(q) == Some(&b'#') {
-                ident(b, q + 1)
-            } else {
-                None
-            }
-        };
-        let Some(mut e) = ident(b, p) else {
-            return hash(p);
-        };
-        while b.get(e) == Some(&b'.')
-            && let Some(f) = ident(b, e + 1)
-        {
-            e = f;
-        }
-        Some(hash(e).unwrap_or(e))
-    }
-
-    /// `inline-formatting`: the inline tags, then HTML.
-    pub(super) fn inline_formatting(&mut self, p: usize, c: u8) -> Option<usize> {
-        if c == b'{'
-            && let Some(r) = self.inline_tag(p)
-        {
-            return Some(r);
-        }
-        if self.doc != 0
-            && matches!(c, b'`' | b'[')
-            && let Some(r) = self.doc_inline(p, c)
-        {
-            return Some(r);
-        }
-        self.html(p, c)
-    }
-
-    /// A Markdown doc comment's line (JEP 467) at `p`, its `///`: Javadoc's text or a block tag,
-    /// which end with the line ([`Scan::end_doc`]). A fence's lines are code, the fence kept from
-    /// one to the next.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn doc_line(&mut self, p: usize) -> usize {
-        let b = self.b;
-        let text = p + 3;
-        self.put(p, text, JD_BEGIN);
-        self.doc = self.depth;
-        let q = skip_spaces(b, text);
-        let ticks = b[q..].starts_with(b"```");
-        if ticks || self.fence {
-            self.fence ^= ticks;
-            self.put(text, b.len(), W_JD | RAW);
-            return b.len();
-        }
-        self.put(text, q, W_JD);
-        if b.get(q) == Some(&b'@') {
-            self.push(q, JD_HOLD);
-            self.push(q, JD_TAGS);
-        } else {
-            self.push(q, JD_TEXT);
-        }
-        q
-    }
-
-    /// The end of a `///` line: its Javadoc closed.
-    #[cold]
-    pub(super) fn end_doc(&mut self) {
-        while self.depth > self.doc {
-            self.pop(self.b.len());
-        }
-        self.doc = 0;
-    }
-
-    /// Markdown's own in a `///` line, at `p`: a code span closed on the line, a link to a class
-    /// or a member (`[List]`, `[the text][String#length()]`).
-    fn doc_inline(&mut self, p: usize, c: u8) -> Option<usize> {
-        let b = self.b;
-        if c == b'`' {
-            let open = next_of(b, p, |c| c != b'`');
-            let mut q = open;
-            loop {
-                q = next_of(b, q, |c| c == b'`');
-                if q == b.len() {
-                    // no span: the run is text
-                    self.fill(open);
-                    return Some(open);
-                }
-                let e = next_of(b, q, |c| c != b'`');
-                if e - q == open - p {
-                    return Some(self.token(p, e - p, W_JD | RAW));
-                }
-                q = e;
-            }
-        }
-        if word_before(b, p) {
-            return None;
-        }
-        let mut e = self.reference(p + 1)?;
-        if b.get(e) == Some(&b'(') {
-            e = next_of(b, e, |c| c == b')') + 1;
-        }
-        (b.get(e) == Some(&b']')).then(|| {
-            self.fill(p + 1);
-            self.token(p + 1, e - p - 1, W_JD | LINK)
-        })
-    }
-
-    /// `javadoc-inline-tags` at `p`, a `{`.
-    pub(super) fn inline_tag(&mut self, p: usize) -> Option<usize> {
-        let b = self.b;
-        if b.get(p + 1) != Some(&b'@') {
-            return None;
-        }
-        let s = p + 2;
-        let w = &b[s..word_end(b, s)];
-        let e = s + w.len();
-        // `({)((@)(?:code|literal))(?:\s+|(?=\}))`
-        for kw in [&b"code"[..], b"literal"] {
-            let k = s + kw.len();
-            if b[s..].starts_with(kw) && (k == b.len() || is_space(b[k]) || b[k] == b'}') {
-                let q = skip_spaces(b, k);
-                return Some(self.inline_open(p, k, TAG_CODE, TAG_CODE_AT, &[JD_RAW], q));
-            }
-        }
-        match w {
-            b"link" | b"linkplain" => {
-                let cs = [JD_INLINE, JD_LINK_LABEL, JD_IREF];
-                Some(self.inline_open(p, e, TAG_LINK, TAG_LINK_AT, &cs, e))
-            }
-            b"value" => {
-                Some(self.inline_open(p, e, TAG_VALUE, TAG_VALUE_AT, &[JD_INLINE, JD_IREF], e))
-            }
-            b"index" | b"extLink" => {
-                Some(self.inline_open(p, e, TAG_DOC, TAG_DOC_AT, &[JD_INLINE], e))
-            }
-            b"inheritDoc" if b.get(e) == Some(&b'}') => {
-                self.put(p, p + 1, W_JD | INLINE_BEGIN);
-                self.put(p + 1, s, W_JD | TAG_DOC_AT);
-                self.put(s, e, W_JD | TAG_DOC);
-                Some(self.token(e, 1, W_JD | INLINE_END))
-            }
-            _ => None,
-        }
-    }
-
-    /// An inline tag at `p`, its name ending at `e`, pushing `cs`; the match ends at `to`.
-    pub(super) fn inline_open(
-        &mut self,
-        p: usize,
-        e: usize,
-        leaf: u16,
-        at: u16,
-        cs: &[u8],
-        to: usize,
-    ) -> usize {
-        for &c in cs {
-            self.push(p, c);
-        }
-        self.put(p, p + 1, W_JD | INLINE_BEGIN);
-        self.put(p + 1, p + 2, W_JD | at);
-        self.put(p + 2, e, W_JD | leaf);
-        self.fill(to);
-        to
-    }
-
-    /// HTML's `main` at `p`, in Javadoc: tags, comments, entities.
-    pub(super) fn html(&mut self, p: usize, c: u8) -> Option<usize> {
-        let b = self.b;
-        if c == b'&' {
-            return self.entity(p, W_JD);
-        }
-        if c != b'<' {
-            return None;
-        }
-        let rest = &b[p + 1..];
-        if rest.starts_with(b"!--") {
-            // `(<!--)(-?>)?`
-            self.push(p, H_COMMENT);
-            self.put(p, p + 4, W_HCOMMENT | HCOMMENT_BEGIN);
-            let mut e = p + 4;
-            if b[e..].starts_with(b"->") {
-                e += 2;
-            } else if b[e..].starts_with(b">") {
-                e += 1;
-            }
-            self.put(p + 4, e, W_HCOMMENT | HCOMMENT_BAD);
-            return Some(e);
-        }
-        if rest.starts_with(b"![CDATA[") {
-            self.push(p, H_CDATA);
-            self.put(p, p + 3, W_JD | TAG_OPEN);
-            self.put(p + 3, p + 8, W_JD | CDATA_KW);
-            return Some(self.token(p + 8, 1, W_JD | TAG_OPEN));
-        }
-        if rest.starts_with(b"!DOCTYPE") {
-            for cx in [DT_META, DT_CONTENT, DT_TYPE, DT_NAME] {
-                self.push(p, cx);
-            }
-            self.put(p, p + 2, W_JD | TAG_OPEN);
-            return Some(self.token(p + 2, 7, W_JD | DOCTYPE_KW));
-        }
-        if rest.starts_with(b"?xml") {
-            self.push(p, H_PI);
-            self.put(p, p + 2, W_JD | TAG_OPEN);
-            return Some(self.token(p + 2, 3, W_JD | NAME_XML));
-        }
-        let close = rest.first() == Some(&b'/');
-        let s = p + 1 + usize::from(close);
-        let e = (s..b.len())
-            .find(|&i| ends_tag_name(b, i))
-            .unwrap_or(b.len());
-        let name = &b[s..e];
-        let lower = |w: &[u8]| name.eq_ignore_ascii_case(w);
-        if !close && (lower(b"style") || lower(b"script")) {
-            let leaf = if lower(b"style") {
-                NAME_STYLE
-            } else {
-                NAME_SCRIPT
-            };
-            self.push(p, H_EMBED_TAG);
-            self.put(p, s, W_JD | TAG_OPEN);
-            return Some(self.token(s, e - s, W_JD | leaf));
-        }
-        // no name of the list is empty
-        if let Some(i) = TAG_NAMES.words().position(lower) {
-            let (leaf, cx) = TAG_OF[i];
-            self.push(p, cx);
-            self.put(p, s, W_JD | TAG_OPEN);
-            return Some(self.token(s, e - s, W_JD | leaf));
-        }
-        if b.get(s).is_some_and(u8::is_ascii_alphabetic) {
-            let custom = name.contains(&b'-');
-            self.push(p, H_TAG_SC);
-            self.push(p, if custom { H_CUSTOM_NAME } else { H_OTHER_NAME });
-            return Some(self.token(p, s - p, W_JD | TAG_OPEN));
-        }
-        // not `new ArrayList<>()`
-        if rest.first() == Some(&b'>') && !word_before(b, p) {
-            return Some(self.token(p, 2, W_JD | INCOMPLETE));
-        }
-        None
-    }
-
-    /// `entities` at `p`, an `&`, in `wrap`.
-    pub(super) fn entity(&mut self, p: usize, wrap: u16) -> Option<usize> {
-        let b = self.b;
-        let (mark, body, leaves) = if b[p + 1..].starts_with(b"#x") || b[p + 1..].starts_with(b"#X")
-        {
-            (
-                3,
-                next_of(b, p + 3, |c| !c.is_ascii_hexdigit()),
-                [ENT_HEX, ENT_HEX_MARK, ENT_HEX_END],
-            )
-        } else if b.get(p + 1) == Some(&b'#') {
-            (
-                2,
-                next_of(b, p + 2, |c| !c.is_ascii_digit()),
-                [ENT_DEC, ENT_DEC_MARK, ENT_DEC_END],
-            )
-        } else {
-            (
-                1,
-                next_of(b, p + 1, |c| !c.is_ascii_alphanumeric()),
-                [ENT_NAMED, ENT_NAMED_MARK, ENT_NAMED_END],
-            )
-        };
-        if body == p + mark || b.get(body) != Some(&b';') {
-            return None;
-        }
-        self.put(p, p + mark, wrap | leaves[1]);
-        self.put(p + mark, body, wrap | leaves[0]);
-        Some(self.token(body, 1, wrap | leaves[2]))
-    }
-
-    /// HTML's contexts at `p`.
-    pub(super) fn html_context(&mut self, p: usize, c: u8, top: u8) -> Option<usize> {
-        let b = self.b;
-        match top {
-            H_TAG | H_TAG_SC | H_EMBED_TAG => {
-                if c == b'>' {
-                    if top == H_EMBED_TAG {
-                        return Some(self.then(p, 1, &[H_EMBED_TEXT], W_JD | TAG_CLOSE));
-                    }
-                    return Some(self.close(p, 1, W_JD | TAG_CLOSE));
-                }
-                if c == b'/' && b.get(p + 1) == Some(&b'>') && top != H_TAG {
-                    return Some(self.close(p, 2, W_JD | TAG_CLOSE));
-                }
-                self.attributes(p, c)
-            }
-            H_EMBED_TEXT => {
-                let rest = &b[p..];
-                let closes = |w: &[u8]| {
-                    rest.len() >= 2 + w.len()
-                        && rest.starts_with(b"</")
-                        && rest[2..2 + w.len()].eq_ignore_ascii_case(w)
-                };
-                (closes(b"style") || closes(b"script")).then(|| self.leave(p))
-            }
-            H_PI => {
-                if c == b'?' && b.get(p + 1) == Some(&b'>') {
-                    return Some(self.close(p, 2, W_JD | TAG_CLOSE));
-                }
-                self.generic_attribute(p, c)
-                    .or_else(|| self.html_string(p, c))
-            }
-            H_OTHER_NAME => ends_tag_name(b, p).then(|| self.leave(p)),
-            H_CUSTOM_NAME => {
-                if ends_tag_name(b, p) {
-                    return Some(self.leave(p));
-                }
-                let ok = |i: usize| {
-                    let c = b[i];
-                    matches!(c, b'-' | b'_' | b'a'..=b'z' | b'0'..=b'9') || c >= 0x80
-                };
-                if c == b'\\' && p + 1 < b.len() {
-                    let e = next(b, p + 1);
-                    return Some(self.token(p, e - p, W_JD | NAME_CUSTOM));
-                }
-                if ok(p) {
-                    let e = run_of(b, p, |_, i| ok(i));
-                    return Some(self.token(p, e - p, W_JD | NAME_CUSTOM));
-                }
-                Some(self.token(p, char_len(c), W_JD | NAME_CUSTOM_BAD))
-            }
-            H_ATTR_NAME => {
-                if is_html_space(b, p) || matches!(c, b'=' | b'/' | b'>') {
-                    return Some(self.leave(p));
-                }
-                if matches!(c, b'"' | b'\'' | b'`' | b'<') {
-                    return Some(self.token(p, 1, W_ATTR | BAD_NAME));
-                }
-                let e = next_of(b, p + 1, |c| {
-                    matches!(
-                        c,
-                        b'\t'
-                            | b'\n'
-                            | b'\x0c'
-                            | b' '
-                            | b'='
-                            | b'/'
-                            | b'>'
-                            | b'"'
-                            | b'\''
-                            | b'`'
-                            | b'<'
-                            | b'*'
-                    )
-                });
-                self.fill(e);
+                self.doc = open;
                 Some(e)
             }
-            H_EQ | H_EMBED_EQ => match c {
-                b'=' => {
-                    let to = if top == H_EQ { H_VALUE } else { H_EMBED_VALUE };
-                    Some(self.then(p, 1, &[to], W_JD | KEY_VALUE))
+            b'<' => {
+                if crate::has_at(b, q, b"<!--") {
+                    self.put(q, q + 4, W_HCOMMENT | HCOMMENT_BEGIN);
+                    self.doc = D_COMMENT;
+                    return Some(q + 4);
                 }
-                _ => self.any_pop(p),
-            },
-            H_VALUE => match c {
-                b'"' => Some(self.then(p, 1, &[H_DQ], W_DQ | STR_BEGIN)),
-                b'\'' => Some(self.then(p, 1, &[H_SQ], W_SQ | STR_BEGIN)),
-                b'\t' | b'\n' | b'\x0c' | b' ' | b'=' | b'>' => self.any_pop(p),
-                _ => Some(self.shift(p, &[H_UNQ])),
-            },
-            H_EMBED_VALUE => match c {
-                b'"' => Some(self.then(p, 1, &[H_EMBED_DQ], W_JD | EMBED_DQ_BEGIN)),
-                b'\'' => Some(self.then(p, 1, &[H_EMBED_SQ], W_JD | EMBED_SQ_BEGIN)),
-                _ => self.any_pop(p),
-            },
-            H_EMBED_DQ | H_EMBED_SQ => {
-                let (q, leaf) = if top == H_EMBED_DQ {
-                    (b'"', EMBED_DQ_END)
-                } else {
-                    (b'\'', EMBED_SQ_END)
-                };
-                (c == q).then(|| self.close(p, 1, W_JD | leaf))
+                let (s, e) = html_name(b, q)?;
+                self.put(q, s, W_JD | TAG_OPEN);
+                self.put(s, e, W_JD | NAME);
+                if b.get(e) == Some(&b'>') {
+                    self.put(e, e + 1, W_JD | TAG_CLOSE);
+                    return Some(e + 1);
+                }
+                self.doc = D_TAG;
+                Some(e)
             }
-            H_DQ | H_SQ => {
-                let (q, wrap) = if top == H_DQ {
+            _ => {
+                let s = q + 1 + usize::from(b.get(q + 1) == Some(&b'#'));
+                let mut e = s;
+                while e < b.len() && b[e].is_ascii_alphanumeric() {
+                    e += 1;
+                }
+                if e == s || b.get(e) != Some(&b';') {
+                    return None;
+                }
+                self.put(q, e + 1, W_JD | ENTITY);
+                Some(e + 1)
+            }
+        }
+    }
+
+    /// What is open in Javadoc's text ([`Scan::doc`]) from `p`: where it closes or something opens in it, the text's end,
+    /// or the line's.
+    #[inline(never)]
+    fn doc_open(&mut self, p: usize, md: bool) -> usize {
+        let b = self.b;
+        let n = b.len();
+        match self.doc {
+            D_CODE => {
+                let s = blanks(b, p);
+                self.put(p, s, W_JD);
+                let mut q = s;
+                loop {
+                    q = find_in(b, q, n, *b"{}*");
+                    if q >= n {
+                        self.put(s, n, W_JD | RAW);
+                        return n;
+                    }
+                    match b[q] {
+                        b'{' => self.braces = self.braces.saturating_add(1),
+                        b'}' if self.braces == 0 => {
+                            self.put(s, q, W_JD | RAW);
+                            self.put(q, q + 1, W_JD | INLINE_END);
+                            self.doc = if self.inline > 0 { D_INLINE } else { D_TEXT };
+                            return q + 1;
+                        }
+                        b'}' => self.braces -= 1,
+                        _ if !md && b.get(q + 1) == Some(&b'/') => {
+                            self.put(s, q, W_JD | RAW);
+                            return self.doc_end(q);
+                        }
+                        _ => {}
+                    }
+                    q += 1;
+                }
+            }
+            D_REF => {
+                let s = blanks(b, p);
+                self.put(p, s, W_JD);
+                if s < n {
+                    self.doc = D_INLINE;
+                    let e = reference_end(b, s);
+                    self.put(s, e, W_JD | LINK);
+                    return e;
+                }
+                n
+            }
+            D_INLINE => {
+                let mut at = p;
+                let mut q = p;
+                loop {
+                    q = find_in(b, q, n, *b"{}<&*");
+                    if q >= n {
+                        self.put(at, n, W_JD);
+                        return n;
+                    }
+                    self.put(at, q, W_JD);
+                    at = q;
+                    match b[q] {
+                        b'}' => {
+                            self.put(q, q + 1, W_JD | INLINE_END);
+                            self.inline = self.inline.saturating_sub(1);
+                            if self.inline == 0 {
+                                self.doc = D_TEXT;
+                            }
+                            return q + 1;
+                        }
+                        b'*' if !md && b.get(q + 1) == Some(&b'/') => return self.doc_end(q),
+                        b'*' => q += 1,
+                        c => match self.doc_token(q, c) {
+                            Some(e) if self.doc != D_INLINE => return e,
+                            Some(e) => (q, at) = (e, e),
+                            None => q += 1,
+                        },
+                    }
+                }
+            }
+            D_COMMENT => {
+                let mut q = p;
+                loop {
+                    q = find_in(b, q, n, *b"-*");
+                    if q >= n {
+                        self.put(p, n, W_HCOMMENT);
+                        return n;
+                    }
+                    if crate::has_at(b, q, b"-->") {
+                        self.put(p, q, W_HCOMMENT);
+                        self.put(q, q + 3, W_HCOMMENT | HCOMMENT_END);
+                        self.text_again();
+                        return q + 3;
+                    }
+                    if !md && crate::has_at(b, q, b"*/") {
+                        self.put(p, q, W_HCOMMENT);
+                        return self.doc_end(q);
+                    }
+                    q += 1;
+                }
+            }
+            _ => self.html_tag(p, md),
+        }
+    }
+
+    /// After an HTML tag or comment: the text it stands in again.
+    fn text_again(&mut self) {
+        self.doc = if self.inline > 0 { D_INLINE } else { D_TEXT };
+    }
+
+    /// An HTML tag's attributes from `p`, or a quoted value's rest, to its `>`, a `<`, Javadoc's end or the line's.
+    fn html_tag(&mut self, mut p: usize, md: bool) -> usize {
+        let b = self.b;
+        let n = b.len();
+        while p < n {
+            if self.doc != D_TAG {
+                let (quote, kind) = if self.doc == D_DQ {
                     (b'"', W_DQ)
                 } else {
                     (b'\'', W_SQ)
                 };
-                if c == q {
-                    return Some(self.close(p, 1, wrap | STR_END));
+                let q = find_in(b, p, n, [quote, b'*']);
+                self.put(p, q.min(n), kind);
+                if q >= n {
+                    return n;
                 }
-                if c == b'&' {
-                    return self.entity(p, wrap);
+                if b[q] == quote {
+                    self.put(q, q + 1, kind | STR_END);
+                    self.doc = D_TAG;
+                } else if !md && b.get(q + 1) == Some(&b'/') {
+                    return self.doc_end(q);
+                } else {
+                    self.put(q, q + 1, kind);
                 }
-                None
+                p = q + 1;
+                continue;
             }
-            H_UNQ => {
-                if is_html_space(b, p) || c == b'>' || (c == b'/' && b.get(p + 1) == Some(&b'>')) {
-                    return Some(self.leave(p));
+            match b[p] {
+                b'>' => {
+                    self.put(p, p + 1, W_JD | TAG_CLOSE);
+                    self.text_again();
+                    return p + 1;
                 }
-                if matches!(c, b'"' | b'\'' | b'`' | b'<') {
-                    return Some(self.token(p, 1, W_UNQ | BAD_VALUE));
+                b'/' if b.get(p + 1) == Some(&b'>') => {
+                    self.put(p, p + 2, W_JD | TAG_CLOSE);
+                    self.text_again();
+                    return p + 2;
                 }
-                if c == b'&' {
-                    return self.entity(p, W_UNQ);
+                b'*' if !md && b.get(p + 1) == Some(&b'/') => return self.doc_end(p),
+                // no tag after all, or one left open
+                b'<' => {
+                    self.text_again();
+                    return p;
                 }
-                None
-            }
-            H_COMMENT => {
-                // `(<!-)?(--\s*>)`
-                let dashes = |q: usize| {
-                    b[q..].starts_with(b"--").then(|| {
-                        let s = skip_spaces(b, q + 2);
-                        (b.get(s) == Some(&b'>')).then_some(s + 1)
-                    })?
-                };
-                if b[p..].starts_with(b"<!-")
-                    && let Some(e) = dashes(p + 3)
-                {
-                    self.put(p, p + 3, W_HCOMMENT | HCOMMENT_BAD);
-                    self.put(p + 3, e, W_HCOMMENT | HCOMMENT_END);
-                    self.pop(e);
-                    return Some(e);
-                }
-                if let Some(e) = dashes(p) {
-                    return Some(self.close(p, e - p, W_HCOMMENT | HCOMMENT_END));
-                }
-                // `<!--(?!-?>)|--!>`
-                if b[p..].starts_with(b"<!--")
-                    && !b[p + 4..].starts_with(b">")
-                    && !b[p + 4..].starts_with(b"->")
-                {
-                    return Some(self.token(p, 4, W_HCOMMENT | HCOMMENT_BAD));
-                }
-                if b[p..].starts_with(b"--!>") {
-                    return Some(self.token(p, 4, W_HCOMMENT | HCOMMENT_BAD));
-                }
-                None
-            }
-            H_CDATA => b[p..]
-                .starts_with(b"]]>")
-                .then(|| self.close(p, 3, W_JD | TAG_CLOSE)),
-            DT_NAME => {
-                if c.is_ascii_alphabetic() {
-                    let e = (p + 1..b.len())
-                        .find(|&i| ends_tag_name(b, i))
-                        .unwrap_or(b.len());
-                    return Some(self.close(p, e - p, W_JD | DOCTYPE_NAME));
-                }
-                self.any_pop(p)
-            }
-            DT_TYPE => {
-                for w in [&b"PUBLIC"[..], b"SYSTEM"] {
-                    if b[p..].starts_with(w) && boundary(b, p + 6) {
-                        return Some(self.close(p, 6, W_JD | DOCTYPE_EXTERNAL));
+                b'=' => {
+                    self.put(p, p + 1, W_JD | KEY_VALUE);
+                    p += 1;
+                    let q = blanks(b, p);
+                    self.put(p, q, W_JD);
+                    p = q;
+                    match b.get(p) {
+                        None | Some(b'>') => {}
+                        Some(&c @ (b'"' | b'\'')) => {
+                            let (doc, kind) = if c == b'"' {
+                                (D_DQ, W_DQ)
+                            } else {
+                                (D_SQ, W_SQ)
+                            };
+                            self.put(p, p + 1, kind | STR_BEGIN);
+                            self.doc = doc;
+                            p += 1;
+                        }
+                        Some(_) => {
+                            let mut q = p;
+                            while q < n
+                                && !matches!(b[q], b' ' | b'\t' | b'>' | b'<')
+                                && !(b[q] == b'*' && b.get(q + 1) == Some(&b'/'))
+                            {
+                                q += 1;
+                            }
+                            self.put(p, q, W_UNQ);
+                            p = q;
+                        }
                     }
                 }
-                self.any_pop(p)
-            }
-            DT_CONTENT => {
-                if c == b'[' {
-                    return Some(self.then(p, 1, &[DT_SUBSET], W_JD | HBRACKET_BEGIN));
+                // a value whose `=` ended the line before
+                c @ (b'"' | b'\'') => {
+                    let (doc, kind) = if c == b'"' {
+                        (D_DQ, W_DQ)
+                    } else {
+                        (D_SQ, W_SQ)
+                    };
+                    self.put(p, p + 1, kind | STR_BEGIN);
+                    self.doc = doc;
+                    p += 1;
                 }
-                self.html_string(p, c).or_else(|| self.any_pop(p))
-            }
-            DT_META => (c == b'>').then(|| self.close(p, 1, W_JD | TAG_CLOSE)),
-            DT_SUBSET => {
-                if c == b']' {
-                    return Some(self.close(p, 1, W_JD | HBRACKET_END));
+                c if c.is_ascii_alphabetic() => {
+                    let e = tag_end(b, p);
+                    self.put(p, e, W_ATTR);
+                    p = e;
                 }
-                if b[p..].starts_with(b"<!--") {
-                    return self.html(p, c);
+                c => {
+                    let e = (p + char_len(c)).min(n);
+                    self.put(p, e, W_JD);
+                    p = e;
                 }
-                None
             }
-            _ => None,
         }
+        n
     }
 
-    /// `string-double-quoted`, `string-single-quoted` at `p`.
-    pub(super) fn html_string(&mut self, p: usize, c: u8) -> Option<usize> {
-        match c {
-            b'"' => Some(self.open(p, 1, H_DQ, W_DQ | STR_BEGIN)),
-            b'\'' => Some(self.open(p, 1, H_SQ, W_SQ | STR_BEGIN)),
-            _ => None,
-        }
-    }
-
-    /// `tag-attributes` at `p`.
-    pub(super) fn attributes(&mut self, p: usize, c: u8) -> Option<usize> {
+    /// A Markdown doc comment's line (JEP 467) at `p`, its `///`: Javadoc's text, which ends with the line. A fence's
+    /// lines are code, the fence kept from one to the next.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn doc_line(&mut self, p: usize) {
         let b = self.b;
-        if boundary(b, p) && is_word(b, p) {
-            let w = &b[p..word_end(b, p)];
-            let found = match w {
-                b"id" => Some((ATTR_ID, H_EQ)),
-                b"class" => Some((ATTR_CLASS, H_EQ)),
-                b"style" => Some((ATTR_STYLE, H_EMBED_EQ)),
-                _ if w.starts_with(b"on") && EVENTS.has(&w[2..]) => Some((ATTR_EVENT, H_EMBED_EQ)),
-                _ => None,
-            };
-            if let Some((leaf, cx)) = found {
-                return Some(self.open(p, w.len(), cx, W_JD | leaf));
-            }
+        let text = p + 3;
+        self.put(p, text, JD_BEGIN);
+        let q = blanks(b, text);
+        let ticks = crate::has_at(b, q, b"```");
+        if ticks || self.fence {
+            self.fence ^= ticks;
+            self.put(text, b.len(), W_JD | RAW);
+            return;
         }
-        self.generic_attribute(p, c)
+        (self.doc, self.inline) = (D_TEXT, 0);
+        let e = self.javadoc_text(text, true, true);
+        debug_assert!(e >= b.len());
+        (self.doc, self.inline, self.braces) = (D_TEXT, 0, 0);
+        self.mode = M_CODE;
     }
 
-    /// `tag-generic-attribute`: `(?=[^[\t\n\f =/>]])`.
-    pub(super) fn generic_attribute(&mut self, p: usize, c: u8) -> Option<usize> {
-        if is_html_space(self.b, p) || matches!(c, b'=' | b'/' | b'>') {
+    /// Markdown's own at `q` in a `///` line: a code span closed on the line, a link to a class or a member (`[List]`,
+    /// `[the text][String#length()]`); where it starts and ends, and its leaf.
+    fn markdown(&self, q: usize) -> Option<(usize, usize, u16)> {
+        let b = self.b;
+        let ticks = |mut i: usize| {
+            while b.get(i) == Some(&b'`') {
+                i += 1;
+            }
+            i
+        };
+        if b[q] == b'`' {
+            let open = ticks(q);
+            let mut i = open;
+            loop {
+                i = find_in(b, i, b.len(), *b"`");
+                if i >= b.len() {
+                    return None;
+                }
+                let e = ticks(i);
+                if e - i == open - q {
+                    return Some((q, e, RAW));
+                }
+                i = e;
+            }
+        }
+        if q > 0 && is_word(b, q - 1) {
             return None;
         }
-        Some(self.enter(p, &[H_EQ, H_ATTR_NAME]))
+        let e = reference_end(b, q + 1);
+        (e > q + 1 && b.get(e) == Some(&b']')).then_some((q + 1, e, LINK))
     }
 }
-
-/// HTML's tag names in its `main`, by the leaf of their name and the context their body is.
-const HTML_TAGS: [(&[&[u8]], u16, u8); 8] = [
-    (&[b"body", b"head", b"html"], NAME_STRUCTURE, H_TAG),
-    (
-        &[
-            b"address",
-            b"applet",
-            b"article",
-            b"aside",
-            b"blockquote",
-            b"center",
-            b"dd",
-            b"dir",
-            b"div",
-            b"dl",
-            b"dt",
-            b"figcaption",
-            b"figure",
-            b"footer",
-            b"frame",
-            b"frameset",
-            b"h1",
-            b"h2",
-            b"h3",
-            b"h4",
-            b"h5",
-            b"h6",
-            b"header",
-            b"iframe",
-            b"menu",
-            b"nav",
-            b"noframes",
-            b"object",
-            b"ol",
-            b"p",
-            b"pre",
-            b"section",
-            b"ul",
-        ],
-        NAME_BLOCK,
-        H_TAG,
-    ),
-    (&[b"hr"], NAME_BLOCK, H_TAG_SC),
-    (&[b"form", b"fieldset"], NAME_FORM_BLOCK, H_TAG),
-    (
-        &[
-            b"abbr",
-            b"acronym",
-            b"area",
-            b"audio",
-            b"b",
-            b"base",
-            b"basefont",
-            b"bdi",
-            b"bdo",
-            b"big",
-            b"br",
-            b"canvas",
-            b"caption",
-            b"cite",
-            b"code",
-            b"del",
-            b"details",
-            b"dfn",
-            b"dialog",
-            b"em",
-            b"font",
-            b"head",
-            b"html",
-            b"i",
-            b"img",
-            b"ins",
-            b"isindex",
-            b"kbd",
-            b"li",
-            b"link",
-            b"map",
-            b"mark",
-            b"menu",
-            b"menuitem",
-            b"meta",
-            b"noscript",
-            b"param",
-            b"picture",
-            b"q",
-            b"rp",
-            b"rt",
-            b"rtc",
-            b"ruby",
-            b"s",
-            b"samp",
-            b"script",
-            b"small",
-            b"source",
-            b"span",
-            b"strike",
-            b"strong",
-            b"style",
-            b"sub",
-            b"summary",
-            b"sup",
-            b"time",
-            b"title",
-            b"track",
-            b"tt",
-            b"u",
-            b"var",
-            b"video",
-            b"wbr",
-        ],
-        NAME_INLINE,
-        H_TAG_SC,
-    ),
-    (
-        &[
-            b"button",
-            b"datalist",
-            b"input",
-            b"label",
-            b"legend",
-            b"meter",
-            b"optgroup",
-            b"option",
-            b"output",
-            b"progress",
-            b"select",
-            b"template",
-            b"textarea",
-        ],
-        NAME_FORM,
-        H_TAG_SC,
-    ),
-    (&[b"a"], NAME_A, H_TAG_SC),
-    (
-        &[
-            b"col",
-            b"colgroup",
-            b"table",
-            b"tbody",
-            b"td",
-            b"tfoot",
-            b"th",
-            b"thead",
-            b"tr",
-        ],
-        NAME_TABLE,
-        H_TAG_SC,
-    ),
-];
-
-/// How many names [`HTML_TAGS`] has.
-const TAG_COUNT: usize = {
-    let (mut n, mut i) = (0, 0);
-    while i < HTML_TAGS.len() {
-        n += HTML_TAGS[i].0.len();
-        i += 1;
-    }
-    n
-};
-/// [`HTML_TAGS`]' names in its order, and each one's leaf and context.
-const TAG_LIST: ([&[u8]; TAG_COUNT], [(u16, u8); TAG_COUNT]) = {
-    let mut names: [&[u8]; TAG_COUNT] = [b""; TAG_COUNT];
-    let mut of = [(0, 0); TAG_COUNT];
-    let (mut n, mut i) = (0, 0);
-    while i < HTML_TAGS.len() {
-        let mut k = 0;
-        while k < HTML_TAGS[i].0.len() {
-            names[n] = HTML_TAGS[i].0[k];
-            of[n] = (HTML_TAGS[i].1, HTML_TAGS[i].2);
-            n += 1;
-            k += 1;
-        }
-        i += 1;
-    }
-    (names, of)
-};
-const TAG_NAME_LIST: [&[u8]; TAG_COUNT] = TAG_LIST.0;
-crate::strs!(static TAG_NAMES = bytes TAG_NAME_LIST);
-static TAG_OF: [(u16, u8); TAG_COUNT] = TAG_LIST.1;
-
-crate::strs!(static EVENTS = bytes EVENT_LIST);
-/// The events of `tag-event-attribute`, after `on`.
-const EVENT_LIST: [&[u8]; 64] = [
-    b"abort",
-    b"autocomplete",
-    b"autocompleteerror",
-    b"auxclick",
-    b"blur",
-    b"cancel",
-    b"canplay",
-    b"canplaythrough",
-    b"change",
-    b"click",
-    b"close",
-    b"contextmenu",
-    b"cuechange",
-    b"dblclick",
-    b"drag",
-    b"dragend",
-    b"dragenter",
-    b"dragexit",
-    b"dragleave",
-    b"dragover",
-    b"dragstart",
-    b"drop",
-    b"durationchange",
-    b"emptied",
-    b"ended",
-    b"error",
-    b"focus",
-    b"input",
-    b"invalid",
-    b"keydown",
-    b"keypress",
-    b"keyup",
-    b"load",
-    b"loadeddata",
-    b"loadedmetadata",
-    b"loadstart",
-    b"mousedown",
-    b"mouseenter",
-    b"mouseleave",
-    b"mousemove",
-    b"mouseout",
-    b"mouseover",
-    b"mouseup",
-    b"mousewheel",
-    b"pause",
-    b"play",
-    b"playing",
-    b"progress",
-    b"ratechange",
-    b"reset",
-    b"resize",
-    b"scroll",
-    b"seeked",
-    b"seeking",
-    b"select",
-    b"show",
-    b"sort",
-    b"stalled",
-    b"submit",
-    b"suspend",
-    b"timeupdate",
-    b"toggle",
-    b"volumechange",
-    b"waiting",
-];

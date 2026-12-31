@@ -63,7 +63,7 @@ summary() { print -r -- "$*" >> ${GITHUB_STEP_SUMMARY:-/dev/null} }
 # its own (`known`); the build's `langs` names such languages in its summary.
 LANGS=(
   php 13767 65               elixir 12137 42            ruby 11224 39
-  objcpp 10805 24            scala 10142 19             objc 9482 16               java 9431 25
+  objcpp 10805 24            scala 10142 19             objc 9482 16               java 10132 22
   typescriptreact 6897 24    cpp 6804 21                cmakecppheader 6671 19
   typescript 6229 24         haskell 6121 11            rust 6022 16               scss 5920 15
   csharp 5127 17             cmake 5086 7               c 5079 15                  dockerfile 4828 21
@@ -118,6 +118,7 @@ LANGS=(
   batch 1874 2
   # X-243: AWK, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-26)
   awk 2396 2
+  # X-251: Java's row above, on its new scanner, from its cmin after a 300 s smoke and a 900 s follow-up (2026-12-31)
   # X-244: jq, and the shell it's a guest of, with two of the shell's hosts, from their cmins after a 300 s smoke each and
   # 900 s more on jq and bash (2026-12-26): bash's 21,094 edges, Makefile's 10,119 and Nix's 38,479, by those outside their
   # guests' modules (AWK's and jq's; the shell's, AWK's and jq's; the shell's, AWK's, jq's and Nix's other languages')

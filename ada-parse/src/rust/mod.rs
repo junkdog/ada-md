@@ -381,7 +381,7 @@ fn skip_indent(b: &[u8]) -> usize {
 
 #[inline(always)]
 fn word_end(b: &[u8], p: usize) -> usize {
-    crate::clike::class_run(b, p, WORD | HIGH).end
+    crate::clike::class_run(b, p, WORD | HIGH)
 }
 
 /// Whether `\b` holds before `p`, at a word's start.

@@ -83,7 +83,7 @@ pub(crate) trait Sink: Copy {
     /// Where the writing stands, for [`Sink::undo`].
     fn mark(&self, out: &Out) -> Mark;
     /// What was written since `m` undone, as if it never was: a scan's guess at a line's
-    /// lexemes taken back (Java's type arguments read ahead, Kotlin's string before `.toRegex(`,
+    /// lexemes taken back (a package's path in Java's code, Kotlin's string before `.toRegex(`,
     /// X-074).
     fn undo(&mut self, out: &mut Out, m: Mark);
     /// Whether this is the run sink, where [`Sink::host`] writes a guest's runs.
@@ -1448,9 +1448,9 @@ mod tests {
         );
     }
 
-    /// Java's runs written by its scan (X-074) are those its spans give: through type arguments
-    /// read ahead and taken back (a `<` that doesn't close on its line, one that holds an
-    /// annotation), an embedded regex and SQL, Javadoc, a text block and a comment over lines.
+    /// Java's runs written by its scan (X-074, X-251) are those its spans give: through a package's path written again at
+    /// its type's name, type arguments over lines, an annotation in some, an embedded regex and SQL, Javadoc, a text
+    /// block and a comment over lines.
     #[test]
     fn java_runs_are_its_spans() {
         runs_are_spans(
@@ -1460,6 +1460,7 @@ mod tests {
                 "@Deprecated(since = \"1\") public class A<T extends Map<String, List<Integer>>> {\n",
                 "  private Map<String,\n      List<int[]>> m = new HashMap<>();\n",
                 "  List<@NonNull String> n; int x = a < b ? 1 : c >> 2;\n",
+                "  Object o = java.util.List.of(a.b.c(), @x org.A.B);\n",
                 "  Pattern p = Pattern.compile(\"^(?<y>\\\\d{4})-[a-z]+$\");\n",
                 "  @Language(\"SQL\") String q = \"SELECT a, b FROM t WHERE id = ?\";\n",
                 "  String t = \"\"\"\n    text \\n block\n    \"\"\";\n",

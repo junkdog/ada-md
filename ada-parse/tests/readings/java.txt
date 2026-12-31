@@ -32,7 +32,7 @@
        "/**" comment.block.documentation.javadoc punctuation.definition.comment.begin.javadoc
        " Doc with " comment.block.documentation.javadoc text.html.javadoc
        "<" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.begin.html
-       "a" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.inline.a.html
+       "a" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.html
        " " comment.block.documentation.javadoc text.html.javadoc
        "href" comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.html
        "=" comment.block.documentation.javadoc text.html.javadoc punctuation.separator.key-value.html
@@ -40,11 +40,11 @@
        "x" comment.block.documentation.javadoc text.html.javadoc string.quoted.double.html
        "\"" comment.block.documentation.javadoc text.html.javadoc string.quoted.double.html punctuation.definition.string.end.html
        " " comment.block.documentation.javadoc text.html.javadoc
-       "id" comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.id.html
+       "id" comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.html
        "=" comment.block.documentation.javadoc text.html.javadoc punctuation.separator.key-value.html
        "y" comment.block.documentation.javadoc text.html.javadoc string.unquoted.html
        " " comment.block.documentation.javadoc text.html.javadoc
-       "class" comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.class.html
+       "class" comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.html
        "=" comment.block.documentation.javadoc text.html.javadoc punctuation.separator.key-value.html
        "'" comment.block.documentation.javadoc text.html.javadoc string.quoted.single.html punctuation.definition.string.begin.html
        "z" comment.block.documentation.javadoc text.html.javadoc string.quoted.single.html
@@ -52,17 +52,17 @@
        ">" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.end.html
        "link" comment.block.documentation.javadoc text.html.javadoc
        "</" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.begin.html
-       "a" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.inline.a.html
+       "a" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.html
        ">" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.end.html
        ", " comment.block.documentation.javadoc text.html.javadoc
        "<" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.begin.html
-       "my-tag" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.custom.html
+       "my-tag" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.html
        " " comment.block.documentation.javadoc text.html.javadoc
        "Bad" comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.html
        ">" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.end.html
        "x" comment.block.documentation.javadoc text.html.javadoc
        "</" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.begin.html
-       "my-tag" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.custom.html
+       "my-tag" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.html
        ">" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.end.html
        ", " comment.block.documentation.javadoc text.html.javadoc
        "<!--" comment.block.documentation.javadoc text.html.javadoc comment.block.html punctuation.definition.comment.begin.html
@@ -72,24 +72,15 @@
        " " comment.block.documentation.javadoc text.html.javadoc
        "*" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.comment.javadoc
        " " comment.block.documentation.javadoc text.html.javadoc
-       "&" comment.block.documentation.javadoc text.html.javadoc constant.character.entity.named.html punctuation.definition.entity.html
-       "amp" comment.block.documentation.javadoc text.html.javadoc constant.character.entity.named.html
-       ";" comment.block.documentation.javadoc text.html.javadoc constant.character.entity.named.html punctuation.terminator.entity.html
+       "&amp;" comment.block.documentation.javadoc text.html.javadoc constant.character.entity.html
        " " comment.block.documentation.javadoc text.html.javadoc
-       "&#" comment.block.documentation.javadoc text.html.javadoc constant.character.entity.decimal.html punctuation.definition.entity.html
-       "169" comment.block.documentation.javadoc text.html.javadoc constant.character.entity.decimal.html
-       ";" comment.block.documentation.javadoc text.html.javadoc constant.character.entity.decimal.html punctuation.terminator.entity.html
-       " &bad " comment.block.documentation.javadoc text.html.javadoc
-       "<>" comment.block.documentation.javadoc text.html.javadoc invalid.illegal.incomplete.html
-       " a" comment.block.documentation.javadoc text.html.javadoc
+       "&#169;" comment.block.documentation.javadoc text.html.javadoc constant.character.entity.html
+       " &bad <> a" comment.block.documentation.javadoc text.html.javadoc
        "<" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.begin.html
-       "b" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.inline.any.html
+       "b" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.html
        " " comment.block.documentation.javadoc text.html.javadoc
        "List" comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.html
-       "<" comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.html invalid.illegal.attribute-name.html
-       "String" comment.block.documentation.javadoc text.html.javadoc entity.other.attribute-name.html
-       ">" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.end.html
-       " " comment.block.documentation.javadoc text.html.javadoc
+       "<String> " comment.block.documentation.javadoc text.html.javadoc
        "{" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.begin.javadoc
        "@" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc punctuation.definition.keyword.javadoc
        "code" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc
@@ -130,9 +121,21 @@
    8 |  * @hidden unknown
        " " comment.block.documentation.javadoc text.html.javadoc
        "*" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.comment.javadoc
-       " @hidden unknown" comment.block.documentation.javadoc text.html.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "@" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.javadoc punctuation.definition.keyword.javadoc
+       "hidden" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.javadoc
+       " unknown" comment.block.documentation.javadoc text.html.javadoc
    9 |  *   so this stays <b>plain</b>
-       " *   so this stays <b>plain</b>" comment.block.documentation.javadoc text.html.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "*" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.comment.javadoc
+       "   so this stays " comment.block.documentation.javadoc text.html.javadoc
+       "<" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.begin.html
+       "b" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.html
+       ">" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.end.html
+       "plain" comment.block.documentation.javadoc text.html.javadoc
+       "</" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.begin.html
+       "b" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.html
+       ">" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.end.html
   10 |  * @param <T> the type
        " " comment.block.documentation.javadoc text.html.javadoc
        "*" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.comment.javadoc
@@ -143,7 +146,11 @@
        "<T>" comment.block.documentation.javadoc text.html.javadoc variable.parameter.javadoc
        " the type" comment.block.documentation.javadoc text.html.javadoc
   11 | @param at the line's start
-       "@param at the line's start" comment.block.documentation.javadoc text.html.javadoc
+       "@" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.param.javadoc punctuation.definition.keyword.javadoc
+       "param" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.param.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "at" comment.block.documentation.javadoc text.html.javadoc variable.parameter.javadoc
+       " the line's start" comment.block.documentation.javadoc text.html.javadoc
   12 |  * @return the {@code value
        " " comment.block.documentation.javadoc text.html.javadoc
        "*" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.comment.javadoc
@@ -173,7 +180,6 @@
        "unchecked" meta.annotation.java string.quoted.double.java
        "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.end.java
        "," meta.annotation.java punctuation.separator.comma.java
-       " " meta.annotation.java
        "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.begin.java
        "rawtypes" meta.annotation.java string.quoted.double.java
        "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.end.java
@@ -188,39 +194,28 @@
        "Ann" meta.annotation.java variable.annotation.java
        "(" meta.annotation.java punctuation.section.parens.begin.java
        "value" meta.annotation.java variable.parameter.java
-       " " meta.annotation.java
        "=" meta.annotation.java keyword.operator.assignment.java
-       " " meta.annotation.java
        "1" meta.annotation.java constant.numeric.integer.decimal.java
        "," meta.annotation.java punctuation.separator.comma.java
-       " " meta.annotation.java
        "other" meta.annotation.java variable.parameter.java
-       " " meta.annotation.java
        "=" meta.annotation.java keyword.operator.assignment.java
-       " " meta.annotation.java
        "@" meta.annotation.java punctuation.definition.annotation.java
        "Inner" meta.annotation.java variable.annotation.java
        "(" meta.annotation.java punctuation.section.parens.begin.java
        "x" meta.annotation.java variable.parameter.java
-       " " meta.annotation.java
        "=" meta.annotation.java keyword.operator.assignment.java
-       " " meta.annotation.java
        "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.begin.java
        "y" meta.annotation.java string.quoted.double.java
        "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.end.java
        ")" meta.annotation.java punctuation.section.parens.end.java
        "," meta.annotation.java punctuation.separator.comma.java
-       " " meta.annotation.java
        "arr" meta.annotation.java variable.parameter.java
-       " " meta.annotation.java
        "=" meta.annotation.java keyword.operator.assignment.java
-       " " meta.annotation.java
-       "{" meta.annotation.java punctuation.section.block.begin.java
+       "{" meta.annotation.java punctuation.section.braces.begin.java
        "1" meta.annotation.java constant.numeric.integer.decimal.java
        "," meta.annotation.java punctuation.separator.comma.java
-       " " meta.annotation.java
        "2" meta.annotation.java constant.numeric.integer.decimal.java
-       "}" meta.annotation.java punctuation.section.block.end.java
+       "}" meta.annotation.java punctuation.section.braces.end.java
        ")" meta.annotation.java punctuation.section.parens.end.java
   16 | public abstract class Foo<T extends Comparable<? super T> & Serializable> extends com.x.Bar<T> implements Baz {
        "public" storage.modifier.java
@@ -317,8 +312,8 @@
        "more" variable.other.member.declaration.java
        "[]" storage.modifier.array.java
        "=" keyword.operator.assignment.java
-       "{" punctuation.section.block.begin.java
-       "}" punctuation.section.block.end.java
+       "{" punctuation.section.braces.begin.java
+       "}" punctuation.section.braces.end.java
        ";" punctuation.terminator.java
   19 |     char c = '\'', d = '\u00e9'; String s = "unterminated
        "char" storage.type.primitive.java
@@ -351,7 +346,6 @@
        "@" meta.annotation.java punctuation.definition.annotation.java
        "Override" meta.annotation.java variable.annotation.java
   22 |     public <R> List<R> map(final java.util.function.Function<? super T, ? extends R> f, int... xs) throws IOException {
-       "    " meta.annotation.java
        "public" storage.modifier.java
        "<" punctuation.definition.generic.begin.java
        "R" variable.parameter.type.java
@@ -470,12 +464,10 @@
        ">>>" keyword.operator.bitshift.java
        "2" constant.numeric.integer.decimal.java
        ";" punctuation.terminator.java
-       ">>" keyword.operator.bitshift.java
-       "=" keyword.operator.assignment.java
+       ">>=" keyword.operator.assignment.java
        "1" constant.numeric.integer.decimal.java
        ";" punctuation.terminator.java
-       "%" keyword.operator.arithmetic.java
-       "=" keyword.operator.assignment.java
+       "%=" keyword.operator.assignment.java
        "2" constant.numeric.integer.decimal.java
        ";" punctuation.terminator.java
        "boolean" storage.type.primitive.java
@@ -597,7 +589,6 @@
        "{" punctuation.section.braces.begin.java
        "@" meta.annotation.java punctuation.definition.annotation.java
        "Override" meta.annotation.java variable.annotation.java
-       " " meta.annotation.java
        "public" storage.modifier.java
        "String" support.class.java
        "toString" entity.name.function.java
@@ -620,6 +611,7 @@
        "=" keyword.operator.assignment.java
        "1" constant.numeric.integer.decimal.java
        ";" punctuation.terminator.java
+       "1" constant.numeric.integer.decimal.java
        "abc" variable.function.java
        "(" punctuation.section.parens.begin.java
        ")" punctuation.section.parens.end.java
@@ -634,6 +626,7 @@
        "=" keyword.operator.assignment.java
        "1" constant.numeric.float.decimal.java
        "." constant.numeric.float.decimal.java punctuation.separator.decimal.java
+       "f" constant.numeric.float.decimal.java storage.type.numeric.java
        ";" punctuation.terminator.java
   32 |     }
        "}" punctuation.section.block.end.java
@@ -647,8 +640,7 @@
        "value" entity.name.function.java
        "(" punctuation.section.parens.begin.java
        ")" punctuation.section.parens.end.java
-       "default" meta.annotation.java keyword.declaration.default.java
-       " " meta.annotation.java
+       "default" keyword.declaration.default.java
        "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.begin.java
        "x" meta.annotation.java string.quoted.double.java
        "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.end.java
@@ -660,8 +652,7 @@
        "c" entity.name.function.java
        "(" punctuation.section.parens.begin.java
        ")" punctuation.section.parens.end.java
-       "default" meta.annotation.java keyword.declaration.default.java
-       " " meta.annotation.java
+       "default" keyword.declaration.default.java
        "Object" meta.annotation.java support.class.java
        "." meta.annotation.java punctuation.accessor.dot.java
        "class" meta.annotation.java variable.language.java
@@ -713,6 +704,10 @@
        "{" punctuation.section.block.begin.java
        "}" punctuation.section.block.end.java
   38 |     x = y %> z;
+       "x" support.class.java
+       "=" keyword.operator.assignment.java
+       "%" keyword.operator.arithmetic.java
+       ">" keyword.operator.comparison.java
        ";" punctuation.terminator.java
   39 | }
        "}" punctuation.section.block.end.java
@@ -738,7 +733,6 @@
        "(" punctuation.section.parens.begin.java
        "@" meta.annotation.java punctuation.definition.annotation.java
        "N" meta.annotation.java variable.annotation.java
-       " " meta.annotation.java
        "double" storage.type.primitive.java
        "r" variable.parameter.java
        ")" punctuation.section.parens.end.java
@@ -878,8 +872,7 @@
        "))" punctuation.section.parens.end.java
        "when" keyword.control.conditional.when.java
        "(" punctuation.section.parens.begin.java
-       "a" variable.parameter.java
-       "b" variable.parameter.java
+       ">" keyword.operator.comparison.java
        ")" punctuation.section.parens.end.java
        "->" storage.type.function.anonymous.java
        ";" punctuation.terminator.java
@@ -996,26 +989,26 @@
   51 | module com.example.mod { requires transitive java.base; exports com.example.api to other.mod; provides a.Spi with a.Impl; }
        "module" storage.type.java
        "com" entity.name.module.java
-       "." entity.name.module.java punctuation.accessor.dot.java
+       "." punctuation.accessor.dot.java
        "example" entity.name.module.java
-       "." entity.name.module.java punctuation.accessor.dot.java
+       "." punctuation.accessor.dot.java
        "mod" entity.name.module.java
        "{" punctuation.section.braces.begin.java
        "requires" keyword.other.module.requires.java
        "transitive" keyword.other.module.transitive.java
        "java" support.type.module.java
-       "." support.type.module.java punctuation.accessor.dot.java
+       "." punctuation.accessor.dot.java
        "base" support.type.module.java
        ";" punctuation.terminator.java
        "exports" keyword.other.module.exports.java
        "com" support.type.package.java
-       "." support.type.package.java punctuation.accessor.dot.java
+       "." punctuation.accessor.dot.java
        "example" support.type.package.java
-       "." support.type.package.java punctuation.accessor.dot.java
+       "." punctuation.accessor.dot.java
        "api" support.type.package.java
        "to" keyword.other.module.to.java
        "other" support.type.module.java
-       "." support.type.module.java punctuation.accessor.dot.java
+       "." punctuation.accessor.dot.java
        "mod" support.type.module.java
        ";" punctuation.terminator.java
        "provides" keyword.other.module.provides.java
@@ -1028,3 +1021,176 @@
        "Impl" support.class.java
        ";" punctuation.terminator.java
        "}" punctuation.section.braces.end.java
+  52 | class Own<T extends Outer.In<T>> { static byte[] RC4(int N) { return HttpRequest.GET(N, Direction.N); }
+       "class" storage.type.java
+       "Own" entity.name.class.java
+       "<" punctuation.definition.generic.begin.java
+       "T" variable.parameter.type.java
+       "extends" keyword.declaration.extends.java
+       "Outer" support.class.java
+       "." punctuation.accessor.dot.java
+       "In" support.class.java
+       "<" punctuation.definition.generic.begin.java
+       "T" support.class.java
+       ">>" punctuation.definition.generic.end.java
+       "{" punctuation.section.block.begin.java
+       "static" storage.modifier.java
+       "byte" storage.type.primitive.java
+       "[]" storage.modifier.array.java
+       "RC4" entity.name.function.java
+       "(" punctuation.section.parens.begin.java
+       "int" storage.type.primitive.java
+       "N" variable.parameter.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "return" keyword.control.flow.return.java
+       "HttpRequest" support.class.java
+       "." punctuation.accessor.dot.java
+       "GET" variable.function.java
+       "(" punctuation.section.parens.begin.java
+       "N" support.class.java
+       "," punctuation.separator.comma.java
+       "Direction" support.class.java
+       "." punctuation.accessor.dot.java
+       "N" constant.other.java
+       ")" punctuation.section.parens.end.java
+       ";" punctuation.terminator.java
+       "}" punctuation.section.block.end.java
+  53 |     Own
+       "Own" support.class.java
+  54 |         (DTO dto, java.util.UUID id) { boolean b = Position.y - Radius < Boundary.y; }
+       "(" punctuation.section.parens.begin.java
+       "DTO" support.class.java
+       "dto" variable.parameter.java
+       "," punctuation.separator.comma.java
+       "java" support.type.package.java
+       "." punctuation.accessor.dot.java
+       "util" support.type.package.java
+       "." punctuation.accessor.dot.java
+       "UUID" support.class.java
+       "id" variable.parameter.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "boolean" storage.type.primitive.java
+       "=" keyword.operator.assignment.java
+       "Position" support.class.java
+       "." punctuation.accessor.dot.java
+       "-" keyword.operator.arithmetic.java
+       "Radius" support.class.java
+       "<" keyword.operator.comparison.java
+       "Boundary" support.class.java
+       "." punctuation.accessor.dot.java
+       ";" punctuation.terminator.java
+       "}" punctuation.section.block.end.java
+  55 |     int[][] m = { { 1 }, new int[a[0]] }, last = switch (x) { default -> 1; }, more;
+       "int" storage.type.primitive.java
+       "[][]" storage.modifier.array.java
+       "m" variable.other.member.declaration.java
+       "=" keyword.operator.assignment.java
+       "{" punctuation.section.braces.begin.java
+       "{" punctuation.section.braces.begin.java
+       "1" constant.numeric.integer.decimal.java
+       "}" punctuation.section.braces.end.java
+       "," punctuation.separator.comma.java
+       "new" keyword.other.storage.new.java
+       "int" storage.type.primitive.java
+       "[" punctuation.section.brackets.begin.java
+       "0" constant.numeric.integer.decimal.java
+       "]" punctuation.section.brackets.end.java
+       "}" punctuation.section.braces.end.java
+       "," punctuation.separator.comma.java
+       "last" variable.other.member.declaration.java
+       "=" keyword.operator.assignment.java
+       "switch" keyword.control.conditional.switch.java
+       "(" punctuation.section.parens.begin.java
+       ")" punctuation.section.parens.end.java
+       "{" punctuation.section.block.begin.java
+       "default" keyword.control.conditional.default.java
+       "->" storage.type.function.anonymous.java
+       "1" constant.numeric.integer.decimal.java
+       ";" punctuation.terminator.java
+       "}" punctuation.section.block.end.java
+       "," punctuation.separator.comma.java
+       "more" variable.other.member.declaration.java
+       ";" punctuation.terminator.java
+  56 |     /** By <me@example.com>, a Class<T> <pre>{@code
+       "/**" comment.block.documentation.javadoc punctuation.definition.comment.begin.javadoc
+       " By <me@example.com>, a Class<T> " comment.block.documentation.javadoc text.html.javadoc
+       "<" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.begin.html
+       "pre" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.html
+       ">" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.end.html
+       "{" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.begin.javadoc
+       "@" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc punctuation.definition.keyword.javadoc
+       "code" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc
+  57 |      *  @Override List<A> a; }</pre> {@return the {@code x}} {@snippet : y } */
+       "     " comment.block.documentation.javadoc text.html.javadoc
+       "*" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.comment.javadoc
+       "  " comment.block.documentation.javadoc text.html.javadoc
+       "@Override List<A> a; " comment.block.documentation.javadoc text.html.javadoc markup.raw.javadoc
+       "}" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.end.javadoc
+       "</" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.begin.html
+       "pre" comment.block.documentation.javadoc text.html.javadoc entity.name.tag.html
+       ">" comment.block.documentation.javadoc text.html.javadoc punctuation.definition.tag.end.html
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "{" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.begin.javadoc
+       "@" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.javadoc punctuation.definition.keyword.javadoc
+       "return" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.javadoc
+       " the " comment.block.documentation.javadoc text.html.javadoc
+       "{" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.begin.javadoc
+       "@" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc punctuation.definition.keyword.javadoc
+       "code" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "x" comment.block.documentation.javadoc text.html.javadoc markup.raw.javadoc
+       "}}" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.end.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "{" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.begin.javadoc
+       "@" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc punctuation.definition.keyword.javadoc
+       "snippet" comment.block.documentation.javadoc text.html.javadoc keyword.other.documentation.code-or-literal.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       ": y " comment.block.documentation.javadoc text.html.javadoc markup.raw.javadoc
+       "}" comment.block.documentation.javadoc text.html.javadoc punctuation.section.inline-tag.end.javadoc
+       " " comment.block.documentation.javadoc text.html.javadoc
+       "*/" comment.block.documentation.javadoc punctuation.definition.comment.end.javadoc
+  58 |     @Select({"SELECT a", "FROM t"}) @Pattern(regexp = "a+") String s = db.prepareStatement(X + "LIMIT 1");
+       "@" meta.annotation.java punctuation.definition.annotation.java
+       "Select" meta.annotation.java variable.annotation.java
+       "(" meta.annotation.java punctuation.section.parens.begin.java
+       "{" meta.annotation.java punctuation.section.braces.begin.java
+       "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.begin.java
+       "SELECT" meta.annotation.java string.quoted.double.java keyword.other.DML.sql
+       " a" meta.annotation.java string.quoted.double.java
+       "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.end.java
+       "," meta.annotation.java punctuation.separator.comma.java
+       "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.begin.java
+       "FROM" meta.annotation.java string.quoted.double.java keyword.other.DML.sql
+       " t" meta.annotation.java string.quoted.double.java
+       "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.end.java
+       "}" meta.annotation.java punctuation.section.braces.end.java
+       ")" meta.annotation.java punctuation.section.parens.end.java
+       "@" meta.annotation.java punctuation.definition.annotation.java
+       "Pattern" meta.annotation.java variable.annotation.java
+       "(" meta.annotation.java punctuation.section.parens.begin.java
+       "regexp" meta.annotation.java variable.parameter.java
+       "=" meta.annotation.java keyword.operator.assignment.java
+       "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.begin.java
+       "a" meta.annotation.java string.quoted.double.java
+       "+" meta.annotation.java string.quoted.double.java keyword.operator.quantifier.regexp
+       "\"" meta.annotation.java string.quoted.double.java punctuation.definition.string.end.java
+       ")" meta.annotation.java punctuation.section.parens.end.java
+       "String" support.class.java
+       "s" variable.other.member.declaration.java
+       "=" keyword.operator.assignment.java
+       "." punctuation.accessor.dot.java
+       "prepareStatement" variable.function.java
+       "(" punctuation.section.parens.begin.java
+       "X" support.class.java
+       "+" keyword.operator.arithmetic.java
+       "\"" string.quoted.double.java punctuation.definition.string.begin.java
+       "LIMIT" string.quoted.double.java keyword.other.DML.sql
+       " " string.quoted.double.java
+       "1" string.quoted.double.java constant.numeric.sql
+       "\"" string.quoted.double.java punctuation.definition.string.end.java
+       ")" punctuation.section.parens.end.java
+       ";" punctuation.terminator.java
+  59 | }
+       "}" punctuation.section.block.end.java
