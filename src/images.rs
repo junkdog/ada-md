@@ -1091,7 +1091,8 @@ pub(crate) mod tests {
                 y as u16 / CELL.height * 255 / rows,
             );
             let half = u8::from(y as u16 % CELL.height < 3);
-            image::Rgb([row as u8, col as u8 * 40 + half * 20, seed.wrapping_mul(70)])
+            // in a byte for up to ten columns
+            image::Rgb([row as u8, col as u8 * 25 + half * 12, seed.wrapping_mul(70)])
         });
         Encoded(Arc::new(Image::Sixel {
             id: new_cover_id(),
