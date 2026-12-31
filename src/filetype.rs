@@ -218,7 +218,12 @@ impl FileType {
         if links::is_markdown(path) {
             return Some(FileType::Markdown);
         }
-        if links::is_image(path) {
+        // an SVG is text, which ada shows as it can't draw one; in a note it's an image all the same
+        let is_svg = || {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+        };
+        if links::is_image(path) && !is_svg() {
             return Some(FileType::Image);
         }
         // cargo's config, named so before `config.toml` (X-179): TOML, which only its path tells
@@ -340,12 +345,11 @@ impl FileType {
     }
 
     /// Whether following a link to a file of this type opens it in ada. Images open in the
-    /// full-screen view instead, and files of no known type in the system's opener.
+    /// full-screen view instead, and files of no known type, and SVGs, in the system's opener.
     pub fn opens_in_ada(path: &Path) -> bool {
-        matches!(
-            FileType::by_path(path),
-            Some(FileType::Markdown | FileType::Text { .. })
-        )
+        let by_path = FileType::by_path(path);
+        !links::is_image(path)
+            && matches!(by_path, Some(FileType::Markdown | FileType::Text { .. }))
     }
 
     /// The file `path`, holding `text`, as a document; markdown read in `dialect` (ADR-45).
@@ -799,6 +803,11 @@ mod tests {
         assert_eq!(by_path("-"), None);
         assert_eq!(by_path("notes/a.MD"), Some(FileType::Markdown));
         assert_eq!(by_path("pic.jpeg"), Some(FileType::Image));
+        // text opened by its name, but an image where a note links to it
+        for svg in ["pic.svg", "a/PIC.SVG"] {
+            assert_eq!(by_path(svg), lang("XML"));
+            assert!(!FileType::opens_in_ada(Path::new(svg)));
+        }
         assert_eq!(by_path("src/main.rs"), lang("Rust"));
         assert_eq!(by_path("Cargo.toml"), lang("TOML"));
         assert_eq!(by_path("Cargo.lock"), lang("TOML"));

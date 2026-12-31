@@ -1202,7 +1202,7 @@ pub fn load_doc_head(
     let mtime = mtime_of(&path);
     // a view asked for by `-l` is one of the file's bytes, an image's and a note's too
     let as_view = forced.is_some_and(|t| t.view_format().is_some());
-    // and an image's name says nothing where `-l` names a type: an SVG's text is XML
+    // and an image's name says nothing where `-l` names a type
     let is_named = |t: &FileType| as_view || forced.is_some() && *t == FileType::Image;
     let filetype = FileType::by_path(&path).filter(|t| !is_named(t));
     let of_text = !matches!(filetype, Some(FileType::Image | FileType::Markdown));
@@ -2039,13 +2039,21 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// ACT-037: `-l svg` reads an SVG's text, whose name alone says it's an image, which isn't read.
+    /// ACT-037: an SVG is read as its text, and so is a file named as any other image where `-l` names a type;
+    /// else that isn't read.
     #[test]
-    fn an_svg_named_a_type_is_text() {
-        let path = std::env::temp_dir().join(format!("ada-text-{}.svg", std::process::id()));
+    fn an_svg_is_text() {
         let svg = "<svg>\n<g/></svg>\n";
-        fs::write(&path, svg).unwrap();
-        for (forced, reads) in [(FileType::named("svg"), svg), (None, "")] {
+        let forced = FileType::named("svg");
+        for (ext, forced, reads) in [
+            ("svg", None, svg),
+            ("svg", forced, svg),
+            ("png", forced, svg),
+            ("png", None, ""),
+        ] {
+            let name = format!("ada-text-{}.{ext}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            fs::write(&path, svg).unwrap();
             let head = Some(Head {
                 lines: 9,
                 bytes: 99,
@@ -2058,8 +2066,8 @@ mod tests {
                 };
                 assert_eq!(&*text, reads);
             }
+            fs::remove_file(&path).unwrap();
         }
-        fs::remove_file(&path).unwrap();
     }
 
     /// ACT-028: text in UTF-16 with its mark is text, whole, in a preview and as an origin; without one it's
