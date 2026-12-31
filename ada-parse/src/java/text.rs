@@ -443,7 +443,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             && !b.get(e + 1).is_some_and(|&c| {
                 c == b'.'
                     || c == b'_'
-                    || c.is_ascii_alphabetic() && !matches!(c | 0x20, b'e' | b'f' | b'd')
+                    || c.is_ascii_alphabetic() && !matches!(c | 0x20, b'd'..=b'f')
             });
         let float = dot || matches!(b.get(e), Some(b'e' | b'E' | b'f' | b'F' | b'd' | b'D'));
         if float {
