@@ -150,7 +150,7 @@ one. `--code-wrap off` cuts long lines at the pane's edge.
 | `r` | read the file again |
 | `e` | edit in `$VISUAL` or `$EDITOR` at the current line |
 | `y` | copy the selection, the focused link, or the code block on screen |
-| `a` | label the JSON, values that are almost JSON (as Rust, Python, JavaScript and Java print them) and the encoded data (base64, hex, PEM, JWTs, percent-encoded text, strings with escaped line ends) on screen, and in a repository the commits' hashes; a label's letter opens its menu: view the JSON pretty-printed, the data decoded or the commit's diff, or copy it |
+| `a` | label the JSON, values that are almost JSON (as Rust, Python, JavaScript and Java print them), minified JavaScript and CSS, and the encoded data (base64, hex, PEM, JWTs, percent-encoded text, strings with escaped line ends) on screen, and in a repository the commits' hashes; a label's letter opens its menu: view the JSON pretty-printed, the data decoded or the commit's diff, or copy it |
 | `F2` `,` | the settings, changed in place |
 | `S` | save the settings in effect to the config file |
 | `M` | the mouse, or the terminal's own selection |
@@ -183,22 +183,26 @@ Python dict or dataclass, a JavaScript object, a Java record or map (`Bowl { siz
 `Bowl(size=3)`, `{size=3}`). Each key gets a line, and nothing else in the value changes. A list or a call without
 keys in it stays on its line when it's short.
 
-Encoded data does too:
+Minified JavaScript and CSS is shown with a statement or a declaration a line, indented, and nothing else in it changes. A
+file or a fenced block has one label for all of it, when lines of 200 bytes or more are at least half of it. In other code,
+select a long line and press `a`. From a pipe ada has to be told the language: `curl … | ada -l js`.
+
+Encoded data goes the same way as JSON:
 
 - **Base64** that holds text, JSON, ASN.1, CBOR or an image. One over several lines is found by selecting it.
 - **Hex** from 8 bytes on, in one word or apart (`30 82`, `30:82`, `0x30, 0x82`, `\x30\x82`).
 - **Images** in base64 or hex: a PNG, JPEG or GIF, in a `data:` URL too, shown full screen as [a linked one](#images) is.
   `BS` goes back to the text, and `Enter` opens your image viewer. With images off its bytes are shown.
 - **Compressed data** in base64 or hex: gzip and zlib, shown as what they hold, up to 64 MB of it, and the SAML
-  requests in URLs. A Helm release in a Kubernetes secret is base64 twice over: view it, and press `a` again.
+  requests in URLs. A Helm release in a Kubernetes secret, base64 twice over, shows in one step.
 - **PEM** blocks, in a program's or a JSON string too, and **JWTs**.
 - **Strings of several lines**, their ends escaped (`"…\n\tat …\n…"`): a stack trace, SQL or a script in a log, from
   three lines on.
 - **Percent-encoded text**, from two `%XX` on: a URL's path, its query, a form's fields or a value alone. A query
   shows a parameter a line. In a URL that is a link the label is for the data; `Enter` and a click still follow the link.
 
-What is inside one of the last two, inside JSON or almost JSON, has no label of its own: it has one in the view, and a
-click on it here opens its menu.
+What is inside one of the last two, inside JSON or almost JSON, or inside minified code, has no label of its own: it
+has one in the view, and a click on it here opens its menu.
 
 Text and JSON show decoded, a JWT as its header and payload, and a certificate (in a Kubernetes
 secret, PEM in base64) or other bytes as [`ada-hex`](#other-files) shows them, when it's installed.

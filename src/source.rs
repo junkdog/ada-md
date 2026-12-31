@@ -11,8 +11,10 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ada_parse::Lang;
+
 use crate::filetype::FileType;
-use crate::{encoded, git, hexview, json, object, stdin};
+use crate::{code, encoded, git, hexview, json, object, stdin};
 
 /// Stdin's name where a path stands for it: on the command line, in a recording, and for the
 /// code that takes a path.
@@ -63,6 +65,10 @@ pub enum Action {
     /// A value that is almost JSON, as Rust, Python, JavaScript and Java print theirs, written out the same way
     /// (ACT-036).
     Object,
+    /// Minified JavaScript broken into lines (ACT-038). Nothing in the text says what it is, so the action does.
+    Script,
+    /// CSS, the same way.
+    Style,
     /// The commit a hash names, as `git show` writes it (ACT-005).
     Show,
     /// The bytes that base64, hex or PEM writes, as `ada-hex` shows them (ACT-007); inflated, as text is, when
@@ -76,9 +82,11 @@ pub enum Action {
 }
 
 impl Action {
-    const ALL: [Action; 6] = [
+    const ALL: [Action; 8] = [
         Action::Json,
         Action::Object,
+        Action::Script,
+        Action::Style,
         Action::Show,
         Action::Bytes,
         Action::Text,
@@ -90,6 +98,8 @@ impl Action {
         match self {
             Action::Json => "json",
             Action::Object => "object",
+            Action::Script => "script",
+            Action::Style => "style",
             Action::Show => "show",
             Action::Bytes => "bytes",
             Action::Text => "text",
@@ -106,6 +116,8 @@ impl Action {
         match self {
             Action::Json => "JSON",
             Action::Object => "object",
+            Action::Script => "JavaScript",
+            Action::Style => "CSS",
             Action::Show => "commit",
             Action::Bytes => "bytes",
             Action::Text => "text",
@@ -113,12 +125,22 @@ impl Action {
         }
     }
 
+    /// Whether it breaks code into lines.
+    pub fn is_code(self) -> bool {
+        matches!(self, Action::Script | Action::Style)
+    }
+
     /// The type of the documents it makes; none where their text says it ([`Action::type_of`]).
     pub fn filetype(self) -> Option<FileType> {
+        let code = |lang: Lang| {
+            Some(FileType::Text {
+                lang: Some(lang.label()),
+            })
+        };
         match self {
-            Action::Json | Action::Token => Some(FileType::Text {
-                lang: Some(ada_parse::Lang::Json.label()),
-            }),
+            Action::Json | Action::Token => code(Lang::Json),
+            Action::Script => code(Lang::JavaScript),
+            Action::Style => code(Lang::Css),
             Action::Show => Some(FileType::DIFF),
             Action::Bytes => Some(FileType::VIEW),
             Action::Object | Action::Text => None,
@@ -146,6 +168,8 @@ impl Action {
         match self {
             Action::Json => json::pretty(span).map_err(unwritten),
             Action::Object => object::pretty(span).map_err(unwritten),
+            Action::Script => code::pretty(Lang::JavaScript, span).map_err(unwritten),
+            Action::Style => code::pretty(Lang::Css, span).map_err(unwritten),
             Action::Show => git::show(file, span),
             Action::Bytes => {
                 let decoded = decoded()?;

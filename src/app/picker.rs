@@ -1,11 +1,12 @@
 //! The picker (ACT-002): `a` labels the JSON, what is almost JSON (ACT-036) and the encoded data (ACT-007) on
 //! screen, text written with escapes too (ACT-033, ACT-035), and in a repository the commits' hashes (ACT-005); a
 //! label opens the menu of what can be done with it, and a click off the links opens the menu for what is under it.
-//! With text selected, `a` opens the menu for what is in the selection.
+//! With text selected, `a` opens the menu for what is in the selection. Minified JavaScript and CSS (ACT-038), a
+//! file or a fence of it, has one label for all of it.
 //!
 //! All are looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
 //! over many of them or runs out of sight sideways is found whole; a block of PEM, a unit a line, in
-//! the document's text. What is picked is a span of that text as it is held ([`Source::Derived`],
+//! the document's text; and code by its block. What is picked is a span of that text as it is held ([`Source::Derived`],
 //! ADR-53): one that shows otherwise than it is written there (a table cell's `\|`, a paragraph's
 //! value broken over two lines, unless it's PEM) isn't offered.
 
@@ -15,12 +16,17 @@ use std::iter::from_fn;
 use std::ops::Range;
 use std::sync::Arc;
 
+use ada_parse::Lang;
+
 use super::{Cmd, Document, State};
-use crate::doc::{BlockKind, LineRange, UnitId};
+use crate::code;
+use crate::doc::{BlockKind, CodeBlock, CodeId, LineRange, UnitId};
 use crate::encoded::{self, Form, Holds, Room};
 use crate::filetype::FileType;
 use crate::git;
+use crate::highlight::{Syntax, find_syntax};
 use crate::json::{self, Found};
+use crate::layout::RowKind;
 use crate::object;
 use crate::select::{self, Selection, cut_copy};
 use crate::source::{Action, Derived, MAX_STEPS, Source, Span};
@@ -54,8 +60,8 @@ pub struct Target {
     /// Its document, and its place in the text of it.
     from: Source,
     span: Span,
-    /// The search unit it's in and its bytes there; none for a block of PEM over several, nor for
-    /// what was found in a selection.
+    /// The search unit it's in and its bytes there; none for a block of PEM over several and for code, nor
+    /// for what was found in a selection.
     unit: Option<(UnitId, Range<u32>)>,
     is: Is,
 }
@@ -73,7 +79,9 @@ impl Is {
         for what in std::iter::once(&mut self.what).chain(&mut self.or) {
             let range = match what {
                 What::Json(found) => &mut found.range,
-                What::Object(range) | What::Commit { range, .. } => range,
+                What::Object(range) | What::Commit { range, .. } | What::Code { range, .. } => {
+                    range
+                }
                 What::Encoded(found) => &mut found.range,
             };
             *range = range.start + by..range.end + by;
@@ -99,13 +107,18 @@ enum What {
         hash: String,
     },
     Encoded(encoded::Found),
+    /// Minified code: JavaScript, or CSS. Where in its block's text.
+    Code {
+        lang: Lang,
+        range: Range<usize>,
+    },
 }
 
 impl What {
     fn range(&self) -> &Range<usize> {
         match self {
             What::Json(found) => &found.range,
-            What::Object(range) | What::Commit { range, .. } => range,
+            What::Object(range) | What::Commit { range, .. } | What::Code { range, .. } => range,
             What::Encoded(found) => &found.range,
         }
     }
@@ -121,6 +134,7 @@ impl What {
                 format!("{what} · {}", size(found.range.len()))
             }
             What::Object(range) => format!("object · {}", size(range.len())),
+            What::Code { range, .. } => format!("{} · {}", self.name(), size(range.len())),
             What::Commit { hash, .. } => format!("commit {}", git::short(hash)),
             What::Encoded(found) if found.form == Form::String => {
                 format!("text in a string · {}", size(found.len))
@@ -154,6 +168,10 @@ impl What {
             }
             What::Json(_) => &[Act::View, Act::Copy, Act::CopyPretty, Act::CopyMinified],
             What::Object(_) => &[Act::ViewObject, Act::Copy, Act::CopyPretty],
+            What::Code {
+                lang: Lang::Css, ..
+            } => &[Act::ViewStyle, Act::Copy, Act::CopyPretty],
+            What::Code { .. } => &[Act::ViewScript, Act::Copy, Act::CopyPretty],
             What::Commit { .. } => &[Act::Show, Act::CopyHash],
             What::Encoded(found) => match (found.form, found.holds) {
                 (Form::Jwt, _) => &[Act::ViewToken, Act::CopyToken, Act::Copy],
@@ -190,7 +208,7 @@ impl What {
     /// What the bytes that it writes are called.
     fn holds(&self) -> &'static str {
         match self {
-            What::Json(_) | What::Object(_) | What::Commit { .. } => "",
+            What::Json(_) | What::Object(_) | What::Commit { .. } | What::Code { .. } => "",
             What::Encoded(found) => found.holds.name(),
         }
     }
@@ -200,6 +218,10 @@ impl What {
         match self {
             What::Json(_) => "JSON",
             What::Object(_) => "object",
+            What::Code {
+                lang: Lang::Css, ..
+            } => "CSS",
+            What::Code { .. } => "JavaScript",
             What::Commit { .. } => "hash",
             What::Encoded(found) => found.form.name(),
         }
@@ -293,6 +315,8 @@ pub struct Choice {
 enum Act {
     View,
     ViewObject,
+    ViewScript,
+    ViewStyle,
     Copy,
     CopyPretty,
     CopyMinified,
@@ -314,6 +338,8 @@ impl Act {
         match self {
             Act::View => Some(Action::Json),
             Act::ViewObject => Some(Action::Object),
+            Act::ViewScript => Some(Action::Script),
+            Act::ViewStyle => Some(Action::Style),
             Act::Show => Some(Action::Show),
             Act::ViewAsn1 | Act::ViewCbor | Act::ViewBytes => Some(Action::Bytes),
             Act::ViewText => Some(Action::Text),
@@ -332,7 +358,7 @@ impl Act {
 impl Choice {
     pub fn label(self) -> &'static str {
         match self.act {
-            Act::View | Act::ViewObject => "view pretty-printed",
+            Act::View | Act::ViewObject | Act::ViewScript | Act::ViewStyle => "view pretty-printed",
             Act::Copy => "copy as written",
             Act::CopyPretty => "copy pretty-printed",
             Act::CopyMinified => "copy minified",
@@ -600,6 +626,69 @@ fn pem_blocks(doc: &Document, starts: &Starts) -> Vec<PemBlock> {
         .collect()
 }
 
+/// The code block that segment `i` of `view` shows a line of, and its language, if that is one that is broken into
+/// lines (ACT-038). None of a view's own, which is.
+fn code_at<'a>(doc: &'a Document, view: &select::View, i: usize) -> Option<(&'a CodeBlock, Lang)> {
+    let RowKind::Code { block, .. } = view.layout.get_row(view.layout.seg_row(i))?.kind else {
+        return None;
+    };
+    code_of(doc, block)
+}
+
+fn code_of(doc: &Document, block: CodeId) -> Option<(&CodeBlock, Lang)> {
+    if doc.is_view() || doc.source.derived().is_some_and(|d| d.action.is_code()) {
+        return None;
+    }
+    let code = doc.doc.code_blocks().into_iter().nth(block as usize)?;
+    match find_syntax(code.lang.as_deref()?)? {
+        Syntax::Own(lang) => code::is_broken(lang).then_some((code, lang)),
+        Syntax::Named(_) => None,
+    }
+}
+
+/// Minified code with some of its lines on screen, each a unit.
+struct Dense {
+    units: Range<UnitId>,
+    target: Target,
+}
+
+/// Those of `doc` that `seen`, the segments of `view` on screen, have some of. One whose lines are written with
+/// something before them, a quote's or a list's, is none, but for one of a single line.
+fn dense_code(doc: &Document, view: &select::View, seen: &[(usize, Range<u32>)]) -> Vec<Dense> {
+    let mut blocks: Vec<CodeId> = Vec::new();
+    for &(i, _) in seen {
+        if let Some(RowKind::Code { block, .. }) =
+            (view.layout.get_row(view.layout.seg_row(i))).map(|row| row.kind)
+            && !blocks.contains(&block)
+        {
+            blocks.push(block);
+        }
+    }
+    let dense = blocks.into_iter().filter_map(|block| {
+        let (code, lang) = code_of(doc, block)?;
+        let text: &str = &code.text;
+        if !code::is_dense(lang, text) {
+            return None;
+        }
+        let lines = code.lines().count() as u32;
+        let (span, len) = match code.whole_file {
+            true => (Span::Whole, text.len()),
+            false => {
+                let lines = LineRange::new(code.first_line, code.first_line + lines - 1);
+                let starts = Starts::of(doc, lines)?;
+                let text = text.strip_suffix('\n').unwrap_or(text);
+                (Written::of(&starts, lines)?.find(text, 0)?.0, text.len())
+            }
+        };
+        let range = 0..len;
+        Some(Dense {
+            units: code.first_unit..code.first_unit + lines,
+            target: Target::new(doc, span, What::Code { lang, range }.into()),
+        })
+    });
+    dense.collect()
+}
+
 /// The target of the one of `blocks` that `is`, found as `text`, if it's PEM.
 fn pem_in(blocks: &[PemBlock], is: &Is, text: &str) -> Option<Target> {
     let is_pem = matches!(&is.what, What::Encoded(found) if found.form == Form::Pem);
@@ -660,7 +749,12 @@ impl Target {
         if let Some((unit, range)) = &self.unit {
             return Some(view.between((*unit, range.start), (*unit, range.end), row));
         }
-        // a block of PEM, a unit a line: from its first to its last, but for what is beside it there
+        let is_code = matches!(self.is.what, What::Code { .. });
+        // a whole file's is nothing to find again
+        if is_code && self.span == Span::Whole {
+            return None;
+        }
+        // code or a block of PEM, a unit a line: from its first to its last, but for what is beside a PEM's there
         let unit_of = |line: u32| {
             let row = view.layout.row_for_line(line)?;
             let seg = view.layout.row_segs(row..row + 1).next()?;
@@ -671,6 +765,9 @@ impl Target {
         let newlines = memchr::memchr_iter(b'\n', self.span.read(text)?.as_bytes()).count();
         let (from, begin) = unit_of(first)?;
         let (to, end) = unit_of(first + newlines as u32)?;
+        if is_code {
+            return Some(view.between((from, 0), (to, end.len() as u32), row));
+        }
         let start = begin.find("-----BEGIN ")? as u32;
         let end = end.rfind("-----")? as u32 + 5;
         Some(view.between((from, start), (to, end), row))
@@ -784,8 +881,10 @@ fn seen_in(
         Some(starts) if !doc.is_view() => pem_blocks(doc, starts),
         _ => Vec::new(),
     };
+    let codes = dense_code(doc, view, seen);
     // where each is among the targets, once one of its lines has come
     let mut placed = vec![None; blocks.len()];
+    let mut placed_code = vec![None; codes.len()];
     for (unit, segs) in units {
         let text = view.map.unit_text(unit);
         let lines = lines_of(&segs);
@@ -797,6 +896,20 @@ fn seen_in(
                 })
                 .collect()
         };
+        if let Some(c) = codes.iter().position(|c| c.units.contains(&unit)) {
+            let shows = cells(&(0..text.len()));
+            if !shows.is_empty() {
+                let at = *placed_code[c].get_or_insert(targets.len());
+                if at == targets.len() {
+                    targets.push(codes[c].target.clone());
+                }
+                targets[at].cells.extend(shows);
+            }
+            // what is in it has labels in its view
+            if at.is_none() {
+                continue;
+            }
+        }
         // a note shown in this one has lines of its own, which say something else
         let line_of = |(i, b): (usize, &PemBlock)| Some((i, b.line_in(text, lines)?));
         let of_block = blocks.iter().enumerate().find_map(line_of);
@@ -900,7 +1013,7 @@ fn seen_in(
         }
     }
     if let Some((r, c)) = at {
-        // a block of PEM is there by any of its lines
+        // a block of PEM, or code, is there by any of its lines
         targets.retain(|t| t.is_at(r, c));
         targets.sort_by_key(|t| t.is.what.range().len());
     }
@@ -975,8 +1088,8 @@ impl State {
     }
 
     /// The JSON or almost in the selection, the longest where there is more, or else the longest encoded data,
-    /// or else the first hash, on the cells the selection shows on. All of it, or all but a line around it, may
-    /// be encoded data over several lines, which nothing else tells.
+    /// or else the first hash, on the cells the selection shows on; but minified code before any of those in it.
+    /// All of it, or all but a line around it, may be encoded data over several lines, which nothing else tells.
     fn target_selected(&self) -> Option<Target> {
         let (doc, sel) = (self.doc.as_ref()?, self.selection.as_ref()?);
         let view = doc.built_select_view(self.code_x)?;
@@ -993,8 +1106,20 @@ impl State {
         {
             found.push(What::Encoded(body).into());
         }
+        // minified code, whatever is in it, unless that is all there is
+        if let Some((block, lang)) = code_at(doc, &view, first)
+            && code_at(doc, &view, last).is_some_and(|(code, _)| code.id == block.id)
+            && code::is_dense(lang, &text)
+        {
+            let start = text.len() - text.trim_start().len();
+            let range = start..text.trim_end().len();
+            if found.iter().all(|is| *is.what.range() != range) {
+                found = vec![What::Code { lang, range }.into()];
+            }
+        }
         // a hash's length says nothing: the first of them
         let rank = |is: &Is| match &is.what {
+            What::Code { range, .. } => (3, range.len()),
             What::Json(_) | What::Object(_) => (2, is.what.range().len()),
             What::Encoded(found) => (1, found.range.len()),
             What::Commit { .. } => (0, 0),
@@ -1245,6 +1370,7 @@ impl State {
             let pretty = || match target.is.what {
                 What::Encoded(_) => decoded()?.pretty(),
                 What::Object(_) => object::pretty(&span),
+                What::Code { lang, .. } => code::pretty(lang, &span),
                 _ => json::pretty(&span),
             };
             // as it is: its JSON has an action of its own
@@ -1256,10 +1382,10 @@ impl State {
             let (text, what) = match act {
                 Act::CopyPretty => {
                     let what = match target.is.what {
-                        What::Object(_) => "the object pretty-printed",
-                        _ => "the JSON pretty-printed",
+                        What::Object(_) | What::Code { .. } => name,
+                        _ => "JSON",
                     };
-                    (pretty(), what.to_owned())
+                    (pretty(), format!("the {what} pretty-printed"))
                 }
                 Act::CopyMinified => (json::minified(&span), "the JSON minified".to_owned()),
                 Act::CopyText => (text(), format!("the {name} decoded")),
@@ -2675,6 +2801,126 @@ mod tests {
         update(state, Msg::Drag { col, row });
         update(state, Msg::Release);
         update(state, Msg::PickOpen);
+    }
+
+    /// Minified: over 200 bytes on a line, with an object of 67 bytes in it, and one of 41 in that.
+    const DENSE: &str = "function feed(e){for(var t=0;t<e.length;t++){e[t].fill();log(e[t])}return e}\
+        const cats={ada:{bowl:\"steel\",portion:40,lid:!1,of:\"tin\"},neko:{bowl:\"glass\"}};\
+        function nap(e){return e.at(\"sofa\")}feed(cats);nap(cats.ada);nap(cats.neko);";
+
+    /// ACT-038: a file of minified code has one label, and a view with a statement a line, which has none for all
+    /// of it but for what is in it.
+    #[test]
+    fn minified_code_is_viewed_and_copied() {
+        let text = format!("/*! MIT */\n{DENSE}\n//# sourceMappingURL=a.js.map\n");
+        let mut state = loaded("js/app.min.js", &text, 80, 24);
+        assert_eq!(labeled(&mut state), [&*text]);
+        assert_eq!(titles(&state), [format!("JavaScript · {} B", text.len())]);
+        // the label is on its first character
+        assert!(frame(&state)[0].contains("a*! MIT"), "{:#?}", frame(&state));
+        view(&mut state, "a");
+        let (pretty, name) = shown(&state);
+        assert_eq!(name, "JavaScript · app.min.js");
+        assert!(
+            pretty.starts_with("/*! MIT */\nfunction feed(e){\n  for(var t=0;t<e.length;t++){\n"),
+            "{pretty}"
+        );
+        let doc = state.doc.as_ref().unwrap();
+        assert_eq!(doc.filetype, FileType::of("a.js".as_ref(), ""));
+        assert_eq!(titles_labeled(&mut state), ["object · 41 B"]);
+
+        // nothing of the file is selected on the way back, which would be all of it
+        update(&mut state, Msg::PickClose);
+        update(&mut state, Msg::Back);
+        assert_eq!(selected(&state), None);
+
+        update(&mut state, doc_loaded("js/app.min.js", &text));
+        labeled(&mut state);
+        typed(&mut state, "a");
+        let cmds = act(&mut state, "copy pretty-printed");
+        assert!(
+            copied(&cmds)
+                .unwrap()
+                .starts_with("/*! MIT */\nfunction feed(e){\n")
+        );
+        let status = state.status.as_deref().unwrap();
+        assert!(
+            status.starts_with("copied the JavaScript pretty-printed, "),
+            "{status}"
+        );
+
+        // an object in it, by a click
+        update(&mut state, Msg::PickClose);
+        let at = cell(&state, "neko:");
+        click(&mut state, at);
+        let code = format!("JavaScript · {} B", text.len());
+        assert_eq!(titles(&state), ["object · 67 B", &*code]);
+    }
+
+    fn titles_labeled(state: &mut State) -> Vec<String> {
+        labeled(state);
+        titles(state)
+    }
+
+    /// ACT-038: a string too long to break leaves a view that is as dense as what it's from.
+    #[test]
+    fn a_view_of_code_is_not_offered_again() {
+        let data = format!("{DENSE}x=\"{}\"", "{;}, ".repeat(100));
+        let mut state = loaded("app.min.js", &data, 80, 60);
+        view(&mut state, "a");
+        assert!(code::is_dense(Lang::JavaScript, shown(&state).0));
+        assert_eq!(titles_labeled(&mut state), ["object · 41 B"]);
+    }
+
+    /// ACT-038: a fence of it is a target among the others of its note, and is selected back from its view.
+    #[test]
+    fn minified_code_in_a_note() {
+        let css = "a{color:red;top:0}b>c{margin:0 auto;padding:1px}".repeat(5);
+        let note = format!(
+            "got {{\"id\":7,\"at\":[1,2]}}\n\n```css\n{css}\n```\n\n- item\n\n  ```js\n  {DENSE}\n  ```\n\n\
+             > ```js\n> {DENSE}\n> {DENSE}\n> ```\n\n```js\nlet a = 1;\n```\n\n```text\n{DENSE}\n```\n"
+        );
+        let mut state = loaded("n.md", &note, 100, 60);
+        // the quoted one has a `> ` in it, and the last is in no language: what is in them has labels
+        let found = labeled(&mut state);
+        assert_eq!(found[..3], ["{\"id\":7,\"at\":[1,2]}", &css, DENSE]);
+        assert!(
+            found[3..].iter().all(|t| t.starts_with("{ada:")),
+            "{found:?}"
+        );
+        assert_eq!(titles(&state)[1], format!("CSS · {} B", css.len()));
+        view(&mut state, "s");
+        assert_eq!(shown(&state).1, "CSS · n.md:4");
+        assert!(
+            shown(&state)
+                .0
+                .starts_with("a{\n  color:red;\n  top:0\n}\n")
+        );
+        update(&mut state, Msg::Back);
+        assert_eq!(selected(&state).as_deref(), Some(&*css));
+    }
+
+    /// ACT-038: in a file that isn't minified a long line has the labels of what is in it, and is code selected.
+    #[test]
+    fn a_line_of_minified_code_is_selected() {
+        let above = "let count = 1;\n".repeat(20);
+        let text = format!("{above}{DENSE}\nstop();\n");
+        let mut state = loaded("app.js", &text, 100, 40);
+        assert_eq!(titles_labeled(&mut state), ["object · 67 B"]);
+        update(&mut state, Msg::PickClose);
+        select(&mut state, "function feed", "nap(cats.neko);");
+        assert_eq!(titles(&state), [format!("JavaScript · {} B", DENSE.len())]);
+        let cmds = act(&mut state, "view");
+        load(&mut state, &cmds);
+        assert_eq!(shown(&state).1, "JavaScript · app.js:21");
+
+        // an object alone is one, and in a log nothing says what the line is
+        let mut state = loaded("app.js", &text, 100, 40);
+        select(&mut state, "{ada:", "}};");
+        assert_eq!(titles(&state), ["object · 67 B"]);
+        let mut state = loaded("app.log", DENSE, 100, 40);
+        select(&mut state, "function feed", "nap(cats.neko);");
+        assert_eq!(titles(&state), ["object · 67 B"]);
     }
 
     /// ACT-015: a block of PEM is one target in a colored pipe, in a note without a fence, and in a program's

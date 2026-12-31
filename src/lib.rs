@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod cli;
+pub mod code;
 pub mod completions;
 pub mod config;
 pub mod crew;

@@ -64,6 +64,22 @@ An object of JavaScript's, minified.
 const feeder = {bowl:"steel",portions:[40,40,25],owner:{name:"Adrian",away:!1},onEmpty:()=>meow(3)};
 ```
 
+## Minified JavaScript and CSS
+
+Shown with a statement a line, in a file or a fence that says which of the two it is. Only line breaks and indents are added. All of it is one value: what is inside has labels in the view.
+
+**Menu:** `JavaScript · 245 B`
+
+```js
+function feed(t,e){for(var n=0;n<t.length;n++){if(t[n].full)continue;t[n].fill(e);log(`fed ${t[n].name}; ${e} g`)}return t}var bowls=[{name:"Ada",full:!1},{name:"Neko",full:!0}],portion=40;feed(bowls,portion);setTimeout(()=>feed(bowls,25),36e5);
+```
+
+**Menu:** `CSS · 216 B`
+
+```css
+.bowl,.dish{color:#3c3836;background:url(steel.png);border-radius:50%}.bowl:hover{transform:rotate(3deg);transition:transform .2s,color .1s}@media (max-width:600px){.bowl{width:100%;margin:0 auto}.dish{display:none}}
+```
+
 ## Strings of several lines
 
 A stack trace, SQL or a script in a log, its line ends escaped: shown as the lines it holds. Two lines or fewer are left as they are.

@@ -28,6 +28,7 @@
 //!   - an input that is a whole image, in base64 and in hex, is found whole, and is the image (ACT-040)
 //!   - the values that are almost JSON in a text are in order, apart and none of them JSON, and are written out
 //!     with other blanks alone; one without what a line's end may cut is written the same again (ACT-036)
+//!   - a text read as JavaScript and as CSS is broken into lines with other blanks alone, in bounds (ACT-038)
 //!   - with their format named, bytes written as hex or base64 show as they do themselves, cut ones too
 //!   - a text ada hands to `ada-hex` for what is written in it (`hexview::takes_text`) is one it may have
 //!     been from its start, and shows as items, not as the hex of a text; so does one that starts with PEM of DER,
@@ -47,6 +48,7 @@
 use std::path::Path;
 use std::sync::Once;
 
+use ada::code;
 use ada::encoded::{self, Form, Found, Holds, Packed, Room};
 use ada::filetype::FileType;
 use ada::hexview;
@@ -62,6 +64,7 @@ use ada::theme::Theme;
 use ada_hex::ansi::Ansi;
 use ada_hex::view::{self, To, Writer};
 use ada_hex::{As, show};
+use ada_parse::Lang;
 use ada_tlv::{Format, Item, MAX_DEPTH, base64, hex, pem, utf16};
 use libfuzzer_sys::fuzz_target;
 
@@ -746,6 +749,24 @@ fn objects(text: &str) {
     }
 }
 
+/// `text` as minified code (ACT-038), which it seldom is: it is written out all the same, its letters as they were,
+/// and so is what comes out.
+fn broken(text: &str) {
+    let letters = |text: &str| -> String { text.split_ascii_whitespace().collect() };
+    for lang in [Lang::JavaScript, Lang::Css] {
+        let _ = code::is_dense(lang, text);
+        // brackets nested thousands deep take more than there may be
+        let Ok(pretty) = code::pretty(lang, text) else {
+            assert!(text.len() > 4096, "{text:?}");
+            continue;
+        };
+        assert_eq!(letters(&pretty), letters(text), "{lang:?}");
+        if let Ok(again) = code::pretty(lang, &pretty) {
+            assert_eq!(letters(&again), letters(text), "{lang:?}, again");
+        }
+    }
+}
+
 /// `bytes` compressed, in base64, once and twice over, and in hex, are found in a line as what they are compressed
 /// as, and are themselves inflated (ACT-034).
 fn compressed(bytes: &[u8]) {
@@ -921,6 +942,7 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(text) = std::str::from_utf8(data) {
             encoded_in(text);
             objects(text);
+            broken(text);
             document(text, syntax);
             let claimed = format!("{}{text}", view::MAGIC);
             document(&claimed, syntax);

@@ -1189,12 +1189,13 @@ fn reach() -> bool {
 
 /// How far a session got: the images it asked the probe and the decoder for, the ones that
 /// arrived decoded, and the kitty placeholders [`shows`] checked; the encoded bytes picked to be
-/// viewed (ACT-007) and the values that are almost JSON (ACT-036), the images unpacked to be shown and those that were (ACT-040), and the messages after which
-/// an item's bytes were tinted (ACT-006).
+/// viewed (ACT-007), the values that are almost JSON (ACT-036) and the minified code (ACT-038), the images unpacked to
+/// be shown and those that were (ACT-040), and the messages after which an item's bytes were tinted (ACT-006).
 #[derive(Default)]
 struct Reach {
     picked: u32,
     objects: u32,
+    code: u32,
     unpacked: u32,
     viewed: u32,
     tinted: u32,
@@ -1236,6 +1237,7 @@ impl Drop for Session<'_> {
                 placed,
                 picked,
                 objects,
+                code,
                 unpacked,
                 viewed,
                 tinted,
@@ -1243,7 +1245,7 @@ impl Drop for Session<'_> {
             let proto = self.proto.map_or("none", Proto::name);
             eprintln!(
                 "reach {proto} probes={probes} decodes={decodes} ready={ready} placed={placed} \
-                 picked={picked} objects={objects} unpacked={unpacked} viewed={viewed} tinted={tinted}"
+                 picked={picked} objects={objects} code={code} unpacked={unpacked} viewed={viewed} tinted={tinted}"
             );
         }
     }
@@ -1299,6 +1301,7 @@ impl Session<'_> {
             let is = |action| source.derived().is_some_and(|d| d.action == action);
             let bytes = is(Action::Bytes);
             self.reach.objects += u32::from(is(Action::Object));
+            self.reach.code += u32::from(is(Action::Script) || is(Action::Style));
             assert!(
                 !bytes || prepare.origin.is_none() || encoded_view(cmd).is_some(),
                 "picked: {source:?}"
