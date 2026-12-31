@@ -628,6 +628,7 @@ fn perl() {
         "LINE: while (my $line = <$fh>) { next LINE if $line =~ m#^\\##; last }\n",
         "open(my $fh, '<', $file) or die \"Can't open $file: $!\";\n",
         "print STDERR -e $file ? 'yes' : 'no', \"\\n\" if defined &main::foo;\n",
+        "require q(./it's.pl); require shift; require Foo::Bar;\n",
         "format STDOUT =\n",
         "@<<<<<<< @>>>>>\n",
         "$name,   $value\n",
@@ -2056,6 +2057,9 @@ fn python() {
         "        case _:\n",
         "            pass\n",
         "    match = re.match(r\"(?P<n>\\w+)=(?P=n)\", s) or re.compile(\"\\\\d+\")\n",
+        "    verbose = re.compile(r\"\"\"\n",
+        "        \\d+  # digits\n",
+        "        x    # it's\"\"\", re.X)\n",
         "    path, tex = r\"C:\\Users\\x\", r\"$\\mathrm{d}x$\"\n",
         "    cur.execute(\"select a from t where b = %(b)s\", {\"b\": 1})\n",
         "    methods = (\"DELETE\", \"GET\")\n",
@@ -3604,6 +3608,8 @@ fn cmake() {
         ">)\n",
         "Set_Property(X ${a_${b}} ${A # e\n",
         "})\n",
+        // X-236: an argument's end, its escapes and comments before what a `${` or `$<` leaves open
+        "set(a \"$<A:${b}\" \"$<A:\\\"b#c\\\">\" $<A:(b)> $<A:${c})\n",
         // X-119: a command as CMake parses one, `@ONLY` and `debug` keywords, a template's
         // placeholder; X-110: a generic command's bracket argument
         "configure_file(a.in a @ONLY)\n",

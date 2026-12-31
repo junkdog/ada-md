@@ -593,10 +593,15 @@ impl<K: Sink> Scan<'_, '_, K> {
                 }
             }
             if triple && comment_at(b, q) && self.ctx & regex::VERBATIM == 0 {
-                // a verbose pattern's comment to the line's end
+                // a verbose pattern's comment, to the string's end on the line or the line's
+                let e = string_end(b, q, sk);
                 self.put(at, q, sk_leaf(t, S_TEXT));
                 self.put(q, q + 1, sk_leaf(t, S_RE_COMMENT_MARK));
-                self.put(q + 1, n, sk_leaf(t, S_RE_COMMENT));
+                self.put(q + 1, e, sk_leaf(t, S_RE_COMMENT));
+                if e < n {
+                    self.ctx = 0;
+                    return self.close(e, e, 3);
+                }
                 self.instr = true;
                 return n;
             }

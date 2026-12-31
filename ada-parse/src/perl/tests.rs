@@ -369,6 +369,43 @@ fn declarations() {
     has(&l, "Pkg", "entity.name.namespace.perl");
 }
 
+/// `require` takes one of Perl's own words as an expression (X-236): a quote-like construct, a
+/// function's call; a module's name with one in it, and `use`'s, stay names.
+#[test]
+fn require_takes_an_expression() {
+    const AFTER: &str = "my $x = foo(\"a\", 12); # it's";
+    let alone = of(&[AFTER]);
+    for form in [
+        "require q(./it's.pl);",
+        "require qq{$x/it's.pl}; f();",
+        "BEGIN { require 'a.pl'; require q(b's); }",
+        "require\n  q(it's);",
+        "require  # it's\n  q(it's);",
+        "require # it's\n  Foo;",
+    ] {
+        let mut lines: Vec<&str> = form.split('\n').collect();
+        lines.push(AFTER);
+        let got = of(&lines);
+        assert!(got.ends_with(&alone), "{form}: {got:#?}");
+    }
+    const NS: &str = "meta.preprocessor.use.perl entity.name.namespace.perl";
+    let l = ["require q(a.pl); require shift; require __FILE__; require do { $f };"];
+    has(&l, "q", "support.function.perl");
+    has(&l, "a.pl", UNQ);
+    has(&l, "shift", "support.function.perl");
+    has(&l, "__FILE__", "constant.language.perl");
+    lacks(&l, "do", NS);
+    let l = [
+        "require q::Foo; require ref::Bar; require overload;",
+        "use sort 'stable'; use open ':utf8'; no q;",
+    ];
+    for name in ["q", "Foo", "ref", "overload", "sort", "open"] {
+        has(&l, name, NS);
+    }
+    has(&["package y;"], "y", "entity.name.namespace.perl");
+    has(&["package s {"], "s", "entity.name.namespace.perl");
+}
+
 /// Keywords, calls, constants, labels, a block's or a hash's `{`, word operators.
 #[test]
 fn statements() {

@@ -2561,7 +2561,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
             W_USE | W_REQUIRE => {
                 self.prev = P_PKG;
-                self.module(e, NS_PP)
+                self.module_or_term(e, NS_PP, action == W_REQUIRE)
             }
             W_LABEL => {
                 self.prev = P_LABEL;
@@ -2767,8 +2767,35 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// A module's name after `package`, `use`, `no` or `require` from `p`, its words written as
     /// `kind` (`Foo::Bar`), and a version after it (`package Foo 1.02;`); or a version alone
     /// (`use v5.36;`, `use 5.010_001;`); or nothing (`require $file`).
-    #[inline(never)]
+    #[inline(always)]
     fn module(&mut self, p: usize, kind: u16) -> usize {
+        self.module_or_term(p, kind, false)
+    }
+
+    /// Whether the name `b[q..e]` after `require` is one of Perl's own words, which `require` takes
+    /// as an expression, not a module's name (`require q(./test.pl)`, `require shift`): a word of
+    /// Perl's with no `::` after it. Without `own`, after `use` or on a later line than its
+    /// `require`, a quote-like one before a delimiter alone: `use sort` and `use open` are modules.
+    #[inline(always)]
+    fn is_term(&self, q: usize, e: usize, own: bool) -> bool {
+        let b = self.b;
+        let w = WORDS.value(&b[q..e], &INFO);
+        match w & W_ACTION {
+            W_QUOTE => {
+                let c = b.get(skip_blanks(b, e)).copied().unwrap_or(b';');
+                !is_name_byte(c) && !matches!(c, b';' | b':' | b'}' | b')')
+            }
+            W_FN | W_DO | W_LIST => own && !b[e..].starts_with(b"::"),
+            // `__FILE__`
+            0 => own && w & W_VALUE != 0 && !b[e..].starts_with(b"::"),
+            _ => false,
+        }
+    }
+
+    /// [`Scan::module`], where `own` a term where one of Perl's words stands for the name
+    /// ([`Scan::is_term`]).
+    #[inline(never)]
+    fn module_or_term(&mut self, p: usize, kind: u16, own: bool) -> usize {
         let b = self.b;
         let q = skip_blanks(b, p);
         let Some(&c) = b.get(q) else {
@@ -2781,12 +2808,13 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             // `package # comment` ⏎ `Foo;`: the name on a later line
             return p;
         }
-        if !is_name_start(c) || fat_comma(b, name_run(b, q + 1)) {
-            // no module's name (`require $file`, `use X => 1`): a term
+        let e = name_run(b, q + 1);
+        if !is_name_start(c) || fat_comma(b, e) || kind == NS_PP && self.is_term(q, e, own) {
+            // no module's name (`require $file`, `require q(a.pl)`, `use X => 1`): a term
             self.prev = P_TERM;
             return p;
         }
-        let end = qualified_end(b, name_run(b, q + 1));
+        let end = qualified_end(b, e);
         let mut r = q;
         while r < end {
             if b[r] == b':' {

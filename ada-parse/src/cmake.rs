@@ -959,18 +959,30 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.code(p);
     }
 
-    /// What a line's end ends: an unquoted argument, a command still before its `(` (CMake's
-    /// "Expected "(", got newline", X-119), and what bat reads only on its line (the first
-    /// argument's name, `RESULT_VARIABLE`'s variable). A regex awaited ([`Scan::rxarg`]) and
-    /// `string(REGEX`'s mode ([`SUB_MODE`]) stay: CMake reads the next argument wherever it
-    /// stands (X-108, X-111).
+    /// What a line's end ends: an unquoted argument and a `${` open in it, a command still before
+    /// its `(` (CMake's "Expected "(", got newline", X-119), and what bat reads only on its line
+    /// (the first argument's name, `RESULT_VARIABLE`'s variable). A regex awaited
+    /// ([`Scan::rxarg`]) and `string(REGEX`'s mode ([`SUB_MODE`]) stay: CMake reads the next
+    /// argument wherever it stands (X-108, X-111).
     #[inline(always)]
     fn line_end(&mut self) {
         match self.top() {
             F_UNQUOTED => self.pop(),
+            F_SUBST if self.pre != PRE_STRING => self.cut_subst(),
             F_ARGS if self.sub == SUB_AWAIT => self.pop(),
             F_ARGS if self.sub > SUB_OPEN && self.sub != SUB_MODE => self.sub = SUB_OPEN,
             _ => {}
+        }
+    }
+
+    /// The `${`s open at a line's end in an unquoted argument ended with it, and the argument.
+    #[cold]
+    fn cut_subst(&mut self) {
+        while self.top() == F_SUBST {
+            self.pop();
+        }
+        if self.top() == F_UNQUOTED {
+            self.pop();
         }
     }
 
@@ -1738,7 +1750,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         Some(e)
     }
 
-    /// A `${…}`'s inside from `p`: names, nested ones, comments, to its `}`.
+    /// A `${…}`'s inside from `p`: names, nested ones, to its `}` or its argument's end
+    /// ([`Scan::argument_first`]).
     #[inline(always)]
     fn subst(&mut self, mut p: usize) -> usize {
         let b = self.b;
@@ -1752,7 +1765,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     self.put_hot(p, e, VARIABLE + pre);
                     p = e;
                 }
-                C_HASH => p = self.comment(p),
                 C_DOLLAR => {
                     if let Some(e) = self.dollar(p) {
                         return e;
@@ -1761,6 +1773,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 C_WIDE => p = self.wide_name(p, pre),
                 C_DIGIT => p = self.text(p, word_end(b, p)),
+                C_BLANK | C_QUOTE | C_HASH | C_LPAREN | C_RPAREN | C_BACKSLASH => {
+                    p = self.argument_first(p);
+                    if self.top() != F_SUBST {
+                        return p;
+                    }
+                }
                 _ if c == b'}' => {
                     self.put_hot(p, p + 1, BRACE_END + pre);
                     self.pop();
@@ -1770,6 +1788,41 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             }
         }
         n
+    }
+
+    /// A byte at `p` in a `${…}` or `$<…>` that CMake reads as the argument's before it looks at
+    /// either (X-236): the argument's end, which ends what is open in it too (`"$<A:${b}"`; the
+    /// frame popped, the byte the frame's under it), an escape, an unquoted argument's comment. A
+    /// `$<…>` goes on over blanks, as commands join their arguments again (`$<A:b c>`), and
+    /// a parenthesis opened in one closes in it. Where the byte's reading ends.
+    #[cold]
+    #[inline(never)]
+    fn argument_first(&mut self, p: usize) -> usize {
+        let c = self.b[p];
+        let quoted = self.pre == PRE_STRING;
+        let subst = self.top() == F_SUBST;
+        match c {
+            b'\\' => self.escape(p, quoted),
+            b'"' if quoted => {
+                self.pop();
+                p
+            }
+            b')' if !quoted => {
+                self.pop();
+                p
+            }
+            _ if !quoted && subst => {
+                self.pop();
+                p
+            }
+            b'#' if !quoted => self.comment(p),
+            b'(' if !quoted => {
+                self.put(p, p + 1, PAREN_BEGIN);
+                self.push(F_PAREN);
+                p + 1
+            }
+            _ => self.text(p, p + 1),
+        }
     }
 
     /// `b[p..e]`, text in a `${…}` or `$<…>`: the string's or capitalized argument's it is in.
@@ -1783,8 +1836,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         e
     }
 
-    /// A `$<…>`'s inside from `p`: names, its first `:`, nested ones, to its `>`; comments before
-    /// the `:` (bat's prototype, which the part after it doesn't take).
+    /// A `$<…>`'s inside from `p`: names, its first `:`, nested ones, comments, to its `>` or its
+    /// argument's end ([`Scan::argument_first`]).
     #[inline(always)]
     fn genex(&mut self, mut p: usize) -> usize {
         let b = self.b;
@@ -1798,7 +1851,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     self.put(p, e, VARIABLE + pre);
                     p = e;
                 }
-                C_HASH if self.top() == F_GENEX => p = self.comment(p),
+                C_QUOTE | C_HASH | C_LPAREN | C_RPAREN | C_BACKSLASH => {
+                    p = self.argument_first(p);
+                    if !matches!(self.top(), F_GENEX | F_GENEX_ARGS) {
+                        return p;
+                    }
+                }
                 C_DOLLAR => {
                     if let Some(e) = self.dollar(p) {
                         return e;
@@ -3046,12 +3104,56 @@ mod tests {
             "variable.parameter.generic.cmake comment.line.cmake",
         );
         has(&l, "J", "variable.parameter.generic.cmake");
-        // after a generator expression's `:`, no comment
-        has(&l, "n", "variable.other.readwrite.cmake");
+        // after a generator expression's `:` too, as in any unquoted argument (bat's reads none)
+        has(&l, " n", "comment.line.cmake");
         has(&l, " done", "comment.line.cmake");
         has(&l, " a", "comment.block.cmake");
         // a command after a bracket comment an error (X-119)
         has(&l, "x()", "invalid.illegal.stray.cmake");
+    }
+
+    /// A line after a form reads as it does alone, whatever a `${` or `$<` of the form's leaves
+    /// open (X-236).
+    #[test]
+    fn what_follows_a_form_reads_as_alone() {
+        const AFTER: &str = "set(A \"b\" ON) # it is";
+        let alone = of(&[AFTER]);
+        for form in [
+            // a string's `"` ends it, whatever is open in it
+            "set(a \"$<A:${b}\")",
+            "set(a \"$<A:${b\" c)",
+            "set(a \"${b\" c)",
+            "foo(\"$<A:\n  b\" c)",
+            "string(MATCHES \"^$<A:${b}\")",
+            "string(REGEX MATCH \"^(${b\" c d)",
+            // but not an escaped one
+            "set(a \"$<A:\\\"b\\\">\" \"$<A:\\\"${b}\")",
+            // no comment in a string
+            "set(a \"${b#c}\" \"$<A#b:c>\" d)",
+            "set(a \"${b\\#c}\")",
+            // an unquoted argument's `)`, blank and line's end
+            "target_link_libraries(a $<A:${b})",
+            "foo(${a b)",
+            "foo(a${b\n)",
+            "foo(${\n)",
+            "foo(A$<B:c D${e F)",
+            // a parenthesis in a `$<…>` nests, an escaped one doesn't
+            "foo($<A:(b)> $<B:f\\(x> $<$<C:d>:-e>)",
+            // a `$<…>` over blanks, lines and comments
+            "foo(a $<$<A:b>:-c # it's (d\n  -e> f)",
+        ] {
+            let mut lines: Vec<&str> = form.split('\n').collect();
+            lines.push(AFTER);
+            let got = of(&lines);
+            assert!(got.ends_with(&alone), "{form}: {got:#?}");
+        }
+        let l = ["foo(\"$<A:\\\"b>\" $<C:d\\;e>)"];
+        has(
+            &l,
+            "\\\"",
+            "string.quoted.double.cmake constant.character.escape.cmake",
+        );
+        has(&l, "\\;", "constant.character.escape.cmake");
     }
 
     #[test]
@@ -3361,6 +3463,10 @@ mod tests {
             "if(A MATCHES \"([a-\\\\",
             "if(A MATCHES ^(${a}[",
             "string(REGEX MATCH \"\\(\\[",
+            "\"$<${\" ",
+            "$<a:( ",
+            "$<a) ",
+            "${a ",
             "a\\",
             "x;",
             "endif() ",

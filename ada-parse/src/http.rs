@@ -696,6 +696,10 @@ pub fn block_runs(
     let text = lines.text();
     let b = text.as_bytes();
     let mut at = 0;
+    if lines.left() == 0 {
+        // no lines asked for, where a stretch is one at least
+        return Some(at);
+    }
     loop {
         let w = state.withs[OWN] & 15;
         if matches!(w, W_JSON | W_XML) {

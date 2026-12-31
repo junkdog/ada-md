@@ -593,7 +593,29 @@
        "+" string.quoted.double.python keyword.operator.quantifier.regexp
        "\"" string.quoted.double.python punctuation.definition.string.end.python
        ")" punctuation.section.arguments.end.python
-  48 |     path, tex = r"C:\Users\x", r"$\mathrm{d}x$"
+  48 |     verbose = re.compile(r"""
+       "=" keyword.operator.assignment.python
+       "." punctuation.accessor.dot.python
+       "compile" variable.function.python
+       "(" punctuation.section.arguments.begin.python
+       "r" storage.type.string.python
+       "\"\"\"" string.quoted.double.block.python punctuation.definition.string.begin.python
+  49 |         \d+  # digits
+       "        " string.quoted.double.block.python
+       "\\d" string.quoted.double.block.python constant.character.character-class.regexp
+       "+" string.quoted.double.block.python keyword.operator.quantifier.regexp
+       "  " string.quoted.double.block.python
+       "#" string.quoted.double.block.python comment.line.number-sign.regexp punctuation.definition.comment.regexp
+       " digits" string.quoted.double.block.python comment.line.number-sign.regexp
+  50 |         x    # it's""", re.X)
+       "        x    " string.quoted.double.block.python
+       "#" string.quoted.double.block.python comment.line.number-sign.regexp punctuation.definition.comment.regexp
+       " it's" string.quoted.double.block.python comment.line.number-sign.regexp
+       "\"\"\"" string.quoted.double.block.python punctuation.definition.string.end.python
+       "," punctuation.separator.arguments.python
+       "." punctuation.accessor.dot.python
+       ")" punctuation.section.arguments.end.python
+  51 |     path, tex = r"C:\Users\x", r"$\mathrm{d}x$"
        "=" keyword.operator.assignment.python
        "r" storage.type.string.python
        "\"" string.quoted.double.python punctuation.definition.string.begin.python
@@ -603,7 +625,7 @@
        "\"" string.quoted.double.python punctuation.definition.string.begin.python
        "$\\mathrm{d}x$" string.quoted.double.python
        "\"" string.quoted.double.python punctuation.definition.string.end.python
-  49 |     cur.execute("select a from t where b = %(b)s", {"b": 1})
+  52 |     cur.execute("select a from t where b = %(b)s", {"b": 1})
        "." punctuation.accessor.dot.python
        "execute" variable.function.python
        "(" punctuation.section.arguments.begin.python
@@ -629,7 +651,7 @@
        "1" constant.numeric.integer.decimal.python
        "}" punctuation.section.mapping.end.python
        ")" punctuation.section.arguments.end.python
-  50 |     methods = ("DELETE", "GET")
+  53 |     methods = ("DELETE", "GET")
        "=" keyword.operator.assignment.python
        "(" punctuation.section.group.begin.python
        "\"" string.quoted.double.python punctuation.definition.string.begin.python
@@ -640,7 +662,7 @@
        "GET" string.quoted.double.python
        "\"" string.quoted.double.python punctuation.definition.string.end.python
        ")" punctuation.section.group.end.python
-  51 |     msg = f"{x["k"]!r:>{w}} {y = }" + t"{z}"
+  54 |     msg = f"{x["k"]!r:>{w}} {y = }" + t"{z}"
        "=" keyword.operator.assignment.python
        "f" storage.type.string.python
        "\"" string.quoted.double.python punctuation.definition.string.begin.python
@@ -665,7 +687,7 @@
        "{" punctuation.section.interpolation.begin.python
        "}" punctuation.section.interpolation.end.python
        "\"" string.quoted.double.python punctuation.definition.string.end.python
-  52 |     with pytest.raises(ValueError, match=r"bad \d+"):
+  55 |     with pytest.raises(ValueError, match=r"bad \d+"):
        "with" keyword.control.flow.with.python
        "." punctuation.accessor.dot.python
        "raises" variable.function.python
@@ -682,21 +704,21 @@
        "\"" string.quoted.double.python punctuation.definition.string.end.python
        ")" punctuation.section.arguments.end.python
        ":" punctuation.section.block.with.python
-  53 |         pass
+  56 |         pass
        "pass" keyword.control.flow.pass.python
-  54 |     try:
+  57 |     try:
        "try" keyword.control.exception.try.python
        ":" punctuation.section.block.exception.try.python
-  55 |         pass
+  58 |         pass
        "pass" keyword.control.flow.pass.python
-  56 |     except* OSError as eg:
+  59 |     except* OSError as eg:
        "except*" keyword.control.exception.catch.python
        "OSError" support.type.exception.python
        "as" keyword.control.exception.catch.as.python
        ":" punctuation.section.block.exception.catch.python
-  57 |         raise
+  60 |         raise
        "raise" keyword.control.flow.raise.python
-  58 | @pytest.mark.parametrize(
+  61 | @pytest.mark.parametrize(
        "@" meta.annotation.python punctuation.definition.annotation.python
        "pytest" meta.annotation.python
        "." meta.annotation.python punctuation.accessor.dot.python
@@ -704,7 +726,7 @@
        "." meta.annotation.python punctuation.accessor.dot.python
        "parametrize" meta.annotation.python variable.annotation.function.python
        "(" meta.annotation.python punctuation.section.arguments.begin.python
-  59 |     "a", [1, 2],
+  62 |     "a", [1, 2],
        "    " meta.annotation.python
        "\"" meta.annotation.python string.quoted.double.python punctuation.definition.string.begin.python
        "a" meta.annotation.python string.quoted.double.python
@@ -718,9 +740,9 @@
        "2" meta.annotation.python constant.numeric.integer.decimal.python
        "]" meta.annotation.python punctuation.section.sequence.end.python
        "," meta.annotation.python punctuation.separator.arguments.python
-  60 | )
+  63 | )
        ")" meta.annotation.python punctuation.section.arguments.end.python
-  61 | def test(a): assert a
+  64 | def test(a): assert a
        "def" storage.type.function.python keyword.declaration.function.python
        "test" entity.name.function.python
        "(" punctuation.section.parameters.begin.python

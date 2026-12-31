@@ -1611,7 +1611,11 @@ mod tests {
                 let (mut got, mut state) = (Vec::new(), State::default());
                 let (mut spans, mut buf) = (Vec::new(), String::new());
                 let mut rest = Some(text);
+                let mut none = false;
                 while let Some(t) = rest {
+                    // no lines asked for before each `max`: nothing read, the state as it was
+                    none = !none;
+                    let max = if none { 0 } else { max };
                     let prep = |l: &str, buf: &mut String| {
                         l.contains('\t') && {
                             *buf = expand(l);

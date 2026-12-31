@@ -614,29 +614,47 @@
        "::" punctuation.accessor.double-colon.perl
        "foo" variable.function.perl
        ";" punctuation.terminator.statement.perl
-  45 | format STDOUT =
+  45 | require q(./it's.pl); require shift; require Foo::Bar;
+       "require" keyword.control.import.require.perl
+       " " meta.preprocessor.use.perl
+       "q" support.function.perl
+       "(" punctuation.section.parens.begin.perl
+       "./it's.pl" string.unquoted.perl
+       ")" punctuation.section.parens.end.perl
+       ";" punctuation.terminator.statement.perl
+       "require" keyword.control.import.require.perl
+       " " meta.preprocessor.use.perl
+       "shift" support.function.perl
+       ";" punctuation.terminator.statement.perl
+       "require" keyword.control.import.require.perl
+       " " meta.preprocessor.use.perl
+       "Foo" meta.preprocessor.use.perl entity.name.namespace.perl
+       "::" punctuation.accessor.double-colon.perl
+       "Bar" meta.preprocessor.use.perl entity.name.namespace.perl
+       ";" punctuation.terminator.statement.perl
+  46 | format STDOUT =
        "format" storage.type.format.perl
        "STDOUT" variable.other.readwrite.perl
        "=" keyword.operator.assignment.perl
-  46 | @<<<<<<< @>>>>>
+  47 | @<<<<<<< @>>>>>
        "@" string.unquoted.perl constant.other.placeholder.text.perl punctuation.definition.placeholder.begin.perl
        "<<<<<<<" string.unquoted.perl constant.other.placeholder.text.perl
        " " string.unquoted.perl
        "@" string.unquoted.perl constant.other.placeholder.text.perl punctuation.definition.placeholder.begin.perl
        ">>>>>" string.unquoted.perl constant.other.placeholder.text.perl
-  47 | $name,   $value
+  48 | $name,   $value
        "$" variable.other.readwrite.perl punctuation.definition.variable.perl
        "name" variable.other.readwrite.perl
        ",   " string.unquoted.perl
        "$" variable.other.readwrite.perl punctuation.definition.variable.perl
        "value" variable.other.readwrite.perl
-  48 | .
+  49 | .
        "." punctuation.terminator.format.perl
-  49 | =head1 NAME
+  50 | =head1 NAME
        "=head1" comment.block.documentation.perl entity.name.tag.pod.perl
        " NAME" comment.block.documentation.perl markup.heading.perl
-  50 | 
-  51 | My::Shape - B<shapes> with C<< $s->area >> and I<a wrapped
+  51 | 
+  52 | My::Shape - B<shapes> with C<< $s->area >> and I<a wrapped
        "My::Shape - " comment.block.documentation.perl
        "B" comment.block.documentation.perl entity.name.tag.bold.perl
        "<" comment.block.documentation.perl punctuation.definition.tag.begin.perl
@@ -651,7 +669,7 @@
        "I" comment.block.documentation.perl entity.name.tag.italic.perl
        "<" comment.block.documentation.perl punctuation.definition.tag.begin.perl
        "a wrapped" comment.block.documentation.perl markup.italic.perl
-  52 | code> E<gt> L<perlpod>
+  53 | code> E<gt> L<perlpod>
        "code" comment.block.documentation.perl markup.italic.perl
        ">" comment.block.documentation.perl punctuation.definition.tag.end.perl
        " " comment.block.documentation.perl
@@ -664,15 +682,15 @@
        "<" comment.block.documentation.perl punctuation.definition.tag.begin.perl
        "perlpod" comment.block.documentation.perl markup.underline.link.perl
        ">" comment.block.documentation.perl punctuation.definition.tag.end.perl
-  53 | 
-  54 |     verbatim B<code>
+  54 | 
+  55 |     verbatim B<code>
        "    verbatim B<code>" comment.block.documentation.perl
-  55 | 
-  56 | =cut
+  56 | 
+  57 | =cut
        "=cut" comment.block.documentation.perl entity.name.tag.pod.perl
-  57 | 1;
+  58 | 1;
        "1" constant.numeric.integer.decimal.perl
        ";" punctuation.terminator.statement.perl
-  58 | __END__
+  59 | __END__
        "__END__" constant.language.perl
-  59 | data, not code: / ' "
+  60 | data, not code: / ' "

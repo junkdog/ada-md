@@ -491,6 +491,32 @@ fn regexes_where_python_takes_one() {
     has(&t, r"^\d$", "comment.block.documentation.python");
 }
 
+/// A line after a verbose pattern whose last comment is on its closing line reads as it does alone
+/// (X-236): the string's end ends the comment.
+#[test]
+fn a_verbose_patterns_last_comment_ends_with_it() {
+    const AFTER: &str = "x = foo(\"a\", 12)  # it's";
+    let alone = lex(AFTER);
+    for form in [
+        "r = re.compile(r\"\"\"\n    a+  # it's\n    b   # b\"\"\", re.X)",
+        "r = re.compile(r'''\n    a+  # \"a\" '' b\n    b   # b''')",
+        "r = re.compile(rf\"\"\"\n    a+  # {x}\n    b   # {y[\"k\"]} {{c}}\"\"\", re.X)",
+        // an escaped quote doesn't close it, raw or cooked
+        "r = re.compile(\"\"\"\n    a   # \\\"\"\" b\n    b   # b\"\"\", re.X)",
+        "r = re.compile(r\"\"\"a # b\"\"\") or foo(r\"\"\"c # d\"\"\", \"e\")",
+    ] {
+        let t = lex(&format!("{form}\n{AFTER}"));
+        assert!(t.ends_with(&alone), "{form}: {t:?}");
+    }
+    let t = lex("r = re.compile(r\"\"\"\n    b  # c d\"\"\", re.VERBOSE)");
+    has(
+        &t,
+        " c d",
+        "string.quoted.double.block.python comment.line.number-sign.regexp",
+    );
+    has(&t, "VERBOSE", "variable.other.constant.python");
+}
+
 /// `text` is written as a string's text, no regex in it.
 #[track_caller]
 fn plain_string(t: &[(String, Vec<&str>)], text: &str) {
@@ -617,6 +643,8 @@ fn long_lines_lex_in_linear_time() {
         "\"\"\"",
         "re.compile(\"",
         "re.compile(\"(",
+        "re.compile(r\"\"\"a # b\"\"\") ",
+        "re.compile(rf\"\"\"a # {b ",
         "execute(\"select ",
         "f\"SELECT {a} ",
         "@a(",

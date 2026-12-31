@@ -319,7 +319,8 @@
        ">" punctuation.section.block.end.cmake
        ":" punctuation.separator.generator-expression.cmake
        "c" variable.other.readwrite.cmake
-       "d" variable.other.readwrite.cmake
+       "#" comment.line.cmake punctuation.definition.comment.cmake
+       " d" comment.line.cmake
   46 | >)
        ">" punctuation.section.block.end.cmake
        ")" punctuation.section.parens.end.cmake
@@ -339,20 +340,61 @@
        "#" comment.line.cmake punctuation.definition.comment.cmake
        " e" comment.line.cmake
   48 | })
+       ")" punctuation.section.parens.end.cmake
+  49 | set(a "$<A:${b}" "$<A:\"b#c\">" $<A:(b)> $<A:${c})
+       "set" support.function.cmake
+       "(" punctuation.section.parens.begin.cmake
+       "a" variable.other.readwrite.assignment.cmake
+       "\"" string.quoted.double.cmake punctuation.definition.string.begin.cmake
+       "$" string.quoted.double.cmake punctuation.definition.variable.generator-expression.cmake
+       "<" string.quoted.double.cmake punctuation.section.block.begin.cmake
+       "A" string.quoted.double.cmake variable.other.readwrite.cmake
+       ":" string.quoted.double.cmake punctuation.separator.generator-expression.cmake
+       "$" string.quoted.double.cmake punctuation.definition.variable.substitution.cmake
+       "{" string.quoted.double.cmake punctuation.section.braces.begin.cmake
+       "b" string.quoted.double.cmake variable.other.readwrite.cmake
+       "}" string.quoted.double.cmake punctuation.section.braces.end.cmake
+       "\"" string.quoted.double.cmake punctuation.definition.string.end.cmake
+       "\"" string.quoted.double.cmake punctuation.definition.string.begin.cmake
+       "$" string.quoted.double.cmake punctuation.definition.variable.generator-expression.cmake
+       "<" string.quoted.double.cmake punctuation.section.block.begin.cmake
+       "A" string.quoted.double.cmake variable.other.readwrite.cmake
+       ":" string.quoted.double.cmake punctuation.separator.generator-expression.cmake
+       "\\\"" string.quoted.double.cmake constant.character.escape.cmake
+       "b" string.quoted.double.cmake variable.other.readwrite.cmake
+       "#" string.quoted.double.cmake
+       "c" string.quoted.double.cmake variable.other.readwrite.cmake
+       "\\\"" string.quoted.double.cmake constant.character.escape.cmake
+       ">" string.quoted.double.cmake punctuation.section.block.end.cmake
+       "\"" string.quoted.double.cmake punctuation.definition.string.end.cmake
+       "$" punctuation.definition.variable.generator-expression.cmake
+       "<" punctuation.section.block.begin.cmake
+       "A" variable.other.readwrite.cmake
+       ":" punctuation.separator.generator-expression.cmake
+       "(" punctuation.section.parens.begin.cmake
+       ")" punctuation.section.parens.end.cmake
+       ">" punctuation.section.block.end.cmake
+       "$" punctuation.definition.variable.generator-expression.cmake
+       "<" punctuation.section.block.begin.cmake
+       "A" variable.other.readwrite.cmake
+       ":" punctuation.separator.generator-expression.cmake
+       "$" punctuation.definition.variable.substitution.cmake
+       "{" punctuation.section.braces.begin.cmake
+       "c" variable.other.readwrite.cmake
        "}" punctuation.section.braces.end.cmake
        ")" punctuation.section.parens.end.cmake
-  49 | configure_file(a.in a @ONLY)
+  50 | configure_file(a.in a @ONLY)
        "configure_file" support.function.cmake
        "(" punctuation.section.parens.begin.cmake
        "@ONLY" variable.parameter.cmake
        ")" punctuation.section.parens.end.cmake
-  50 | target_link_libraries(t debug a optimized b)
+  51 | target_link_libraries(t debug a optimized b)
        "target_link_libraries" support.function.cmake
        "(" punctuation.section.parens.begin.cmake
        "debug" variable.parameter.cmake
        "optimized" variable.parameter.cmake
        ")" punctuation.section.parens.end.cmake
-  51 | add_custom_target(t COMMAND $(MAKE) -C (x))
+  52 | add_custom_target(t COMMAND $(MAKE) -C (x))
        "add_custom_target" support.function.cmake
        "(" punctuation.section.parens.begin.cmake
        "COMMAND" variable.parameter.cmake
@@ -360,11 +402,11 @@
        ")" punctuation.section.parens.end.cmake
        "(" punctuation.section.parens.begin.cmake
        "))" punctuation.section.parens.end.cmake
-  52 | @PACKAGE_INIT@
+  53 | @PACKAGE_INIT@
        "@" punctuation.definition.variable.substitution.cmake
        "PACKAGE_INIT" variable.other.readwrite.cmake
        "@" punctuation.definition.variable.substitution.cmake
-  53 | check_c_source_compiles([[int main(void) { return ""; }]] HAVE_X)
+  54 | check_c_source_compiles([[int main(void) { return ""; }]] HAVE_X)
        "check_c_source_compiles" variable.function.generic.cmake
        "(" punctuation.section.parens.begin.cmake
        "[[" string.raw.cmake punctuation.definition.string.begin.cmake
@@ -372,7 +414,7 @@
        "]]" string.raw.cmake punctuation.definition.string.end.cmake
        "HAVE_X" variable.parameter.generic.cmake
        ")" punctuation.section.parens.end.cmake
-  54 | endif() endif()
+  55 | endif() endif()
        "endif" invalid.illegal.stray.cmake
        "(" punctuation.section.parens.begin.cmake
        ")" punctuation.section.parens.end.cmake

@@ -529,12 +529,15 @@ fn runs_are_the_spans() {
             let mut rules = crate::tests::Rec::new(Lang::Http, std::rc::Rc::clone(&names));
             let (mut st, mut got) = (State::default(), Vec::new());
             let mut at = Some(0);
+            let mut none = false;
             while let Some(p) = at {
+                // no lines asked for before each `max`: nothing read, the state as it was
+                none = !none;
                 let (mut runs, mut ends, mut buf) = (Vec::new(), vec![0u32], String::new());
                 at = crate::lex_lines_runs(
                     Lang::Http,
                     &text[p..],
-                    max,
+                    if none { 0 } else { max },
                     &mut st,
                     (&mut spans, &mut buf),
                     None,
