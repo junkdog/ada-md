@@ -2,7 +2,8 @@
 //! screen, XML (ACT-037) and text written with escapes too (ACT-033, ACT-035), and in a repository the commits'
 //! hashes (ACT-005); a label opens the menu of what can be done with it, and a click off the links opens the menu
 //! for what is under it. With text selected, `a` opens the menu for what is in the selection. Minified JavaScript
-//! and CSS (ACT-038), a file or a fence of it, has one label for all of it, and XML in HTML has none.
+//! and CSS (ACT-038), a file or a fence of it, has one label for all of it, and so has XML on a few long lines; XML
+//! in HTML has none.
 //!
 //! All are looked for in the search units on screen (ADR-12), not in the rows, so a value that wraps
 //! over many of them or runs out of sight sideways is found whole; a block of PEM, a unit a line, in
@@ -61,8 +62,8 @@ pub struct Target {
     /// Its document, and its place in the text of it.
     from: Source,
     span: Span,
-    /// The search unit it's in and its bytes there; none for a block of PEM over several and for code, nor
-    /// for what was found in a selection.
+    /// The search unit it's in and its bytes there; none for a block of PEM over several, for code and for dense
+    /// XML, nor for what was found in a selection.
     unit: Option<(UnitId, Range<u32>)>,
     is: Is,
 }
@@ -647,8 +648,8 @@ fn pem_blocks(doc: &Document, starts: &Starts) -> Vec<PemBlock> {
         .collect()
 }
 
-/// The code block that segment `i` of `view` shows a line of, and its language, if that is one that is broken into
-/// lines (ACT-038). None of a view's own, which is.
+/// The code block that segment `i` of `view` shows a line of, and its language, if that is one that may be broken
+/// into lines, XML too (ACT-037, ACT-038). None of a view of code, which is.
 fn code_at<'a>(doc: &'a Document, view: &select::View, i: usize) -> Option<(&'a CodeBlock, Lang)> {
     let RowKind::Code { block, .. } = view.layout.get_row(view.layout.seg_row(i))?.kind else {
         return None;
@@ -660,7 +661,7 @@ fn code_of(doc: &Document, block: CodeId) -> Option<(&CodeBlock, Lang)> {
     if doc.is_view() || doc.source.derived().is_some_and(|d| d.action.is_code()) {
         return None;
     }
-    block_of(doc, block).filter(|(_, lang)| code::is_broken(*lang))
+    block_of(doc, block).filter(|(_, lang)| code::is_broken(*lang) || *lang == Lang::Xml)
 }
 
 /// Code block `block` and its language, if ada has a lexer of its own for that.
@@ -677,15 +678,21 @@ fn is_html(doc: &Document, block: CodeId) -> bool {
     block_of(doc, block).is_some_and(|(_, lang)| lang == Lang::Html)
 }
 
-/// Minified code with some of its lines on screen, each a unit.
-struct Dense {
+/// Minified code, or dense XML, with some of its lines on screen, each a unit.
+struct Dense<'a> {
     units: Range<UnitId>,
     target: Target,
+    /// XML's root: on one line, after a prolog's, it is found there by itself too.
+    root: Option<&'a str>,
 }
 
 /// Those of `doc` that `seen`, the segments of `view` on screen, have some of. One whose lines are written with
 /// something before them, a quote's or a list's, is none, but for one of a single line.
-fn dense_code(doc: &Document, view: &select::View, seen: &[(usize, Range<u32>)]) -> Vec<Dense> {
+fn dense_code<'a>(
+    doc: &'a Document,
+    view: &select::View,
+    seen: &[(usize, Range<u32>)],
+) -> Vec<Dense<'a>> {
     let mut blocks: Vec<CodeId> = Vec::new();
     for &(i, _) in seen {
         if let Some(RowKind::Code { block, .. }) =
@@ -698,9 +705,13 @@ fn dense_code(doc: &Document, view: &select::View, seen: &[(usize, Range<u32>)])
     let dense = blocks.into_iter().filter_map(|block| {
         let (code, lang) = code_of(doc, block)?;
         let text: &str = &code.text;
-        if !code::is_dense(lang, text) {
-            return None;
-        }
+        let root = match lang {
+            // read whole for it
+            Lang::Xml if text.len() > MAX_READ => return None,
+            Lang::Xml => Some(&text[xml::dense(text)?]),
+            _ if code::is_dense(lang, text) => None,
+            _ => return None,
+        };
         let lines = code.lines().count() as u32;
         let (span, len) = match code.whole_file {
             true => (Span::Whole, text.len()),
@@ -712,9 +723,17 @@ fn dense_code(doc: &Document, view: &select::View, seen: &[(usize, Range<u32>)])
             }
         };
         let range = 0..len;
+        let what = match lang {
+            Lang::Xml => What::Xml(xml::Found {
+                range,
+                escaped: false,
+            }),
+            _ => What::Code { lang, range },
+        };
         Some(Dense {
             units: code.first_unit..code.first_unit + lines,
-            target: Target::new(doc, span, What::Code { lang, range }.into()),
+            target: Target::new(doc, span, what.into()),
+            root,
         })
     });
     dense.collect()
@@ -780,12 +799,13 @@ impl Target {
         if let Some((unit, range)) = &self.unit {
             return Some(view.between((*unit, range.start), (*unit, range.end), row));
         }
-        let is_code = matches!(self.is.what, What::Code { .. });
+        let is_code = matches!(self.is.what, What::Code { .. } | What::Xml(_));
         // a whole file's is nothing to find again
         if is_code && self.span == Span::Whole {
             return None;
         }
-        // code or a block of PEM, a unit a line: from its first to its last, but for what is beside a PEM's there
+        // code, dense XML or a block of PEM, a unit a line: from its first to its last, but for what is beside a
+        // PEM's there
         let unit_of = |line: u32| {
             let row = view.layout.row_for_line(line)?;
             let seg = view.layout.row_segs(row..row + 1).next()?;
@@ -957,7 +977,8 @@ fn seen_in(
                 })
                 .collect()
         };
-        if let Some(c) = codes.iter().position(|c| c.units.contains(&unit)) {
+        let of_code = codes.iter().position(|c| c.units.contains(&unit));
+        if let Some(c) = of_code {
             let shows = cells(&(0..text.len()));
             if !shows.is_empty() {
                 let at = *placed_code[c].get_or_insert(targets.len());
@@ -1005,6 +1026,11 @@ fn seen_in(
         if let Some((_, line)) = &of_block {
             let is_beside = |r: &Range<usize>| r.end <= line.start || line.end <= r.start;
             found.retain(|is| is_beside(is.what.range()));
+        }
+        // the root, all of it on this line, is what the XML around it is
+        if let Some(root) = of_code.and_then(|c| codes[c].root) {
+            let is_root = |what: &What| matches!(what, What::Xml(xml) if text[xml.range.clone()].ends_with(root));
+            found.retain(|is| !is_root(&is.what));
         }
         if found.is_empty() {
             continue;
@@ -1817,6 +1843,66 @@ mod tests {
         select(&mut state, "<s:Env", "</s:Envelope>");
         let size = SOAP_LINES.trim().len();
         assert_eq!(titles(&state), [format!("XML · {size} B")]);
+    }
+
+    /// A file or a fence of XML on a few long lines has one label for all of it, and what is in it has labels in the
+    /// view.
+    #[test]
+    fn dense_xml_is_one_target() {
+        let row = format!("<g>{}</g>", "<use x='1'/>".repeat(16));
+        let key = "<key>c29tZSB3b3JkcywgZW5jb2RlZA==</key>";
+        let xml = format!("<?xml version='1.0'?>\n<svg>{row}\n{key}{row}</svg>");
+        let title = |len: usize| format!("XML · {len} B");
+        let row_title = title(row.len());
+        let pretty = "<?xml version='1.0'?>\n<svg>\n  <g>\n    <use x='1'/>\n";
+
+        let text = format!("{xml}\n");
+        let mut state = loaded("a.xml", &text, 240, 50);
+        assert_eq!(labeled(&mut state), [&*text]);
+        let whole = title(text.len());
+        assert_eq!(titles(&state), [&*whole]);
+        update(&mut state, Msg::PickClose);
+        // the innermost first
+        let at = cell(&state, "c29t");
+        click(&mut state, at);
+        assert_eq!(titles(&state), ["base64 · text, 19 B", &*whole]);
+        update(&mut state, Msg::PickClose);
+        let at = cell(&state, "<use");
+        click(&mut state, at);
+        assert_eq!(titles(&state), [&*row_title, &*whole]);
+        update(&mut state, Msg::PickClose);
+
+        view(&mut state, "a");
+        assert_eq!(shown(&state).1, "XML · a.xml");
+        assert!(shown(&state).0.starts_with(pretty), "{}", shown(&state).0);
+        assert_eq!(titles_labeled(&mut state), ["base64 · text, 19 B"]);
+        update(&mut state, Msg::PickClose);
+        // nothing of the file is selected on the way back, which would be all of it
+        update(&mut state, Msg::Back);
+        assert_eq!(selected(&state), None);
+
+        // a root on a line of its own is offered once
+        let line = format!("<?xml version='1.0'?>\n<svg>{row}</svg>\n");
+        let mut state = loaded("a.xml", &line, 240, 20);
+        assert_eq!(titles_labeled(&mut state), [title(line.len())]);
+        update(&mut state, Msg::PickClose);
+        let at = cell(&state, "<svg>");
+        click(&mut state, at);
+        assert_eq!(titles(&state), [title(line.len())]);
+
+        // in a fence, and selected back from its view; a quoted one, and one in HTML, are none
+        let note = format!(
+            "at {{\"id\":7,\"n\":[1]}}\n\n```svg\n{xml}\n```\n\n```html\n{xml}\n```\n\n> ```xml\n> {}\n> ```\n",
+            xml.replace('\n', "\n> ")
+        );
+        let mut state = loaded("n.md", &note, 260, 40);
+        let found = labeled(&mut state);
+        assert_eq!(found[..2], ["{\"id\":7,\"n\":[1]}", &xml]);
+        assert!(found[2..].iter().all(|t| *t != xml), "{found:?}");
+        view(&mut state, "s");
+        assert_eq!(shown(&state).1, "XML · n.md:4");
+        update(&mut state, Msg::Back);
+        assert_eq!(selected(&state).as_deref(), Some(&*xml));
     }
 
     /// What is encoded and holds XML shows it written out at once, and copies it so.

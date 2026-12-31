@@ -7,11 +7,14 @@
 //!
 //! Written out, only an element that holds nothing but elements has them on lines of their own, as blanks beside
 //! text are a part of it. Only blanks change, those inside a tag among them.
+//!
+//! A file or a fence of XML on a few long lines ([`dense`]) is one value, as minified code is.
 
 use std::ops::Range;
 
-use memchr::{memchr, memchr2, memchr3, memmem};
+use memchr::{memchr, memchr_iter, memchr2, memchr3, memmem};
 
+use crate::code;
 use crate::json::{self, Error, MAX_PRETTY};
 
 /// Elements inside one another past this many aren't read, as JSON's objects.
@@ -221,7 +224,10 @@ struct Open {
 
 /// An element read whole.
 struct Element {
+    /// With what goes with it.
     range: Range<usize>,
+    /// Where its own tag starts.
+    tag: usize,
     elements: usize,
     /// Whether what is in it goes on lines of its own.
     splits: bool,
@@ -326,6 +332,7 @@ impl<'a> Scan<'a> {
         self.done.truncate(open.done);
         self.done.push(Element {
             range: open.start..end,
+            tag: open.name.start - 1,
             elements: open.elements,
             splits,
             escaped: false,
@@ -371,6 +378,22 @@ pub(crate) fn is_offered(text: &str) -> bool {
     whole(text.trim_matches(BLANKS)).is_some_and(|(element, _)| element.is_offered())
 }
 
+/// The root of `text`, a file or a fence of XML, without what goes with it, if the text is dense: one element over
+/// several lines, long ones holding half of it, that takes twice as many written out. One on a line is found as in
+/// any other.
+pub fn dense(text: &str) -> Option<Range<usize>> {
+    let ends = |text: &str| memchr_iter(b'\n', text.as_bytes()).count();
+    let body = text.trim_matches(BLANKS);
+    let lines = ends(body) + 1;
+    if lines == 1 || !code::has_long_lines(text) {
+        return None;
+    }
+    let (element, splits) = whole(body)?;
+    let written = write_read(body, splits, MAX_PRETTY).ok()?;
+    let start = text.len() - text.trim_start_matches(BLANKS).len();
+    (ends(&written) >= 2 * lines).then(|| start + element.tag..start + element.range.end)
+}
+
 /// Whether `b`, what a string has after its first quote, starts as XML does, a `<` written `\u003c` too, as Go
 /// writes it.
 fn begins(mut b: &[u8]) -> bool {
@@ -409,6 +432,7 @@ pub fn find(text: &str) -> Vec<Found> {
                 scan.text(from..end);
                 scan.done.push(Element {
                     range: i..end,
+                    tag: i,
                     elements: MIN_ELEMENTS,
                     splits: true,
                     escaped: true,
@@ -454,6 +478,11 @@ pub(crate) fn pretty_to(span: &str, max: usize) -> Result<String, Error> {
 
 fn write(text: &str, max: usize) -> Result<String, Error> {
     let (_, splits) = whole(text).ok_or(Error::NotJson)?;
+    write_read(text, splits, max)
+}
+
+/// [`write`], of a text that was read: `splits` is [`whole`]'s.
+fn write_read(text: &str, splits: Vec<bool>, max: usize) -> Result<String, Error> {
     let mut splits = splits.into_iter();
     let mut reader = Reader::new(text);
     let mut out = String::with_capacity(text.len().min(max));
@@ -713,6 +742,43 @@ mod tests {
         // one attribute has nowhere to go
         let one = format!("<a {}='1'/>", "b".repeat(100));
         assert_eq!(pretty(&one).unwrap(), format!("{one}\n"));
+    }
+
+    /// Dense is what is one element, over several lines, long ones mostly, and takes twice the lines written out.
+    #[test]
+    fn a_dense_text() {
+        let row = format!("<g>{}</g>", "<path d='M0 0h8'/>".repeat(12));
+        let svg = format!("<svg>\n{row}\n{row}</svg>");
+        for (before, after) in [
+            ("", ""),
+            ("<?xml version='1.0'?>\r\n<!-- a -->", "\n<!-- b -->\n"),
+            ("\n  ", "\n\n"),
+        ] {
+            let text = format!("{before}{svg}{after}");
+            assert_eq!(dense(&text).map(|root| &text[root]), Some(&*svg), "{text}");
+            // written out it isn't
+            assert_eq!(dense(&pretty(&text).unwrap()), None);
+        }
+        // a prolog's line makes it two
+        let line = format!("<svg>{row}</svg>\n");
+        assert_eq!(dense(&line), None);
+        assert!(dense(&format!("<?xml version='1.0'?>\n{line}")).is_some());
+        let long = "x".repeat(250);
+        for none in [
+            "",
+            "\n",
+            // short lines, but for less than half of it
+            &format!("<svg>\n{row}\n{}</svg>", "<path d='M0 0h8'/>\n".repeat(20)),
+            // nothing to break, or little
+            &format!("<svg>\n<path d='{long}'/>\n<path d='{long}'/>\n</svg>"),
+            &format!("<p>\n{long} <b>a</b> <i>b</i>\n{long}</p>"),
+            // two, or none
+            &format!("{svg}\n{svg}"),
+            &format!("{svg}\n</svg>"),
+            &format!("{svg}\ntext"),
+        ] {
+            assert_eq!(dense(none), None, "{none}");
+        }
     }
 
     /// Only blanks change, and what is written out is written the same again.

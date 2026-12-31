@@ -333,9 +333,9 @@ fn read(lang: Lang, text: &str) -> Tree {
     reader.tree
 }
 
-/// Whether `text`, code in `lang`, is mostly long lines that would be broken: minified, or a line of it alone.
-pub fn is_dense(lang: Lang, text: &str) -> bool {
-    if !is_broken(lang) || text.len() < LONG {
+/// Whether long lines hold half of `text` or more.
+pub(crate) fn has_long_lines(text: &str) -> bool {
+    if text.len() < LONG {
         return false;
     }
     let mut long = 0;
@@ -346,7 +346,12 @@ pub fn is_dense(lang: Lang, text: &str) -> bool {
         }
         from = end + 1;
     }
-    if long * 2 < text.len() {
+    long * 2 >= text.len()
+}
+
+/// Whether `text`, code in `lang`, is mostly long lines that would be broken: minified, or a line of it alone.
+pub fn is_dense(lang: Lang, text: &str) -> bool {
+    if !is_broken(lang) || !has_long_lines(text) {
         return false;
     }
     let part = &text[..text.floor_char_boundary(COUNTED)];

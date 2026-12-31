@@ -757,7 +757,7 @@ fn objects(text: &str) {
 }
 
 /// The XML in `text` (ACT-037), and `text` when it is one element, are written out with their letters as they were,
-/// and the same again.
+/// and the same again; `text` as a file of it on a few long lines too.
 fn elements(text: &str) {
     let letters = |text: &str| -> String { text.split_ascii_whitespace().collect() };
     let written = |span: &str| {
@@ -777,8 +777,14 @@ fn elements(text: &str) {
             assert_eq!(letters(&pretty), letters(span));
         }
     }
-    if xml::is_value(text) {
+    let is_value = xml::is_value(text);
+    if is_value {
         assert_eq!(letters(&written(text)), letters(text));
+    }
+    // a dense one has a label for all of it, and its view none
+    if let Some(root) = xml::dense(text) {
+        assert!(is_value && xml::is_value(&text[root]), "{text:?}");
+        assert_eq!(xml::dense(&written(text)), None, "{text:?}");
     }
 }
 

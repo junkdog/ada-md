@@ -185,7 +185,9 @@ keys in it stays on its line when it's short.
 
 XML does too, from 80 bytes and three elements on, all its tags closed: SOAP or SAML in a log, an SVG, and XML escaped
 inside a string. Each element gets a line, and one with text in it stays as it is. A long tag has an attribute a line. In
-an HTML file or fence it has no labels: click on it, or select it and press `a`.
+an HTML file or fence it has no labels: click on it, or select it and press `a`. An XML file or a fenced block of it on
+a few long lines has one label for all of it, as minified code has. An SVG file is read as an image; `ada -l svg FILE`
+shows its text.
 
 Minified JavaScript and CSS is shown with a statement or a declaration a line, indented, and nothing else in it changes. A
 file or a fenced block has one label for all of it, when lines of 200 bytes or more are at least half of it. In other code,

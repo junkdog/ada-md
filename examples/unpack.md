@@ -90,6 +90,16 @@ Shown an element a line, from 80 bytes and three elements on; one with text in i
 2026-12-31T07:00:10Z DEBUG soap: sent <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:f="https://ada.example/feeder"><soap:Header/><soap:Body><f:Feed bowl="steel"><f:Cat>Ada</f:Cat><f:Portion unit="g">40</f:Portion><f:Note>not <b>before</b> 7:00</f:Note></f:Feed></soap:Body></soap:Envelope> in 12 ms
 ```
 
+A file or a fence of XML on a few long lines is one value, as minified code is: what is inside has labels in the view.
+
+**Menu:** `XML · 517 B`
+
+```svg
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 24"><title>Bowls</title><g fill="#b57614"><circle cx="6" cy="6" r="2"/><circle cx="14" cy="6" r="2"/><circle cx="22" cy="6" r="2"/><circle cx="30" cy="6" r="2"/><circle cx="38" cy="6" r="2"/><circle cx="46" cy="6" r="2"/></g>
+<g fill="#3c3836"><circle cx="6" cy="16" r="2"/><circle cx="14" cy="16" r="2"/><circle cx="22" cy="16" r="2"/><circle cx="30" cy="16" r="2"/><circle cx="38" cy="16" r="2"/><circle cx="46" cy="16" r="2"/></g></svg>
+```
+
 Escaped inside a string, `<` as `\u003c` too, as Go writes it.
 
 **Menu:** `XML in a string · 124 B`

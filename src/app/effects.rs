@@ -1202,7 +1202,9 @@ pub fn load_doc_head(
     let mtime = mtime_of(&path);
     // a view asked for by `-l` is one of the file's bytes, an image's and a note's too
     let as_view = forced.is_some_and(|t| t.view_format().is_some());
-    let filetype = FileType::by_path(&path).filter(|_| !as_view);
+    // and an image's name says nothing where `-l` names a type: an SVG's text is XML
+    let is_named = |t: &FileType| as_view || forced.is_some() && *t == FileType::Image;
+    let filetype = FileType::by_path(&path).filter(|t| !is_named(t));
     let of_text = !matches!(filetype, Some(FileType::Image | FileType::Markdown));
     let loaded = |path, text, vault| Msg::DocLoaded {
         path: Source::File(path),
@@ -2035,6 +2037,29 @@ mod tests {
         fs::write(&note, "one\ntwo\n\n[x]: y\n").unwrap();
         assert_eq!(text(&note, head(1, 1)), "one\ntwo\n\n[x]: y\n");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// ACT-037: `-l svg` reads an SVG's text, whose name alone says it's an image, which isn't read.
+    #[test]
+    fn an_svg_named_a_type_is_text() {
+        let path = std::env::temp_dir().join(format!("ada-text-{}.svg", std::process::id()));
+        let svg = "<svg>\n<g/></svg>\n";
+        fs::write(&path, svg).unwrap();
+        for (forced, reads) in [(FileType::named("svg"), svg), (None, "")] {
+            let head = Some(Head {
+                lines: 9,
+                bytes: 99,
+            });
+            for head in [None, head] {
+                let source = path.clone().into();
+                let Msg::DocLoaded { text, .. } = load_doc_head(source, None, head, forced).msg
+                else {
+                    panic!("not loaded");
+                };
+                assert_eq!(&*text, reads);
+            }
+        }
+        fs::remove_file(&path).unwrap();
     }
 
     /// ACT-028: text in UTF-16 with its mark is text, whole, in a preview and as an origin; without one it's
