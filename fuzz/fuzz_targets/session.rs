@@ -372,8 +372,18 @@ fn size(w: u16, h: u8) -> Size {
     }
 }
 
+/// Whether `line` is a hunk header of more than 65,535 lines, or starts like one.
+fn too_many_lines(line: &str) -> bool {
+    let count = |n: &str| {
+        (n.chars().map_while(|c| c.to_digit(10)))
+            .fold(0u32, |n, digit| n.saturating_mul(10).saturating_add(digit))
+    };
+    line.starts_with("@@ ") && (line.split(',').skip(1)).any(|n| count(n) > u32::from(u16::MAX))
+}
+
 /// Unified diff text: mostly `-U0` hunk headers, sometimes junk. Line numbers can be extreme;
-/// counts stay within what a real file could produce, as each counted line becomes a mark.
+/// counts stay within what a real file could produce, as each counted line becomes a mark: a line
+/// of junk that counts more is left out (F-027), looked for once the pieces are put together.
 fn diff(u: &mut Unstructured) -> Result<Arc<str>> {
     let mut out = String::new();
     for _ in 0..u.int_in_range(0..=6)? {
@@ -392,6 +402,9 @@ fn diff(u: &mut Unstructured) -> Result<Arc<str>> {
             2 => out.push_str(&u.arbitrary::<Short>()?.0),
             _ => out.push_str(&format!("@@ -{a},{b} +{c},{d} @@\n")),
         }
+    }
+    if out.lines().any(too_many_lines) {
+        out = (out.split_inclusive('\n').filter(|l| !too_many_lines(l))).collect();
     }
     Ok(out.into())
 }
