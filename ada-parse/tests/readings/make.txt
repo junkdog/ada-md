@@ -52,15 +52,18 @@
        ".o" variable.parameter.makefile
        "}" keyword.other.block.end.makefile
    9 | override LDFLAGS += -lm
-       "override LDFLAGS += -lm" meta.function.makefile entity.name.function.makefile
+       "override" keyword.control.makefile
+       " LDFLAGS" variable.other.makefile
+       "+=" keyword.operator.assignment.makefile
+       "-lm" meta.string.makefile string.unquoted.makefile
   10 | export PATH := $(HOME)/bin:$(PATH)
-       "export PATH" meta.function.makefile entity.name.function.makefile
-       ":" keyword.operator.assignment.makefile
-       "= " meta.function.arguments.makefile string.unquoted.makefile
+       "export" keyword.control.makefile
+       " PATH " variable.other.makefile
+       ":=" keyword.operator.assignment.makefile
        "$(" keyword.other.block.begin.makefile
        "HOME" variable.parameter.makefile
        ")" keyword.other.block.end.makefile
-       "/bin:" meta.function.arguments.makefile string.unquoted.makefile
+       "/bin:" meta.string.makefile string.unquoted.makefile
        "$(" keyword.other.block.begin.makefile
        "PATH" variable.parameter.makefile
        ")" keyword.other.block.end.makefile
@@ -77,8 +80,7 @@
        "'" meta.interpolation.makefile punctuation.section.interpolation.begin.makefile
        "echo" meta.function-call.shell support.function.echo.shell
        "\"" punctuation.definition.string.begin.shell
-       "$" string.quoted.double.shell
-       "$" punctuation.definition.variable.shell
+       "$$" constant.character.escape.makefile
        "1" variable.other.readwrite.shell
        "\"" punctuation.definition.string.end.shell
        "&&" keyword.operator.logical.and.shell
@@ -249,9 +251,10 @@
        "-" punctuation.definition.parameter.shell
        "n" variable.parameter.option.shell
        "\"" punctuation.definition.string.begin.shell
-       "$${" keyword.other.block.begin.makefile
-       "HOME" variable.parameter.makefile
-       "}" keyword.other.block.end.makefile
+       "$$" constant.character.escape.makefile
+       "{" punctuation.section.expansion.parameter.begin.shell
+       "HOME" variable.other.readwrite.shell
+       "}" meta.group.expansion.parameter.shell punctuation.section.expansion.parameter.end.shell
        "\"" punctuation.definition.string.end.shell
        "]" support.function.test.end.shell
        ";" keyword.operator.logical.continue.shell
@@ -269,9 +272,12 @@
        "|" keyword.operator.logical.shell
        ")" keyword.control.conditional.patterns.end.shell
        "echo" meta.function-call.shell support.function.echo.shell
-       "$$(" keyword.other.block.begin.makefile
-       "(1 + 2" variable.parameter.makefile
-       ")" keyword.other.block.end.makefile
+       "$$" constant.character.escape.makefile
+       "((" punctuation.section.parens.begin.shell
+       "1" constant.numeric.integer.decimal.shell
+       "+" keyword.operator.arithmetic.shell
+       "2" constant.numeric.integer.decimal.shell
+       "))" punctuation.section.parens.end.shell
        ";;" meta.conditional.case.clause.commands.shell punctuation.terminator.case.clause.shell
        "esac" keyword.control.conditional.end.shell
   33 | endef

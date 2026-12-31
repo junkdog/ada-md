@@ -16,13 +16,17 @@
 //! own (a variable's name, a value, a rule's targets and prerequisites, a directive's arguments, a
 //! comment) and the ones that nest (`$(…)`, `${…}`, a function's arguments, strings, groups).
 //! Each frame's stop bytes are one class table ([`STOP`]); the text between them is the frame's
-//! kind, written as the loop passes it.
+//! kind, written as the loop passes it. **What a line leaves open ends with it**, unless a `\`
+//! continues it ([`Scan::unwind`]): make reads a `$(` or a quote no further, so one left open spoils
+//! no line after it (X-225). Quotes mean nothing to make: one opens a string in a call's arguments
+//! only where another closes it ([`Scan::quoted`]).
 //!
 //! **A shell region is a frame** ([`SH_RECIPE`] and the others), where bat sets
 //! `scope:source.shell` with make's patterns in front (X-094). Its text up to where the region
-//! ends (a line's end, the `)` closing `$(shell …)`, an embed's quote) is read for make's tokens
-//! first: `$(…)`, `${…}`, `$$`, `$@` and the like everywhere, and in `$(shell …)` make's strings
-//! and parentheses too. Each runs on make's frames above the region's. bash's scanner then lexes
+//! ends (a line's end, the `)` closing `$(shell …)`, found as make does by counting parentheses, an
+//! embed's quote) is read for make's tokens first: `$(…)`, `${…}`, `$@` and the like, each on
+//! make's frames above the region's, and `$$`, the shell's `$`, alone: in `$$(awk '…' f)` the
+//! `(…)` is the shell's (X-225). bash's scanner then lexes
 //! the region's text in one call, from the state the region kept, **reading it as make hands it
 //! to the shell**: a token stands as a word (`_`), `$$` as `$` ([`Cuts::stand_in`]), and its spans
 //! are laid back around the tokens' ([`Scan::lay`]), a token's text that no make scope takes in
@@ -31,7 +35,8 @@
 //! `-c`, a plain `f`): departures by design. Where a token starts a word that goes on
 //! (`$(Q)echo`), or precedes an assignment (`$(ENV) CC=gcc`), it stands as nothing, as in bat.
 //! Where bash's reading differs from bat's machine (a `#` that bash reads inside a string, a
-//! `\` in single quotes), bash's reading stands (ADR-41).
+//! `\` in single quotes), bash's reading stands (ADR-41). In make's own text a `$$(` opens a
+//! reference only where make would expand it again ([`Scan::twice_expanded`]).
 //!
 //! **Kinds are leaves**, as bash's are: bash's kinds below `0x100`, make's from there
 //! ([`MK`]). In the 14 built-in themes a byte's rule is that of its deepest scope that isn't
@@ -322,11 +327,11 @@ static STOP: [u32; FRAMES] = {
         };
     }
     set! {
-        COND: C_SQ | C_DQ | C_OPEN | C_CLOSE | C_BSLASH;
+        COND: C_SQ | C_DQ | C_OPEN | C_CLOSE | C_BSLASH | C_HASH;
         R_IF: C_SQ | C_DQ | C_OPEN | C_CLOSE | C_BSLASH | C_HASH;
         STR_S: C_SQ | C_BSLASH | C_DOLLAR;
         STR_D: C_DQ | C_BSLASH | C_DOLLAR;
-        GROUP: C_CLOSE | C_DOLLAR | C_COMMA;
+        GROUP: C_CLOSE | C_OPEN | C_DOLLAR | C_COMMA;
         VPATH: C_STAR | C_WS;
         INCLUDE: C_BSLASH | C_DOLLAR | C_HASH;
         ELSE: C_HASH | C_I;
@@ -338,8 +343,8 @@ static STOP: [u32; FRAMES] = {
         CALL_WILD: CALL_ARGS | C_STAR;
         CALL_INFO: C_CLOSE | C_OPEN | C_COMMA | C_DOLLAR;
         CALL: C_CLOSE | C_COMMA | C_DOLLAR;
-        BAL: C_CLOSE | C_DOLLAR;
-        EXPORT: C_BSLASH | C_DOLLAR | C_EQ;
+        BAL: C_CLOSE | C_OPEN | C_DOLLAR;
+        EXPORT: C_BSLASH | C_DOLLAR | C_EQ | C_HASH;
         VARIABLE: C_DOLLAR | C_EQ;
         VALUE: C_BSLASH | C_HASH | C_DOLLAR;
         DEFINE: C_DOLLAR;
@@ -353,21 +358,16 @@ static STOP: [u32; FRAMES] = {
 };
 
 /// Per byte, the shell regions a make token or the region's end may start on, a bit each
-/// (`1 << (id - SH_RECIPE)`): a `$` in every region but an embed's, `\` (bash's escape, which
-/// takes the byte after it from make, as bat's prototype does) where bash's prototype comes
-/// before make's patterns, `)` ending `$(shell …)` and `!=`'s, make's strings and parentheses
-/// in `$(shell …)`, an embed's quote.
+/// (`1 << (id - SH_RECIPE)`): a `$` in every region, the parentheses in `$(shell …)`, which make
+/// counts to find its end, an embed's quote. Quotes and `\` mean nothing to make.
 static TRIGGER: [u8; 256] = {
-    const R: u8 = 1;
-    const C: u8 = 1 << (SH_CALL - SH_RECIPE);
-    const A: u8 = 1 << (SH_ASSIGN - SH_RECIPE);
+    const CALL: u8 = 1 << (SH_CALL - SH_RECIPE);
     let mut t = [0u8; 256];
-    t[b'$' as usize] = R | C | A;
-    t[b'\\' as usize] = R | C | A;
-    t[b')' as usize] = C | A;
-    t[b'(' as usize] = C;
-    t[b'"' as usize] = C | 1 << (SH_DQ - SH_RECIPE);
-    t[b'\'' as usize] = C | 1 << (SH_SQ - SH_RECIPE);
+    t[b'$' as usize] = u8::MAX;
+    t[b')' as usize] = CALL;
+    t[b'(' as usize] = CALL;
+    t[b'"' as usize] = 1 << (SH_DQ - SH_RECIPE);
+    t[b'\'' as usize] = 1 << (SH_SQ - SH_RECIPE);
     t[b'`' as usize] = 1 << (SH_BT - SH_RECIPE);
     t
 };
@@ -597,8 +597,6 @@ enum Stop {
     Open,
     /// At a byte that ends the region (`)`, an embed's quote), the byte the frame below's.
     At(usize),
-    /// At a `)` that ends `!=`'s, taken with it.
-    Past(usize),
 }
 
 /// A shell region's make tokens on a line, in order: where each starts and ends, and the byte
@@ -654,17 +652,22 @@ impl Cuts {
         }
     }
 
-    /// Each token's byte in the shell's text of `b`'s region from `p` to `end`: a run of
-    /// adjacent tokens stands as one byte, the last's (`$` for a lone `$$`, which make hands the
-    /// shell as `$`; else `_`, a word), but none where the run starts a word and the word goes on
-    /// after it (`$(Q)echo`), or the next word is an assignment (`$(ENV) CC=gcc`, the run an
-    /// environment more likely than a command): bash reads those as bat's shell does, the tokens
-    /// unseen.
+    /// Each token's byte in the shell's text of `b`'s region from `p` to `end`: `$` for a `$$`,
+    /// as make hands it to the shell; a run of other adjacent tokens stands as one byte, the
+    /// last's, `_`, a word, but none where the run starts a word and the word goes on after it
+    /// (`$(Q)echo`), or the next word is an assignment (`$(ENV) CC=gcc`, the run an environment
+    /// more likely than a command): bash reads those as bat's shell does, the tokens unseen.
     fn stand_in(&mut self, b: &[u8], p: usize, end: usize) {
         let mut i = 0;
         while i < self.n {
+            let dollar = |(s, e): (usize, usize)| b[s..e] == *b"$$";
+            if dollar(self.get(i)) {
+                self.entry(i).2 = b'$';
+                i += 1;
+                continue;
+            }
             let mut j = i;
-            while j + 1 < self.n && self.get(j + 1).0 == self.get(j).1 {
+            while j + 1 < self.n && self.get(j + 1).0 == self.get(j).1 && !dollar(self.get(j + 1)) {
                 j += 1;
             }
             let (s, e) = (self.get(i).0, self.get(j).1);
@@ -692,9 +695,7 @@ impl Cuts {
                     && !b[w].is_ascii_digit()
                     && (b[k..end].starts_with(b"=") || b[k..end].starts_with(b"+="))
             };
-            self.entry(j).2 = if i == j && &b[s..e] == b"$$" {
-                b'$'
-            } else if starts && (goes_on || assigns()) {
+            self.entry(j).2 = if starts && (goes_on || assigns()) {
                 0
             } else {
                 b'_'
@@ -726,12 +727,15 @@ impl crate::LineScan for RunLine {
 #[inline(always)]
 fn line_on<K: Sink>(b: &[u8], state: &mut State, out: &mut Out, sink: &mut K) {
     let n = b.len();
-    // the line continuation: a `\` then spaces to the line's end
+    // the line continuation: a `\` no other escapes, then spaces to the line's end
     let mut k = n;
     while k > 0 && b[k - 1] == b' ' {
         k -= 1;
     }
-    let cont = if k > 0 && b[k - 1] == b'\\' {
+    let cont = if k > 0
+        && b[k - 1] == b'\\'
+        && b[..k].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
+    {
         k - 1
     } else {
         usize::MAX
@@ -761,6 +765,9 @@ fn line_on<K: Sink>(b: &[u8], state: &mut State, out: &mut Out, sink: &mut K) {
         s.run(p, 0);
     }
     s.fill(n);
+    if cont == usize::MAX {
+        s.unwind();
+    }
     *state = s.save();
 }
 
@@ -957,6 +964,19 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         Err(())
     }
 
+    /// The frames a line without a continuation leaves open closed: past its end make keeps only a
+    /// rule's recipe and a `define`'s body, so a `$(` or a quote left open ends with it.
+    #[inline(always)]
+    fn unwind(&mut self) {
+        loop {
+            match self.top().id {
+                MAIN | JUNCTION | R_TABS | R_SPACES | DEFINE_VALUE | DEFINE_NESTED => return,
+                PREREQ | INLINE | RULE_COMMENT => return self.set(JUNCTION),
+                _ => self.pop(),
+            }
+        }
+    }
+
     // ---- the line's start
 
     /// The line's start, by the frames left open: `None` when the line is done.
@@ -1012,7 +1032,18 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                         self.push(R_IF);
                         return Some(e);
                     }
+                    if self.bol_word(b"else").is_some() || self.bol_word(b"endif").is_some() {
+                        return self.control_flow(0).and_then(Result::ok);
+                    }
+                    if i == n {
+                        // a blank line: the recipe may come after it, by tabs alone, since what
+                        // spaces indent after one is as often make's own
+                        self.set(R_TABS);
+                        self.fill(n);
+                        return None;
+                    }
                     match self.at(0) {
+                        b' ' if self.defines(i) => self.pop(),
                         b' ' => self.set(R_SPACES),
                         b'\t' => self.set(R_TABS),
                         _ => self.pop(),
@@ -1036,6 +1067,33 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                         self.tok(s, e, mk::CONST_LANG);
                         return Some(self.shell_start(e));
                     }
+                    let i = self.ws_end(0);
+                    if i == n {
+                        // a blank line keeps the recipe
+                        self.fill(n);
+                        return None;
+                    }
+                    if b[i] == b'#' && (i == 0 || id == R_TABS) {
+                        // so does a comment of make's
+                        self.tok(i, i + 1, mk::COMMENT_MARK);
+                        self.push(COMMENT);
+                        return Some(i + 1);
+                    }
+                    if c == b' ' && id == R_TABS {
+                        // spaces indent make's own lines: a directive keeps the recipe, a
+                        // definition, a rule or what a substitution gives (`$(eval …)`) ends it
+                        if let Some(r) = self.control_flow(0) {
+                            return r.ok();
+                        }
+                        if self.var_ahead(i).is_some()
+                            || self.rule_ahead(i).is_some()
+                            || b[i..].starts_with(b"$(")
+                            || b[i..].starts_with(b"${")
+                        {
+                            self.pop();
+                            continue;
+                        }
+                    }
                     if c == other {
                         // the other indent: invalid, its prefix, the line plain
                         let s = if other == b'\t' {
@@ -1053,10 +1111,6 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                         self.put(s, e, mk::CONST_LANG);
                         return Some(e);
                     }
-                    if n == 0 {
-                        // `^\n`: a blank line keeps the recipe
-                        return None;
-                    }
                     if let Some(r) = self.control_flow(0) {
                         return r.ok();
                     }
@@ -1064,6 +1118,24 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 }
                 _ => return Some(0),
             }
+        }
+    }
+
+    /// Whether the line's first word, at `i`, is a rule's target or a variable being defined, not a
+    /// recipe's that spaces indent (a justfile's): `name:`, `name = `, `name +=`. The shell's `X=1` has
+    /// no blank before its `=`.
+    fn defines(&self, i: usize) -> bool {
+        let b = self.b;
+        let w = i + b[i..]
+            .iter()
+            .position(|&c| ws(c) || matches!(c, b':' | b'=' | b'\'' | b'"'))
+            .unwrap_or(self.n - i);
+        let op = self.ws_end(w);
+        match &b[op..] {
+            [b':', rest @ ..] if op == w => rest.first().is_none_or(|&c| ws(c) || c == b'='),
+            [b'=', c, ..] => op > w && ws(*c),
+            [b':' | b'?' | b'+' | b'!', b'=', ..] => op > w,
+            _ => false,
         }
     }
 
@@ -1154,7 +1226,7 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
     }
 
     /// bat's `control-flow` at the line's start (`vpath`, `include`, `ifeq` and its kin,
-    /// `else`, `endif`), where one is there; `ifeq` only where nothing comes before it.
+    /// `else`, `endif`), where one is there.
     fn control_flow(&mut self, p: usize) -> Option<Step> {
         debug_assert_eq!(p, 0);
         let i = self.ws_end(0);
@@ -1164,11 +1236,10 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         if let Some((s, e)) = self.include_at(i) {
             return Some(Ok(self.include(s, e)));
         }
-        if i == 0
-            && let Some(e) = self.if_directive(0)
+        if let Some(e) = self.if_directive(i)
             && !self.word_at(e)
         {
-            self.put(0, e, mk::CONDITIONAL);
+            self.tok(i, e, mk::CONDITIONAL);
             self.push(COND);
             return Some(Ok(e));
         }
@@ -1482,6 +1553,11 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 self.tok(i, i + 1, mk::WILDCARD);
                 Ok(i + 1)
             }
+            (GROUP | BAL, b'(') => {
+                self.fill(i);
+                self.push(BAL);
+                Ok(i + 1)
+            }
             (COND | R_IF, _) => {
                 match c {
                     b'\'' => {
@@ -1551,8 +1627,8 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 Ok(i + 1)
             }
             (FCALL | CALL_PAT | CALL_WILD, _) => {
-                // a quote: `['"](?=\s*,)` passed, else a string
-                if self.at(self.ws_end(i + 1)) == b',' {
+                // a quote: `['"](?=\s*,)` passed, else a string where one closes it
+                if self.at(self.ws_end(i + 1)) == b',' || !self.quoted(i, c) {
                     return Ok(i + 1);
                 }
                 self.tok(i, i + 1, mk::STR_BEGIN);
@@ -1600,6 +1676,23 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         }
     }
 
+    /// Whether the quote `c` at `i` in a call's arguments is closed on the line, the parentheses
+    /// between the two balanced. Make counts those and knows no quotes, so in `$(call msg,Don't)` and
+    /// `$(subst ',(,x)` it's text. Up to the next `c` alone: a line of quotes stays linear.
+    fn quoted(&self, i: usize, c: u8) -> bool {
+        let mut depth = 0usize;
+        for &x in &self.b[i + 1..] {
+            match x {
+                b'(' => depth += 1,
+                b')' if depth == 0 => return false,
+                b')' => depth -= 1,
+                _ if x == c => return depth == 0,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// A frame at the line's end.
     fn eol(&mut self, id: u8) -> Step {
         self.fill(self.n);
@@ -1621,15 +1714,38 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         }
     }
 
+    /// `override`, `define`, `undefine` or `export` at `i`, the line's first word: where it ends,
+    /// its frame pushed.
+    fn definition(&mut self, i: usize) -> Option<usize> {
+        if self.directive(i, b"override") {
+            return Some(self.keyword(0, i, 8, OVERRIDE));
+        }
+        if self.directive(i, b"define") {
+            return Some(self.keyword(0, i, 6, DEFINE));
+        }
+        if self.directive(i, b"undefine") {
+            self.tok(i, i + 8, mk::CONTROL);
+            return Some(i + 8);
+        }
+        if !self.directive(i, b"export") {
+            return None;
+        }
+        let e = i + 6;
+        self.tok(i, e, mk::CONTROL);
+        let d = self.ws_end(e);
+        if self.directive(d, b"define") {
+            return Some(self.keyword(e, d, 6, DEFINE));
+        }
+        self.push(EXPORT);
+        Some(e)
+    }
+
     /// `main`'s patterns from `p`, the leftmost, ties to the grammar's first: a comment, the
-    /// definitions (`override`, `define`, `export`, an assignment), a rule, a substitution, the
-    /// directives. The assignment and the rule are found first, the commonest lines; the others
-    /// only where they'd start no later.
+    /// definitions (the line's first word, [`Scan::definition`], or an assignment), a rule, a
+    /// substitution, the directives. The assignment and the rule are found first, the commonest
+    /// lines; the others only where they'd start no later.
     fn classify(&mut self, p: usize) -> Step {
         const HASH: u8 = 0;
-        const OVERRIDE_KW: u8 = 1;
-        const DEFINE_KW: u8 = 2;
-        const EXPORT_KW: u8 = 3;
         const VAR: u8 = 4;
         const RULE: u8 = 5;
         const SUBST: u8 = 6;
@@ -1648,6 +1764,11 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
             self.tok(i, i + 1, mk::COMMENT_MARK);
             self.push(COMMENT);
             return Ok(i + 1);
+        }
+        if p == 0
+            && let Some(e) = self.definition(i)
+        {
+            return Ok(e);
         }
         let var = self.var_ahead(p);
         // a rule can't win over an assignment at the start
@@ -1669,16 +1790,6 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         // the nearest substitution bounds the searches of those ranked before it
         take(self.first_subst(p, win.0), SUBST, &mut win);
         take(self.find_to(p, win.0, b'#'), HASH, &mut win);
-        let ov = self.word_ws(p, win.0, b"override");
-        take(ov.map(|w| w.0), OVERRIDE_KW, &mut win);
-        let df = self.word_ws(p, win.0, b"define");
-        take(df.map(|w| w.0), DEFINE_KW, &mut win);
-        let export = if p == 0 {
-            self.bol_word(b"export")
-        } else {
-            None
-        };
-        take(export.map(|_| 0), EXPORT_KW, &mut win);
         let at0 = p == 0 && win.0 > 0;
         let vp = if at0 { self.vpath_at(i) } else { None };
         take(vp.map(|_| 0), VPATH_KW, &mut win);
@@ -1702,14 +1813,6 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 self.tok(s, s + 1, mk::COMMENT_MARK);
                 self.push(COMMENT);
                 Ok(s + 1)
-            }
-            OVERRIDE_KW => Ok(self.keyword(s, ov.unwrap().1, 8, OVERRIDE)),
-            DEFINE_KW => Ok(self.keyword(s, df.unwrap().1, 6, DEFINE)),
-            EXPORT_KW => {
-                let (k, e) = export.unwrap();
-                self.tok(k, e, mk::CONTROL);
-                self.push(EXPORT);
-                Ok(e)
             }
             VAR => {
                 self.fill(s);
@@ -1760,26 +1863,16 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         (i < end).then_some(i)
     }
 
-    /// `\s*(WORD)\b` from `p`, starting no later than `best` (a tie the word's): where the
-    /// match and the word start.
-    fn word_ws(&self, p: usize, best: usize, word: &[u8]) -> Option<(usize, usize)> {
-        let to = if best >= self.n {
-            self.n
-        } else {
-            self.ws_end(best)
-        };
-        let mut at = p;
-        while let Some(k) = self.find_str_to(at, to, word) {
-            let s = self.ws_back(p, k);
-            if s > best {
-                return None;
-            }
-            if !self.word_at(k + word.len()) {
-                return Some((s, k));
-            }
-            at = k + 1;
-        }
-        None
+    /// Whether the directive `word` is at `i`, a word of its own (not `undefine`'s end, nor
+    /// `define.c:`) and no variable being defined (`define = x`).
+    fn directive(&self, i: usize, word: &[u8]) -> bool {
+        let e = i + word.len();
+        self.b[i.min(self.n)..].starts_with(word)
+            && ws(self.at(e))
+            && !matches!(
+                &self.b[self.ws_end(e)..],
+                [b'=', ..] | [b':' | b'?' | b'+' | b'!', b'=', ..]
+            )
     }
 
     /// `\s*(KW)\b` matched `s..k+len`: the keyword, its frame pushed.
@@ -1796,11 +1889,22 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         k + len
     }
 
-    /// The definitions after a target's `:` (`TVAR`) or `override` (`define_word`): the leftmost
-    /// of `define` (as a word, after `override`), `override`, `define`, an assignment, a
-    /// substitution (not after `override`), the line's continuation, its end.
-    fn defs(&mut self, p: usize, define_word: bool) -> Step {
+    /// The definitions after a target's `:` (`TVAR`) or `override` (`after_override`): `override`,
+    /// `define` or `undefine` right there, else the leftmost of an assignment, a substitution (not
+    /// after `override`), the line's continuation, its end.
+    fn defs(&mut self, p: usize, after_override: bool) -> Step {
         let n = self.n;
+        let i = self.ws_end(p);
+        if self.directive(i, b"override") {
+            return Ok(self.keyword(p, i, 8, OVERRIDE));
+        }
+        if self.directive(i, b"define") {
+            return Ok(self.keyword(p, i, 6, DEFINE));
+        }
+        if after_override && self.directive(i, b"undefine") {
+            self.tok(i, i + 8, mk::CONTROL);
+            return Ok(i + 8);
+        }
         let var = self.var_ahead(p);
         let mut win = (usize::MAX, u8::MAX);
         let take = |s: Option<usize>, rank: u8, win: &mut (usize, u8)| {
@@ -1811,34 +1915,14 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
             }
         };
         take(var, 4, &mut win);
-        if !define_word {
+        if !after_override {
             take(self.first_subst(p, win.0), 5, &mut win);
         }
-        // `override` first: the nearest, it bounds the search for `define` before it
-        let ov = self.word_ws(p, win.0, b"override");
-        take(ov.map(|w| w.0), 1, &mut win);
-        let mut dw = None;
-        if define_word {
-            let mut at = p;
-            while let Some(k) = self.find_str_to(at, win.0, b"define") {
-                if !self.word_before(k) && !self.word_at(k + 6) {
-                    dw = Some(k);
-                    break;
-                }
-                at = k + 1;
-            }
-        }
-        take(dw, 0, &mut win);
-        let df = self.word_ws(p, win.0, b"define");
-        take(df.map(|w| w.0), 2, &mut win);
         if self.cont != usize::MAX && self.cont >= p {
             take(Some(self.cont), 6, &mut win);
         }
         let (s, rank) = win;
         match rank {
-            0 => Ok(self.keyword(s, s, 6, DEFINE)),
-            1 => Ok(self.keyword(s, ov.unwrap().1, 8, OVERRIDE)),
-            2 => Ok(self.keyword(s, df.unwrap().1, 6, DEFINE)),
             4 => {
                 self.fill(s);
                 self.push(VARIABLE);
@@ -2014,7 +2098,7 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         } else {
             (i + 1, c)
         };
-        if after == b'(' || after == b'{' {
+        if (after == b'(' || after == b'{') && (o == i + 1 || self.twice_expanded(o, after)) {
             return Some(o + 1);
         }
         if matches!(after, b'@' | b'%' | b'<' | b'?' | b'^' | b'+' | b'|' | b'*') {
@@ -2035,6 +2119,37 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         None
     }
 
+    /// Whether the `(` or `{` at `o` after a `$$` opens a reference make reads when it expands the
+    /// text again (`$$(@D)`, `$$($(1)_OBJS)`, `$$(call f,x)`), not the shell's substitution
+    /// (`$$(awk '…' f)`), which is text to make: a call, or no blank before the nearest closer, 128
+    /// bytes on at most.
+    fn twice_expanded(&self, o: usize, open: u8) -> bool {
+        let r = &self.b[o + 1..self.n.min(o + 129)];
+        let close = if open == b'(' { b')' } else { b'}' };
+        r.iter()
+            .find(|&&c| c == close || ws(c))
+            .is_some_and(|&c| c == close)
+            || open == b'(' && self.call_name(o + 1).is_some()
+    }
+
+    /// `(NAME)\s` at `name`, a function's: where it ends and the frame its arguments open, the word
+    /// read once, then looked up.
+    #[inline(always)]
+    fn call_name(&self, name: usize) -> Option<(usize, u8)> {
+        let name = name.min(self.n);
+        let mut e = name;
+        while e < self.n && (self.b[e].is_ascii_lowercase() || self.b[e] == b'-') {
+            e += 1;
+        }
+        if e == name || !ws(self.at(e)) {
+            return None;
+        }
+        match CALL_WORDS.get(&self.b[name..e]) {
+            0 => None,
+            w => Some((e, CALL_FRAMES[usize::from(w) - 1])),
+        }
+    }
+
     /// `variable-substitutions` at the `$` at `i`: a function's call, `$(…)`, `${…}`, an
     /// automatic variable, `$$`, `$x`; painted, its frame pushed; where it ends.
     fn subst(&mut self, i: usize) -> Option<usize> {
@@ -2045,18 +2160,8 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
             (i + 1, c)
         };
         if after == b'(' {
-            // `(\$\$?\()(NAME)\s`: the name's word read once, then looked up
             let name = o + 1;
-            let mut e = name;
-            while e < self.n && (self.b[e].is_ascii_lowercase() || self.b[e] == b'-') {
-                e += 1;
-            }
-            let word = &self.b[name.min(self.n)..e.max(name.min(self.n))];
-            if e > name
-                && ws(self.at(e))
-                && let w @ 1.. = CALL_WORDS.get(word)
-            {
-                let id = CALL_FRAMES[usize::from(w) - 1];
+            if let Some((e, id)) = self.call_name(name) {
                 self.fill(i);
                 self.put(i, name, mk::BLOCK_BEGIN);
                 self.put(
@@ -2137,6 +2242,9 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         let bit = 1u8 << (id - SH_RECIPE);
         let mut cuts = Cuts::new();
         let mark = self.out.0.len();
+        // the parentheses open in `$(shell …)`: between lines a `BAL` each below the region's frame
+        let held = self.groups_below(d);
+        let mut groups = held;
         let mut q = p;
         let (end, mut stop) = loop {
             let Some(i) = b[q..]
@@ -2147,41 +2255,26 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
             };
             let t = q + i;
             let opened = match b[t] {
-                b'\\' => {
-                    // bash's escape: the byte after it is the shell's
-                    q = if t + 1 < n {
-                        t + 1 + char_len(b[t + 1])
-                    } else {
-                        n
-                    };
-                    continue;
+                b'$' if self.at(t + 1) == b'$' => {
+                    // the shell's `$`: what follows it is the shell's too
+                    self.put(t, t + 2, mk::ESCAPE);
+                    Some(t + 2)
                 }
-                b')' if id == SH_ASSIGN => break (t, Stop::Past(t)),
-                b')' => break (t, Stop::At(t)),
-                b'\'' | b'"' | b'`' if id != SH_CALL => break (t, Stop::At(t)),
                 b'$' => {
                     self.emitted = t;
                     self.subst(t)
                 }
-                c => {
-                    self.emitted = t;
-                    match c {
-                        b'\'' => {
-                            self.put(t, t + 1, mk::STR_BEGIN);
-                            self.push(STR_S);
-                            Some(t + 1)
-                        }
-                        b'"' => {
-                            self.put(t, t + 1, mk::STR_BEGIN);
-                            self.push(STR_D);
-                            Some(t + 1)
-                        }
-                        _ => {
-                            self.push(BAL);
-                            Some(t + 1)
-                        }
-                    }
+                b'(' => {
+                    groups += 1;
+                    q = t + 1;
+                    continue;
                 }
+                b')' if groups > 0 => {
+                    groups -= 1;
+                    q = t + 1;
+                    continue;
+                }
+                _ => break (t, Stop::At(t)),
             };
             let Some(e) = opened else {
                 q = t + 1;
@@ -2257,11 +2350,11 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 sp.kind += AWK_MK - super::AWK_KINDS;
             }
         }
-        // a recipe's comment, as bash reads it, takes the line's rest: make's tokens after its
-        // `#` were the comment's text (bat's comment from the prototype has none of make's
-        // patterns)
+        // a recipe's comment (`!=`'s too), as bash reads it, takes the line's rest: make's tokens
+        // after its `#` were the comment's text (bat's comment from the prototype has none of
+        // make's patterns)
         let mut comment = usize::MAX;
-        if id == SH_RECIPE
+        if matches!(id, SH_RECIPE | SH_ASSIGN)
             && let Some(at) = self.out.0[own_at..own_end]
                 .iter()
                 .find(|sp| sp.kind == super::k::COMMENT_BEGIN)
@@ -2294,41 +2387,73 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
         }
         match stop {
             Stop::At(t) => {
-                self.pop();
+                self.depth = d - 1 - held;
                 Ok(t)
-            }
-            Stop::Past(t) => {
-                let below = self.below_base();
-                self.pop();
-                self.put(t, t + 1, below);
-                Ok(t + 1)
             }
             Stop::Open => {
                 if self.sh.0 == 0 {
                     self.sh = (d, st);
                 }
+                self.keep_groups(d, held, groups);
                 Err(())
             }
             Stop::Eol => {
-                // a recipe goes on past a `\` ending it, as bash's `\\\n` keeps bat's shell;
-                // `!=`'s ends with its line; `$(shell …)` and an embed go on
+                // a recipe and `!=`'s go on past a `\` ending them, as bash's `\\\n` keeps bat's
+                // shell; `$(shell …)` and an embed too, by the line's `unwind`
                 let goes_on = match id {
-                    SH_RECIPE => {
+                    SH_RECIPE | SH_ASSIGN => {
                         comment == usize::MAX
                             && (cuts.n == 0 || cuts.get(cuts.n - 1).1 < n)
                             && b.iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
                     }
-                    SH_ASSIGN => false,
                     _ => true,
                 };
                 if goes_on {
                     self.keep_shell(d, st);
+                    self.keep_groups(d, held, groups);
                     Err(())
                 } else {
                     self.pop();
                     Ok(n)
                 }
             }
+        }
+    }
+
+    /// The `BAL`s right below the region at depth `d`: the parentheses its text has open
+    /// (`$(shell …)`'s alone: only its `CALL_SHELL` is below it else).
+    fn groups_below(&self, d: usize) -> usize {
+        if self.frame(d - 1).id != SH_CALL {
+            return 0;
+        }
+        (1..d - 1)
+            .rev()
+            .take_while(|&i| self.frame(i).id == BAL)
+            .count()
+    }
+
+    /// The region at depth `d`, with `held` parentheses kept below it, keeps `now` for the next
+    /// line, 12 at most: the frames from the region's up moved, and the depth of the shell's
+    /// state with them.
+    #[cold]
+    #[inline(never)]
+    fn keep_groups(&mut self, d: usize, held: usize, now: usize) {
+        let now = now.min(12).min(MAX - self.depth + held);
+        if now == held {
+            return;
+        }
+        let (from, to) = (d - 1, d - 1 - held + now);
+        self.stack.copy_within(from..self.depth, to);
+        let below = Frame {
+            id: BAL,
+            ..*self.frame(d - 2 - held)
+        };
+        for f in &mut self.stack[d - 1 - held..to] {
+            *f = MaybeUninit::new(below);
+        }
+        self.depth = self.depth - held + now;
+        if self.sh.0 >= d {
+            self.sh.0 = self.sh.0 - held + now;
         }
     }
 
@@ -2684,6 +2809,105 @@ mod tests {
             .count();
         assert_eq!(endifs, 2, "{m:?}");
         assert!(m.contains(&("c", "string.unquoted.shell")), "{m:?}");
+    }
+
+    /// Valid forms after which the rest of a file read wrong (X-225): a line put after each reads as
+    /// it does alone.
+    #[test]
+    fn what_follows_a_form_reads_as_alone() {
+        const AFTER: &str = "x := $(foo) \"b\" $(call f,c) # it is";
+        let want = marked(Lang::Makefile, &[AFTER]);
+        for form in [
+            // the shell's `$(…)`, in `$(shell …)`, a value and a recipe
+            "X := $(shell echo $$(awk '{print substr($$1,2)}' f) it)",
+            "X := $$(awk '{print substr($$1,2)}' f)",
+            "a: b\n\tx=$$(awk '{print substr($$1,2)}' f); echo it",
+            "a: b\n\techo \"\\$$(foo 'a\" it",
+            "X != echo $$(ls 'a') \"b\" it",
+            "X != echo 'a \\\n  b' it",
+            // parentheses are counted, on a line and over lines
+            "X := $(shell echo \"a)",
+            "X := $(shell sed 's/\\(a\\)/b/' f | grep \"(\")\") it",
+            "X := $(shell (a; \\\n  (b \\\n  c) ) ) it",
+            // no `define`
+            "undefine X",
+            "override undefine X",
+            "define.c: x",
+            "define = x",
+            // one after `export`
+            "export define X\nit's $(\nendef",
+            // quotes mean nothing to make
+            "ifeq ($(A),b) # it's\nendif",
+            "ifdef A # it's\nendif",
+            "X := $(call msg,Don't)",
+            "X := $(call msg,'(',Don't)",
+            "X := $(call f,((a),b)) $(call f,'(',')')",
+            // nothing stays open past a line that doesn't go on
+            "X := $(foo",
+            "a: $(foo\n\techo 'x",
+            "# a \\\\",
+        ] {
+            let lines: Vec<&str> = form.split('\n').chain([AFTER]).collect();
+            let got = marked(Lang::Makefile, &lines);
+            assert!(got.ends_with(&want), "{form}\n{got:?}");
+        }
+    }
+
+    /// `$$(…)` in the shell is the shell's, awk's program in it too; where make expands the text
+    /// again it's a reference of make's.
+    #[test]
+    fn a_doubled_dollar() {
+        let m = marked(
+            Lang::Makefile,
+            &[
+                "x: $$(@D)/y",
+                "\tv=$$(uname -r) w=$${HOME}",
+                "V := $(shell echo $$(date) \"$$HOME\")",
+            ],
+        );
+        assert!(m.contains(&("@D", "variable.parameter.makefile")), "{m:?}");
+        for name in ["uname", "date"] {
+            assert!(m.contains(&(name, command().as_str())), "{name} {m:?}");
+        }
+        let home = m
+            .iter()
+            .filter(|t| **t == ("HOME", "variable.other.readwrite.shell"))
+            .count();
+        assert_eq!(home, 2, "{m:?}");
+    }
+
+    /// A recipe goes on past blank lines, make's comments and directives, by tabs alone after a blank
+    /// line; a definition that spaces indent is make's, not a recipe.
+    #[test]
+    fn a_recipe_past_blanks_and_comments() {
+        let command = command();
+        for form in [
+            "all:\n\n\tfoo",
+            "all:\n\tbar\n# it's\n\tfoo",
+            "all:\n\tbar\n   \n\tfoo",
+            "all:\n\tbar\n  ifdef A\n\tfoo",
+            "all:\nifdef A\nelse\n\tfoo",
+            "all:\nifdef A\nendif\n\tfoo",
+            ".PHONY: a\n b: c\n\tfoo",
+            // a justfile's
+            "all:\n    X=1 foo",
+        ] {
+            let m = marked(Lang::Makefile, &form.split('\n').collect::<Vec<_>>());
+            assert_eq!(m.last(), Some(&("foo", command.as_str())), "{form}\n{m:?}");
+        }
+        for form in [
+            "all: b\n  X := 1",
+            "all: b\n\n  X := 1",
+            "all:\n\tb\n  X = 1",
+        ] {
+            let m = marked(Lang::Makefile, &form.split('\n').collect::<Vec<_>>());
+            assert!(
+                m.contains(&(":=", "keyword.operator.assignment.makefile"))
+                    || m.contains(&("=", "keyword.operator.assignment.makefile")),
+                "{form}\n{m:?}"
+            );
+            assert!(!m.iter().any(|t| t.1.contains("illegal")), "{form}\n{m:?}");
+        }
     }
 
     /// No limit of syntect's on nesting (X-133): past its 99 levels a substitution and a
