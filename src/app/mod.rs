@@ -38,7 +38,8 @@ use crate::git::{self, LineMarks};
 use crate::highlight::{self, CodeSpans, Epoch, Grown, Highlights, Job, LineLexer, SyntaxTheme};
 use crate::images::{self, Encoded, Graphics, ImageCache, ImageKey, ImageMode, Probe, Proto, Wire};
 use crate::layout::{
-    self, ImageFit, Layout, LayoutParams, LineNumbers, Measure, PropertiesMode, RowKind, TableMode,
+    self, ImageFit, Layout, LayoutParams, LineCol, LineNumbers, Measure, PropertiesMode, RowKind,
+    TableMode,
 };
 use crate::links::{LocalTarget, Resolved};
 use crate::search::{NewUnits, SearchMap};
@@ -1141,7 +1142,7 @@ impl Document {
     }
 
     /// What a selection is measured against, the searchable text built if it isn't yet.
-    fn select_view(&mut self, code_x: u16) -> select::View<'_> {
+    fn select_view(&mut self, code_x: LineCol) -> select::View<'_> {
         let map = self
             .search_map
             .get_or_insert_with(|| SearchMap::build(&self.doc));
@@ -1154,7 +1155,7 @@ impl Document {
     }
 
     /// What a selection is measured against, once the searchable text is built.
-    pub fn built_select_view(&self, code_x: u16) -> Option<select::View<'_>> {
+    pub fn built_select_view(&self, code_x: LineCol) -> Option<select::View<'_>> {
         Some(select::View {
             doc: &self.doc,
             map: self.search_map.as_ref()?,
@@ -1428,7 +1429,7 @@ pub struct State {
     /// How a note's properties show (`p`).
     pub properties: PropertiesMode,
     /// The shared horizontal offset of code blocks in no-wrap mode (ADR-20).
-    pub code_x: u16,
+    pub code_x: LineCol,
     pub highlights: Highlights,
     /// What lexes the lines of `doc` as they're painted, when it's a whole file whose lines are
     /// lexed each by itself, a log (HL-014), or from a line a little before it, a diff (HL-026): the
@@ -2333,8 +2334,8 @@ impl State {
                 self.status = Some("code wraps: press w to scroll it sideways".to_owned());
             }
             Some(max) => {
-                let x = i32::from(self.code_x.min(max)) + i32::from(by);
-                self.code_x = x.clamp(0, i32::from(max)) as u16;
+                let x = self.code_x.min(max).saturating_add_signed(by.into());
+                self.code_x = x.min(max);
             }
             None => {}
         }
@@ -3841,7 +3842,7 @@ mod tests {
         let layout = &state.doc.as_ref().unwrap().layout;
         let hit = layout.hits.iter().find(|h| h.link == link).unwrap();
         let row = hit.row.checked_sub(state.scroll).expect("on screen");
-        (layout.numbers + hit.cols.start, row as u16)
+        (layout.numbers + hit.cols.start as u16, row as u16)
     }
 
     #[test]
@@ -4218,7 +4219,7 @@ mod tests {
         // on the path's cells, the code wrapped or shifted sideways
         let glyphs = state.theme.glyphs.clone();
         let doc = state.doc.as_mut().unwrap();
-        let shown = |layout: &Layout, code_x: u16| {
+        let shown = |layout: &Layout, code_x: LineCol| {
             let hit = layout.hits.iter().find(|h| h.link == 0).unwrap();
             // the row's cells, ascii: a span's text cut or padded to its width
             let mut row = String::new();
@@ -4228,7 +4229,7 @@ mod tests {
             }
             let cols = layout.hit_cols(hit, code_x);
             let x = match hit.window {
-                Some(_) => usize::from(code_x.min(layout.code[0].max_x())),
+                Some(_) => code_x.min(layout.code[0].max_x()) as usize,
                 None => 0,
             };
             row[cols.start as usize + x..cols.end as usize + x].to_owned()
@@ -4950,6 +4951,118 @@ mod tests {
         let x = state.code_x;
         search(&mut state, "Alpha");
         assert_eq!(state.code_x, 0, "back from {x}");
+    }
+
+    /// Where the view draws `needle`, if it does: the column and row of its first cell, and that
+    /// cell's background.
+    fn drawn(state: &State, needle: &str) -> Option<(u16, u16, crate::style::Color)> {
+        let (w, h) = (state.size.w, state.size.h);
+        let mut grid = crate::grid::Grid::empty(crate::geom::Rect::new(0, 0, w, h));
+        crate::ui::view(state, &mut grid);
+        (0..h).find_map(|y| {
+            let row: String = (0..w).map(|x| grid.symbol((x, y))).collect();
+            let x = row[..row.find(needle)?].chars().count() as u16;
+            Some((x, y, grid[(x, y)].bg()))
+        })
+    }
+
+    /// A line's columns past what 16 bits hold scroll into view, and what is on them is found,
+    /// drawn and picked there as anywhere (LAY-028). It stopped at 65,535.
+    #[test]
+    fn a_line_past_65535_columns_scrolls_to_its_end() {
+        use crate::theme::StyleKey;
+        for words in [14_000, 28_000] {
+            let text = format!("let a = 1;\n{}Omega\n", "word ".repeat(words));
+            let mut state = loaded("", 80, 10);
+            load_at(&mut state, "wide.rs", &text);
+            update(&mut state, Msg::ToggleCodeWrap);
+            let max = state.doc.as_ref().unwrap().layout.code[0].max_x();
+            assert!(max > words as LineCol * 5 - 80, "{max}");
+
+            // scrolled there
+            for _ in 0..5 {
+                update(&mut state, Msg::ScrollCodeX { by: i16::MAX });
+            }
+            assert_eq!(state.code_x, max);
+            let (col, row, _) = drawn(&state, "Omega").expect("the line's end");
+            update(&mut state, Msg::ScrollCodeX { by: -8 });
+            assert_eq!(state.code_x, max - 8);
+            assert_eq!(drawn(&state, "Omega"), None);
+            let bg = |key| state.theme.style(key).bg.unwrap();
+            let (current, selected) = (bg(StyleKey::SearchCurrent), bg(StyleKey::Selection));
+
+            // found there from the line's start
+            state.code_x = 0;
+            search(&mut state, "Omega");
+            assert_eq!(counter(&state), "1/1");
+            assert_eq!(drawn(&state, "Omega").unwrap().2, current);
+            update(&mut state, Msg::SearchCancel);
+
+            // and selected there
+            state.code_x = max;
+            let count = 1;
+            update(&mut state, Msg::Press { col, row, count });
+            update(&mut state, Msg::Drag { col: col + 3, row });
+            update(&mut state, Msg::Release);
+            assert_eq!(drawn(&state, "Omega"), Some((col, row, selected)));
+            let cmds = update(&mut state, Msg::Yank);
+            let copied = cmds.iter().find_map(|c| match c {
+                Cmd::Osc52(text) => Some(text.as_str()),
+                _ => None,
+            });
+            assert_eq!(copied, Some("Omeg"));
+        }
+    }
+
+    /// A link that starts past 65,535 columns comes into its window when it's focused, and is
+    /// under a click there (LAY-028).
+    #[test]
+    fn a_link_past_65535_columns_is_focused_and_clicked() {
+        let path = format!("src/{}.rs", "x".repeat(70_000));
+        let diff = format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n"
+        );
+        let mut state = loaded("", 80, 10);
+        let cmds = load_at(&mut state, "-", &diff);
+        let doc_gen = cmds.iter().find_map(|c| match c {
+            Cmd::ResolveLinks { doc_gen, .. } => Some(*doc_gen),
+            _ => None,
+        });
+        let found = vec![Resolved::Found(path.clone().into())];
+        update(&mut state, links_in(doc_gen.unwrap(), found));
+        update(&mut state, Msg::ToggleCodeWrap);
+        let hit = state.doc.as_ref().unwrap().layout.hits[0].clone();
+        assert!(hit.cols.start > 70_000, "{hit:?}");
+        assert_eq!(hit.cols.len(), path.len());
+
+        update(&mut state, Msg::FocusLink { dir: Dir::Next });
+        assert_eq!(state.visible_focus(), Some(hit.link));
+        let (col, row, _) = drawn(&state, "src/xxx").expect("the path's start");
+        assert_eq!(state.link_at(col, row), Some(hit.link));
+    }
+
+    /// A diagram more than 65,535 columns wide scrolls to its end, where its last label is found
+    /// (LAY-028).
+    #[test]
+    fn a_diagram_past_65535_columns_scrolls_to_its_end() {
+        let wide = "x".repeat(80_000);
+        let md = format!(
+            "```mermaid\nsequenceDiagram\nparticipant A as {wide}\nparticipant Beta\n\
+             participant Omega\nBeta ->> Omega: hello\n```\n"
+        );
+        let mut state = loaded(&md, 80, 20);
+        let info = state.doc.as_ref().unwrap().layout.code[0];
+        assert!(info.width > 70_000, "{info:?}");
+        search(&mut state, "hello");
+        assert_eq!(counter(&state), "1/1");
+        let current = state.theme.style(crate::theme::StyleKey::SearchCurrent).bg;
+        assert_eq!(drawn(&state, "hello").map(|(.., bg)| bg), current);
+        update(&mut state, Msg::SearchCancel);
+        for _ in 0..5 {
+            update(&mut state, Msg::ScrollCodeX { by: i16::MAX });
+        }
+        assert_eq!(state.code_x, info.max_x());
+        assert!(drawn(&state, "Omega").is_some());
     }
 
     #[test]
@@ -7775,7 +7888,7 @@ mod tests {
         let bg = |key| state.theme.style(key).bg.unwrap();
         let (around, content) = (bg(StyleKey::Selection), bg(StyleKey::Landed));
         // byte 4 is the fifth of the digits, from column 10 on, and of the characters, from 60 on
-        let at = |col: u16| grid[(x + col, y)].bg();
+        let at = |col: u16| grid[(x as u16 + col, y)].bg();
         assert_eq!(
             [22, 25, 26, 28, 29].map(at),
             [around, around, around, content, content]

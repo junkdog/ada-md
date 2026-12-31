@@ -9,7 +9,10 @@
 
 use std::panic::AssertUnwindSafe;
 
-use super::{Builder, CodeInfo, GridRows, RowKind, SearchSeg, expand_tabs, push_span, wrap};
+use super::{
+    Builder, CodeInfo, GridRows, LineCol, RowKind, SearchSeg, expand_tabs, line_cols, push_span,
+    wrap,
+};
 use crate::diagram::{self, Canvas, Diagram};
 use crate::doc::{CodeBlock, LineRange, UnitId, code_lines};
 use crate::guard;
@@ -57,7 +60,7 @@ pub(super) fn layout(
         *info = CodeInfo {
             key: None,
             was: None,
-            width: canvas.width().min(usize::from(u16::MAX)) as u16,
+            width: line_cols(canvas.width()),
             window: avail,
         };
     }
@@ -149,16 +152,13 @@ fn found_labels(b: &mut Builder<'_>, lines: &Lines<'_>, canvas: &Canvas, first: 
         let Some((unit, at, text)) = lines.unit(f.at, f.len) else {
             continue;
         };
-        let col = u16::try_from(f.col).ok().and_then(|c| x.checked_add(c));
-        if let Some(col) = col
-            && canvas.holds(f.row as usize, f.col as usize, text)
-        {
+        if canvas.holds(f.row as usize, f.col as usize, text) {
             b.out.seg_on(first + f.row);
             b.out.search.push(SearchSeg {
                 unit,
                 start: at,
                 end: at + f.len,
-                col,
+                col: LineCol::from(x) + f.col,
             });
         }
     }

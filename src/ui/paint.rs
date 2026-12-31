@@ -14,7 +14,7 @@ use crate::doc::{CodeId, InlineStyle};
 use crate::highlight::{self, Highlights, Lexed, LineLexer, LineSpans, Rule, Run, Unpacked, Words};
 pub use crate::layout::file::Cut;
 use crate::layout::wrap::NBSP;
-use crate::layout::{Layout, ReadRow, RowKind, Span};
+use crate::layout::{Layout, LineCol, ReadRow, RowKind, Span};
 use crate::theme::{StyleKey, Theme};
 
 /// A laid-out span's style.
@@ -61,7 +61,7 @@ pub struct Painter<'a> {
     /// What lexes the lines of a whole file that `highlights` has none of (HL-014).
     pub lexer: Option<&'a LineLexer>,
     /// The shared horizontal offset of code in no-wrap mode.
-    pub code_x: u16,
+    pub code_x: LineCol,
     /// Where each link leads, so broken ones look it; empty when unknown.
     pub links: &'a [LinkState],
 }
@@ -209,7 +209,7 @@ impl Painter<'_> {
             let width = spans[i].0.text.width();
             clipped = [
                 x > 0 && width > 0,
-                width > usize::from(x) + usize::from(info.window),
+                width > x as usize + usize::from(info.window),
             ];
         }
 
@@ -261,14 +261,18 @@ impl Painter<'_> {
             .get(block as usize)
             .copied()
             .unwrap_or_default();
-        let x = usize::from(self.code_x.min(info.max_x()));
+        let x = self.code_x.min(info.max_x()) as usize;
         let window = usize::from(info.window);
         let mut col = 0;
         let mut shown: Vec<(String, Style)> = Vec::new();
         for (text, span) in self.layout.spans(r) {
             let style = self.style(&span);
-            let at = usize::from(col);
-            col += span.width;
+            let at = col;
+            // a span's width stops at what it holds, where a wide diagram's text goes on (LAY-028)
+            col += match span.width {
+                u16::MAX => text.width(),
+                width => usize::from(width),
+            };
             if at < usize::from(start) {
                 emit.text(&text, style);
                 continue;
@@ -281,7 +285,7 @@ impl Painter<'_> {
                 }
             }
         }
-        let width = usize::from(col).saturating_sub(usize::from(start));
+        let width = col.saturating_sub(usize::from(start));
         let g = &self.theme.glyphs;
         let mark = self.theme.style(StyleKey::CodeWrapMark);
         if x > 0 && width > x && drop_column(&mut shown, true) {
@@ -566,7 +570,7 @@ fn over_runs(
 
 /// The columns of a no-wrap code line that are on screen.
 struct Window {
-    x: u16,
+    x: LineCol,
     width: u16,
 }
 
@@ -574,7 +578,7 @@ impl Window {
     /// Paint the visible part of `line`, padded to the window's width. A wide character cut by
     /// either edge shows as spaces.
     fn paint(&self, line: &str, hl: LineHl<'_>, base: Style, theme: &Theme, emit: &mut impl Emit) {
-        let (x, width) = (usize::from(self.x), usize::from(self.width));
+        let (x, width) = (self.x as usize, usize::from(self.width));
         let mut col = 0;
         let mut start = None;
         let mut end = line.len();
@@ -734,7 +738,7 @@ mod tests {
             images: None,
         };
         let l = layout(&doc, &theme.glyphs, params);
-        let paint = |code_x: u16| -> Vec<String> {
+        let paint = |code_x: LineCol| -> Vec<String> {
             let p = Painter {
                 theme: &theme,
                 layout: &l,
@@ -753,7 +757,7 @@ mod tests {
                 .collect()
         };
         let info = l.code[0];
-        assert!(info.width > info.window, "{info:?}");
+        assert!(info.max_x() > 0, "{info:?}");
         for x in [0, 3, info.max_x(), 999] {
             for row in paint(x) {
                 assert!(row.width() <= 30, "x={x}: {row:?}");
@@ -768,7 +772,7 @@ mod tests {
         assert!(last[0].contains('‹') && !last[0].ends_with('›'), "{last:?}");
     }
 
-    fn window(line: &str, x: u16, width: u16) -> String {
+    fn window(line: &str, x: LineCol, width: u16) -> String {
         let mut out = String::new();
         let theme = Theme::builtin();
         let window = Window { x, width };

@@ -4,6 +4,7 @@
 mod code;
 mod diagram;
 pub mod file;
+mod sideways;
 mod splice;
 mod table;
 pub mod wrap;
@@ -32,6 +33,7 @@ use crate::images;
 use crate::theme::{Glyphs, StyleKey};
 use file::FileRows;
 pub use file::{ReadRow, Reader};
+pub use sideways::{LineCol, Sideways, WindowCol, line_cols, unshifted};
 pub use splice::{Cut, splice};
 pub(crate) use splice::{put, reserve};
 use table::ColMeasure;
@@ -335,7 +337,7 @@ impl Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub row: u32,
-    pub cols: Range<u16>,
+    pub cols: Range<LineCol>,
     pub link: LinkId,
     /// The row before ends inside the word this one starts with (a break after `-` or `/`, or
     /// in a word too long for the line), so the link's text has no space there.
@@ -343,8 +345,10 @@ pub struct Hit {
     /// In a line of code that doesn't wrap (FEAT-029), the column its block's window starts at:
     /// `cols` are where the link is with the line unshifted, and [`Layout::hit_cols`] where it
     /// shows.
-    pub window: Option<u16>,
+    pub window: Option<WindowCol>,
 }
+
+const _: () = assert!(size_of::<Hit>() == 20);
 
 /// Where a stretch of a search unit's text renders: bytes `start..end` of the unit, starting at
 /// column `col` of its row (ADR-12). In no-wrap code, `col` is where the code's window starts,
@@ -357,7 +361,7 @@ pub struct SearchSeg {
     pub unit: UnitId,
     pub start: u32,
     pub end: u32,
-    pub col: u16,
+    pub col: LineCol,
 }
 
 const _: () = assert!(size_of::<SearchSeg>() == 16);
@@ -379,15 +383,15 @@ pub struct CodeInfo {
     /// comes, and the highlighter goes on from it.
     pub was: Option<(u64, u32)>,
     /// The longest line, in columns.
-    pub width: u16,
+    pub width: LineCol,
     /// Columns the code gets on each row.
     pub window: u16,
 }
 
 impl CodeInfo {
     /// The furthest the shared horizontal offset can shift this block.
-    pub fn max_x(&self) -> u16 {
-        self.width.saturating_sub(self.window)
+    pub fn max_x(&self) -> LineCol {
+        self.width.saturating_sub(self.window.into())
     }
 }
 
@@ -651,17 +655,34 @@ impl Layout {
 
     /// The columns `hit` shows in, the code shifted `code_x` columns sideways: a link in a line
     /// of code that doesn't wrap moves with it, cut at its block's window, empty when out of it.
-    pub fn hit_cols(&self, hit: &Hit, code_x: u16) -> Range<u16> {
-        let (Some(start), Some(RowKind::Code { block, .. })) =
-            (hit.window, self.get_row(hit.row).map(|r| r.kind))
-        else {
-            return hit.cols.clone();
+    pub fn hit_cols(&self, hit: &Hit, code_x: LineCol) -> Range<u16> {
+        let kind = || self.get_row(hit.row).map(|r| r.kind);
+        self.shown_cols(&hit.cols, hit.window, code_x, kind)
+    }
+
+    /// The columns of the screen that `cols` of a row show in: with a `window`, those of a block
+    /// that shows through it at the offset `code_x`, its row's `kind` read only then.
+    pub fn shown_cols(
+        &self,
+        cols: &Range<LineCol>,
+        window: Option<WindowCol>,
+        code_x: LineCol,
+        kind: impl FnOnce() -> Option<RowKind>,
+    ) -> Range<u16> {
+        match window.and_then(|start| self.sideways(kind()?, start, code_x)) {
+            Some(sideways) => sideways.shown(cols),
+            None => unshifted(cols),
+        }
+    }
+
+    /// How the block a row of `kind` is of shows, its window from column `start` on, at the offset
+    /// `code_x`; `None` on a row of neither code nor a diagram.
+    pub fn sideways(&self, kind: RowKind, start: WindowCol, code_x: LineCol) -> Option<Sideways> {
+        let (RowKind::Code { block, .. } | RowKind::Diagram { block, .. }) = kind else {
+            return None;
         };
         let info = self.code.get(block as usize).copied().unwrap_or_default();
-        let x = code_x.min(info.max_x());
-        let end = start + info.window;
-        let shift = |c: u16| c.saturating_sub(x).clamp(start, end);
-        shift(hit.cols.start)..shift(hit.cols.end)
+        Some(Sideways::new(start, info, code_x))
     }
 
     /// Row `r`'s spans, as indices into [`Layout::spans`]: none of a whole file's, which keeps none.
@@ -2679,7 +2700,7 @@ impl Builder<'_> {
                 unit,
                 start: range.start,
                 end: range.end,
-                col: cols.start,
+                col: cols.start.into(),
             });
         }
         self.search_col = cols.end;
@@ -2690,10 +2711,10 @@ impl Builder<'_> {
     fn code_hit(
         &mut self,
         row: u32,
-        cols: Range<u16>,
+        cols: Range<LineCol>,
         link: LinkId,
         joined: bool,
-        window: Option<u16>,
+        window: Option<WindowCol>,
     ) {
         if !self.screen || cols.is_empty() {
             return;
@@ -2712,6 +2733,7 @@ impl Builder<'_> {
             return;
         }
         let row = self.out.row_count();
+        let (from, to) = (LineCol::from(from), LineCol::from(to));
         if let Some(h) = self.out.hits.last_mut()
             && h.row == row
             && h.link == link

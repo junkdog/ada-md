@@ -531,7 +531,7 @@ fn code_nowrap_snapshot() {
     let long = l
         .code
         .iter()
-        .find(|c| c.width > c.window)
+        .find(|c| c.width > c.window.into())
         .expect("the rust block has a long line");
     assert_eq!(long.window, 40 - 2 * 2 - 2);
     assert!(long.max_x() > 0);
@@ -682,7 +682,7 @@ pub(crate) fn check_search_segs(l: &Layout, map: &crate::search::SearchMap, what
         let text = l.row_text(r as usize).replace(super::wrap::NBSP, " ");
         let col = |i: usize| unicode_width::UnicodeWidthStr::width(&text[..i]);
         let mut bounds = (0..=text.len()).filter(|&i| text.is_char_boundary(i));
-        let start = usize::from(seg.col);
+        let start = seg.col as usize;
         let a = bounds.clone().find(|&i| col(i) >= start);
         // zero-width characters such as joiners belong to what precedes them
         let b = bounds.rfind(|&i| col(i) <= start + width);
@@ -713,7 +713,7 @@ pub(crate) fn check_invariants(l: &Layout, footnote_block: Option<usize>, what: 
         if let RowKind::Diagram { block, x } = row.kind {
             let info = l.code[block as usize];
             assert!(
-                l.params.width < 20 || x + info.window <= l.params.width,
+                l.params.width < 20 || x.saturating_add(info.window) <= l.params.width,
                 "{what} row {i}: a {}-column window from column {x}",
                 info.window
             );
@@ -1637,7 +1637,7 @@ fn a_whole_files_rows_read_as_a_blocks() {
             code_x,
         };
         for _ in 0..6 {
-            let x = next(4) as u16 * 3;
+            let x = next(4) as super::LineCol * 3;
             let a = view(&doc, &map, &file, x);
             let b = view(&block, &block_map, &note, x);
             let rows = file.row_count().max(1) as usize;

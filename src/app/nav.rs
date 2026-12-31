@@ -578,7 +578,7 @@ impl State {
             && let Some(start) = hit.window
             && doc.layout.hit_cols(hit, self.code_x).is_empty()
         {
-            self.code_x = hit.cols.start.saturating_sub(start);
+            self.code_x = hit.cols.start.saturating_sub(start.get().into());
         }
     }
 

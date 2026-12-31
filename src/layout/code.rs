@@ -15,7 +15,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::file;
 use super::wrap::{cut, text_width};
-use super::{Builder, CodeInfo, RowKind};
+use super::{Builder, CodeInfo, RowKind, line_cols};
 use crate::doc::{CodeBlock, LineRange, code_lines};
 use crate::highlight;
 use crate::theme::StyleKey;
@@ -154,7 +154,7 @@ fn set_info(
         *info = CodeInfo {
             key: highlight::key(code),
             was,
-            width: widest.min(usize::from(u16::MAX)) as u16,
+            width: line_cols(widest),
             window,
         };
     }

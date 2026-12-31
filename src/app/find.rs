@@ -10,7 +10,7 @@ use ada_hex::view::To;
 use super::symbols::Symbol;
 use super::{Cmd, Dir, Document, Growth, Input, State};
 use crate::doc::{BlockKind, LinkId, LinkKind, TableId, UnitId};
-use crate::layout::{Cut, Layout, RowKind};
+use crate::layout::{Cut, Layout, LineCol, RowKind};
 use crate::search::{self, Around, Kept, Match, NewUnits, Projection, Regex, SearchMap, UnitKind};
 
 #[derive(Debug)]
@@ -623,13 +623,14 @@ impl State {
                 _ => None,
             });
         if let (Some(start), Some(info)) = (window, block) {
+            let (start, window) = (LineCol::from(start.get()), LineCol::from(info.window));
             let (a, b) = (
                 cols.start.saturating_sub(start),
                 cols.end.saturating_sub(start),
             );
             let x = self.code_x.min(info.max_x());
-            if a < x || b > x + info.window {
-                self.code_x = a.saturating_sub(info.window / 3).min(info.max_x());
+            if a < x || b > x.saturating_add(window) {
+                self.code_x = a.saturating_sub(window / 3).min(info.max_x());
             }
         }
     }

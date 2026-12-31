@@ -20,7 +20,7 @@ use crate::app::{Document, ImageView, Input, Picking, Row, State};
 use crate::git::{self, LineMarks};
 use crate::images::{self, Entry};
 use crate::layout::wrap::cut;
-use crate::layout::{Hit, Layout, RowKind};
+use crate::layout::{Layout, RowKind, WindowCol};
 use crate::theme::{StyleKey, Theme};
 use ada_hex::view::Bytes;
 
@@ -272,15 +272,11 @@ fn landed_bytes(
                 let Some(tint) = tint.filter(|_| start < end) else {
                     continue;
                 };
-                let col = |at: u32| seg.col.saturating_add((at - seg.start) as u16);
-                let hit = Hit {
-                    row: r,
-                    cols: col(start)..col(end),
-                    link: 0,
-                    joined: false,
-                    window: (!layout.params.code_wrap).then_some(seg.col),
-                };
-                let cols = layout.hit_cols(&hit, state.code_x);
+                let col = |at: u32| seg.col.saturating_add(at - seg.start);
+                let window = (!layout.params.code_wrap).then(|| WindowCol::new(seg.col));
+                let kind = || Some(read.row.kind);
+                let cols = col(start)..col(end);
+                let cols = layout.shown_cols(&cols, window, state.code_x, kind);
                 let x = area.x.saturating_add(cols.start);
                 let right = area.x.saturating_add(cols.end).min(area.right());
                 if x < right {
@@ -352,19 +348,8 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
                 } else {
                     StyleKey::SearchMatch
                 };
-                let cols = match (
-                    cells.window,
-                    *kind.get_or_insert_with(|| layout.row(r).kind),
-                ) {
-                    (Some(start), RowKind::Code { block, .. } | RowKind::Diagram { block, .. }) => {
-                        let info = layout.code.get(block as usize).copied().unwrap_or_default();
-                        let x = state.code_x.min(info.max_x());
-                        let end = start + info.window;
-                        let shift = |c: u16| c.saturating_sub(x).clamp(start, end);
-                        shift(cells.cols.start)..shift(cells.cols.end)
-                    }
-                    _ => cells.cols.clone(),
-                };
+                let kind = || Some(*kind.get_or_insert_with(|| layout.row(r).kind));
+                let cols = layout.shown_cols(&cells.cols, cells.window, state.code_x, kind);
                 patch(buf, y, cols, key);
             }
         }

@@ -20,9 +20,11 @@ use unicode_width::UnicodeWidthChar;
 
 use super::code::{Columns, TAB_STOP, expand_tabs, expand_tabs_in, needs_expanding};
 use super::wrap::text_width;
-use super::{Builder, Layout, NO_LINK, Row, RowKind, SearchSeg, Span, push_spaced, seek};
+use super::{
+    Builder, Layout, LineCol, NO_LINK, Row, RowKind, SearchSeg, Span, WindowCol, line_cols,
+    push_spaced, seek,
+};
 use crate::doc::{CodeBlock, CodeId, CodeLink, InlineStyle, LineRange, LinkId, UnitId};
-use crate::geom::cells;
 use crate::text::Text;
 use crate::theme::StyleKey;
 
@@ -670,7 +672,7 @@ impl FileRows {
             unit: self.first_unit + row.start.line,
             start: row.start.from,
             end: row.to,
-            col: self.col(row.start.from > 0),
+            col: self.col(row.start.from > 0).into(),
         })
     }
 }
@@ -861,7 +863,7 @@ pub(super) fn layout_from(
     let mut widest = 0;
     let mut file = match old {
         Some(grown) if first > 0 => {
-            widest = (b.out.code.get(code.id as usize)).map_or(0, |i| usize::from(i.width));
+            widest = (b.out.code.get(code.id as usize)).map_or(0, |i| i.width as usize);
             grown
         }
         old => {
@@ -914,10 +916,10 @@ fn link_hits(b: &mut Builder<'_>, file: &FileRows, first: u32) {
             for (link, bytes) in &on_line {
                 let (s, e) = (bytes.start.max(from), bytes.end.min(to));
                 if s < e {
-                    let col = file.col(from > 0);
-                    let at = |i| col.saturating_add(cells(text_width(&shown[from..i])));
+                    let col = LineCol::from(file.col(from > 0));
+                    let at = |i| col.saturating_add(line_cols(text_width(&shown[from..i])));
                     let joined = s == from && from > 0;
-                    let window = (!file.wraps).then_some(col);
+                    let window = (!file.wraps).then(|| WindowCol::new(col));
                     b.code_hit(row.start.row, at(s)..at(e), *link, joined, window);
                 }
             }

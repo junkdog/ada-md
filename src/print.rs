@@ -828,14 +828,7 @@ impl<'a> Overlay<'a> {
                     StyleKey::SearchMatch
                 };
                 // no-wrap code and diagrams show from their window's start, never scrolled
-                let cols = match (cells.window, row.kind) {
-                    (Some(start), RowKind::Code { block, .. } | RowKind::Diagram { block, .. }) => {
-                        let info = layout.code.get(block as usize).copied().unwrap_or_default();
-                        let end = start + info.window;
-                        cells.cols.start.clamp(start, end)..cells.cols.end.clamp(start, end)
-                    }
-                    _ => cells.cols.clone(),
-                };
+                let cols = layout.shown_cols(&cells.cols, cells.window, 0, || Some(row.kind));
                 (cols, theme.styles[key as usize])
             })
             .collect();

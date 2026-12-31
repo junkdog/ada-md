@@ -22,8 +22,7 @@ use std::ops::Range;
 use file::Lines;
 
 use crate::doc::{Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, UnitId, code_lines};
-use crate::geom;
-use crate::layout::{self, Layout, Row, RowKind, expand_tabs_onto, wrap};
+use crate::layout::{self, Layout, LineCol, Row, RowKind, WindowCol, expand_tabs_onto, wrap};
 
 /// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI. A search in the
 /// viewer keeps those around its screen ([`Around`]). Under Miri 2,000, so the tests that reach it
@@ -589,15 +588,17 @@ pub struct Match {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cells {
     pub row: u32,
-    pub cols: Range<u16>,
+    pub cols: Range<LineCol>,
     /// The match, an index into the match list.
     pub at: u32,
     /// Painted on the owner of a hidden match.
     pub hidden: bool,
     /// In no-wrap code and diagrams: where the block's window starts, for paint to shift by
-    /// the offset.
-    pub window: Option<u16>,
+    /// the offset ([`Layout::shown_cols`]).
+    pub window: Option<WindowCol>,
 }
+
+const _: () = assert!(size_of::<Cells>() == 20);
 
 /// Matches projected onto one layout.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -789,14 +790,14 @@ fn walk_cells(
                 let piece = text.get(from as usize..to as usize);
                 let cols = cols + piece.map_or(0, wrap::text_width);
                 measured = (row, to, cols);
-                geom::cells(cols)
+                layout::line_cols(cols)
             };
             cells.push(Cells {
                 row,
                 cols: seg.col.saturating_add(width(a))..seg.col.saturating_add(width(b)),
                 at,
                 hidden: false,
-                window: nowrap.then_some(seg.col),
+                window: nowrap.then(|| WindowCol::new(seg.col)),
             });
             if m.end <= seg.end || !walk.go_on() {
                 break;
@@ -944,9 +945,9 @@ fn seg_cells<const FROM_FIRST: bool>(
             kind = layout.row(row).kind;
         }
         let window = match kind {
-            RowKind::Code { .. } if nowrap => Some(seg.col),
+            RowKind::Code { .. } if nowrap => Some(WindowCol::new(seg.col)),
             // a diagram scrolls sideways whether code wraps or not
-            RowKind::Diagram { x, .. } => Some(x),
+            RowKind::Diagram { x, .. } => Some(WindowCol::new(x.into())),
             _ => None,
         };
         // a byte, and the columns from the segment's start to it: carried on from match to match
@@ -957,7 +958,7 @@ fn seg_cells<const FROM_FIRST: bool>(
             }
             let piece = text.get(measured.0 as usize..to as usize);
             measured = (to, measured.1 + piece.map_or(0, wrap::text_width));
-            seg.col.saturating_add(geom::cells(measured.1))
+            seg.col.saturating_add(layout::line_cols(measured.1))
         };
         for (k, m) in in_unit.iter().enumerate().skip(near) {
             if m.start >= seg.end {
@@ -1067,11 +1068,11 @@ mod tests {
             .collect()
     }
 
-    fn cells_text(row: &str, cols: Range<u16>) -> String {
+    fn cells_text(row: &str, cols: Range<LineCol>) -> String {
         let mut col = 0;
         let mut out = String::new();
         for c in row.chars() {
-            let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) as u16;
+            let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) as LineCol;
             if col >= cols.start && col < cols.end {
                 out.push(c);
             }
@@ -1379,7 +1380,8 @@ mod tests {
             panic!("not a diagram row");
         };
         assert!(x > 0, "inside the quote");
-        assert_eq!(c.window, Some(x), "code wraps, but a diagram doesn't");
+        let window = c.window.map(WindowCol::get);
+        assert_eq!(window, Some(x), "code wraps, but a diagram doesn't");
     }
 
     #[test]
@@ -1396,6 +1398,6 @@ mod tests {
         let proj = Projection::new(&map, &matches, &layout);
         let c = &proj.cells[0];
         let w = c.window.expect("a window");
-        assert_eq!(c.cols.start - w, 4);
+        assert_eq!(c.cols.start - u32::from(w.get()), 4);
     }
 }

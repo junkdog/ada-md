@@ -17,7 +17,9 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::doc::{Align, Block, BlockKind, CodeBlock, CodeId, Doc, Table, Task, UnitId};
 use crate::geom;
-use crate::layout::{Layout, RowKind, SearchSeg, TAB_STOP};
+use crate::layout::{
+    Layout, LineCol, RowKind, SearchSeg, Sideways, TAB_STOP, WindowCol, line_cols, unshifted,
+};
 use crate::search::SearchMap;
 
 /// Copies are cut to this many bytes. OSC 52 sends them in base64, a third longer, and tmux and
@@ -48,7 +50,7 @@ pub struct View<'a> {
     pub doc: &'a Doc,
     pub map: &'a SearchMap,
     pub layout: &'a Layout,
-    pub code_x: u16,
+    pub code_x: LineCol,
 }
 
 /// A [`Pos`] on the layout: a search segment ([`Layout::seg`]), and a byte of its unit.
@@ -115,19 +117,16 @@ impl<'a> View<'a> {
         self.layout.seg_row(i)
     }
 
-    /// For segment `i` in no-wrap code or a diagram: the screen column its block's window starts
-    /// at, and how far the shared offset shifts the content left.
-    fn window(&self, i: usize) -> Option<(u16, u16)> {
-        let row = self.layout.get_row(self.row(i))?;
-        let (start, block) = match row.kind {
-            RowKind::Code { block, .. } if !self.layout.params.code_wrap => {
-                (self.seg(i).col, block)
-            }
-            RowKind::Diagram { block, x } => (x, block),
+    /// For segment `i` in no-wrap code or a diagram: how its block shows in its window at the
+    /// shared offset.
+    fn window(&self, i: usize) -> Option<Sideways> {
+        let kind = self.layout.get_row(self.row(i))?.kind;
+        let start = match kind {
+            RowKind::Code { .. } if !self.layout.params.code_wrap => self.seg(i).col,
+            RowKind::Diagram { x, .. } => x.into(),
             _ => return None,
         };
-        let info = self.layout.code.get(block as usize).copied();
-        Some((start, self.code_x.min(info.unwrap_or_default().max_x())))
+        (self.layout).sideways(kind, WindowCol::new(start), self.code_x)
     }
 
     /// The place under the layout's row `row`, column `col` (counted from where rows start,
@@ -185,10 +184,7 @@ impl<'a> View<'a> {
         }
         for i in first..end {
             let s = &self.seg(i);
-            let c = match self.window(i) {
-                Some((start, x)) if col >= start => col.saturating_add(x),
-                _ => col,
-            };
+            let c = (self.window(i)).map_or(LineCol::from(col), |w| w.line_col(col));
             if c < s.col {
                 return Some(match i.checked_sub(1).filter(|&p| after && p >= first) {
                     Some(p) => At {
@@ -205,7 +201,7 @@ impl<'a> View<'a> {
             let mut x = s.col;
             let mut chars = text.char_indices().peekable();
             while let Some((b, ch)) = chars.next() {
-                let w = ch.width().unwrap_or(0) as u16;
+                let w = line_cols(ch.width().unwrap_or(0));
                 if w > 0 && c < x.saturating_add(w) {
                     let off = if after {
                         // past the character and the marks that combine with it
@@ -484,21 +480,14 @@ impl<'a> View<'a> {
             let text = self.map.unit_text(s.unit);
             let width = |to: u32| {
                 (text.get(s.start as usize..to as usize)).map_or(0, |t| {
-                    geom::cells(t.chars().map(|c| c.width().unwrap_or(0)).sum())
+                    line_cols(t.chars().map(|c| c.width().unwrap_or(0)).sum())
                 })
             };
-            let mut cols = s.col.saturating_add(width(r.start))..s.col.saturating_add(width(r.end));
-            if let Some((start, x)) = self.window(*i) {
-                let info = match self.layout.row(row).kind {
-                    RowKind::Code { block, .. } | RowKind::Diagram { block, .. } => {
-                        self.layout.code.get(block as usize).copied()
-                    }
-                    _ => None,
-                };
-                let end = start + info.unwrap_or_default().window;
-                let shift = |c: u16| c.saturating_sub(x).clamp(start, end);
-                cols = shift(cols.start)..shift(cols.end);
-            }
+            let cols = s.col.saturating_add(width(r.start))..s.col.saturating_add(width(r.end));
+            let cols = match self.window(*i) {
+                Some(window) => window.shown(&cols),
+                None => unshifted(&cols),
+            };
             if cols.is_empty() {
                 continue;
             }
@@ -527,19 +516,15 @@ impl<'a> View<'a> {
     /// The bytes of its unit that segment `i` shows, the code shifted sideways as it is.
     fn in_window(&self, i: usize) -> Range<u32> {
         let s = self.seg(i);
-        let Some((start, x)) = self.window(i) else {
+        let Some(window) = self.window(i) else {
             return s.start..s.end;
         };
-        let window = match self.layout.row(self.row(i)).kind {
-            RowKind::Code { block, .. } | RowKind::Diagram { block, .. } => {
-                (self.layout.code.get(block as usize)).map_or(0, |info| info.window)
-            }
-            _ => 0,
-        };
-        let from = u32::from(start) + u32::from(x);
-        let to = from + u32::from(window);
+        let Range {
+            start: from,
+            end: to,
+        } = window.in_window();
         // read only as far as the window's end, however long the line
-        let mut col = u32::from(s.col);
+        let mut col = s.col;
         let mut shown = None;
         for (b, c) in self.seg_text(&s).char_indices() {
             if col >= to {
