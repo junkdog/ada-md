@@ -8,7 +8,7 @@
 //! and their protocol are read at start: changed here, they are only saved, for the next start.
 
 use super::{Action, Cmd, Dir, Listing, State};
-use crate::config::{DiagramStyle, LiveReload, Saved, Settings};
+use crate::config::{DiagramStyle, LiveReload, Saved, Settings, Underline};
 use crate::filetype::FileType;
 use crate::images::{ImageMode, Proto};
 use crate::layout::{LineNumbers, PropertiesMode, TableMode};
@@ -27,6 +27,7 @@ pub enum Row {
     Images,
     Protocol,
     Diagrams,
+    Decodable,
     Mouse,
     CopyOn,
     LiveReload,
@@ -34,7 +35,7 @@ pub enum Row {
 }
 
 impl Row {
-    pub const ALL: [Row; 14] = [
+    pub const ALL: [Row; 15] = [
         Row::Theme,
         Row::ThemeBg,
         Row::Width,
@@ -45,6 +46,7 @@ impl Row {
         Row::Images,
         Row::Protocol,
         Row::Diagrams,
+        Row::Decodable,
         Row::Mouse,
         Row::CopyOn,
         Row::LiveReload,
@@ -61,7 +63,8 @@ impl Row {
             | Row::Properties
             | Row::Images
             | Row::Protocol
-            | Row::Diagrams => "Content",
+            | Row::Diagrams
+            | Row::Decodable => "Content",
             Row::Mouse | Row::CopyOn | Row::LiveReload | Row::KeepScreen => "Behavior",
         }
     }
@@ -73,6 +76,7 @@ impl Row {
             Row::Width => "Prose width",
             Row::Tables => "Tables",
             Row::Diagrams => "Diagram lines",
+            Row::Decodable => "Underline decodable",
             Row::CodeWrap => "Wrap code",
             Row::LineNumbers => "Line numbers",
             Row::Properties => "Properties",
@@ -93,6 +97,7 @@ impl Row {
             Row::Width => "max_width",
             Row::Tables => "tables",
             Row::Diagrams => "diagram_lines",
+            Row::Decodable => "underline_decodable",
             Row::CodeWrap => "code_wrap",
             Row::LineNumbers => "line_numbers",
             Row::Properties => "markdown.properties",
@@ -241,6 +246,10 @@ impl State {
             Row::Diagrams => Value::Choice(
                 DiagramStyle::NAMES,
                 index(DiagramStyle::NAMES, self.config.diagram_lines.name()).unwrap_or(0),
+            ),
+            Row::Decodable => Value::Choice(
+                Underline::NAMES,
+                index(Underline::NAMES, self.config.underline.name()).unwrap_or(0),
             ),
             Row::CodeWrap => Value::Switch(self.code_wrap),
             Row::LineNumbers => Value::Choice(
@@ -447,6 +456,15 @@ impl State {
                 .get(i)
                 .and_then(|name| DiagramStyle::parse(name))
                 .map_or_else(Vec::new, |style| self.set_diagram_lines(style)),
+            Row::Decodable => {
+                if let Some(what) = Underline::NAMES
+                    .get(i)
+                    .and_then(|name| Underline::parse(name))
+                {
+                    self.set_underline(what);
+                }
+                Vec::new()
+            }
             Row::LineNumbers => LINE_NUMBERS
                 .get(i)
                 .and_then(|name| LineNumbers::parse(name))
@@ -526,6 +544,7 @@ impl State {
             cmds.extend(self.set_mouse(was.mouse));
         }
         self.config.copy_on = was.copy_on;
+        self.config.underline = was.underline;
         self.config.max_width = was.max_width;
         self.table_mode = was.table_mode;
         self.code_wrap = was.code_wrap;
@@ -559,6 +578,16 @@ impl State {
             _ => format!("diagram lines: {lines}"),
         });
         cmds
+    }
+
+    /// Underline what can be decoded (ACT-042): found once the frame is out.
+    fn set_underline(&mut self, what: Underline) {
+        self.config.underline = what;
+        self.status = Some(match what {
+            Underline::Off => "underline: nothing to decode".to_owned(),
+            Underline::Encoded => "underline: encoded data and text with escapes".to_owned(),
+            Underline::All => "underline: all that `a` labels".to_owned(),
+        });
     }
 
     pub(super) fn set_code_wrap(&mut self, on: bool) -> Vec<Cmd> {
@@ -702,6 +731,7 @@ fn differs_any(a: &Settings, b: &Settings, row: Row) -> bool {
         Row::LineNumbers => a.line_numbers != b.line_numbers,
         Row::Properties => a.properties != b.properties,
         Row::Diagrams => a.diagram_lines != b.diagram_lines,
+        Row::Decodable => a.underline != b.underline,
         Row::Mouse => a.mouse != b.mouse,
         Row::CopyOn => a.copy_on != b.copy_on,
         Row::LiveReload => a.live_reload != b.live_reload,
@@ -1093,6 +1123,7 @@ mod tests {
             (Row::Images, 1),
             // theme, weighted, uniform: a layout of its own, which Esc must put back
             (Row::Diagrams, 2),
+            (Row::Decodable, 1),
             (Row::Mouse, 1),
             (Row::CopyOn, 1),
             (Row::LiveReload, 1),

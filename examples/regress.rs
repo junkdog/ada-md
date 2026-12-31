@@ -28,7 +28,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 use std::{env, fs, hint, io};
 
-use ada::app::{Cmd, Computed, Config, Cursor, Dir, Msg, ScrollBy, Size, State, update};
+use ada::app::{AT_ONCE, Cmd, Computed, Config, Cursor, Dir, Msg, ScrollBy, Size, State, update};
+use ada::config::Underline;
 use ada::geom::{Rect, Size as Cells};
 use ada::grid::{Carry, Grid, Screen};
 use ada::images::{self, Encoded, Encoder, ImageKey, Proto};
@@ -858,6 +859,46 @@ fn paging(b: &mut Bench, name: &str, v: &mut Viewer) {
     });
 }
 
+/// What can be decoded underlined (ACT-042): the event loop's look at the lines that came into view, once their
+/// frame is out, and the frame that shows it. A line's looks at that one line.
+fn underlined(b: &mut Bench) {
+    // base64 of JSON on every fifth line
+    let token = "eyJ1c2VyIjoiYWRhIiwicm9sZXMiOlsiYWRtaW4iLCJjYXQiXSwiZXhwIjoxNzk4NzAwMDAwfQ==";
+    let mut encoded = String::new();
+    for (i, line) in log(20_000).lines().enumerate() {
+        encoded.push_str(line);
+        if i % 5 == 0 {
+            write!(encoded, " token={token}").expect("a string");
+        }
+        encoded.push('\n');
+    }
+    for (name, path, text) in [
+        ("log, 2 MB, underlined", "a.log", encoded),
+        ("note, 1 MB, underlined", "a.md", note(1_000)),
+    ] {
+        let v = &mut Viewer::on(path, &text.into());
+        v.state.config.underline = Underline::Encoded;
+        let look = |v: &mut Viewer| {
+            assert!(v.state.find_decodable(AT_ONCE).is_none(), "looked at here");
+            let state = &v.state;
+            v.screen.draw(|g| ui::view(state, g)).expect("a frame");
+        };
+        let mut from = 0;
+        let mut elsewhere = |v: &mut Viewer| {
+            v.middle();
+            from += 200;
+            v.key(scroll(from));
+            look(v);
+        };
+        for (what, rows) in [("a page down", 39), ("a line down", 1)] {
+            b.cell(&format!("{name}: {what}"), v, &mut elsewhere, |v| {
+                v.key(scroll(rows));
+                look(v);
+            });
+        }
+    }
+}
+
 /// `ada-hex`'s view of CBOR (ACT-006).
 fn views(b: &mut Bench) {
     // what each start asks of a file before anything else; a note's answer is `is_binary`'s
@@ -1158,7 +1199,8 @@ fn main() -> ExitCode {
         cells: Vec::new(),
     };
     for group in [
-        sniffs, notes, hub, diagrams, images, diffs, sources, logs, json, man_pages, views,
+        sniffs, notes, hub, diagrams, images, diffs, sources, logs, json, underlined, man_pages,
+        views,
     ] {
         group(&mut b);
     }

@@ -45,7 +45,7 @@ struct Copied {
 }
 
 /// The block of a document that is a whole file, unless it shows as a diagram.
-fn whole_file(doc: &Doc) -> Option<&CodeBlock> {
+pub(super) fn whole_file(doc: &Doc) -> Option<&CodeBlock> {
     match &doc.blocks.first()?.kind {
         BlockKind::Code(code) if code.whole_file && code.diagram.is_none() => Some(code),
         _ => None,
@@ -420,7 +420,7 @@ impl Lines {
 }
 
 /// Line `line` of `text`, whose lines start at `starts`, as it is written.
-fn written<'a>(text: &'a str, starts: &[u32], line: usize) -> &'a str {
+pub(super) fn written<'a>(text: &'a str, starts: &[u32], line: usize) -> &'a str {
     let start = starts[line] as usize;
     let line = match starts.get(line + 1) {
         Some(&next) => &text[start..next as usize - 1],

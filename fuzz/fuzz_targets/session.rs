@@ -699,6 +699,8 @@ fn answer(
             }
             Some(Msg::ImagesProbed { doc_gen, probes })
         }
+        // the lines too long for the UI thread (ACT-042), looked in now; what is asked of it may be old by then
+        Cmd::FindDecodable(look) => Some(look.run()),
         // one of the world's images in place of the file ada would write (ACT-040), now and then as asked for
         // before the user's last intent, which it isn't shown after
         Cmd::UnpackImage { asked, name, text } => {
@@ -1362,6 +1364,14 @@ impl Session<'_> {
             }
         }
         self.paint();
+        // the interactive loop's look at what can be decoded in the frame just out (ACT-042), little of it here
+        // for another thread to have some too
+        if self.state.config.underline != config::Underline::Off {
+            if let Some(Cmd::FindDecodable(look)) = self.state.find_decodable(256) {
+                self.pending.push(look.run());
+            }
+            self.paint();
+        }
         for msg in read {
             self.send(msg);
         }
@@ -1647,6 +1657,12 @@ fuzz_target!(|data: &[u8]| -> Corpus {
         live_reload: match u.arbitrary().unwrap_or(false) {
             true => config::LiveReload::Notify,
             false => config::LiveReload::Auto,
+        },
+        // ACT-042, from the width, so saved inputs decode as before
+        underline: match w % 4 {
+            0 => config::Underline::Encoded,
+            1 => config::Underline::All,
+            _ => config::Underline::Off,
         },
         ..Config::default()
     };

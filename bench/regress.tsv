@@ -22,6 +22,8 @@ diff, 1.5 MB: the end, first	39003297	23556
 hub, 15,000 links: Tab	426043	30000
 hub, 15,000 links: a line, one focused	138311	312
 kitty image, 24 rows: scrolled past	10486677	0
+log, 2 MB, underlined: a line down	825115	312
+log, 2 MB, underlined: a page down	4885271	2288
 log, 2 MB: a line down	410213	312
 log, 2 MB: a page down	946950	312
 log, 2 MB: o	422029	318
@@ -30,6 +32,8 @@ log, 2 MB: search	11887634	345800
 log, 2 MB: the end	809169	312
 man page, struck over, 300 KB: o	1915025	93792
 man page, struck over, 300 KB: open	21876005	437839
+note, 1 MB, underlined: a line down	458736	504
+note, 1 MB, underlined: a page down	1028614	4120
 note, 1 MB: a move in o	1484931	80320
 note, 1 MB: a page	542659	504
 note, 1 MB: l	5580420	105300

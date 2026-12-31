@@ -121,6 +121,7 @@ fn run() -> Result<(), String> {
         flavor: args.flavor.unwrap_or(settings.flavor),
         follow: args.follow,
         diagram_lines: settings.diagram_lines,
+        underline: settings.underline,
     };
     // what a print shows: the terminal's background, the config's diagram lines over the theme's
     let printed = |theme: &Theme| {

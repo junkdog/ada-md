@@ -32,6 +32,7 @@ impl State {
             code_wrap: self.code_wrap,
             line_numbers: self.line_numbers,
             diagram_lines: self.config.diagram_lines,
+            underline: self.config.underline,
             properties: self.properties,
             keys: self.config.keys.clone(),
             // `S` saves neither keys nor links, and a session can't change the links

@@ -27,10 +27,10 @@ use crossterm::terminal::{
 };
 
 use super::{
-    Bindings, Cmd, Effects, Keymap, Msg, Picking, ScrollBy, Size, State, editor_command, osc52,
-    update,
+    AT_ONCE, Bindings, Cmd, Effects, Keymap, Msg, Picking, ScrollBy, Size, State, editor_command,
+    osc52, update,
 };
-use crate::config;
+use crate::config::{self, Underline};
 use crate::grid::{Grid, Screen};
 use crate::guard;
 use crate::images;
@@ -570,6 +570,16 @@ fn event_loop(
                     draw_frame(terminal, state).map_err(|e| e.to_string())?;
                     break;
                 }
+            }
+        }
+        // What can be decoded in the lines that came into view (ACT-042), looked for with their frame
+        // out: another only when they have some.
+        if state.config.underline != Underline::Off && queue.is_empty() && later.is_empty() {
+            if let Some(cmd) = state.find_decodable(AT_ONCE) {
+                queue.extend(run_cmd(terminal, effects, cmd, state.mouse)?);
+            }
+            if state.take_redraw() {
+                draw_frame(terminal, state).map_err(|e| e.to_string())?;
             }
         }
         if !queue.is_empty() || !later.is_empty() {

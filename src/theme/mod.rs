@@ -49,6 +49,7 @@ style_keys! {
     Link => "inline.link",
     LinkFocused => "inline.link_focused",
     LinkBroken => "inline.link_broken",
+    Decodable => "inline.decodable",
     Image => "inline.image",
     FootnoteRef => "inline.footnote_ref",
     Quote => "block.quote",
@@ -451,6 +452,8 @@ impl Theme {
         // UML's: static members underlined, abstract ones italic, whatever a theme's colors
         styles[StyleKey::DiagramStatic as usize] = Style::new().add_modifier(Modifier::UNDERLINED);
         styles[StyleKey::DiagramAbstract as usize] = Style::new().add_modifier(Modifier::ITALIC);
+        // its text's own colors stay, whatever it is in (ACT-042)
+        styles[StyleKey::Decodable as usize] = Style::new().add_modifier(Modifier::UNDERLINED);
         Self {
             name: String::new(),
             path: None,

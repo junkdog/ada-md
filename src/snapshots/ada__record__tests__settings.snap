@@ -4,7 +4,6 @@ expression: frames.last().unwrap()
 ---
    Tables
  ╭─ settings ─────────────────────────────────────────────────────────────────╮
- │ Appearance                                                                 │
  │   Theme                gruvbox-dark ▸                                    T │
  │   Theme background     ━━● on                                            B │
  │ • Prose width          60         columns                                  │
@@ -16,6 +15,7 @@ expression: frames.last().unwrap()
  │   Images               ━━● on                                      restart │
  │ • Image protocol       auto │ kitty │ sixel │ iterm2 │ halfblocks  restart │
  │   Diagram lines        theme │ weighted │ uniform                          │
+ │   Underline decodable  off │ encoded │ all                                 │
  │ Behavior                                                                   │
  │   Mouse                ━━● on                                            M │
  │   Copy a selection     yank │ select                                       │

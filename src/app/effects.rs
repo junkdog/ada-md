@@ -266,6 +266,7 @@ impl Effects {
                 };
                 Some(job.run(self.encoder()))
             }
+            Cmd::FindDecodable(look) => self.aside(move || Some(look.run())),
             Cmd::UnpackImage { asked, name, text } => {
                 let files = Arc::clone(&self.unpacked);
                 self.aside(move || {

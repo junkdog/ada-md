@@ -214,6 +214,11 @@ secret, PEM in base64) or other bytes as [`ada-hex`](#other-files) shows them, w
 [`examples/unpack.md`](examples/unpack.md) has a sample of each kind to try `a` on, and
 [`examples/encoded`](examples/encoded) files of encoded data.
 
+To see what can be decoded without pressing `a`, set `underline_decodable`. `"encoded"` underlines encoded data that
+holds something, strings with escaped line ends, and JSON and XML escaped in a string, inside other values too;
+`"all"` underlines whatever `a` labels, JSON, minified code, plain hex and commits' hashes included. The text keeps its
+colors, and `inline.decodable` in a theme sets another look. Nothing printed has it.
+
 ## Configuration
 
 ada reads `$XDG_CONFIG_HOME/ada/config.toml` when `XDG_CONFIG_HOME` is set, and
@@ -242,6 +247,7 @@ keep_screen = true         # leave what ada showed in the terminal when it quits
 tables = "auto"            # the table layout to start with: auto, grid or records
 code_wrap = true
 line_numbers = "code"      # number rows by source line: off, code (code and text files) or all
+underline_decodable = "encoded"  # underline what `a` can decode; "all" for all that it labels, or "off"
 
 [markdown]
 flavor = "auto"            # Obsidian's markdown in an Obsidian vault; or "commonmark", "obsidian"

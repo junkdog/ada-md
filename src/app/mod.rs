@@ -2,6 +2,7 @@
 //! [`update`] is the only place state changes and performs no I/O. Effects are [`Cmd`]s that the
 //! effect runner executes, feeding results back as messages.
 
+mod decodable;
 mod diffs;
 mod effects;
 mod find;
@@ -28,10 +29,10 @@ use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::config::{DiagramStyle, LiveReload};
+use crate::config::{DiagramStyle, LiveReload, Underline};
 use crate::doc::{
     BlockKind, CodeBlock, CodeId, Dialect, Doc, Embeds, Flavor, LineRange, LinkId, LinkKind, Rest,
-    Spliced, Vault,
+    Spliced, UnitId, Vault,
 };
 use crate::filetype::{FileType, Typing};
 use crate::git::{self, LineMarks};
@@ -49,6 +50,7 @@ use crate::source::Source;
 use crate::text::{Tail, Text};
 use crate::theme::{Glyphs, Theme};
 
+pub use decodable::{AT_ONCE, Decodable, Found, Look};
 pub(crate) use effects::size_past;
 pub use effects::{
     Effects, Head, Load, MAX_DOC_BYTES, Shown, StdinRest, cut_to_head, editor_command, load_doc,
@@ -407,6 +409,13 @@ pub enum Msg {
         size: Size,
         image: Computed<Result<Encoded, String>>,
     },
+    /// What the units of a [`Look`] have that can be decoded (ACT-042). A replay finds it before each
+    /// frame.
+    DecodableFound {
+        doc_gen: u64,
+        asked: u64,
+        found: Computed<Vec<(UnitId, Found)>>,
+    },
 }
 
 impl Msg {
@@ -437,7 +446,11 @@ impl Msg {
     /// Messages that commands produce: world results, and computed ones. `--replay-live` skips
     /// them, since its re-executed commands produce them again.
     pub fn is_result(&self) -> bool {
-        self.is_world() || matches!(self, Msg::Highlighted { .. } | Msg::ImageReady { .. })
+        self.is_world()
+            || matches!(
+                self,
+                Msg::Highlighted { .. } | Msg::ImageReady { .. } | Msg::DecodableFound { .. }
+            )
     }
 
     /// Messages after which the terminal's input isn't ada's until the main loop says so: the
@@ -556,6 +569,8 @@ pub enum Cmd {
         paths: Vec<PathBuf>,
     },
     DecodeImage(images::Job),
+    /// Look for what can be decoded in lines too long for the UI thread (ACT-042).
+    FindDecodable(Look),
     /// Write the image that `text` holds, in base64 or hex, to a file of its own, off the UI thread (ACT-040).
     /// `asked` says at which of the user's intents, and `name` what it's called.
     UnpackImage {
@@ -669,6 +684,9 @@ pub struct Config {
     /// How diagrams' lines are drawn, over each theme's (DG-015). The settings popup changes it
     /// for the session.
     pub diagram_lines: DiagramStyle,
+    /// What can be decoded that is underlined (ACT-042). The settings popup changes it for the
+    /// session.
+    pub underline: Underline,
 }
 
 impl Config {
@@ -706,6 +724,7 @@ impl Default for Config {
             flavor: Flavor::Auto,
             follow: false,
             diagram_lines: DiagramStyle::Theme,
+            underline: Underline::Off,
         }
     }
 }
@@ -759,6 +778,8 @@ pub struct Document {
     change: Option<Arc<git::Change>>,
     /// There is a repository that a hash in it may name a commit of (ACT-005).
     in_repo: bool,
+    /// What can be decoded in the rows drawn so far, when that is underlined (ACT-042).
+    pub decodable: Decodable,
     /// The image files links lead to, indexed by [`LinkId`], once their headers are read.
     pub images: Vec<Option<ImageFile>>,
     /// Which of its files, its own and those it transcludes, changed on disk since they were read,
@@ -920,6 +941,7 @@ impl Document {
             marks: None,
             change: None,
             in_repo: false,
+            decodable: Decodable::default(),
             images,
             changed: Vec::new(),
             diff_files: std::sync::OnceLock::new(),
@@ -975,6 +997,7 @@ impl Document {
             self.links_found(found);
         }
         self.prev = None;
+        self.decodable.grew();
         // the searchable text takes the lines too, if it's built (SRCH-004)
         if !(self.search_map.as_mut()).is_some_and(|map| map.grow(&self.doc)) {
             self.search_map = None;
@@ -1187,6 +1210,7 @@ impl Document {
             self.layout.params = params;
             return;
         }
+        self.decodable.laid_out_again();
         let was = self.was();
         if let Some(prev) = &mut self.prev
             && prev.params == params
@@ -1265,6 +1289,7 @@ impl Document {
         head: Option<u32>,
     ) {
         let params = self.filetype.params(params);
+        self.decodable.laid_out_again();
         if self.measure.glyphs_gen != params.glyphs_gen {
             self.measure.remeasure(&self.doc, glyphs);
         }
@@ -1373,6 +1398,7 @@ impl Document {
     /// Lay out again in the layout's own buffers, so there are never two (MEM-031); the previous
     /// layout is dropped first.
     fn lay_out_again(&mut self, glyphs: &Glyphs, params: LayoutParams) {
+        self.decodable.laid_out_again();
         self.prev = None;
         let was = self.was();
         let own = mem::replace(&mut self.layout, Layout::empty(params));
@@ -1661,6 +1687,10 @@ impl State {
         if let Msg::InRepo { .. } | Msg::LinksResolved { .. } | Msg::GitDiff { .. } = msg {
             return false;
         }
+        // asks for a frame when it has something to underline there
+        if let Msg::DecodableFound { .. } = msg {
+            return false;
+        }
         let (Msg::Highlighted { spans, .. }, Some(doc)) = (msg, &self.doc) else {
             return true;
         };
@@ -1858,6 +1888,7 @@ impl State {
                 if let Some(old) = self.doc.as_ref().filter(|d| d.source == doc.source) {
                     doc.keep_sorts(old, glyphs, params);
                     doc.keep_links(old);
+                    doc.decodable.replaces(&old.decodable);
                 }
                 // a note's links all at once, once they're read ([`State::lay_out_more`])
                 if doc.rest.is_none() {
@@ -2495,9 +2526,10 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         state.redraw |= state.search_more(None);
     }
     let comes = msg.keeps_following();
-    let cmds = update_msg(state, msg);
+    let mut cmds = update_msg(state, msg);
     state.keep_following(comes);
     state.keep_matches_near();
+    cmds.extend(state.keep_decodable());
     cmds
 }
 
@@ -2655,10 +2687,16 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             cmds
         }
         Msg::InRepo { doc_gen } => {
-            if let Some(doc) = state.doc_by_gen_mut(doc_gen) {
-                doc.in_repo = true;
-            }
+            state.repo_found(doc_gen);
             Vec::new()
+        }
+        Msg::DecodableFound {
+            doc_gen,
+            asked,
+            found,
+        } => {
+            let cmd = state.decodable_found(doc_gen, asked, found.0);
+            cmd.into_iter().collect()
         }
         Msg::JumpChange { dir } => {
             state.status = None;

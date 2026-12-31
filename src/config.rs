@@ -37,6 +37,7 @@ pub struct Settings {
     pub code_wrap: bool,
     pub line_numbers: LineNumbers,
     pub diagram_lines: DiagramStyle,
+    pub underline: Underline,
     pub keys: Bindings,
     pub links: Roots,
     /// `[markdown] flavor` (ADR-45).
@@ -117,6 +118,37 @@ impl DiagramStyle {
     }
 }
 
+/// `underline_decodable`: what `a` can pick that is underlined in the viewer (ACT-042): encoded data and text
+/// written with escapes, or JSON, code and commits' hashes too, all that gets a label. A print has none of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Underline {
+    #[default]
+    Off,
+    Encoded,
+    All,
+}
+
+impl Underline {
+    pub const NAMES: &[&str] = &["off", "encoded", "all"];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "off" => Some(Underline::Off),
+            "encoded" => Some(Underline::Encoded),
+            "all" => Some(Underline::All),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Underline::Off => "off",
+            Underline::Encoded => "encoded",
+            Underline::All => "all",
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -132,6 +164,7 @@ impl Default for Settings {
             code_wrap: true,
             line_numbers: LineNumbers::Off,
             diagram_lines: DiagramStyle::Theme,
+            underline: Underline::Off,
             keys: Bindings::default(),
             links: Roots::default(),
             flavor: Flavor::Auto,
@@ -287,6 +320,17 @@ fn parse_toml(file: &str, text: &str, warnings: &mut Vec<String>) -> Result<Sett
                         v.span(),
                         format_args!(
                             "unknown diagram lines \"{name}\" (theme, weighted or uniform)"
+                        ),
+                    )
+                })?;
+            }
+            "underline_decodable" => {
+                let name = cx.string(v)?;
+                s.underline = Underline::parse(name).ok_or_else(|| {
+                    cx.at(
+                        v.span(),
+                        format_args!(
+                            "unknown underline_decodable \"{name}\" (off, encoded or all)"
                         ),
                     )
                 })?;
@@ -459,6 +503,11 @@ pub fn default_text() -> String {
 # draws every line light; \"theme\" leaves it to the theme's [glyphs] diagram_lines.
 # diagram_lines = \"theme\"
 
+# Underline what `a` or a click can decode: \"encoded\" for base64, hex that holds something, PEM,
+# JWTs, percent-encoded text and strings with escapes; \"all\" for JSON, minified code, commits'
+# hashes and whatever else `a` labels too; or \"off\".
+# underline_decodable = \"off\"
+
 # How notes are read. \"auto\" reads a note in an Obsidian vault (a .obsidian folder at or above
 # it) as Obsidian does: a single newline breaks the line, unless the vault turns on strict line
 # breaks. \"commonmark\" and \"obsidian\" read every note one way; --flavor wins over it.
@@ -575,9 +624,9 @@ fn made_like(path: &Path, new: &Path) -> io::Result<File> {
 }
 
 /// The options `S` saves, in the order its box lists them, a table's as `table.key`. `copy_on`,
-/// `keep_screen` and `diagram_lines` have no key or flag to change them in a session (only the
-/// settings popup does), and `[keys]` none at all.
-const SAVED: [&str; 14] = [
+/// `keep_screen`, `diagram_lines` and `underline_decodable` have no key or flag to change them in a
+/// session (only the settings popup does), and `[keys]` none at all.
+const SAVED: [&str; 15] = [
     "theme",
     "theme_bg",
     "mouse",
@@ -586,6 +635,7 @@ const SAVED: [&str; 14] = [
     "code_wrap",
     "line_numbers",
     "diagram_lines",
+    "underline_decodable",
     "max_width",
     "images",
     "image_protocol",
@@ -681,6 +731,7 @@ fn values(s: &Settings, protocol: &str) -> [String; SAVED.len()] {
         s.code_wrap.to_string(),
         toml_string(s.line_numbers.spelling()),
         toml_string(s.diagram_lines.name()),
+        toml_string(s.underline.name()),
         s.max_width.unwrap_or(0).to_string(),
         (s.images != ImageMode::Off).to_string(),
         match s.images {

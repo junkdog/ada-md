@@ -489,14 +489,14 @@ struct Written<'a> {
 }
 
 /// A part of a document's text as it shows: without a terminal's escapes and the `\r` of a line's end.
-struct Plain<'a> {
-    text: Cow<'a, str>,
+pub(super) struct Plain<'a> {
+    pub(super) text: Cow<'a, str>,
     /// Where each byte of `text` is in the part, when something was dropped from it.
     at: Vec<u32>,
 }
 
 impl<'a> Plain<'a> {
-    fn of(raw: &'a str) -> Option<Self> {
+    pub(super) fn of(raw: &'a str) -> Option<Self> {
         if memchr::memchr2(0x1b, b'\r', raw.as_bytes()).is_none() {
             return Some(Plain {
                 text: Cow::Borrowed(raw),
@@ -535,8 +535,8 @@ fn kept(raw: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
 }
 
 /// Where lines of a document's text begin in it as it is held.
-struct Starts<'a> {
-    text: &'a str,
+pub(super) struct Starts<'a> {
+    pub(super) text: &'a str,
     lines: LineRange,
     /// Each line's first byte, and that of the line after them if there is one.
     at: Cow<'a, [u32]>,
@@ -545,7 +545,7 @@ struct Starts<'a> {
 impl<'a> Starts<'a> {
     /// Those of lines `lines` of `doc`. A colored pipe's are counted from its first line, so they are
     /// found once for all that is on screen.
-    fn of(doc: &'a Document, lines: LineRange) -> Option<Self> {
+    pub(super) fn of(doc: &'a Document, lines: LineRange) -> Option<Self> {
         let text: &str = &doc.text;
         let shown = match doc.doc.blocks.first().map(|b| &b.kind) {
             Some(BlockKind::Code(code)) if code.whole_file => &code.text,
@@ -566,7 +566,7 @@ impl<'a> Starts<'a> {
     }
 
     /// The bytes of lines `lines`, some of these.
-    fn bytes(&self, lines: LineRange) -> Option<Range<usize>> {
+    pub(super) fn bytes(&self, lines: LineRange) -> Option<Range<usize>> {
         let first = lines.start.checked_sub(self.lines.start)? as usize;
         let start = *self.at.get(first)? as usize;
         let after = self.at.get(first + (lines.end - lines.start) as usize + 1);
@@ -576,8 +576,8 @@ impl<'a> Starts<'a> {
 
 /// A block of PEM over several lines, some of them on screen: a unit has one of its lines, or a paragraph
 /// all of them, blanks between.
-struct PemBlock {
-    lines: LineRange,
+pub(super) struct PemBlock {
+    pub(super) lines: LineRange,
     /// It as it shows.
     text: String,
     target: Target,
@@ -586,7 +586,7 @@ struct PemBlock {
 impl PemBlock {
     /// Where `text`, a unit's on `lines` of the document, has the block's line there. The first may have a
     /// name before it, and the last a quote after.
-    fn line_in(&self, text: &str, lines: LineRange) -> Option<Range<usize>> {
+    pub(super) fn line_in(&self, text: &str, lines: LineRange) -> Option<Range<usize>> {
         if lines.start != lines.end || !self.lines.contains(lines.start) {
             return None;
         }
@@ -600,7 +600,7 @@ impl PemBlock {
     }
 
     /// Whether it is `pem`, whose lines may have other blanks between them.
-    fn is(&self, pem: &str) -> bool {
+    pub(super) fn is(&self, pem: &str) -> bool {
         let letters = |text| str::split_ascii_whitespace(text).flat_map(str::bytes);
         letters(&self.text).eq(letters(pem))
     }
@@ -608,7 +608,7 @@ impl PemBlock {
 
 /// The blocks of PEM over several of `doc`'s lines that those of `starts`, on screen, have some of.
 /// One whose lines are written with something before them, a quote's or a diff's, is none.
-fn pem_blocks(doc: &Document, starts: &Starts) -> Vec<PemBlock> {
+pub(super) fn pem_blocks(doc: &Document, starts: &Starts) -> Vec<PemBlock> {
     let (text, lines) = (starts.text, starts.lines);
     let Some(shown) = starts.bytes(lines) else {
         return Vec::new();
@@ -659,36 +659,44 @@ fn code_at<'a>(doc: &'a Document, view: &select::View, i: usize) -> Option<(&'a 
 }
 
 fn code_of(doc: &Document, block: CodeId) -> Option<(&CodeBlock, Lang)> {
+    broken_in(doc, block_of(doc, block)?)
+}
+
+/// `code` and its language, if that is one that `doc` may have broken into lines.
+fn broken_in<'a>(doc: &Document, code: &'a CodeBlock) -> Option<(&'a CodeBlock, Lang)> {
     if doc.is_view() || doc.source.derived().is_some_and(|d| d.action.is_code()) {
         return None;
     }
-    block_of(doc, block).filter(|(_, lang)| code::is_broken(*lang) || *lang == Lang::Xml)
+    let lang = lang_of(code).filter(|lang| code::is_broken(*lang) || *lang == Lang::Xml)?;
+    Some((code, lang))
 }
 
-/// Code block `block` and its language, if ada has a lexer of its own for that.
-fn block_of(doc: &Document, block: CodeId) -> Option<(&CodeBlock, Lang)> {
-    let code = doc.doc.code_blocks().into_iter().nth(block as usize)?;
+fn block_of(doc: &Document, block: CodeId) -> Option<&CodeBlock> {
+    doc.doc.code_blocks().into_iter().nth(block as usize)
+}
+
+/// The language of `code`, if ada has a lexer of its own for that.
+fn lang_of(code: &CodeBlock) -> Option<Lang> {
     match find_syntax(code.lang.as_deref()?)? {
-        Syntax::Own(lang) => Some((code, lang)),
+        Syntax::Own(lang) => Some(lang),
         Syntax::Named(_) => None,
     }
 }
 
-/// Whether code block `block` is HTML, a file's or a fence's: labels on its elements would be all over it (ACT-037).
-fn is_html(doc: &Document, block: CodeId) -> bool {
-    block_of(doc, block).is_some_and(|(_, lang)| lang == Lang::Html)
+/// Whether `code` is HTML, a file's or a fence's: labels on its elements would be all over it (ACT-037).
+pub(super) fn is_html(code: &CodeBlock) -> bool {
+    lang_of(code) == Some(Lang::Html)
 }
 
 /// Minified code, or dense XML, with some of its lines on screen, each a unit.
-struct Dense<'a> {
-    units: Range<UnitId>,
+pub(super) struct Dense<'a> {
+    pub(super) units: Range<UnitId>,
     target: Target,
     /// XML's root: on one line, after a prolog's, it is found there by itself too.
     root: Option<&'a str>,
 }
 
-/// Those of `doc` that `seen`, the segments of `view` on screen, have some of. One whose lines are written with
-/// something before them, a quote's or a list's, is none, but for one of a single line.
+/// Those of `doc` that `seen`, the segments of `view` on screen, have some of.
 fn dense_code<'a>(
     doc: &'a Document,
     view: &select::View,
@@ -703,41 +711,45 @@ fn dense_code<'a>(
             blocks.push(block);
         }
     }
-    let dense = blocks.into_iter().filter_map(|block| {
-        let (code, lang) = code_of(doc, block)?;
-        let text: &str = &code.text;
-        let root = match lang {
-            // read whole for it
-            Lang::Xml if text.len() > MAX_READ => return None,
-            Lang::Xml => Some(&text[xml::dense(text)?]),
-            _ if code::is_dense(lang, text) => None,
-            _ => return None,
-        };
-        let lines = code.lines().count() as u32;
-        let (span, len) = match code.whole_file {
-            true => (Span::Whole, text.len()),
-            false => {
-                let lines = LineRange::new(code.first_line, code.first_line + lines - 1);
-                let starts = Starts::of(doc, lines)?;
-                let text = text.strip_suffix('\n').unwrap_or(text);
-                (Written::of(&starts, lines)?.find(text, 0)?.0, text.len())
-            }
-        };
-        let range = 0..len;
-        let what = match lang {
-            Lang::Xml => What::Xml(xml::Found {
-                range,
-                escaped: false,
-            }),
-            _ => What::Code { lang, range },
-        };
-        Some(Dense {
-            units: code.first_unit..code.first_unit + lines,
-            target: Target::new(doc, span, what.into()),
-            root,
-        })
-    });
-    dense.collect()
+    let blocks = blocks.into_iter().filter_map(|block| block_of(doc, block));
+    blocks.filter_map(|code| dense_in(doc, code)).collect()
+}
+
+/// `code`, a block of `doc`, if it is minified code or dense XML. One whose lines are written with something
+/// before them, a quote's or a list's, is none, but for one of a single line.
+pub(super) fn dense_in<'a>(doc: &'a Document, code: &'a CodeBlock) -> Option<Dense<'a>> {
+    let (code, lang) = broken_in(doc, code)?;
+    let text: &str = &code.text;
+    let root = match lang {
+        // read whole for it
+        Lang::Xml if text.len() > MAX_READ => return None,
+        Lang::Xml => Some(&text[xml::dense(text)?]),
+        _ if code::is_dense(lang, text) => None,
+        _ => return None,
+    };
+    let lines = code.lines().count() as u32;
+    let (span, len) = match code.whole_file {
+        true => (Span::Whole, text.len()),
+        false => {
+            let lines = LineRange::new(code.first_line, code.first_line + lines - 1);
+            let starts = Starts::of(doc, lines)?;
+            let text = text.strip_suffix('\n').unwrap_or(text);
+            (Written::of(&starts, lines)?.find(text, 0)?.0, text.len())
+        }
+    };
+    let range = 0..len;
+    let what = match lang {
+        Lang::Xml => What::Xml(xml::Found {
+            range,
+            escaped: false,
+        }),
+        _ => What::Code { lang, range },
+    };
+    Some(Dense {
+        units: code.first_unit..code.first_unit + lines,
+        target: Target::new(doc, span, what.into()),
+        root,
+    })
 }
 
 /// The target of the one of `blocks` that `is`, found as `text`, if it's PEM.
@@ -826,6 +838,97 @@ impl Target {
     }
 }
 
+/// What a document is that says what may be picked in its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Kind {
+    is_view: bool,
+    is_diff: bool,
+    in_repo: bool,
+}
+
+impl Kind {
+    pub(super) fn of(doc: &Document) -> Kind {
+        Kind {
+            is_view: doc.is_view(),
+            is_diff: doc.filetype == FileType::DIFF,
+            in_repo: doc.in_repo,
+        }
+    }
+
+    /// Whether `text`, some of it, has only JSON to pick: a diff's `index` line has its files' hashes, no commit's,
+    /// and a view's lines are bytes in hex.
+    fn is_plain(self, text: &str) -> bool {
+        self.is_view || self.is_diff && text.starts_with("index ")
+    }
+}
+
+/// Where `text`, some of a document of `kind`, has what is underlined (ACT-042), in order, one that has another
+/// first, and whether each is PEM. With `all`, that is what `a` labels, none in another; else what can be decoded,
+/// inside other values too, as a click offers it there: encoded data that is told, text written with escapes, and
+/// JSON and XML escaped in a string. `is_markup` as [`For::MarkupLabels`].
+pub(super) fn underlined(
+    kind: Kind,
+    text: &str,
+    all: bool,
+    is_markup: bool,
+    room: &Room,
+) -> Vec<(Range<usize>, bool)> {
+    let is_pem = |found: &encoded::Found| found.form == Form::Pem;
+    if all {
+        let why = match is_markup {
+            true => For::MarkupLabels,
+            false => For::Labels,
+        };
+        let targets = targets_in(kind, text, why, room).into_iter();
+        let of = targets.map(|is| {
+            let is_pem = matches!(&is.what, What::Encoded(found) if is_pem(found));
+            (is.what.range().clone(), is_pem)
+        });
+        return of.collect();
+    }
+    if kind.is_plain(text) {
+        return Vec::new();
+    }
+    let json = json::find(text);
+    let xml = match is_markup {
+        true => Vec::new(),
+        false => xml::find(text),
+    };
+    // a string between two others, from the one's last quote to the next's first, runs over a value's end
+    let runs_over = |of: &Range<usize>| {
+        let over = |r: &Range<usize>| {
+            r.start < of.end
+                && (r.start < of.start && r.end < of.end || of.start < r.start && of.end < r.end)
+        };
+        let json = json[json.partition_point(|j| j.range.end <= of.start)..].iter();
+        let xml = xml[xml.partition_point(|x| x.range.end <= of.start)..].iter();
+        (json.take_while(|j| j.range.start < of.end)).any(|j| over(&j.range))
+            || (xml.take_while(|x| x.range.start < of.end)).any(|x| over(&x.range))
+    };
+    let mut found: Vec<(Range<usize>, bool)> = Vec::new();
+    for json in &json {
+        match json.escaped {
+            true => found.push((json.range.clone(), false)),
+            false => {
+                let within = json::escaped_in(text, json).into_iter();
+                found.extend(within.map(|j| (j.range, false)));
+            }
+        }
+    }
+    found.extend((xml.iter().filter(|x| x.escaped)).map(|x| (x.range.clone(), false)));
+    let texts = encoded::texts(text, room).into_iter();
+    found.extend(
+        texts
+            .filter(|t| !runs_over(&t.range))
+            .map(|t| (t.range, false)),
+    );
+    let told = encoded::find(text, room).into_iter();
+    let told = told.filter(|bytes| bytes.is_told() || is_pem(bytes));
+    found.extend(told.map(|bytes| (bytes.range.clone(), is_pem(&bytes))));
+    found.sort_by_key(|(range, _)| (range.start, Reverse(range.end)));
+    found
+}
+
 /// What a text is looked in for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum For {
@@ -878,12 +981,11 @@ fn around(text: &str, why: For, room: &Room) -> Vec<What> {
     out
 }
 
-/// What can be picked in `text`, some of `doc`'s, in its order: JSON and almost, XML, encoded data, and in a
-/// repository commits' hashes. One inside a value of those or a text with escapes comes after it for a
+/// What can be picked in `text`, some of a document of `kind`, in its order: JSON and almost, XML, encoded data, and
+/// in a repository commits' hashes. One inside a value of those or a text with escapes comes after it for a
 /// click, else not at all: its label would be inside another. `room` is for what is compressed.
-fn targets_in(doc: &Document, text: &str, why: For, room: &Room) -> Vec<Is> {
-    // a diff's `index` line has its files' hashes, no commit's, and a view's lines are bytes in hex
-    if doc.is_view() || text.starts_with("index ") && doc.filetype == FileType::DIFF {
+fn targets_in(kind: Kind, text: &str, why: For, room: &Room) -> Vec<Is> {
+    if kind.is_plain(text) {
         let json = json::find(text).into_iter().map(What::Json);
         return json.map(Is::from).collect();
     }
@@ -891,7 +993,7 @@ fn targets_in(doc: &Document, text: &str, why: For, room: &Room) -> Vec<Is> {
     // their ends are no part of a word, so what is beside one is found the same without it
     let others = |range: Range<usize>| {
         let (part, start) = (&text[range.clone()], range.start);
-        let hashes = doc.in_repo.then(|| hashes(part)).into_iter().flatten();
+        let hashes = kind.in_repo.then(|| hashes(part)).into_iter().flatten();
         let found = either(hashes, encoded::find(part, room)).into_iter();
         found.map(move |is| is.after(start))
     };
@@ -961,7 +1063,10 @@ fn seen_in(
         };
         match asked {
             Some((of, is)) if of == block => is,
-            _ => asked.insert((block, is_html(doc, block))).1,
+            _ => {
+                let is = block_of(doc, block).is_some_and(is_html);
+                asked.insert((block, is)).1
+            }
         }
     };
     // where each is among the targets, once one of its lines has come
@@ -1023,7 +1128,7 @@ fn seen_in(
             (None, Some(&(i, _))) if is_markup(row(i)) => For::MarkupLabels,
             _ => For::Labels,
         };
-        let mut found = targets_in(doc, text, why, &room);
+        let mut found = targets_in(Kind::of(doc), text, why, &room);
         if let Some((_, line)) = &of_block {
             let is_beside = |r: &Range<usize>| r.end <= line.start || line.end <= r.start;
             found.retain(|is| is_beside(is.what.range()));
@@ -1137,7 +1242,7 @@ impl State {
     }
 
     /// The rows of the document drawn on screen: those of a pinned header, and those under it.
-    fn drawn_rows(&self) -> [Range<u32>; 2] {
+    pub(super) fn drawn_rows(&self) -> [Range<u32>; 2] {
         let bottom = self.scroll + self.viewport_height();
         let header = self.pinned().unwrap_or(0..0);
         let top = self.scroll + header.len() as u32;
@@ -1193,7 +1298,7 @@ impl State {
         if text.len() > MAX_READ {
             return None;
         }
-        let mut found = targets_in(doc, &text, For::Selection, &Room::default());
+        let mut found = targets_in(Kind::of(doc), &text, For::Selection, &Room::default());
         let body = encoded::body(&text).filter(|_| !doc.is_view());
         if let Some(body) = body
             && found.iter().all(|is| *is.what.range() != body.range)
@@ -2111,9 +2216,9 @@ mod tests {
         let mut state = loaded("a.log", &line, 80, 24);
         let doc_gen = state.doc.as_ref().unwrap().generation;
         update(&mut state, Msg::InRepo { doc_gen });
-        let doc = state.doc.as_ref().unwrap();
-        let beside = targets_in(doc, &line, For::Labels, &Room::default());
-        let mut all = targets_in(doc, &line, For::Click, &Room::default());
+        let kind = Kind::of(state.doc.as_ref().unwrap());
+        let beside = targets_in(kind, &line, For::Labels, &Room::default());
+        let mut all = targets_in(kind, &line, For::Click, &Room::default());
         assert_eq!(all.len(), beside.len() + 8, "two in each of four values");
         let values: Vec<_> = json::find(&line).into_iter().map(|f| f.range).collect();
         all.retain(|is| {

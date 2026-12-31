@@ -12,10 +12,12 @@ mod file;
 mod pattern;
 mod pieces;
 mod splice;
+mod units;
 
 pub use around::{Around, Kept, merge};
 pub use pattern::{Regex, compile};
 pub use splice::{NewUnits, rematch, stays_in_line};
+pub use units::{UnitTexts, code_with};
 
 use std::ops::Range;
 

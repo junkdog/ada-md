@@ -333,6 +333,25 @@ pub(crate) fn strings(text: &str, outer: &Found) -> Vec<Range<usize>> {
     strings
 }
 
+/// The JSON escaped in the strings of `outer`, found in `text`, in order.
+pub(crate) fn escaped_in(text: &str, outer: &Found) -> Vec<Found> {
+    let mut found = Vec::new();
+    // one that is a string has a `\` before its first quote
+    let span = text[outer.range.clone()].as_bytes();
+    if outer.escaped || memchr::memmem::find(span, b"\\\"").is_none() {
+        return found;
+    }
+    let _ = walk(text, outer.range.start, |token| {
+        if let Token::Text(r) = token
+            && text.as_bytes()[r.start] == b'"'
+        {
+            found.extend(escaped(text, r.start).0);
+        }
+        true
+    });
+    found
+}
+
 /// Whether `text`, all of it but the blanks around it, is one object or array.
 pub fn is_value(text: &str) -> bool {
     let text = text.trim();

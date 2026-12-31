@@ -149,6 +149,7 @@ messages! {
     "config-failed" => ConfigFailed { error },
     "highlighted" => Highlighted { doc_gen, block, lines, spans },
     "image-ready" => ImageReady { path, mtime, size, image },
+    "decodable-found" => DecodableFound { doc_gen, asked, found },
 }
 
 // --- field values -----------------------------------------------------------------------------
@@ -966,8 +967,9 @@ pub fn replay(
 }
 
 /// Apply one message, and in live mode the messages its commands produce. Otherwise only a
-/// highlighting marker's job runs, inline, so its frame shows the highlighting (ADR-19). Live,
-/// images are encoded inline for the protocol and cell size that `Msg::Graphics` gives.
+/// highlighting marker's job runs, inline, so its frame shows the highlighting (ADR-19), and what can be
+/// decoded is found for it (ACT-042). Live, images are encoded inline for the protocol and cell size that
+/// `Msg::Graphics` gives.
 fn step(state: &mut State, msg: Msg, effects: &mut Effects, live: bool) {
     let mut queue = VecDeque::from([msg]);
     while let Some(msg) = queue.pop_front() {
@@ -981,11 +983,13 @@ fn step(state: &mut State, msg: Msg, effects: &mut Effects, live: bool) {
         }
         let marker = matches!(msg, Msg::Highlighted { .. });
         for cmd in app::update(state, msg) {
-            if live || marker {
+            if live || marker || matches!(cmd, app::Cmd::FindDecodable(_)) {
                 queue.extend(effects.run(cmd));
             }
         }
     }
+    // all of it at once, so nothing is left for another thread
+    let _ = state.find_decodable(usize::MAX);
 }
 
 /// Replay without a terminal, returning the frame after every message.
@@ -1312,6 +1316,11 @@ mod tests {
                 block: 13,
                 lines: Some(512),
                 spans: Computed(None),
+            },
+            Msg::DecodableFound {
+                doc_gen: 3,
+                asked: 2,
+                found: Computed(None),
             },
             Msg::ImagesProbed {
                 doc_gen: 3,

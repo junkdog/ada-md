@@ -17,6 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{Document, ImageView, Input, Picking, Row, State};
+use crate::config::Underline;
 use crate::git::{self, LineMarks};
 use crate::images::{self, Entry};
 use crate::layout::wrap::cut;
@@ -287,7 +288,7 @@ fn landed_bytes(
     }
 }
 
-/// Where a jump landed, search matches, the focused link, the borders and header of the table the
+/// Where a jump landed, what can be decoded, search matches, the focused link, the borders and header of the table the
 /// column list is for, and the selection, patched over the painted rows (ADR-03).
 fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[(u16, u32)]) {
     let theme = &state.theme;
@@ -333,6 +334,16 @@ fn overlays(buf: &mut Grid, area: Rect, state: &State, doc: &Document, lines: &[
                 if doc.shows(hit.link) {
                     patch(buf, y, layout.hit_cols(hit, state.code_x), StyleKey::Link);
                 }
+            }
+        }
+    }
+    // what can be decoded, in its own colors (ACT-042)
+    if state.config.underline != Underline::Off {
+        for &(y, r) in lines {
+            for cells in doc.decodable.on_row(state.config.underline, r) {
+                let kind = || layout.get_row(r).map(|row| row.kind);
+                let cols = layout.shown_cols(&cells.cols, cells.window, state.code_x, kind);
+                patch(buf, y, cols, StyleKey::Decodable);
             }
         }
     }
