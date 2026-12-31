@@ -37,11 +37,26 @@
        " " meta.declaration.ini
        "; c" meta.declaration.ini comment.declarationline.semicolon.ini
    7 |   = x
-       " " meta.declaration.ini meta.property.ini
-       " " meta.declaration.ini meta.property.ini keyword.name.ini
-       "=" meta.declaration.ini meta.property.ini punctuation.definition.equals.ini
-       " " meta.declaration.ini
-       "x" meta.declaration.ini meta.value.ini string.name.value.ini
+       "  " meta.declaration.ini
+       "= x" meta.declaration.ini meta.value.ini string.name.value.ini
    8 | bare words
        "bare words" meta.declaration.ini meta.value.ini string.name.value.ini
    9 | 
+  10 | deps =
+       "deps" meta.declaration.ini meta.property.ini keyword.name.ini
+       " " meta.declaration.ini meta.property.ini
+       "=" meta.declaration.ini meta.property.ini punctuation.definition.equals.ini
+  11 |     a>=1 ; b  # c
+       "    " meta.declaration.ini
+       "a>=1 ; b" meta.declaration.ini meta.value.ini string.name.value.ini
+       "  " meta.declaration.ini
+       "# c" meta.declaration.ini comment.declarationline.semicolon.ini
+  12 | 
+  13 |     d = e
+       "    " meta.declaration.ini
+       "d = e" meta.declaration.ini meta.value.ini string.name.value.ini
+  14 | key: value
+       "key" meta.declaration.ini meta.property.ini keyword.name.ini
+       ":" meta.declaration.ini meta.property.ini punctuation.definition.equals.ini
+       " " meta.declaration.ini
+       "value" meta.declaration.ini meta.value.ini string.name.value.ini

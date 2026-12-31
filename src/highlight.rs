@@ -1854,12 +1854,31 @@ const PARALLEL_LINES: usize = 20_000;
 /// instructions against `highlight`'s 627 M, experiment 91).
 const LINES_PER_THREAD: usize = 1024;
 
+/// Whether no line of `text`, in `lang`, depends on the ones before it, so that each can be lexed
+/// by itself: any text's in some languages (`Lang::line_by_line`), JSON's without a `/* */`
+/// comment, which can run over lines, and INI's without an indented line, which can go on with
+/// the value of the key above it (X-235). A diff's do depend, on its headers and hunks (X-174).
+fn lines_alone(lang: Lang, text: &str) -> bool {
+    match lang {
+        Lang::Diff => false,
+        Lang::Json => memchr::memmem::find(text.as_bytes(), b"/*").is_none(),
+        Lang::Ini => {
+            let b = text.as_bytes();
+            !memchr::memchr_iter(b'\n', b).any(|at| match b.get(at + 1) {
+                Some(b' ' | b'\t' | 0x0b | 0x0c) => true,
+                Some(b'\r') => b.get(at + 2).is_some_and(|&c| c != b'\n'),
+                _ => false,
+            })
+        }
+        _ => lang.line_by_line(),
+    }
+}
+
 /// [`highlight`] for print mode (O-04): a block of 1 MiB or 20,000 lines and up whose lines
-/// don't depend on each other (`Lang::line_by_line`, or JSON without a `/* */`) is cut into a
-/// chunk of lines per thread, 1,024 (`LINES_PER_THREAD`) at least. Any other block goes on one
-/// thread: ada's lexers run at hundreds of MB/s, and the chunks that guessed a state and met
-/// the true one were syntect's, gone with it (ADR-43). The result is [`highlight`]'s, a view's
-/// sharing `text`.
+/// don't depend on each other (`lines_alone`) is cut into a chunk of lines per thread, 1,024
+/// (`LINES_PER_THREAD`) at least. Any other block goes on one thread: ada's lexers run at hundreds
+/// of MB/s, and the chunks that guessed a state and met the true one were syntect's, gone with it
+/// (ADR-43). The result is [`highlight`]'s, a view's sharing `text`.
 pub fn highlight_parallel(key: u64, lang: &str, text: &Text, theme: &SyntaxTheme) -> CodeSpans {
     let Some(own) = own(lang) else {
         let view = CodeSpans::of_view(key, lang, text, theme);
@@ -1875,20 +1894,15 @@ pub fn highlight_parallel(key: u64, lang: &str, text: &Text, theme: &SyntaxTheme
     if threads < 2 {
         return highlight(key, lang, text, theme);
     }
-    match own {
-        // a `/* */` comment carries over lines: rare in JSON this big, and fast on one thread
-        Lang::Json if text.contains("/*") => highlight(key, lang, text, theme),
-        // without one, its lines don't depend on each other
-        Lang::Json => lines_on(key, Lang::Json, text, theme, threads),
-        // a diff's lines depend on its headers and hunks (X-174)
-        Lang::Diff => highlight(key, lang, text, theme),
-        own if own.line_by_line() => lines_on(key, own, text, theme, threads),
-        _ => highlight(key, lang, text, theme),
+    if lines_alone(own, text) {
+        lines_on(key, own, text, theme, threads)
+    } else {
+        highlight(key, lang, text, theme)
     }
 }
 
-/// A block in an ada-parse language read line by line (`Lang::line_by_line`), or JSON with no
-/// `/* */`, on `threads` threads, each taking a chunk of its lines as it comes.
+/// A block whose lines are each lexed by itself ([`lines_alone`]), on `threads` threads, each
+/// taking a chunk of its lines as it comes.
 fn lines_on(key: u64, lang: Lang, text: &str, theme: &SyntaxTheme, threads: usize) -> CodeSpans {
     let all: Vec<&str> = Lines::new(text).collect();
     let chunks: Vec<LineRuns> = thread::scope(|s| {
@@ -4465,7 +4479,9 @@ mod tests {
             assert!(one.line_count() > 200, "{lang}: highlighted at all");
             for threads in 2..=5 {
                 let many = match find_syntax(lang).unwrap() {
-                    Syntax::Own(l) if streams(l) => lines_on(1, l, &text, &syntax, threads),
+                    Syntax::Own(l) if lines_alone(l, &text) => {
+                        lines_on(1, l, &text, &syntax, threads)
+                    }
                     _ => panic!("{lang}: on one thread"),
                 };
                 assert!(many == one, "{lang} on {threads} threads");

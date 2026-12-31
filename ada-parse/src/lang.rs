@@ -1318,7 +1318,6 @@ impl Lang {
         matches!(
             self,
             Lang::Diff
-                | Lang::Ini
                 | Lang::Log
                 | Lang::Fstab
                 | Lang::SshConfig

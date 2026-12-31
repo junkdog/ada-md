@@ -1,11 +1,12 @@
-//! A whole file whose lines are lexed each by itself (`Lang::line_by_line`: a log, an INI file, a
+//! A whole file whose lines are lexed each by itself (`Lang::line_by_line`: a log, an fstab, a
 //! crontab), highlighted in the viewer as its rows are painted (HL-014). A line's runs follow from
 //! its text alone, and a screen of them takes microseconds, so the worker isn't asked, and only the
 //! last lines painted are kept: the colors are there with the first frame, at a big log's end too,
 //! where the worker got only after all the lines before it, and as a followed one grows.
 //!
-//! So is JSON without a `/* */` comment, the one thing its lines leave the next, and a diff, whose
-//! lines are lexed from the file's section they're in ([`Sections`], HL-026).
+//! So is JSON without a `/* */` comment, the one thing its lines leave the next, INI without an
+//! indented line, the only kind that reads by the lines before it, and a diff, whose lines are
+//! lexed from the file's section they're in ([`Sections`], HL-026).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ada_parse::Lang;
 
 use super::sections::Sections;
-use super::{ANSI, LineSpans, ParseRules, Run, SyntaxTheme, blame, own};
+use super::{ANSI, LineSpans, ParseRules, Run, SyntaxTheme, blame, lines_alone, own};
 use crate::doc::{BlockKind, CodeBlock, Doc};
 
 /// The lines whose runs are kept, each in the place its number gives it: a screen of them, which
@@ -45,8 +46,9 @@ pub struct LineLexer {
 enum Lines {
     /// The line alone. The rules are each resolved the first time a line has its kind.
     Alone(Mutex<ParseRules>),
-    /// JSON's, whose first bytes, this many, have no `/*`.
-    Json(Mutex<ParseRules>, usize),
+    /// JSON's or INI's, alone as the text has it so far ([`lines_alone`]): its first bytes, this
+    /// many.
+    ByText(Mutex<ParseRules>, Lang, usize),
     /// A diff's: the lines of its file before it too.
     Diff(Box<Mutex<Sections>>),
 }
@@ -55,11 +57,6 @@ enum Lines {
 fn next_id() -> u64 {
     static IDS: AtomicU64 = AtomicU64::new(0);
     IDS.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Whether JSON `text` may have a comment that runs over lines.
-fn has_comment(text: &str) -> bool {
-    memchr::memmem::find(text.as_bytes(), b"/*").is_some()
 }
 
 impl LineLexer {
@@ -77,9 +74,9 @@ impl LineLexer {
         let rules = |lang| Mutex::new(ParseRules::cached(lang, theme.id));
         let lines = match lang_of(code)? {
             Lang::Diff => Lines::Diff(Box::new(Mutex::new(Sections::of(&code.text, theme)))),
-            Lang::Json if has_comment(&code.text) => return None,
-            Lang::Json => Lines::Json(rules(Lang::Json), code.text.len()),
-            lang => Lines::Alone(rules(lang)),
+            lang if !lines_alone(lang, &code.text) => return None,
+            lang if lang.line_by_line() => Lines::Alone(rules(lang)),
+            lang => Lines::ByText(rules(lang), lang, code.text.len()),
         };
         Some(Self {
             id: next_id(),
@@ -89,17 +86,19 @@ impl LineLexer {
     }
 
     /// `doc`, whose lexer this is, grew by whole lines. False when the worker has to highlight it
-    /// now, all of it: JSON's first comment came, or a diff has a file that is very long.
+    /// now, all of it: JSON's first comment came, or INI's first indented line, or a diff has a
+    /// file that is very long.
     pub fn grow(&mut self, doc: &Doc) -> bool {
         let Some(BlockKind::Code(code)) = doc.blocks.first().map(|b| &b.kind) else {
             return false;
         };
         match &mut self.lines {
             Lines::Alone(_) => true,
-            // no comment opens across two lines, and the text before ended one
-            Lines::Json(_, read) => {
-                let from = std::mem::replace(read, code.text.len());
-                !code.text.get(from..).is_none_or(has_comment)
+            // from the line break the text before ended with, which an indented line comes after
+            Lines::ByText(_, lang, read) => {
+                let from = std::mem::replace(read, code.text.len()).saturating_sub(1);
+                let new = code.text.get(from..);
+                new.is_some_and(|new| lines_alone(*lang, new))
             }
             Lines::Diff(sections) => {
                 self.id = next_id();
@@ -113,7 +112,7 @@ impl LineLexer {
     /// diff.
     pub fn any_far(&self, mut lines: impl Iterator<Item = u32>) -> bool {
         match &self.lines {
-            Lines::Alone(_) | Lines::Json(..) => false,
+            Lines::Alone(_) | Lines::ByText(..) => false,
             Lines::Diff(sections) => {
                 let mut sections = sections.lock().unwrap_or_else(PoisonError::into_inner);
                 sections.has_far() && lines.any(|n| sections.is_far(n, &self.theme))
@@ -133,7 +132,7 @@ impl LineLexer {
         if lexed.lines[place].at != at {
             // a diff's are read from the diff
             let alone = match &self.lines {
-                Lines::Alone(rules) | Lines::Json(rules, _) => {
+                Lines::Alone(rules) | Lines::ByText(rules, ..) => {
                     let Some(text) = text() else {
                         return Some(LineSpans::default());
                     };
@@ -172,13 +171,14 @@ impl LineLexer {
     }
 }
 
-/// The language of `code`'s lines, if each is lexed by itself, or it's a diff, or JSON:
-/// `git blame`'s aren't (FEAT-026).
+/// The language of `code`'s lines, if each is lexed by itself, or it's a diff, JSON or INI, whose
+/// text may say otherwise ([`lines_alone`]): `git blame`'s aren't (FEAT-026).
 fn lang_of(code: &CodeBlock) -> Option<Lang> {
     let name = code.lang.as_deref()?;
     let alone =
         code.whole_file && code.diagram.is_none() && name != ANSI && blame::of_name(name).is_none();
-    own(name).filter(|&lang| alone && (lang.line_by_line() || lang == Lang::Json))
+    own(name)
+        .filter(|&lang| alone && (lang.line_by_line() || matches!(lang, Lang::Json | Lang::Ini)))
 }
 
 /// The lines lexed last, and what lexing one uses again.
@@ -256,6 +256,11 @@ mod tests {
             "crontab",
             "json",
         ] {
+            // an indented line of INI isn't lexed by itself
+            let text = match lang {
+                "ini" => text.replace("\n\t", "\n").replace("\n  ", "\n"),
+                _ => text.clone(),
+            };
             let lexer = LineLexer::of(&file(&text, lang), &theme).expect(lang);
             let whole = highlight(1, lang, &text, &theme);
             let lines: Vec<&str> = crate::doc::code_lines(&text).collect();
@@ -289,6 +294,12 @@ mod tests {
         let mut lexer = json("{ \"a\": 1, // b\n").expect("no comment over lines");
         assert!(lexer.grow(&file("{ \"a\": 1, // b\n\"c\": 2,\n", "json")));
         assert!(!lexer.grow(&file("{ \"a\": 1, // b\n\"c\": 2,\n/* d */\n", "json")));
+        // INI until an indented line can go on with a key's value (X-235)
+        let ini = |text: &str| LineLexer::of(&file(text, "ini"), &theme);
+        assert!(ini("[a]\ndeps =\n    b>=1\n").is_none());
+        let mut lexer = ini("[a]\r\n\r\ndeps =\n").expect("no indented line");
+        assert!(lexer.grow(&file("[a]\r\n\r\ndeps =\nc = 1\n", "ini")));
+        assert!(!lexer.grow(&file("[a]\r\n\r\ndeps =\nc = 1\n  b>=1\n", "ini")));
         // a screen of such lines is the worker's to lex
         let long = "2026-12-05 INFO a=1 ".repeat(LONG_LINES / 5);
         assert!(LineLexer::of(&file(&long, "log"), &theme).is_none());

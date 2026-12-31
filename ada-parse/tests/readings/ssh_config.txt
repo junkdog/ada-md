@@ -98,3 +98,24 @@
        "LocalCommand" keyword.other.ssh_config
        "echo" meta.function-call.shell support.function.echo.shell
        "%n" constant.character.escape.ssh_config
+  20 | Match localnetwork 10.0.0.0/8,!fe80::/10 tagged work command sftp final
+       "Match" keyword.control.conditional.ssh_config
+       "localnetwork" keyword.other.ssh_config
+       "10.0.0.0" constant.numeric.ip-address.v4.ssh.common
+       "/" punctuation.separator.sequence.ssh.common
+       "8" constant.other.range.ssh.common
+       "," punctuation.separator.sequence.ssh_config
+       "!" keyword.operator.logical.ssh_config
+       "fe80::" constant.numeric.ip-address.v6.ssh.common
+       "/" punctuation.separator.sequence.ssh.common
+       "10" constant.other.range.ssh.common
+       "tagged" keyword.other.ssh_config
+       "work" string.unquoted.ssh_config
+       "command" keyword.other.ssh_config
+       "sftp" string.unquoted.ssh_config
+       "final" keyword.other.ssh_config
+  21 |   KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
+       "KexAlgorithms" keyword.other.ssh_config
+       "mlkem768x25519-sha256" support.function.kex-algorithm
+       "," punctuation.separator.sequence.ssh_config
+       "sntrup761x25519-sha512@openssh.com" support.function.kex-algorithm

@@ -890,7 +890,8 @@ fn v6_in_word<K: Sink>(c: &mut Cursor<K>, mut q: usize, e: usize, text: u16) -> 
 
 // --- a `Match` line -------------------------------------------------------------------------------
 
-/// `pop-before-match-option`'s words: a client's, or a server's (`sshd`).
+/// `pop-before-match-option`'s words, and those OpenSSH has had since (X-235): a client's, or a
+/// server's (`sshd`; `invalid` is `invalid-user`'s first).
 fn is_condition(w: &[u8], sshd: bool) -> bool {
     let is = |s: &[u8]| w.eq_ignore_ascii_case(s);
     if sshd {
@@ -901,14 +902,22 @@ fn is_condition(w: &[u8], sshd: bool) -> bool {
             || is(b"address")
             || is(b"localaddress")
             || is(b"localport")
+            || is(b"version")
+            || is(b"rdomain")
+            || is(b"invalid")
     } else {
         is(b"all")
             || is(b"canonical")
+            || is(b"final")
             || is(b"exec")
             || is(b"host")
             || is(b"originalhost")
             || is(b"user")
             || is(b"localuser")
+            || is(b"localnetwork")
+            || is(b"tagged")
+            || is(b"command")
+            || is(b"version")
     }
 }
 
@@ -936,9 +945,13 @@ const C_ADDRESSES: u8 = 3;
 const C_PORT: u8 = 4;
 
 /// Whether the scan at `q` turns at once: `mode` over where a condition's word is ahead, or `q`
-/// past the spaces and tabs it stands at ([`no_condition`]).
+/// past the spaces and tabs it stands at ([`no_condition`]). Inside a name nothing is ahead:
+/// `superuser` has no `user` (bat's has).
 #[inline(always)]
 fn to_condition(b: &[u8], q: &mut usize, mode: &mut u8, sshd: bool) -> bool {
+    if *q > 0 && !space_tab(b[*q]) && !space_tab(b[*q - 1]) {
+        return false;
+    }
     match no_condition(b, *q, sshd) {
         None => *mode = C_NONE,
         Some(s) if s > *q => *q = s,
@@ -948,8 +961,9 @@ fn to_condition(b: &[u8], q: &mut usize, mode: &mut u8, sshd: bool) -> bool {
 }
 
 /// A client's `Match` conditions from `q` (`match-conditions`): its keywords where a word
-/// starts, `!`, the rest plain; after `host` its patterns, after `user` a string, each to the
-/// next condition's word; `exec`'s command on the shell.
+/// starts, `!`, the rest plain; after `host` its patterns, after `localnetwork` addresses, after
+/// `user` and the others a string, each to the next condition's word; `exec`'s command on the
+/// shell.
 #[inline(never)]
 fn conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
     let b = c.b;
@@ -977,7 +991,13 @@ fn conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
                     continue;
                 }
             },
-            // `\S` a byte at a time, a condition's word looked for at each
+            C_ADDRESSES => {
+                if let Some(e) = address(c, q) {
+                    q = e;
+                    continue;
+                }
+            }
+            // `\S` a byte at a time
             C_USERS => {
                 if !BLANK[usize::from(x)] {
                     c.tok(None, q, q + 1, k::STRING);
@@ -997,7 +1017,15 @@ fn conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
                     } else if is(b"host") || is(b"originalhost") {
                         c.tok(None, q, e, k::KEY);
                         mode = C_HOSTS;
-                    } else if is(b"user") || is(b"localuser") {
+                    } else if is(b"localnetwork") {
+                        c.tok(None, q, e, k::KEY);
+                        mode = C_ADDRESSES;
+                    } else if is(b"user")
+                        || is(b"localuser")
+                        || is(b"tagged")
+                        || is(b"command")
+                        || is(b"version")
+                    {
                         c.tok(None, q, e, k::KEY);
                         mode = C_USERS;
                     } else if is(b"exec") {
@@ -1054,9 +1082,39 @@ fn exec<K: Sink>(c: &mut Cursor<K>, q: usize, e: usize) -> usize {
     end
 }
 
+/// An address, its range or a pattern's mark at `q`, in a condition's list of networks: where it
+/// ends.
+fn address<K: Sink>(c: &mut Cursor<K>, q: usize) -> Option<usize> {
+    let b = c.b;
+    let x = b[q];
+    let kind = match x {
+        b'!' => k::LOGICAL,
+        b',' => k::SEPARATOR,
+        b'*' | b'?' => k::WILDCARD,
+        _ => {
+            if (HEX[usize::from(x)] || x == b':')
+                && let Some(e) = v6_cidr(c, q, None)
+            {
+                return Some(e);
+            }
+            let v = ipv4(b, q)?;
+            c.tok(None, q, v, k::V4);
+            let Some(r) = cidr(b, v, false) else {
+                return Some(v);
+            };
+            c.tok(None, v, v + 1, k::CIDR);
+            c.tok(None, v + 1, r, k::RANGE);
+            return Some(r);
+        }
+    };
+    c.tok(None, q, q + 1, kind);
+    Some(q + 1)
+}
+
 /// A server's `Match` conditions from `q`: its keywords where a word starts, `!`, the rest
-/// plain; after `user`, `group` and `host` patterns as strings, after `address` and
-/// `localaddress` addresses, after `localport` numbers, each to the next condition's word.
+/// plain; after `user`, `group`, `host`, `version` and `rdomain` patterns as strings, after
+/// `address` and `localaddress` addresses, after `localport` numbers, each to the next condition's
+/// word.
 #[inline(never)]
 fn sshd_conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
     let b = c.b;
@@ -1089,29 +1147,11 @@ fn sshd_conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
                 }
             }
             C_ADDRESSES => {
-                let kind = match x {
-                    b'!' => Some(k::LOGICAL),
-                    b',' => Some(k::SEPARATOR),
-                    b'*' | b'?' => Some(k::WILDCARD),
-                    _ => None,
-                };
-                if let Some(kind) = kind {
-                    c.tok(None, q, q + 1, kind);
-                } else if (HEX[usize::from(x)] || x == b':')
-                    && let Some(e) = v6_cidr(c, q, None)
-                {
+                if let Some(e) = address(c, q) {
                     q = e;
                     continue;
-                } else if let Some(v) = ipv4(b, q) {
-                    c.tok(None, q, v, k::V4);
-                    q = v;
-                    if let Some(r) = cidr(b, v, false) {
-                        c.tok(None, v, v + 1, k::CIDR);
-                        c.tok(None, v + 1, r, k::RANGE);
-                        q = r;
-                    }
-                    continue;
-                } else if to_condition(b, &mut q, &mut mode, true) {
+                }
+                if to_condition(b, &mut q, &mut mode, true) {
                     continue;
                 }
             }
@@ -1130,13 +1170,22 @@ fn sshd_conditions<K: Sink>(c: &mut Cursor<K>, mut q: usize) {
                 if x == b'!' {
                     c.tok(None, q, q + 1, k::LOGICAL);
                 } else if word_start(b, q) {
-                    let e = word_end(b, q);
+                    let invalid_user = b"invalid-user";
+                    let e = match b.get(q..q + invalid_user.len()) {
+                        Some(w) if w.eq_ignore_ascii_case(invalid_user) => q + w.len(),
+                        _ => word_end(b, q),
+                    };
                     let w = &b[q..e];
                     let is = |s: &[u8]| w.eq_ignore_ascii_case(s);
-                    let next = if is(b"all") {
+                    let next = if is(b"all") || is(invalid_user) {
                         c.tok(None, q, e, k::BOOLEAN);
                         C_NONE
-                    } else if is(b"user") || is(b"group") || is(b"host") {
+                    } else if is(b"user")
+                        || is(b"group")
+                        || is(b"host")
+                        || is(b"version")
+                        || is(b"rdomain")
+                    {
                         C_USERS
                     } else if is(b"address") || is(b"localaddress") {
                         C_ADDRESSES
@@ -1281,8 +1330,23 @@ static CRYPTO_KINDS: [u16; CRYPTO_WORDS.len() + 1] = {
     t
 };
 
-/// bat's lists, case kept (the patterns don't ignore it).
-static CRYPTO_WORDS: [(&[u8], u16); 189] = [
+/// bat's lists, case kept (the patterns don't ignore it), and first the algorithms OpenSSH has had
+/// since (`ssh -Q` at 10.6, X-235).
+static CRYPTO_WORDS: [(&[u8], u16); 200] = [
+    (b"mlkem768x25519-sha256", k::KEX),
+    (b"mlkem768nistp256-sha256", k::KEX),
+    (b"mlkem1024nistp384-sha384", k::KEX),
+    (b"sntrup761x25519-sha512", k::KEX),
+    (b"sntrup761x25519-sha512@openssh.com", k::KEX),
+    (b"ssh-mldsa44-ed25519", k::KEY_TYPE),
+    (b"ssh-mldsa44-ed25519-cert", k::KEY_TYPE),
+    (b"sk-ssh-ed25519@openssh.com", k::KEY_TYPE),
+    (b"sk-ssh-ed25519-cert-v01@openssh.com", k::KEY_TYPE),
+    (b"webauthn-sk-ecdsa-sha2-nistp256@openssh.com", k::KEY_TYPE),
+    (
+        b"webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+        k::KEY_TYPE,
+    ),
     (b"des", k::CIPHER_DEPRECATED),
     (b"3des", k::CIPHER_DEPRECATED),
     (b"none", k::CIPHER_DEPRECATED),

@@ -52,8 +52,12 @@ pub trait Format {
     /// as [`fresh`], whatever the state.
     const OPENS: bool = true;
 
-    /// A line after one that left `open` (not 0): the whole line, and what it leaves open.
-    /// Never called where [`Format::OPENS`] is false.
+    /// Whether [`Format::resume`] reads every line, after one that left nothing open too: for a
+    /// format most of whose lines leave something, whose reader is then compiled once.
+    const RESUMES_ALL: bool = false;
+
+    /// A line after one that left `open` (not 0, but for [`Format::RESUMES_ALL`]): the whole line,
+    /// and what it leaves open. Never called where [`Format::OPENS`] is false.
     fn resume<K: Sink>(c: &mut Cursor<K>, open: u64) -> u64;
 
     /// A line of blanks alone.
@@ -80,7 +84,7 @@ pub fn line<F: Format, K: Sink>(b: &[u8], state: &mut State, out: &mut Out, k: &
     // fields' narrow ones failed to forward, ~11 times a line on INI (IPC 4.9 -> 3.9, X-069)
     let mut c = Cursor { b, out, k, at: 0 };
     let open = match state.word() {
-        open if open != 0 && F::OPENS => F::resume(&mut c, open),
+        open if F::OPENS && (F::RESUMES_ALL || open != 0) => F::resume(&mut c, open),
         _ => fresh::<F, K>(&mut c),
     };
     state.set_word(open);

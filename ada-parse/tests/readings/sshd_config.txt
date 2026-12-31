@@ -61,3 +61,15 @@
   14 | Match all
        "Match" keyword.control.conditional.sshd_config
        "all" constant.language.boolean.sshd_config
+  15 | Match invalid-user
+       "Match" keyword.control.conditional.sshd_config
+       "invalid-user" constant.language.boolean.sshd_config
+  16 | Match rdomain a version OpenSSH_10.* user superuser
+       "Match" keyword.control.conditional.sshd_config
+       "rdomain" keyword.other.sshd_config
+       "a" string.unquoted.sshd_config
+       "version" keyword.other.sshd_config
+       "OpenSSH_10." string.unquoted.sshd_config
+       "*" keyword.operator.wildcard.sshd_config
+       "user" keyword.other.sshd_config
+       "superuser" string.unquoted.sshd_config

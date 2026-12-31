@@ -1,13 +1,19 @@
 //! INI files, in place of bat's `INI`, on the line-format engine: a line is a comment, a
 //! `[section]`, or a `key = value` declaration, whose key and value may be quoted and which may
-//! end in a `;` or `#` comment. A line doesn't depend on the ones before it.
+//! end in a `;` or `#` comment. The state is the last key's indent, for the lines that go on with
+//! its value.
 //!
 //! Not bat's: an unquoted value's comment starts at a `;` or `#` after a blank, as INI's readers
 //! take an inline comment (Python's `configparser`, inih), where bat's grammar ends the value at
 //! its first `;` and knows no `#` after a value. `MimeType=a;b;` and `color = #fff` are values.
+//!
+//! Nor these, as `configparser` reads them (X-235): a line indented past its key's goes on with
+//! the key's value, over blank lines and comments, so `    requests>=2.0` under `setup.cfg`'s
+//! `install_requires =` is no key; and in `key: value` the `:` ends the key.
 
 use crate::emit::{Push, Runs, Sink};
-use crate::line_format::{BLANK, Cursor, Format, blanks, find, leads, trim};
+use crate::line_format::{self, BLANK, Cursor, Format, blanks, find, leads, trim};
+use crate::prim::WORD;
 use crate::{Out, State};
 
 const COMMENT: u16 = 0;
@@ -71,11 +77,43 @@ impl Format for Ini {
     const COMMENT_MARK: u16 = COMMENT_MARK;
     const COMMENT_BLANKS: bool = true;
 
-    // a line leaves nothing open, and a state from elsewhere is read past
-    const OPENS: bool = false;
+    // most lines come after a key's: one reader for all
+    const RESUMES_ALL: bool = true;
 
-    fn resume<K: Sink>(_: &mut Cursor<K>, _: u64) -> u64 {
-        unreachable!("INI's lines leave nothing open")
+    /// Any line, `key` the last key's [`open`] or 0: one indented further than the key is its
+    /// value's, unless it is a comment or a whole `[section]`. Blank lines and comments leave the
+    /// value open.
+    #[inline(always)]
+    fn resume<K: Sink>(c: &mut Cursor<K>, key: u64) -> u64 {
+        let b = c.b;
+        let p = blanks(b, 0);
+        if p == b.len() {
+            Self::blank(c);
+            return key;
+        }
+        let lead = Self::LEAD[usize::from(b[p])];
+        if lead == line_format::COMMENT {
+            c.comment::<Self>(p);
+            return key;
+        }
+        if lead == line_format::SECTION
+            && let Some(left) = Self::section(c, p)
+        {
+            return left;
+        }
+        if key == 0 || open(p) <= key {
+            return Self::entry(c, p);
+        }
+        // a `;` is the value's here, even after a blank: `foo ; python_version < "3.8"`
+        let mut comment = find(b, p, *b"#");
+        while comment < b.len() && !BLANK[usize::from(b[comment - 1])] {
+            comment = find(b, comment + 1, *b"#");
+        }
+        c.put(p, DECLARATION);
+        c.put(trim(b, p, comment), VALUE);
+        c.put(comment, DECLARATION);
+        c.put(b.len(), COMMENT_AFTER);
+        key
     }
 
     /// The third pattern's text is its blanks.
@@ -110,12 +148,14 @@ impl Format for Ini {
     }
 
     /// `^(\s*(["']?)(.+?)(\2)\s*(=))?\s*((["']?)(.*?)(\7))\s*([;#].*)?$`, an unquoted value
-    /// running to its comment ([`unquoted_end`]).
+    /// running to its comment ([`unquoted_end`]). A key leaves its value open ([`open`]).
     #[inline(always)]
     fn entry<K: Sink>(c: &mut Cursor<K>, start: usize) -> u64 {
         let b = c.b;
         let mut value = 0;
+        let mut left = 0;
         if let Some((key, quoted, equals)) = key(b, start) {
+            left = open(start);
             let quote = usize::from(quoted);
             c.put(key.0 - quote, PROPERTY);
             c.put(key.0, KEY_QUOTE);
@@ -142,8 +182,15 @@ impl Format for Ini {
         };
         c.put(comment, DECLARATION);
         c.put(b.len(), COMMENT_AFTER);
-        0
+        left
     }
+}
+
+/// What a key indented by `indent` blanks leaves open: one more than them, 0 being nothing, in the
+/// one byte a host keeps of the state (Nix's).
+#[inline(always)]
+fn open(indent: usize) -> u64 {
+    (indent as u64 + 1).min(255)
 }
 
 /// A quoted value's closing quote, when the value at `value` starts with one and a quote of
@@ -186,7 +233,7 @@ fn ends(b: &[u8], at: usize) -> Option<usize> {
 }
 
 /// A declaration's key, `\s*(["']?)(.+?)(\2)\s*(=)`, the spaces before it ending at `start`:
-/// the key's text, whether it's quoted, and where its `=` is.
+/// the key's text, whether it's quoted, and where its `=` is, or its `:` ([`colon`]).
 fn key(b: &[u8], start: usize) -> Option<((usize, usize), bool, usize)> {
     let len = b.len();
     if let Some(&q) = b.get(start).filter(|&&q| q == b'"' || q == b'\'') {
@@ -200,12 +247,25 @@ fn key(b: &[u8], start: usize) -> Option<((usize, usize), bool, usize)> {
         }
     }
     // `.+?` takes a byte at least, and stops before the spaces ahead of the first `=`
-    let equals = find(b, start + 1, *b"=");
+    let mut equals = find(b, start + 1, *b"=:");
+    if equals < len && b[equals] == b':' && !colon(b, start, equals) {
+        equals = find(b, equals + 1, *b"=");
+    }
     if equals < len {
         return Some(((start, trim(b, start + 1, equals)), false, equals));
     }
     // a key of one space, given back by `\s*`, before an `=` that starts the text
     (start > 0 && b.get(start) == Some(&b'=')).then(|| ((start - 1, start), false, start))
+}
+
+/// Whether the `:` at `at` ends the key that starts at `start`: a name (`[\w.-]+`) before it, and
+/// a blank or the line's end after it, so `a::b = c` and `http://x` have none.
+#[inline(always)]
+fn colon(b: &[u8], start: usize, at: usize) -> bool {
+    b.get(at + 1).is_none_or(|&x| BLANK[usize::from(x)])
+        && b[start..trim(b, start, at)]
+            .iter()
+            .all(|&x| WORD[usize::from(x)] || x == b'.' || x == b'-')
 }
 
 #[cfg(test)]
@@ -289,6 +349,85 @@ mod tests {
                 ("x", "string.name.value.ini"),
             ]
         );
+    }
+
+    /// The lines of `text`, each one's tokens as `text·leaf`, blanks left out and a leaf's first
+    /// word alone.
+    fn lines(text: &str) -> Vec<String> {
+        let mut state = crate::State::default();
+        let mut spans = Vec::new();
+        text.lines()
+            .map(|l| {
+                crate::lex(Lang::Ini, l, &mut state, &mut spans);
+                spans
+                    .iter()
+                    .map(|s| (&l[s.start as usize..s.end as usize], s.kind))
+                    .filter(|(t, _)| !t.trim().is_empty())
+                    .map(|(t, kind)| {
+                        let leaf = Lang::Ini.scopes(kind).last().copied().unwrap();
+                        format!("{t}·{}", leaf.split('.').next().unwrap())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
+    /// Not bat's: a line indented past its key's goes on with the key's value (X-235).
+    #[test]
+    fn a_value_over_lines() {
+        let t = lines(concat!(
+            "[options]\n",
+            "install_requires =\n",
+            "    requests>=2.0\n",
+            "\n",
+            "# why\n",
+            "    foo==1 ; python_version < \"3\"  # old\n",
+            "zip_safe = no\n",
+            "    [x\n",
+            "  [next]\n",
+            "    a = 1\n",
+            "    b = 2\n",
+            "  c = 3\n",
+            "bare\n",
+            "  d = 4\n",
+        ));
+        assert_eq!(t[2], "requests>=2.0·string");
+        assert_eq!(t[3], "");
+        assert_eq!(t[4], "#·punctuation  why·comment");
+        assert_eq!(t[5], "foo==1 ; python_version < \"3\"·string # old·comment");
+        assert_eq!(t[6], "zip_safe·keyword =·punctuation no·string");
+        assert_eq!(t[7], "[x·string");
+        assert_eq!(t[8], "[·punctuation next·entity ]·punctuation");
+        // keys indented alike, or less than the last, or after no key
+        assert_eq!(t[9], "a·keyword =·punctuation 1·string");
+        assert_eq!(t[10], "b·keyword =·punctuation 2·string");
+        assert_eq!(t[11], "c·keyword =·punctuation 3·string");
+        assert_eq!(t[13], "d·keyword =·punctuation 4·string");
+        // past the indents the state tells apart
+        let deep = format!("{0}a = 1\n{0}b = 2\nc = 3\n", " ".repeat(300));
+        assert_eq!(lines(&deep)[2], "c·keyword =·punctuation 3·string");
+    }
+
+    /// Not bat's: in `key: value` the `:` ends the key (X-235).
+    #[test]
+    fn a_colon_ends_a_key() {
+        let t = lines(concat!(
+            "home_dir: /Users\n",
+            "name :\n",
+            "a: b=c\n",
+            "a::b = c\n",
+            "url = http://x: y\n",
+            "http://x\n",
+            "a b: c\n",
+        ));
+        assert_eq!(t[0], "home_dir·keyword :·punctuation /Users·string");
+        assert_eq!(t[1], "name·keyword :·punctuation");
+        assert_eq!(t[2], "a·keyword :·punctuation b=c·string");
+        assert_eq!(t[3], "a::b·keyword =·punctuation c·string");
+        assert_eq!(t[4], "url·keyword =·punctuation http://x: y·string");
+        assert_eq!(t[5], "http://x·string");
+        assert_eq!(t[6], "a b: c·string");
     }
 
     /// Not bat's: a comment after a value starts at a `;` or `#` after a blank, and a `#`

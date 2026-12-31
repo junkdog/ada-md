@@ -682,8 +682,9 @@ fn dir_pattern<K: Sink>(
 struct Ignore;
 
 impl Format for Ignore {
-    // `([#;]).*\n?` past the blanks
-    const LEAD: [u8; 256] = leads(b"#;", b"");
+    // a `#` is a comment only as the line's first byte, which `entry` tells, and a `;` never, as
+    // git reads them (X-235; bat's `([#;]).*\n?` past the blanks)
+    const LEAD: [u8; 256] = leads(b"", b"");
     const COMMENT_TEXT: u16 = COMMENT;
     const COMMENT_MARK: u16 = COMMENT_MARK;
     const COMMENT_BLANKS: bool = false;
@@ -693,9 +694,13 @@ impl Format for Ignore {
         unreachable!("Git Ignore's lines leave nothing open")
     }
 
-    /// `!|(?=\S)`, then the pattern to the line's end.
+    /// A comment, or `!|(?=\S)`, then the pattern to the line's end.
     #[inline(always)]
     fn entry<K: Sink>(c: &mut Cursor<K>, q: usize) -> u64 {
+        if c.b[0] == b'#' {
+            c.comment::<Self>(0);
+            return 0;
+        }
         let negate = c.b[q] == b'!';
         tk(c, None, q, q + usize::from(negate), fk(IN_IGNORE, F_NEGATE));
         pattern(c, q + usize::from(negate), true, IN_IGNORE);
@@ -708,8 +713,8 @@ impl Format for Ignore {
 struct Attributes;
 
 impl Format for Attributes {
-    // `^\s*([#;]).*\n?`, and `[` for a macro
-    const LEAD: [u8; 256] = leads(b"#;", b"[");
+    // `^\s*(#).*\n?` (bat's takes a `;` too, a pattern's to git: X-235), and `[` for a macro
+    const LEAD: [u8; 256] = leads(b"#", b"[");
     const COMMENT_TEXT: u16 = COMMENT;
     const COMMENT_MARK: u16 = COMMENT_MARK;
     const COMMENT_BLANKS: bool = true;
@@ -968,8 +973,8 @@ fn value<K: Sink>(c: &mut Cursor<K>, p: usize, meta: u16) -> usize {
 struct Mailmap;
 
 impl Format for Mailmap {
-    // `[#;]` and the rest of the line
-    const LEAD: [u8; 256] = leads(b"#;", b"");
+    // `#` and the rest of the line (bat's takes a `;` too, a name's to git: X-235)
+    const LEAD: [u8; 256] = leads(b"#", b"");
     const COMMENT_TEXT: u16 = COMMENT;
     const COMMENT_MARK: u16 = COMMENT_MARK;
     const COMMENT_BLANKS: bool = false;
@@ -1006,7 +1011,7 @@ fn mailmap_main<K: Sink>(c: &mut Cursor<K>) {
     let mut stop = (usize::MAX, 0);
     while p < n {
         match b[p] {
-            b'#' | b';' => {
+            b'#' => {
                 tk(c, None, p, p + 1, COMMENT_MARK);
                 tk(c, None, p + 1, n, COMMENT);
                 return;

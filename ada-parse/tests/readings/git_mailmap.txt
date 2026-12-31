@@ -47,3 +47,12 @@
        "Name Only" meta.reference.user.git
    6 | <bad email> x
        "bad email> x" meta.reference.user.git
+   7 | ; a name <x@email.xx>
+       "; a name" meta.reference.user.git
+       "<" meta.reference.email.git punctuation.definition.reference.email.begin.git
+       "x" meta.reference.email.git entity.name.reference.email.git
+       "@" meta.reference.email.git entity.name.reference.email.git punctuation.separator.email.git
+       "email" meta.reference.email.git entity.name.reference.email.git
+       "." meta.reference.email.git entity.name.reference.email.git punctuation.separator.domain.git
+       "xx" meta.reference.email.git entity.name.reference.email.git
+       ">" meta.reference.email.git punctuation.definition.reference.email.end.git

@@ -105,3 +105,13 @@
        "=" meta.attributes-list.git.attributes meta.attribute.other.git.attributes meta.mapping.git.attributes punctuation.separator.mapping.key-value.git.attributes
        " " meta.attributes-list.git.attributes meta.attribute.other.git.attributes meta.mapping.expect-value.git.attributes punctuation.separator.mapping.pair.git.attributes
        "bar" meta.attributes-list.git.attributes meta.attribute.other.git.attributes meta.mapping.key.git.attributes variable.language.attribute.git.attributes
+   9 |   # a comment
+       "  " comment.line.git
+       "#" comment.line.git punctuation.definition.comment.git
+       " a comment" comment.line.git
+  10 | ;a.txt text
+       ";a" string.unquoted.git.attributes entity.name.pattern.git.attributes
+       "." string.unquoted.git.attributes entity.name.pattern.git.attributes punctuation.separator.path.extension.fnmatch.git
+       "txt" string.unquoted.git.attributes entity.name.pattern.git.attributes
+       " " meta.attributes-list.git.attributes meta.mapping.git.attributes
+       "text" meta.attributes-list.git.attributes meta.attribute.builtin.text.git.attributes meta.mapping.key.git.attributes variable.language.attribute.git.attributes

@@ -61,3 +61,9 @@
        "/" string.unquoted.git.ignore entity.name.pattern.git.ignore punctuation.separator.path.fnmatch.git
        "home" string.unquoted.git.ignore entity.name.pattern.git.ignore
   12 |    
+  13 | ;a.txt
+       ";a" string.unquoted.git.ignore entity.name.pattern.git.ignore
+       "." string.unquoted.git.ignore entity.name.pattern.git.ignore punctuation.separator.path.extension.fnmatch.git
+       "txt" string.unquoted.git.ignore entity.name.pattern.git.ignore
+  14 |   # a pattern
+       "# a pattern" string.unquoted.git.ignore entity.name.pattern.git.ignore

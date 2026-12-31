@@ -170,6 +170,11 @@ fn ini() {
         "  = x\n",
         "bare words\n",
         "\n",
+        "deps =\n",
+        "    a>=1 ; b  # c\n",
+        "\n",
+        "    d = e\n",
+        "key: value\n",
     );
     readings("ini", Lang::Ini, text);
 }
@@ -3185,6 +3190,8 @@ fn ssh_config() {
         "  ForwardX11 no\n",
         "Match originalhost x canonical all\n",
         "  LocalCommand echo %n\n",
+        "Match localnetwork 10.0.0.0/8,!fe80::/10 tagged work command sftp final\n",
+        "  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n",
     );
     readings("ssh_config", Lang::SshConfig, text);
 }
@@ -3208,6 +3215,8 @@ fn sshd_config() {
         "  X11Forwarding no\n",
         "  ForceCommand cvs server\n",
         "Match all\n",
+        "Match invalid-user\n",
+        "Match rdomain a version OpenSSH_10.* user superuser\n",
     );
     readings("sshd_config", Lang::SshdConfig, text);
 }
@@ -3236,6 +3245,8 @@ fn crontab() {
         "garbage line # c\n",
         "  abc def\n",
         "cron x\n",
+        "PATH = /bin:/usr/bin\n",
+        "05 04 * * sun~2 root test -x /x && /x\n",
     );
     readings("crontab", Lang::Crontab, text);
 }
@@ -3292,6 +3303,11 @@ fn nginx() {
         "        text/html  html htm;\n",
         "        application/vnd.ms-excel xls;\n",
         "    }\n",
+        "    server_name ~^(www\\.)?a\\.com$ # it's\n",
+        "        b.com; # c\n",
+        "    if ($uri ~* (a|b)\\.php$) { return 403; }\n",
+        "    set $b \"c:\\\\\"; root /it's;\n",
+        "    ip_hash;\n",
         "}\n",
     );
     readings("nginx", Lang::Nginx, text);
@@ -3801,6 +3817,8 @@ fn git() {
         "$HOME/../.cache/./x\n",
         "C:/drive ~/home\n",
         "   \n",
+        ";a.txt\n",
+        "  # a pattern\n",
     );
     readings("git_ignore", Lang::GitIgnore, ignore);
     let attributes = concat!(
@@ -3812,6 +3830,8 @@ fn git() {
         "[attr]binary -diff -merge -text\n",
         "-bad op\n",
         "path/[ab]*.c foo= bar\n",
+        "  # a comment\n",
+        ";a.txt text\n",
     );
     readings("git_attributes", Lang::GitAttributes, attributes);
     let mailmap = concat!(
@@ -3821,6 +3841,7 @@ fn git() {
         "Proper Name <proper@email.xx> Commit Name <commit@email.xx>\n",
         "Name Only\n",
         "<bad email> x\n",
+        "; a name <x@email.xx>\n",
     );
     readings("git_mailmap", Lang::GitMailmap, mailmap);
     let link = concat!(

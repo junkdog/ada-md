@@ -132,6 +132,7 @@
        "if" keyword.control.nginx
        "$http_user_agent" variable.other.nginx
        "~" string.regexp.nginx
+       "MSIE" string.regexp.nginx
   33 |             rewrite ^(.*)$ /msie/$1 break;
        "rewrite" punctuation.definition.variable keyword.directive.module.http.rewrite.nginx
        " " punctuation.definition.variable
@@ -203,4 +204,34 @@
        "application/vnd.ms-excel" punctuation.definition.variable keyword.directive.module.http.nginx
        " xls;" punctuation.definition.variable
   47 |     }
-  48 | }
+  48 |     server_name ~^(www\.)?a\.com$ # it's
+       "server_name" punctuation.definition.variable keyword.directive.module.http.nginx
+       " " punctuation.definition.variable
+       "~^(www\\.)?a\\.com$" string.regexp.nginx
+       " " punctuation.definition.variable
+       "# it's" comment.line.number-sign
+  49 |         b.com; # c
+       "        b.com;" punctuation.definition.variable
+       "# c" comment.line.number-sign
+  50 |     if ($uri ~* (a|b)\.php$) { return 403; }
+       "if" keyword.control.nginx
+       "$uri" variable.other.nginx
+       "~*" string.regexp.nginx
+       "(a|b)\\.php$" string.regexp.nginx
+       "return" punctuation.definition.variable support.function.module.http.rewrite.nginx
+       " " punctuation.definition.variable
+       "403" string.ipaddress.nginx
+       ";" punctuation.definition.variable
+  51 |     set $b "c:\\"; root /it's;
+       "set" punctuation.definition.variable keyword.directive.module.http.rewrite.nginx
+       " " punctuation.definition.variable
+       "$b" variable.other.nginx
+       " " punctuation.definition.variable
+       "\"c:\\\\\"" string.quoted.double.nginx
+       ";" punctuation.definition.variable
+       "root" punctuation.definition.variable keyword.directive.module.http.nginx
+       " /it's;" punctuation.definition.variable
+  52 |     ip_hash;
+       "ip_hash" punctuation.definition.variable keyword.directive.module.http.upstream.nginx
+       ";" punctuation.definition.variable
+  53 | }

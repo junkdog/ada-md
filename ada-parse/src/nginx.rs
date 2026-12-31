@@ -14,11 +14,18 @@
 //! with a blank); a value after a blank (`[\t ]…(?=[\t ;])`) is an address, a number or a
 //! constant only up to a blank or `;`, and `on`/`off` and the constants take the blank;
 //! `location`'s, `upstream`'s and `map`'s headers to the line's first `{`; `rewrite`'s pattern;
-//! a MIME type is a directive; `\.*\ ` runs to the line's last space and `^.*?$` to the next
-//! `$`; a `#` is a comment only in `main` and a `map`.
+//! a MIME type is a directive; a `\` starts a regex, and a `^` one to the next `$`.
 //!
-//! **Departures:** a `*_by_lua_block`'s body is Lua's at any indent, to the `}` nginx's block
-//! reader ends it at (one where no table is open, past strings, comments and long brackets);
+//! **Departures, where bat's reading spoiled the lines after** (X-235), each nginx's own rule:
+//! a `#` that starts a word is a comment, in a directive over lines and an `if`'s condition too
+//! ([`Scan::starts`]); a quote inside a word (`it's`) opens no string to the lines after
+//! ([`Scan::opens_string`]); in a string a `\\` escapes no quote after it; a regex ends with its
+//! word ([`Scan::word_close`]), where bat's ran over the directive's `;` to the line's last space
+//! or a later `$`, and the word after a `~` is one whole ([`Scan::regex`]); an `if` ends at its
+//! own `)`, not at one in its regex; a `}` in a `map`'s word (`${a}b`) closes nothing.
+//!
+//! **Departures besides:** a `*_by_lua_block`'s body is Lua's at any indent, to the `}` nginx's
+//! block reader ends it at (one where no table is open, past strings, comments and long brackets);
 //! bat's embed matches only at a line's start (Oniguruma's `.*` prefix), leaves the directive's
 //! name plain there, never pops a block that ends on its own line, and pops a Lua context at any
 //! `}` that starts a line; indented, it reads the body as nginx directives, where a quote in the
@@ -612,6 +619,8 @@ fn word_end(b: &[u8], mut p: usize) -> usize {
 
 /// `[\t ;]`, what ends a value after a blank.
 static VALUE_END: [bool; 256] = crate::prim::stops(b"\t ;");
+/// What ends a word of nginx's ([`Scan::word_close`]).
+static WORD_CLOSE: [bool; 256] = crate::prim::stops(b" \t\r\x0b\x0c;{");
 
 use crate::line_format::BLANK;
 
@@ -683,7 +692,7 @@ fn line_on<K: Sink, const SHARED: bool>(b: &[u8], state: &mut State, out: &mut O
         string: host >> 3 & 3,
         meta: false,
         at: 0,
-        space: usize::MAX,
+        close: 0,
         dollar: 0,
         brace: 0,
         st: state,
@@ -719,9 +728,9 @@ struct Scan<'b, 'c, K: Sink> {
     /// Where the spans so far end: in a directive, its text from there to a token is
     /// `punctuation.definition.variable`'s.
     at: usize,
-    /// Searches' answers kept for the line ([`Scan::last_space`], [`Scan::next_dollar`],
+    /// Searches' answers kept for the line ([`Scan::word_close`], [`Scan::next_dollar`],
     /// [`Scan::next_brace`]): a construct repeated along a line costs one search, not one each.
-    space: usize,
+    close: usize,
     dollar: usize,
     brace: usize,
     /// The state: Lua's in a Lua block, the host's byte in `arg`'s high byte.
@@ -778,7 +787,10 @@ impl<K: Sink> Scan<'_, '_, K> {
         }
         if self.ctx != C_MAIN && self.ctx != C_LUA {
             self.fill(n);
-            if self.ctx == C_UNSUPPORTED && self.string == S_NONE {
+            // an `if` with a `)` that didn't end it is no condition of nginx's (a template's
+            // `if (…).x`), and ends with its line
+            let ends = self.ctx == C_UNSUPPORTED || self.ctx == C_IF && self.b.contains(&b')');
+            if ends && self.string == S_NONE {
                 self.enter(C_MAIN, n);
             }
         }
@@ -1092,13 +1104,22 @@ impl<K: Sink> Scan<'_, '_, K> {
                         self.tok(p, p + 1, MAP_SEPARATOR);
                         p + 1
                     }
-                    _ => p + 1,
+                    // no condition has one: what's left open ends here
+                    _ => {
+                        self.enter(C_MAIN, p + 1);
+                        return p + 1;
+                    }
                 },
-                V_RPAREN if self.ctx == C_IF => {
+                // the condition's own, not one of a regex's (`(a|b)$`)
+                V_RPAREN if self.ctx == C_IF && b.get(p + 1).is_none_or(|&c| ends_condition(c)) => {
                     self.enter(C_MAIN, p + 1);
                     return p + 1;
                 }
-                V_RBRACE if self.ctx == C_MAP => {
+                V_LBRACE if self.ctx == C_IF && (p == 0 || b[p - 1] != b'$') => {
+                    self.enter(C_MAIN, p + 1);
+                    return p + 1;
+                }
+                V_RBRACE if self.ctx == C_MAP && self.starts(p) => {
                     self.enter(C_MAIN, p + 1);
                     return p + 1;
                 }
@@ -1108,12 +1129,12 @@ impl<K: Sink> Scan<'_, '_, K> {
                     self.enter(C_LUA, p + 1);
                     return p + 1;
                 }
-                V_HASH if self.ctx == C_MAP => {
+                V_HASH if self.starts(p) => {
                     self.tok(p, n, COMMENT);
                     n
                 }
                 V_DOLLAR => self.variable(p),
-                V_QUOTE => {
+                V_QUOTE if self.opens_string(p) => {
                     let q = b[p];
                     self.string = if q == b'"' { S_DOUBLE } else { S_SINGLE };
                     let base = self.string_base();
@@ -1122,26 +1143,23 @@ impl<K: Sink> Scan<'_, '_, K> {
                 }
                 V_TILDE => {
                     let l = if b.get(p + 1) == Some(&b'*') { 2 } else { 1 };
-                    self.tok(p, p + l, REGEXP);
-                    p + l
+                    self.regex(p, p + l)
                 }
-                V_BACKSLASH => {
-                    // `\\.*\ `: to the line's last space
-                    let l = self.last_space();
-                    if l > p {
-                        self.tok(p, l + 1, REGEXP);
-                        l + 1
-                    } else if matches!(b.get(p + 1), Some(b'"' | b'\'')) {
-                        // an escaped quote, as nginx reads it (a fix: bat opens a string)
-                        p + 2
-                    } else {
-                        p + 1
+                V_BACKSLASH => match b.get(p + 1) {
+                    None => n,
+                    // an escaped quote, as nginx reads it (a fix: bat opens a string)
+                    Some(b'"' | b'\'') => p + 2,
+                    // a regex, to its word's end
+                    Some(_) => {
+                        let e = self.word_close(p);
+                        self.tok(p, e, REGEXP);
+                        e
                     }
-                }
+                },
                 V_CARET => {
-                    // `\^.*?\$`
+                    // `\^.*?\$` in the word
                     let i = self.next_dollar(p + 1);
-                    if i < n {
+                    if i < n && i < self.word_close(p) {
                         self.tok(p, i + 1, REGEXP);
                         i + 1
                     } else {
@@ -1150,8 +1168,7 @@ impl<K: Sink> Scan<'_, '_, K> {
                 }
                 V_BANG if b.get(p + 1) == Some(&b'~') => {
                     let l = if b.get(p + 2) == Some(&b'*') { 3 } else { 2 };
-                    self.tok(p, p + l, REGEXP);
-                    p + l
+                    self.regex(p, p + l)
                 }
                 _ => p + 1,
             };
@@ -1208,13 +1225,80 @@ impl<K: Sink> Scan<'_, '_, K> {
         s
     }
 
-    /// Where the line's last space is (`\\.*\ `'s end), 0 for none: found once a line.
+    /// Whether a word of nginx's starts at `p`, the one place where a quote opens a string for
+    /// good, a `#` a comment, and a `}` closes a `map`: after a blank, a `;` or a `map`'s `{` (a
+    /// directive's own has ended it, so the one in `{{#name}}` is a template's).
     #[inline(always)]
-    fn last_space(&mut self) -> usize {
-        if self.space == usize::MAX {
-            self.space = self.b.iter().rposition(|&c| c == b' ').unwrap_or(0);
+    fn starts(&self, p: usize) -> bool {
+        let Some(&c) = p.checked_sub(1).map(|i| &self.b[i]) else {
+            return true;
+        };
+        BLANK[usize::from(c)] || c == b';' || c == b'{' && self.ctx == C_MAP
+    }
+
+    /// The regex after the mark (`~`, `!~*`) at `p..e`: the rest of the mark's word (`~^/a`), or
+    /// the next word (`~ ^/a`), but for a quoted one, which is a string, a variable, and a
+    /// home's path (`~/a`). Where the scan goes on.
+    #[inline(always)]
+    fn regex(&mut self, p: usize, e: usize) -> usize {
+        let b = self.b;
+        self.tok(p, e, REGEXP);
+        let s = crate::line_format::blanks(b, e);
+        let none = match b.get(s) {
+            None | Some(b'"' | b'\'' | b'$' | b'#' | b';' | b'{' | b')') => true,
+            Some(b'/') => s == e,
+            _ => false,
+        };
+        if none || !self.starts(p) {
+            return e;
         }
-        self.space
+        let end = self.word_close(s);
+        self.tok(s, end, REGEXP);
+        end
+    }
+
+    /// Whether the quote at `p` opens a string: at a word's start, and an `if`'s condition's
+    /// (`("$a" = "")`). In a word it's text to nginx (`it's`), but `key="a b"` reads better as a
+    /// string, where its other quote comes before a `;`.
+    #[inline(always)]
+    fn opens_string(&self, p: usize) -> bool {
+        let b = self.b;
+        if self.starts(p) || self.ctx == C_IF && b[p - 1] == b'(' {
+            return true;
+        }
+        let mut i = p + 1;
+        loop {
+            i = crate::prim::find_any(b, i, [b[p], b'\\', b';']);
+            match b.get(i) {
+                Some(b'\\') => i = (i + 2).min(b.len()),
+                Some(&c) => return c == b[p],
+                None => return false,
+            }
+        }
+    }
+
+    /// Where the word at `p` ends, as nginx reads it: at a blank, a `;`, or a `{` that isn't a
+    /// `${`'s, past the bytes a `\` escapes; an `if`'s without the `)` that closes the condition.
+    /// Kept for the word, so that its searches are linear together.
+    #[inline(always)]
+    fn word_close(&mut self, p: usize) -> usize {
+        if self.close > p {
+            return self.close;
+        }
+        let b = self.b;
+        let n = b.len();
+        let mut e = p;
+        while e < n && !WORD_CLOSE[usize::from(b[e])] {
+            e += 1;
+            if b[e - 1] == b'\\' || b[e - 1] == b'$' && b.get(e) == Some(&b'{') {
+                e = (e + 1).min(n);
+            }
+        }
+        if self.ctx == C_IF && e > p + 1 && b[e - 1] == b')' {
+            e -= 1;
+        }
+        self.close = e;
+        e
     }
 
     /// Where the first `$` at or past `p` is, or the line's end; each search starts past the
@@ -1272,8 +1356,10 @@ impl<K: Sink> Scan<'_, '_, K> {
                     self.tok(i, i + 2, base + ESCAPE);
                     p = i + 2;
                 } else {
-                    self.tok(p, i + 1, base);
-                    p = i + 1;
+                    // the second of two escapes nothing: `"a\\"` ends there
+                    let e = i + 1 + usize::from(b.get(i + 1) == Some(&b'\\'));
+                    self.tok(p, e, base);
+                    p = e;
                 }
                 continue;
             }
@@ -1290,6 +1376,12 @@ impl<K: Sink> Scan<'_, '_, K> {
             p = e;
         }
     }
+}
+
+/// Whether `c` after a `)` says it closes an `if`'s condition.
+#[inline(always)]
+fn ends_condition(c: u8) -> bool {
+    BLANK[usize::from(c)] || matches!(c, b'{' | b';' | b'#')
 }
 
 /// `([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9a-f:]+)(\/[0-9]{2})?` as all of `w`: where the address
@@ -1496,7 +1588,7 @@ mod tests {
         );
         assert_eq!(
             t[5],
-            "if·keyword.control $http_user_agent·variable.other ~·string.regexp"
+            "if·keyword.control $http_user_agent·variable.other ~·string.regexp MSIE·string.regexp"
         );
         assert_eq!(
             t[6],
@@ -1588,6 +1680,86 @@ mod tests {
         );
     }
 
+    /// A line after a form reads as it does alone, whatever quotes, marks and closers the form has
+    /// (X-235).
+    #[test]
+    fn what_follows_a_form_reads_as_alone() {
+        const AFTER: &str = "listen 80 default_server; # it is";
+        let alone = toks(AFTER);
+        for form in [
+            // comments in a directive over lines, an `if`'s condition, an unknown directive
+            "log_format main '$remote_addr' # it's\n    '$status';",
+            "server_name a.example # it's\n    b.example;",
+            "gzip_types\n    # don't; \"\n    text/css;",
+            "if ($a = b # it's\n) {",
+            "brotli_types a # it's",
+            "geo $x {\n    # it's\n    default 0;\n}",
+            "map $a $b {# it's\n    x 'y';\n}",
+            // a quote in a word
+            "root /srv/it's;",
+            "add_header X-Note don't;",
+            "map $a $b {\n    it's 1;\n}",
+            // the second of two `\`s
+            "set $a \"C:\\\\\";",
+            "log_format x 'a\\\\' b;",
+            // a regex ends with its word
+            "server_name ~^(www\\.)?example\\.com$; # the `;` ended it",
+            "server_name ~^a; # $",
+            "if ($uri ~ \\.php$) {",
+            "if ($uri ~* (a|b)\\.(c|d)$){",
+            "if ($uri ~ (it's|b)) {",
+            "if ($uri ~ ^/(a|b)/c) { return 403; }",
+            // a `}` in a `map`'s word
+            "map $a $b {\n    ${a}it's 'x y';\n    b 'z';\n}",
+            // templates
+            "{{- if (index .Values \"a\").enabled }}",
+            "listen 81 {{#reuseport}}reuseport{{/reuseport}};",
+        ] {
+            let t = toks(&format!("{form}\n{AFTER}"));
+            assert_eq!(t.last(), alone.last(), "{form}");
+        }
+    }
+
+    #[test]
+    fn comments_quotes_and_regexes_in_values() {
+        let t = toks(concat!(
+            "server_name x # it's\n",
+            "  y; # c\n",
+            "proxy_cache_path /c keys_zone=\"a b\" x#y;\n",
+            "server_name ~^(www\\.)?a\\.com$ x;\n",
+            "if ($uri !~* (a|b)$) {\n",
+            "if ($uri ~ \"^/a\") {\n",
+        ));
+        assert_eq!(
+            t[0],
+            "server_name·keyword.directive.module.http  x ·punctuation.definition.variable \
+             # it's·comment.line.number-sign"
+        );
+        assert_eq!(
+            t[1],
+            "  y;·punctuation.definition.variable # c·comment.line.number-sign"
+        );
+        assert_eq!(
+            t[2],
+            "proxy_cache_path·keyword.directive.module.http.proxy  /c \
+             keys_zone=·punctuation.definition.variable \"a b\"·string.quoted.double  \
+             x#y;·punctuation.definition.variable"
+        );
+        assert_eq!(
+            t[3],
+            "server_name·keyword.directive.module.http  ·punctuation.definition.variable \
+             ~^(www\\.)?a\\.com$·string.regexp  x;·punctuation.definition.variable"
+        );
+        assert_eq!(
+            t[4],
+            "if·keyword.control $uri·variable.other !~*·string.regexp (a|b)$·string.regexp"
+        );
+        assert_eq!(
+            t[5],
+            "if·keyword.control $uri·variable.other ~·string.regexp \"^/a\"·string.quoted.double"
+        );
+    }
+
     #[test]
     fn escaped_quotes_and_words_past_ascii() {
         let t = toks(concat!(
@@ -1615,8 +1787,16 @@ mod tests {
             "$",
             "x_by_lua_block { { ",
             "if ( ",
+            "a'\"",
+            "a\"\\'",
+            "~a",
+            " ~ ",
+            "\\)",
+            "^a",
+            "#",
+            ")",
         ] {
-            for head in ["", "set $x ", "location / {"] {
+            for head in ["", "set $x ", "location / {", "if ($x ~ "] {
                 let line = format!("{head}{}", unit.repeat(100_000));
                 let t = std::time::Instant::now();
                 toks(&line);

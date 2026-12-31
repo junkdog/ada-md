@@ -14,7 +14,9 @@
        "#" comment.line.number-sign.crontab punctuation.definition.comment.crontab
        " nobody" comment.line.number-sign.crontab
    4 | CRON_TZ=UTC
-       "CRON_TZ" invalid.illegal.crontab
+       "CRON_TZ" variable.other.readwrite.crontab
+       "=" keyword.operator.assignment.crontab
+       "UTC" string.unquoted.crontab
    5 | */5 * * * * /usr/bin/php /var/www/cron.php > /dev/null 2>&1
        "*" constant.language.any-value.crontab
        "/" punctuation.separator.step.crontab
@@ -36,12 +38,8 @@
        "1-31" constant.other.range.crontab
        "/" punctuation.separator.step.crontab
        "2" constant.numeric.integer.decimal.crontab
-       "Jan" support.constant.month-name.crontab
-       "-" invalid.illegal.crontab
-       "Mar" support.constant.month-name.crontab
-       "mon" support.constant.day-of-week-name.crontab
-       "-" invalid.illegal.crontab
-       "fri" support.constant.day-of-week-name.crontab
+       "Jan-Mar" constant.other.range.crontab
+       "mon-fri" constant.other.range.crontab
        "echo" meta.function-call.shell support.function.echo.shell
        "$" punctuation.definition.variable.shell
        "HOME" variable.other.readwrite.shell
@@ -84,7 +82,7 @@
        "/" invalid.illegal.crontab
        "cmd" meta.function-call.shell support.function.command.shell
   11 | 00 1-2-3 H H(0-5) * cmd
-       "00" invalid.illegal.crontab
+       "00" constant.numeric.integer.decimal.crontab
        "1-2" constant.other.range.crontab
        "-3" invalid.illegal.crontab
        "H" invalid.deprecated.non-standard.crontab
@@ -139,3 +137,18 @@
   18 |   abc def
        "  abc" invalid.illegal.crontab
   19 | cron x
+  20 | PATH = /bin:/usr/bin
+       "PATH" variable.other.readwrite.crontab
+       "=" keyword.operator.assignment.crontab
+       " /bin:/usr/bin" string.unquoted.crontab
+  21 | 05 04 * * sun~2 root test -x /x && /x
+       "05" constant.numeric.integer.decimal.crontab
+       "04" constant.numeric.integer.decimal.crontab
+       "*" constant.language.any-value.crontab
+       "*" constant.language.any-value.crontab
+       "sun~2" constant.other.range.crontab
+       "test" meta.function-call.shell support.function.command.shell
+       " -" punctuation.definition.parameter.shell
+       "x" variable.parameter.option.shell
+       "&&" keyword.operator.logical.and.shell
+       "/x" meta.function-call.shell support.function.command.shell

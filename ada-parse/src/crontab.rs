@@ -8,16 +8,20 @@
 //! **bat's corners, followed:** a field's token is the first of its patterns in bat's order to
 //! match at its first byte (`\S+` illegal in the minute, hour and day-of-month fields, a byte
 //! that isn't a letter illegal in the month and day-of-week fields, a letter left plain there);
-//! a number is its whole digit run (`05` is illegal); the commas that start a field are
-//! illegal; a variable is `^[A-Z]+=` (`CRON_TZ=` is an illegal word); a line starting with one
-//! of bat's completion letters (`c r y a m w d h`) is never an illegal word, any other word
-//! first is (with the blanks before it); `TODO` in a comment marks the rest of the line.
+//! a number is its whole digit run; the commas that start a field are illegal; a line starting
+//! with one of bat's completion letters (`c r y a m w d h`) is never an illegal word, any other
+//! word first is (with the blanks before it); `TODO` in a comment marks the rest of the line.
 //!
-//! **Departures:** a command ends with its line. bat's shell runs on into the next line after a
-//! `\` that ends a line, and after a schedule whose blanks end its line (`* * * * * `, its `\s+`
-//! taking the `\n`) the next line is all a command. A `#` that starts a command is a comment, as
-//! sh reads it (bat's bash takes `#cd` for a command's name there); bash's command names are
-//! X-093's.
+//! **Departures, what bat marks illegal and cron reads** (X-235): `05`, ranges of names
+//! (`mon-fri`) and cronie's `0~59`; a variable of any name, blanks around its `=` or not
+//! (`CRON_TZ=UTC`, `PATH = /bin`). And the user before a command in `/etc/cron.d` isn't the
+//! command ([`past_user`]).
+//!
+//! **Departures besides:** a command ends with its line. bat's shell runs on into the next line
+//! after a `\` that ends a line, and after a schedule whose blanks end its line (`* * * * * `, its
+//! `\s+` taking the `\n`) the next line is all a command. A `#` that starts a command is a
+//! comment, as sh reads it (bat's bash takes `#cd` for a command's name there); bash's command
+//! names are X-093's.
 //!
 //! **Kinds are leaves**: no meta scope colors anything in the 14 built-in themes (X-059's
 //! census), so a token's kind is its leaf alone. The shell's kinds are bash's
@@ -244,21 +248,21 @@ fn rest<K: Sink>(c: &mut Cursor<K>, p: usize) {
     }
 }
 
-/// A line no lead takes: a variable (`^([A-Z]+)(=)`, its value a comment or a string), or bat's
-/// `main` (an illegal first word with the blanks before it, the rest plain but a comment).
+/// A line no lead takes: a variable (`^\s*(\w+)\s*(=)`, its value a comment or a string), or
+/// bat's `main` (an illegal first word with the blanks before it, the rest plain but a comment).
 #[inline(never)]
 fn other<K: Sink>(c: &mut Cursor<K>, p: usize) {
     let b = c.b;
     let n = b.len();
-    if p == 0 && b[0].is_ascii_uppercase() {
-        let mut e = 1;
-        while e < n && b[e].is_ascii_uppercase() {
-            e += 1;
-        }
-        if e < n && b[e] == b'=' {
+    let e = word_end_ascii(b, p);
+    if e > p {
+        let equals = crate::line_format::blanks(b, e);
+        if equals < n && b[equals] == b'=' {
+            c.skip(p);
             c.put(e, k::VARIABLE);
-            c.put(e + 1, k::ASSIGN);
-            let v = e + 1;
+            c.skip(equals);
+            c.put(equals + 1, k::ASSIGN);
+            let v = equals + 1;
             let q = crate::line_format::blanks(b, v);
             if q < n && b[q] == b'#' {
                 comment(c, v, q);
@@ -334,7 +338,7 @@ fn at<K: Sink>(c: &mut Cursor<K>, p: usize) {
             q += 1;
         }
         if q > e {
-            shell(c, q);
+            shell(c, past_user(b, q));
         } else {
             rest(c, e);
         }
@@ -346,6 +350,33 @@ fn at<K: Sink>(c: &mut Cursor<K>, p: usize) {
     } else {
         rest(c, p);
     }
+}
+
+/// Where the command at `q` starts, past the user `/etc/crontab` and `/etc/cron.d` name before it.
+/// Nothing in the text says it is such a file, so a user is an account most systems have that is
+/// no command's name, or any word before a `cd` or a `[` that takes no command as its argument.
+#[inline(always)]
+fn past_user(b: &[u8], q: usize) -> usize {
+    let mut e = q;
+    while e < b.len() && (WORD[usize::from(b[e])] || b[e] == b'-') {
+        e += 1;
+    }
+    let s = crate::line_format::blanks(b, e);
+    if e == q || s == e || s == b.len() {
+        return q;
+    }
+    let user = match &b[q..e] {
+        b"root" | b"www-data" | b"www" | b"nobody" | b"daemon" | b"apache" | b"postgres"
+        | b"smmsp" | b"munin" | b"ubuntu" | b"vagrant" | b"deploy" => true,
+        b"if" | b"while" | b"until" | b"then" | b"do" | b"time" | b"exec" | b"eval" | b"env"
+        | b"command" | b"builtin" | b"sudo" | b"nice" | b"nohup" | b"echo" | b"printf"
+        | b"type" | b"which" | b"man" => false,
+        _ => {
+            let blank = |p: usize| b.get(p).is_none_or(|&x| BLANK[usize::from(x)]);
+            b[s] == b'[' && blank(s + 1) || b[s..].starts_with(b"cd") && blank(s + 2)
+        }
+    };
+    if user { s } else { q }
 }
 
 std::thread_local! {
@@ -376,18 +407,20 @@ const DAY_OF_MONTH: u8 = 2;
 const MONTH_F: u8 = 3;
 const DAY_OF_WEEK: u8 = 4;
 
-/// Whether `d`, a whole run of digits, is one of field `f`'s numbers.
+/// Whether `d`, a whole run of digits, is one of field `f`'s numbers, zeros before it or not
+/// (`05`), as cron reads it.
 #[inline(always)]
 fn valid(f: u8, d: &[u8]) -> bool {
+    let zeros = d.iter().take_while(|&&x| x == b'0').count();
     matches!(
-        (f, d),
-        (MINUTE | HOUR, [_])
+        (f, &d[zeros..]),
+        (MINUTE | HOUR | DAY_OF_WEEK, [])
+            | (MINUTE | HOUR | DAY_OF_MONTH | MONTH_F, [_])
             | (MINUTE, [b'1'..=b'5', _])
             | (HOUR, [b'1', _] | [b'2', b'0'..=b'3'])
-            | (DAY_OF_MONTH | MONTH_F, [b'1'..=b'9'])
             | (DAY_OF_MONTH, [b'1' | b'2', _] | [b'3', b'0' | b'1'])
             | (MONTH_F, [b'1', b'0'..=b'2'])
-            | (DAY_OF_WEEK, [b'0'..=b'7'])
+            | (DAY_OF_WEEK, [b'1'..=b'7'])
     )
 }
 
@@ -400,13 +433,15 @@ fn digits(b: &[u8], mut p: usize) -> usize {
     p
 }
 
-/// Whether a three-letter name of `names` (folded) is at `p`, a word on its own.
+/// Whether a three-letter name of field `f`, the month or the day of the week, is at `p`, a word
+/// on its own in any case.
 #[inline(always)]
-fn name3(b: &[u8], p: usize, names: &[[u8; 3]]) -> bool {
+fn name(b: &[u8], p: usize, f: u8) -> bool {
     if p + 3 > b.len() || word_at(b, p + 3) {
         return false;
     }
     let w = [b[p] | 0x20, b[p + 1] | 0x20, b[p + 2] | 0x20];
+    let names: &[[u8; 3]] = if f == MONTH_F { &MONTHS } else { &DAYS };
     names.contains(&w)
 }
 
@@ -460,11 +495,9 @@ fn field_token<K: Sink>(c: &mut Cursor<K>, p: usize, f: u8) -> usize {
         },
         b'?' if f == DAY_OF_MONTH || f == DAY_OF_WEEK => (k::NON_STANDARD, p + 1),
         b'#' if f == DAY_OF_WEEK => (k::NON_STANDARD, p + 1),
-        b'A'..=b'Z' | b'a'..=b'z' if f == MONTH_F && starts(b, p) && name3(b, p, &MONTHS) => {
-            (k::MONTH, p + 3)
-        }
-        b'A'..=b'Z' | b'a'..=b'z' if f == DAY_OF_WEEK && starts(b, p) && name3(b, p, &DAYS) => {
-            (k::DAY, p + 3)
+        b'A'..=b'Z' | b'a'..=b'z' if f >= MONTH_F && starts(b, p) && name(b, p, f) => {
+            let kind = if f == MONTH_F { k::MONTH } else { k::DAY };
+            range_end(b, p + 3, f).map_or((kind, p + 3), |e| (k::RANGE, e))
         }
         _ => return fallback(c, p, f),
     };
@@ -472,22 +505,33 @@ fn field_token<K: Sink>(c: &mut Cursor<K>, p: usize, f: u8) -> usize {
     e
 }
 
+/// Where the range ends whose first value, of field `f`, ends at `d`: past its `-`, or cronie's
+/// `~` (a random value between the two), and a second value, a number or a name.
+#[inline(always)]
+fn range_end(b: &[u8], d: usize, f: u8) -> Option<usize> {
+    if !matches!(b.get(d), Some(b'-' | b'~')) {
+        return None;
+    }
+    let s = d + 1;
+    let e = digits(b, s);
+    if e > s {
+        return (valid(f, &b[s..e]) && !word_at(b, e)).then_some(e);
+    }
+    (f >= MONTH_F && name(b, s, f)).then_some(s + 3)
+}
+
 /// A range or a number of field `f` at `p`, a digit after no word's byte: where it ends, or
 /// `None` where neither matches.
 #[inline(always)]
 fn number<K: Sink>(c: &mut Cursor<K>, p: usize, f: u8) -> Option<usize> {
     let b = c.b;
-    let n = b.len();
     let d = digits(b, p);
     if !valid(f, &b[p..d]) {
         return None;
     }
-    if d < n && b[d] == b'-' {
-        let d2 = digits(b, d + 1);
-        if d2 > d + 1 && valid(f, &b[d + 1..d2]) && !word_at(b, d2) {
-            c.tok(None, p, d2, k::RANGE);
-            return Some(d2);
-        }
+    if let Some(e) = range_end(b, d, f) {
+        c.tok(None, p, e, k::RANGE);
+        return Some(e);
     }
     if !word_at(b, d) {
         c.tok(None, p, d, k::NUMBER);
@@ -547,7 +591,7 @@ fn cron<K: Sink>(c: &mut Cursor<K>, mut p: usize) {
         }
         if f == DAY_OF_WEEK {
             let q = crate::line_format::blanks(b, p);
-            shell(c, q);
+            shell(c, past_user(b, q));
             return;
         }
         f += 1;
@@ -605,8 +649,7 @@ mod tests {
              1-5·constant.other.range 1-31·constant.other.range /·punctuation.separator.step \
              2·constant.numeric.integer.decimal Jan·support.constant.month-name \
              ,·punctuation.separator.sequence feb·support.constant.month-name \
-             mon·support.constant.day-of-week-name -·invalid.illegal fri·support.constant.day-of-week-name \
-             x·support.function.command"
+             mon-fri·constant.other.range x·support.function.command"
         );
         assert_eq!(
             t[1],
@@ -656,10 +699,14 @@ mod tests {
             "MAILTO·variable.other.readwrite =·keyword.operator.assignment   ·comment.line.number-sign \
              #·punctuation.definition.comment  none·comment.line.number-sign"
         );
-        assert_eq!(t[2], "CRON_TZ·invalid.illegal");
+        assert_eq!(
+            t[2],
+            "CRON_TZ·variable.other.readwrite =·keyword.operator.assignment UTC·string.unquoted"
+        );
+        // cron reads the mark as the value's
         assert_eq!(
             t[3],
-            "  abc·invalid.illegal  ·comment.line.number-sign #·punctuation.definition.comment  c·comment.line.number-sign"
+            "abc·variable.other.readwrite =·keyword.operator.assignment  1 # c·string.unquoted"
         );
         assert_eq!(t[4], "");
         assert_eq!(
@@ -677,6 +724,45 @@ mod tests {
             "  ·comment.line.number-sign #·punctuation.definition.comment  ·comment.line.number-sign \
              TODO: x·invalid.deprecated.todo"
         );
+    }
+
+    /// What cron reads and bat marks illegal (X-235).
+    #[test]
+    fn zeros_and_ranges_of_names() {
+        let t = toks(concat!(
+            "05 04 01,009 08 00 x\n",
+            "0~29 00-07 * jan-3 1-fri/2 x\n",
+            "060 024 00 00 08 x\n",
+            "* * * jan-foo mon- x\n",
+        ));
+        assert!(!t[0].contains("illegal"), "{}", t[0]);
+        assert!(!t[1].contains("illegal"), "{}", t[1]);
+        for range in ["0~29", "00-07", "jan-3", "1-fri"] {
+            assert!(t[1].contains(&format!("{range}·constant.other.range")));
+        }
+        assert_eq!(t[2].matches("illegal").count(), 5, "{}", t[2]);
+        assert_eq!(t[3].matches("illegal").count(), 2, "{}", t[3]);
+    }
+
+    /// The user before a command in `/etc/crontab` and `/etc/cron.d` isn't the command (X-235).
+    #[test]
+    fn a_user_before_a_command() {
+        let command = |line: &str| {
+            let t = toks(line).remove(0);
+            let end = t.find("·support.function").expect("a command");
+            t[..end].rsplit(' ').next().unwrap().to_owned()
+        };
+        assert_eq!(
+            command("* * * * * root run-parts /etc/cron.daily\n"),
+            "run-parts"
+        );
+        assert_eq!(command("@reboot www-data  php /x.php\n"), "php");
+        assert_eq!(command("* * * * * netdb cd /srv && ls\n"), "cd");
+        assert_eq!(command("* * * * * jevis [ -x /bin/ls ] && ls\n"), "[");
+        // a command and its argument, or alone
+        assert_eq!(command("* * * * * php /x.php\n"), "php");
+        assert_eq!(command("* * * * * echo cd\n"), "echo");
+        assert_eq!(command("* * * * * root\n"), "root");
     }
 
     #[test]
