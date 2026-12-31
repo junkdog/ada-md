@@ -33,10 +33,12 @@ use ada::geom::Size as Cells;
 use ada::grid::Screen;
 use ada::layout::{LayoutParams, LineNumbers};
 use ada::links::Resolved;
+use ada::sixel::{Dither, Indexed, MAX_COLORS};
 use ada::text::{Tail, Text};
 use ada::theme::Theme;
 use ada::{filetype::FileType, hexview, print, ui};
 use counter::{Counter, made_on};
+use image::{DynamicImage, Rgb, RgbImage};
 
 #[path = "common/counter.rs"]
 mod counter;
@@ -614,6 +616,47 @@ fn diagrams(b: &mut Bench) {
     }
 }
 
+/// A sixel image of 640×480 pixels, 24 rows of cells: its first paint and what the worker writes for
+/// it, then a scroll past it a row at a time, whose cuts write the bands they show once (IMG-014).
+fn images(b: &mut Bench) {
+    const CELL: u32 = 20;
+    let source = DynamicImage::ImageRgb8(RgbImage::from_fn(640, 480, |x, y| {
+        let wave = (x * y / 97) as u8 & 63;
+        Rgb([(x / 3) as u8, (y / 2) as u8, wave * 4])
+    }));
+    let new = || Indexed::new(&source, MAX_COLORS, Dither::None);
+    let mut out = Vec::with_capacity(4 << 20);
+    let mut shown = |image: &Indexed, row: u32| {
+        out.clear();
+        image.encode(row * CELL..480, 640, &mut out);
+        hint::black_box(&out);
+    };
+    let image = &mut new();
+    b.cell(
+        "sixel image, 640×480: shown",
+        image,
+        |image| *image = new(),
+        |image| {
+            image.prepare();
+            shown(image, 0);
+        },
+    );
+    let ready = |image: &mut Indexed| {
+        *image = new();
+        image.prepare();
+    };
+    b.cell(
+        "sixel image, 640×480: scrolled past",
+        image,
+        ready,
+        |image| {
+            for row in 1..480 / CELL {
+                shown(image, row);
+            }
+        },
+    );
+}
+
 /// The highlighting a load of `text` as `path` asks for.
 fn jobs_of(path: &str, text: &Text) -> Vec<Cmd> {
     let mut cmds = Viewer::new().load(path, text);
@@ -1055,7 +1098,7 @@ fn main() -> ExitCode {
         cells: Vec::new(),
     };
     for group in [
-        sniffs, notes, hub, diagrams, diffs, sources, logs, json, man_pages, views,
+        sniffs, notes, hub, diagrams, images, diffs, sources, logs, json, man_pages, views,
     ] {
         group(&mut b);
     }

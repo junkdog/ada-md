@@ -51,6 +51,8 @@ print: a note, 12 KB	1191674	-
 print: code, 300 KB	52433831	-
 print: colored text, 300 KB	38610615	-
 print: colored text, 300 KB, streamed	37729080	-
+sixel image, 640×480: scrolled past	32415798	620099
+sixel image, 640×480: shown	16244730	402429
 view of 4,000 records: Tab	1643213	144004
 view of 4,000 records: a line, one focused	401382	312
 view of 4,000 records: a move in o	19142933	2097470

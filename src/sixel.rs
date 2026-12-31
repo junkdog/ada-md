@@ -174,10 +174,11 @@ impl Palette {
 /// mapping it again. Dithered, the rows are the same pixels wherever the image is cut, so a
 /// scroll doesn't make them shimmer.
 ///
-/// A scroll by whole cells starts the image at a row a cell's height further on, so its bands
-/// start at one of a few offsets from the top: a cell's height steps through at most six. Each
-/// offset's bands are written once, by [`Indexed::prepare`] or the first cut that needs them,
-/// and a cut joins those it shows, writing only its last band cut short.
+/// A cut starts its bands at its own first row, so where it starts, modulo a band's six rows,
+/// picks one of six ways to band the image; a scroll by whole cells steps through a few of them.
+/// Each band is written once, by [`Indexed::prepare`] (those from the image's top) or the first
+/// cut that shows it, and kept: a cut joins those it shows, writing anew only its last band cut
+/// short.
 pub struct Indexed {
     palette: Palette,
     width: u32,
@@ -185,16 +186,13 @@ pub struct Indexed {
     indices: Vec<u8>,
     /// The colors the image uses.
     used: [bool; MAX_COLORS],
-    /// The bands that start at each offset from the top.
-    banded: Mutex<[Option<Banded>; 6]>,
+    /// The bands from each offset from the top.
+    banded: Mutex<[Banded; 6]>,
 }
 
-/// The image's bands from a row, each one followed by `-` in `data`, where `ends` has the end
-/// of each.
-struct Banded {
-    data: Vec<u8>,
-    ends: Vec<usize>,
-}
+/// The image's bands from a row, each one followed by `-`, or `None` until a cut shows it. Empty
+/// until a cut starts at the offset.
+type Banded = Box<[Option<Box<[u8]>>]>;
 
 impl Indexed {
     /// `image` in a palette of at most `colors` colors of its own.
@@ -239,61 +237,70 @@ impl Indexed {
         }
         self.palette.header(w, rows.len(), &self.used, out);
         let offset = rows.start % 6;
-        let mut banded = self.banded.lock().unwrap_or_else(PoisonError::into_inner);
-        let banded = banded[offset].get_or_insert_with(|| self.bands_from(offset));
         // the bands that end inside the rows, the image's last however short; then the rest,
         // cut short at the rows' end
         let first = rows.start / 6;
         let (last, rest) = if rows.end == self.height as usize {
-            (banded.ends.len(), rows.end..rows.end)
+            ((rows.end - offset).div_ceil(6), rows.end..rows.end)
         } else {
             let last = (rows.end - offset) / 6;
             (last, offset + last * 6..rows.end)
         };
-        let start = if first == 0 {
-            0
-        } else {
-            banded.ends[first - 1]
-        };
-        if last > first {
-            out.extend_from_slice(&banded.data[start..banded.ends[last - 1]]);
-        }
+        let mut sixels = None;
+        self.each_band(offset, first..last, &mut sixels, |band| {
+            out.extend_from_slice(band);
+        });
         if rest.is_empty() {
             // the last band's `-`
             out.pop_if(|b| *b == b'-');
         } else {
-            let mut sixels = Sixels::new(w, self.palette.colors.len());
+            let sixels = sixels.get_or_insert_with(|| self.sixels());
             sixels.band(&self.indices[rest.start * full..rest.end * full], out);
         }
         out.extend_from_slice(b"\x1b\\");
     }
 
-    /// Write the bands of every cut that starts on a multiple of `every` rows (a cell's height),
-    /// so that a scroll by cells writes none: each offset of `every`'s multiples from a band.
-    pub fn prepare(&self, every: u32) {
-        let every = every.max(1) as usize;
+    /// Write the bands of every cut that starts at the image's top, which is how an image is first
+    /// shown: whole, or cut at the bottom. A cut further down writes the bands it shows itself, the
+    /// first time.
+    pub fn prepare(&self) {
+        let bands = (self.indices.len()).div_ceil((self.width as usize * 6).max(1));
+        self.each_band(0, 0..bands, &mut None, |_| ());
+    }
+
+    /// Pass bands `which` of those from row `offset` to `each`, in order, writing the ones no cut
+    /// has shown yet with `sixels`, made when the first is.
+    fn each_band(
+        &self,
+        offset: usize,
+        which: Range<usize>,
+        sixels: &mut Option<Sixels>,
+        mut each: impl FnMut(&[u8]),
+    ) {
+        if which.is_empty() {
+            return;
+        }
+        let rows = &self.indices[offset * self.width as usize..];
+        let size = self.width as usize * 6;
         let mut banded = self.banded.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut offset = 0;
-        loop {
-            banded[offset].get_or_insert_with(|| self.bands_from(offset));
-            offset = (offset + every) % 6;
-            if offset == 0 || every >= self.height as usize {
-                break;
-            }
+        let banded = &mut banded[offset];
+        if banded.is_empty() {
+            *banded = vec![None; rows.len().div_ceil(size)].into();
+        }
+        let mut buf = Vec::new();
+        for (i, band) in which.clone().zip(&mut banded[which]) {
+            each(band.get_or_insert_with(|| {
+                let sixels = sixels.get_or_insert_with(|| self.sixels());
+                buf.clear();
+                sixels.band(&rows[i * size..rows.len().min((i + 1) * size)], &mut buf);
+                buf.push(b'-');
+                buf.as_slice().into()
+            }));
         }
     }
 
-    /// The bands that start at row `offset`, each followed by `-`.
-    fn bands_from(&self, offset: usize) -> Banded {
-        let w = self.width as usize;
-        let mut sixels = Sixels::new(w, self.palette.colors.len());
-        let (mut data, mut ends) = (Vec::new(), Vec::new());
-        for rows in self.indices[(offset * w).min(self.indices.len())..].chunks(w * 6) {
-            sixels.band(rows, &mut data);
-            data.push(b'-');
-            ends.push(data.len());
-        }
-        Banded { data, ends }
+    fn sixels(&self) -> Sixels {
+        Sixels::new(self.width as usize, self.palette.colors.len())
     }
 }
 
@@ -389,19 +396,31 @@ impl Sixels {
     }
 }
 
-/// `n` sixels of `bits`, as a repeat when that's shorter.
+/// `n` sixels of `bits`, as a repeat when that's shorter. A photo's band is thousands of runs of a
+/// column or two, so the short ones are written at their own length, without a call to copy them.
 fn run(out: &mut Vec<u8>, bits: u8, n: usize) {
     let c = b'?' + bits;
-    if n > 3 {
-        out.push(b'!');
-        push_num(out, n);
-        out.push(c);
-    } else {
-        out.extend(std::iter::repeat_n(c, n));
+    match n {
+        0 => {}
+        1 => out.push(c),
+        2 => out.extend_from_slice(&[c; 2]),
+        3 => out.extend_from_slice(&[c; 3]),
+        _ => {
+            out.push(b'!');
+            push_num(out, n);
+            out.push(c);
+        }
     }
 }
 
 fn push_num(out: &mut Vec<u8>, mut n: usize) {
+    let digit = |n: usize| b'0' + (n % 10) as u8;
+    match n {
+        0..10 => return out.push(digit(n)),
+        10..100 => return out.extend_from_slice(&[digit(n / 10), digit(n)]),
+        100..1000 => return out.extend_from_slice(&[digit(n / 100), digit(n / 10), digit(n)]),
+        _ => {}
+    }
     let mut buf = [0u8; 20];
     let mut i = buf.len();
     loop {
@@ -821,10 +840,19 @@ mod tests {
         }));
         let indexed = Indexed::new(&image, 64, Dither::FloydSteinberg);
         assert_eq!(indexed.size(), (9, 30));
-        // a cell 4 rows high starts the bands at offsets 0, 4 and 2; the rest come when asked for
-        indexed.prepare(4);
-        let ready = |i: &Indexed| i.banded.lock().unwrap().each_ref().map(Option::is_some);
-        assert_eq!(ready(&indexed), [true, false, true, false, true, false]);
+        // the bands written, at each offset: the top's up front, the rest when a cut shows them
+        let ready = |i: &Indexed| {
+            let banded = i.banded.lock().unwrap();
+            banded.each_ref().map(|b| b.iter().flatten().count())
+        };
+        assert_eq!(ready(&indexed), [0; 6]);
+        indexed.prepare();
+        assert_eq!(ready(&indexed), [5, 0, 0, 0, 0, 0]);
+        // rows 8 to 20 are two bands from offset 2, and 14 to 29 one more and a cut one, not kept
+        for (rows, kept) in [(8..20, 2), (8..20, 2), (14..29, 3), (26..30, 4)] {
+            indexed.encode(rows, 9, &mut Vec::new());
+            assert_eq!(ready(&indexed), [5, 0, kept, 0, 0, 0]);
+        }
         // the same pixels as the whole image's, wherever it's cut
         let mut out = Vec::new();
         indexed.encode(0..30, 9, &mut out);

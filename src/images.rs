@@ -639,8 +639,9 @@ pub fn encode(encoder: &Encoder, key: &ImageKey) -> Result<Encoded, String> {
             // undithered: the best match to the source, and the fastest (the plan's Q1)
             let image = pixels::decode(&key.path, max)?;
             let pixels = sixel::Indexed::new(&image, sixel::MAX_COLORS, Dither::None);
-            // the bands of every scroll by cells, so that the paint only joins them
-            pixels.prepare(u32::from(font.height));
+            // the bands from its top, so that its first paint only joins them; one cut at the
+            // screen's top writes its own, once
+            pixels.prepare();
             Image::Sixel {
                 size: key.size,
                 cell: Size::new(font.width, font.height),

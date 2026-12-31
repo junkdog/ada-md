@@ -317,7 +317,7 @@ fn run(u: &mut Unstructured) -> Result<()> {
     let indexed = Indexed::new(&case.image, case.colors, case.dither);
     assert_eq!(indexed.size(), (w, h));
     if u.arbitrary()? {
-        indexed.prepare(u32::from(u.arbitrary::<u8>()?));
+        indexed.prepare();
     }
     out.clear();
     indexed.encode(0..h, w, &mut out);
