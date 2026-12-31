@@ -29,11 +29,12 @@ use std::time::Instant;
 use std::{env, fs, hint, io};
 
 use ada::app::{Cmd, Computed, Config, Cursor, Dir, Msg, ScrollBy, Size, State, update};
-use ada::geom::Size as Cells;
-use ada::grid::Screen;
+use ada::geom::{Rect, Size as Cells};
+use ada::grid::{Grid, Screen};
 use ada::layout::{LayoutParams, LineNumbers};
 use ada::links::Resolved;
 use ada::sixel::{Dither, Indexed, MAX_COLORS};
+use ada::style::Color;
 use ada::text::{Tail, Text};
 use ada::theme::Theme;
 use ada::{filetype::FileType, hexview, print, ui};
@@ -652,6 +653,30 @@ fn images(b: &mut Bench) {
         |image| {
             for row in 1..480 / CELL {
                 shown(image, row);
+            }
+        },
+    );
+    // a kitty image of 24 rows and 64 columns, scrolled past a line at a time: its placeholders move
+    // with their rows, and only the row that comes in is written (O-029)
+    let kitty = |screen: &mut Screen<io::Sink>, top: u16| {
+        let paint = |g: &mut Grid| {
+            g.set_scroll(Rect::new(0, 0, SIZE.w, SIZE.h - 1), u32::from(top));
+            for (y, row) in (0..SIZE.h - 1).zip(top..24) {
+                for x in 0..64 {
+                    g.placeholder((x, y), (row, x), Color::rgb(0, 0, 9));
+                }
+            }
+        };
+        screen.draw(paint).expect("a frame");
+    };
+    let screen = &mut Screen::new(io::sink(), Cells::new(SIZE.w, SIZE.h));
+    b.cell(
+        "kitty image, 24 rows: scrolled past",
+        screen,
+        |screen| kitty(screen, 0),
+        |screen| {
+            for top in 1..24 {
+                kitty(screen, top);
             }
         },
     );

@@ -150,11 +150,10 @@ pub struct Grid {
     long: Vec<String>,
     /// The rows that show a scrolled list, and the list's row at the first of them.
     scrolled: Option<(u16, u16, u32)>,
-    /// An image protocol wrote escape sequences into cells, which the terminal may not move
-    /// with its rows.
-    images: bool,
     /// The sixel and iTerm2 images: each one's first cell, where its escape sequence is, and the
-    /// area it covers. Written, the sequence erases the whole area and draws over it.
+    /// area it covers. Written, the sequence erases the whole area and draws over it. A terminal
+    /// may not move its pixels with the rows, as it does a kitty image's placeholders, which are
+    /// text.
     pub(crate) covers: Vec<(usize, Rect)>,
     /// Per row, whether a cell of it may be other than a narrow symbol of up to four bytes: a
     /// wide or long one, or an image's. A row without one compares with another as plain bytes
@@ -169,7 +168,6 @@ impl Grid {
             cells: vec![Cell::BLANK; usize::from(area.width) * usize::from(area.height)],
             long: Vec::new(),
             scrolled: None,
-            images: false,
             covers: Vec::new(),
             odd: vec![false; usize::from(area.height)],
         }
@@ -184,7 +182,6 @@ impl Grid {
         fill(&mut self.cells, Cell::BLANK);
         self.long.clear();
         self.scrolled = None;
-        self.images = false;
         self.covers.clear();
         self.odd.fill(false);
     }
@@ -208,7 +205,6 @@ impl Grid {
         );
         self.long.clear();
         self.scrolled = None;
-        self.images = false;
         self.covers.clear();
         self.odd.clear();
         self.odd.resize(usize::from(area.height), false);
@@ -476,7 +472,6 @@ impl Grid {
         c.len = PLACED;
         c.meta = FORCED | 1;
         c.fg = color.bits();
-        self.images = true;
         self.odd_at(i);
     }
 
@@ -490,7 +485,6 @@ impl Grid {
         let c = &mut self.cells[i];
         c.meta = FORCED | 1;
         c.fg = fg.bits();
-        self.images = true;
         self.odd_at(i);
     }
 
@@ -513,7 +507,6 @@ impl Grid {
         self.cells[first].meta = 0;
         self.put(first, seq, 1);
         self.cells[first].meta = FORCED | 1;
-        self.images = true;
         self.covers.push((first, area));
     }
 }

@@ -244,7 +244,11 @@ impl Scroll {
     /// Rows at either end that don't match moved, such as a table's sticky header, stay out.
     fn between(last: &Grid, next: &Grid) -> Option<Scroll> {
         let ((top, bottom, from), (t, b, to)) = (last.scrolled?, next.scrolled?);
-        if (top, bottom) != (t, b) || last.area != next.area || last.images || next.images {
+        if (top, bottom) != (t, b) || last.area != next.area {
+            return None;
+        }
+        // a sixel or iTerm2 image's pixels stay where they are in some terminals
+        if !last.covers.is_empty() || !next.covers.is_empty() {
             return None;
         }
         let by = i64::from(to) - i64::from(from);
@@ -1428,7 +1432,9 @@ mod tests {
                 if g.area.height > 5 {
                     g.set_string(0, 5, format!("{top}%"), Style::new().reversed());
                 }
-                g.images = images;
+                if images {
+                    g.covers.push((0, Rect::new(0, 0, 1, 1)));
+                }
             }
         };
         let mut term = Term::new(Rect::new(0, 0, 10, 6));
@@ -1452,7 +1458,7 @@ mod tests {
             three.starts_with("\x1b[1;5r\x1b[1H\x1b[3M\x1b[r"),
             "{three:?}"
         );
-        // a page down keeps no row, and images stay where they are
+        // a page down keeps no row, and sixel and iTerm2 images stay where they are
         for (top, images) in [(8, false), (9, true)] {
             let frame = draw(top, false, images);
             assert!(!frame.contains('r'), "{frame:?}");
@@ -1472,6 +1478,58 @@ mod tests {
         term.draw(list(1, false, false));
         let out = String::from_utf8(term.screen.out.clone()).unwrap();
         assert!(out.starts_with("\x1b[1H\x1b[M\x1b[5H"), "{out:?}");
+    }
+
+    /// A kitty image's placeholders move with their rows, as text does: a line scrolled past the
+    /// image draws only the image's row that came in, and the transmission isn't sent again.
+    #[test]
+    fn a_kitty_image_moves_with_its_rows() {
+        let id = Color::rgb(0, 0, 9);
+        let cell: String = kitty::placeholder(0, 0).iter().collect();
+        let first = format!("\x1b_Ga=T,i=9;AAAA\x1b\\{cell}");
+        // a list of a line, then an image of eight rows, in the rows over a status bar
+        let mut screen = Screen::new(Vec::new(), Size::new(6, 6));
+        let mut draw = |top: u16, sent: bool| {
+            screen.out.clear();
+            screen
+                .draw(|g| {
+                    g.set_scroll(Rect::new(0, 0, 6, 5), u32::from(top));
+                    for y in 0..5 {
+                        match (top + y).checked_sub(1) {
+                            None => g.set_string(0, y, "line", Style::new()),
+                            Some(row) => {
+                                for x in 0..3 {
+                                    g.placeholder((x, y), (row, x), id);
+                                }
+                            }
+                        }
+                    }
+                    if !sent {
+                        g.image_cell((0, 1), &first, id);
+                    }
+                    g.set_string(0, 5, format!("{top}%"), Style::new());
+                })
+                .unwrap();
+            String::from_utf8(screen.out.clone()).unwrap()
+        };
+        let placeholders = |frame: &str| frame.matches(KITTY_PLACEHOLDER).count();
+        let whole = draw(0, false);
+        assert_eq!(
+            (placeholders(&whole), whole.matches("\x1b_G").count()),
+            (12, 1)
+        );
+        // the row whose first cell carried the transmission is drawn again, once, and stays out of
+        // the margins; the others move, and one comes in
+        let down = draw(1, true);
+        assert!(down.contains("\x1b[2;5r\x1b[2H\x1b[M\x1b[r"), "{down:?}");
+        assert!(!down.contains("\x1b_G"), "{down:?}");
+        assert_eq!(placeholders(&down), 3 + 3, "{down:?}");
+        let next = draw(2, true);
+        assert!(next.contains("\x1b[1;5r\x1b[1H\x1b[M\x1b[r"), "{next:?}");
+        assert_eq!(placeholders(&next), 3, "{next:?}");
+        let up = draw(1, true);
+        assert!(up.contains("\x1b[1;5r\x1b[1H\x1b[L\x1b[r"), "{up:?}");
+        assert_eq!(placeholders(&up), 3, "{up:?}");
     }
 
     /// The test documents, scrolled and searched through the real view.
