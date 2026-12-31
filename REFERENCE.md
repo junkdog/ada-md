@@ -179,8 +179,8 @@ and copy from; `BS` goes back to the line, the JSON selected there, and `a` labe
 next one. A click on the JSON opens the same menu, and with text you selected yourself, `a` opens it for the JSON in the selection, one written over several lines included.
 
 Values that are almost JSON go the same way, from 40 bytes and two keys on: a struct as Rust's `{:?}` prints it, a
-Python dict or dataclass, a JavaScript object, a Java record or map (`Bowl { size: 3 }`, `{'size': 3}`,
-`Bowl(size=3)`, `{size=3}`). Each key gets a line, and nothing else in the value changes. A list or a call without
+Python dict or dataclass, a JavaScript object, a Java record or map, a Kotlin data class (`Bowl { size: 3 }`,
+`{'size': 3}`, `Bowl(size=3)`, `{size=3}`, `Bowl@1b6d3586[size=3]`). Each key gets a line, and nothing else in the value changes. A list or a call without
 keys in it stays on its line when it's short.
 
 XML does too, from 80 bytes and three elements on, all its tags closed: SOAP or SAML in a log, an SVG, and XML escaped

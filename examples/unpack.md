@@ -56,6 +56,22 @@ As Java prints an object, its strings without quotes.
 07:00:09.120 INFO  [main] Feeder - fed Feeding{bowl=steel, portion=40, on=Wed, 30 Dec 2026, by=Owner[name=Adrian, away=false]}
 ```
 
+As Kotlin prints a data class, and Lombok a class of Java's.
+
+**Menu:** `object · 87 B`
+
+```log
+07:00:09.121 INFO  [main] Feeder - fed Feeding(bowl=steel, portion=40, on=Wed, 30 Dec 2026, by=Owner(name=Adrian, away=false))
+```
+
+As Commons Lang's `ToStringBuilder` prints an object, its hash after its type.
+
+**Menu:** `object · 92 B`
+
+```log
+07:00:09.122 INFO  [main] Feeder - fed com.ada.Feeding@1b6d3586[bowl=steel,portion=40,owner=Owner@5e91993f[name=Adrian,away=false]]
+```
+
 An object of JavaScript's, minified.
 
 **Menu:** `object · 84 B`

@@ -276,8 +276,8 @@ fn either(hashes: impl Iterator<Item = What>, encoded: Vec<encoded::Found>) -> V
 
 /// The words of `text` that may be commits' hashes. A word of digits alone, or of letters alone, is
 /// a number or a word unless it's a whole hash or follows `commit `, and one that a `-` or a `#`
-/// joins to another is a part of an id or a color. But `v1.2-3-g9d552f3` is `git describe`'s, and ends
-/// with a hash.
+/// joins to another is a part of an id or a color, and Java's `Bowl@1b6d3586[` has an object's. But
+/// `v1.2-3-g9d552f3` is `git describe`'s, and ends with a hash.
 fn hashes(text: &str) -> impl Iterator<Item = What> + '_ {
     let b = text.as_bytes();
     encoded::words(text).filter_map(move |mut range| {
@@ -289,6 +289,7 @@ fn hashes(text: &str) -> impl Iterator<Item = What> + '_ {
             ([.., b'#'], _) => true,
             ([.., c, b'-'], _) if encoded::is_word(*c) => true,
             (_, [b'-', c, ..]) if encoded::is_word(*c) => true,
+            ([.., c, b'@'], [b'[' | b'{', ..]) if encoded::is_word(*c) => true,
             _ => false,
         };
         let digits = hash.bytes().filter(u8::is_ascii_digit).count();
@@ -2468,6 +2469,11 @@ mod tests {
                 vec![],
             ),
             ("- 9d552f3 - 6bf8f4f-", vec!["9d552f3", "6bf8f4f"]),
+            // an object's of Java's, but not a version's (ACT-041)
+            (
+                "a.Bowl@1b6d3586[x=1] Bowl@5e91993f{x=1} actions/checkout@9d552f3 @6bf8f4f[1]",
+                vec!["9d552f3", "6bf8f4f"],
+            ),
             // after an escape, whose letter is none of it (ACT-012)
             (
                 "\"fixes:\\n9d552f3\\t6bf8f4f\\r\\n28a0133\"",

@@ -1,6 +1,6 @@
 //! Values that are almost JSON, found in text and written out (ACT-036): what Rust's `{:?}`, Python's `repr`,
-//! JavaScript's console and Java's `toString` print, and object literals: `Bowl { size: 3, of: "steel" }`,
-//! `{'size': 3}`, `Bowl(size=3)`.
+//! JavaScript's console and Java's and Kotlin's `toString` print, and object literals:
+//! `Bowl { size: 3, of: "steel" }`, `{'size': 3}`, `Bowl(size=3)`, `Bowl@1b6d3586[size=3]`.
 //!
 //! No grammar is read, as each language has its own, only brackets that pair up, strings and commas (`read`).
 //! What proves a value is what `json` has no need of: that it starts with a key and what follows it, `key: value`
@@ -332,13 +332,28 @@ fn read(text: &str, at: usize, keyed: bool) -> Result<Tree, Stopped> {
     }
 }
 
-/// Where the name of a type before the bracket at `text[at]` starts, looked for from `from` on: `Bowl(`, `cat::Bowl {`.
+/// How long the `@1b6d3586` is that `b` starts with, an object's hash as Java writes it after its type; 0 without.
+fn hash_len(b: &[u8]) -> usize {
+    let is_digit = |c: &&u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+    match b {
+        [b'@', digits @ ..] => match digits.iter().take(9).take_while(is_digit).count() {
+            n @ 1..=8 => 1 + n,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// Where the name of a type before the bracket at `text[at]` starts, looked for from `from` on: `Bowl(`,
+/// `cat::Bowl {`, `cat.Bowl@1b6d3586[`.
 fn name(text: &str, from: usize, at: usize) -> Option<usize> {
     let b = &text.as_bytes()[..at];
     let end = match b {
         [.., c, b' '] if text.as_bytes()[at] == b'{' && is_word(*c) => at - 1,
         _ => at,
     };
+    let is_hash = |&i: &usize| i + hash_len(&b[i..end]) == end;
+    let end = (end.saturating_sub(9)..end).find(is_hash).unwrap_or(end);
     let is_name = |&&c: &&u8| is_word(c) || matches!(c, b'.' | b':' | b'$');
     let from = from.max(end.saturating_sub(MAX_NAME)).min(end);
     let run = end - b[from..end].iter().rev().take_while(is_name).count();
@@ -361,7 +376,11 @@ fn first_in(b: &[u8], at: usize) -> Option<usize> {
     let from = at + 1 + blanks(b, at + 1);
     let is_name = |&&c: &&u8| is_word(c) || matches!(c, b'.' | b':' | b'$');
     let end = from + b[from..].iter().take(MAX_NAME).take_while(is_name).count();
-    let bracket = end + usize::from(end > from && b[end..].starts_with(b" {"));
+    let bracket = match &b[end..] {
+        [b' ', b'{', ..] if end > from => end + 1,
+        rest if end > from => end + hash_len(rest),
+        _ => end,
+    };
     // JUnit's `[a.Test.[engine:b]/[class:a.Test]]` is no list of them
     let is_named = end == from || is_word(b[end - 1]);
     (is_named && matches!(b.get(bracket), Some(b'{' | b'(' | b'['))).then_some(bracket)
@@ -642,6 +661,50 @@ mod tests {
         }
     }
 
+    /// Kotlin's data classes, and Lombok's.
+    #[test]
+    fn kotlins_to_string() {
+        assert_eq!(
+            shown("got Bowl(name=O'Neil, on=Thu, 01 Jan 2026, by=Cat(name=Ada, away=false))"),
+            "Bowl(\n  name=O'Neil,\n  on=Thu, 01 Jan 2026,\n  by=Cat(\n    name=Ada,\n    away=false\n  )\n)\n"
+        );
+        for whole in [
+            "[Bowl(id=1, size=3), Bowl(id=2, size=4)]",
+            "{ada=Bowl(id=1, size=3), neko=Bowl(id=2, size=4)}",
+            "Cat.Bowl(super=Dish(id=7), size=3)",
+        ] {
+            assert_eq!(found(&format!("got {whole}")), [whole]);
+        }
+    }
+
+    /// Commons Lang's `ToStringBuilder`, which has the object's hash after its type (ACT-041).
+    #[test]
+    fn a_type_with_its_objects_hash() {
+        let bowl = "com.ada.Bowl@1b6d3586[size=3,by=com.ada.Cat@5e91993f[name=Ada,away=false]]";
+        assert_eq!(
+            shown(&format!("got {bowl}")),
+            "com.ada.Bowl@1b6d3586[\n  size=3,\n  by=com.ada.Cat@5e91993f[\n    name=Ada,\n    away=false\n  ]\n]\n"
+        );
+        for whole in [
+            "a.Cat$Bowl@7[x=1,y=2]",
+            "Bowl@1b6d3586{x=1, y=2}",
+            "[a.Bowl@1b[x=1,y=2], a.Bowl@2c[x=3,y=4]]",
+        ] {
+            assert_eq!(found(&format!("got {whole}")), [whole]);
+        }
+        // no type, no hash, one too long, none of its fields' names
+        for none in [
+            "ada@1b6d3586[x=1,y=2]",
+            "@1b6d3586[x=1,y=2]",
+            "Bowl@[x=1,y=2]",
+            "Bowl@home[x=1,y=2]",
+            "Bowl@1b6d35861[x=1,y=2]",
+            "Bowl@1b6d3586[3,steel]",
+        ] {
+            assert_eq!(found(none), Vec::<&str>::new(), "{none}");
+        }
+    }
+
     #[test]
     fn what_is_none() {
         for none in [
@@ -761,6 +824,8 @@ mod tests {
             "{a:\"\\",
             "A",
             "A::",
+            "A@1b[",
+            "[A@1b[a=",
             "{a:1,b:2}",
             "A{a:'\\",
         ] {
