@@ -51,7 +51,7 @@ use ada::app::{
 use ada::config;
 use ada::encoded::{self, Holds};
 use ada::geom::Size as Cells;
-use ada::grid::{Grid, Screen};
+use ada::grid::{Carry, Grid, Screen};
 use ada::highlight;
 use ada::images::{Encoder, Probe, Proto, Wire};
 use ada::kitty;
@@ -1382,6 +1382,8 @@ impl Session<'_> {
         }
         let state = &self.state;
         self.screen
+            .set_carry(state.graphics.map(|g| g.carry).unwrap_or_default());
+        self.screen
             .draw(|grid| ada::ui::view(state, grid))
             .expect("tap");
         let bytes = std::mem::take(&mut *self.out.borrow_mut());
@@ -1454,6 +1456,8 @@ impl Session<'_> {
                 },
                 // never shared memory: no terminal reads (and unlinks) the objects
                 wire: Wire::Stream,
+                // from the bits the protocol leaves, so saved inputs decode as before
+                carry: Carry::ALL[usize::from(proto) / Proto::ALL.len() % Carry::ALL.len()],
             },
             Op::Rows(n) => Msg::Scroll {
                 by: ScrollBy::Rows(i32::from(n)),

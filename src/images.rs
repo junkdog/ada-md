@@ -16,9 +16,9 @@ use std::fs;
 use std::io::{BufRead, Cursor, Seek, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -27,7 +27,7 @@ use crate::style::{Color, Kind, Style};
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageReader};
 
-use crate::grid::Grid;
+use crate::grid::{Carry, Grid};
 use crate::pixels::{self, HalfBlock};
 use crate::sixel::{self, Dither};
 use crate::{filetype, guard, iterm, kitty, probe};
@@ -106,6 +106,8 @@ pub struct Graphics {
     pub cell: Size,
     /// How kitty images go.
     pub wire: Wire,
+    /// What it does with a sixel or iTerm2 image in rows that move.
+    pub carry: Carry,
 }
 
 impl Graphics {
@@ -118,6 +120,7 @@ impl Graphics {
                 h: self.cell.height,
             },
             wire: self.wire,
+            carry: self.carry,
         }
     }
 }
@@ -214,6 +217,21 @@ pub fn decide(
         proto,
         cell: cell.unwrap_or(Size::new(10, 20)),
         wire,
+        carry: carry(found.version.as_deref().unwrap_or_default()),
+    }
+}
+
+/// What the terminal that calls itself `version` does with a sixel or iTerm2 image's pixels when
+/// their rows move (O-029). Only the terminals that were looked at, by pixel (xterm 415, WezTerm
+/// 20260716, foot 1.29), move them; the name comes from the terminal, not the environment, which
+/// ssh leaves behind. xterm.js, VS Code's, calls itself `xterm.js(…)`, and isn't one of them.
+fn carry(version: &str) -> Carry {
+    if version.starts_with("XTerm(") || version.starts_with("WezTerm ") {
+        Carry::Yes
+    } else if version.starts_with("foot(") {
+        Carry::Inside
+    } else {
+        Carry::No
     }
 }
 
@@ -463,25 +481,21 @@ enum Image {
     },
     /// Row by row.
     Halfblocks { size: Size, cells: Box<[HalfBlock]> },
-    /// Mapped to its palette once; the rows on screen are written as one sixel image from their
-    /// first cell, again whenever the rows on screen change.
+    /// Mapped to its palette once; any run of its rows is written as one sixel image from their
+    /// first cell.
     Sixel {
+        id: Color,
         size: Size,
         /// The font's cell size in pixels.
         cell: Size,
         pixels: Box<sixel::Indexed>,
-        shown: Mutex<Option<Shown>>,
     },
     /// A PNG a row, each written from the row's first cell.
-    Iterm2 { size: Size, rows: Box<[Box<str>]> },
-}
-
-/// The sixel sequence last painted: the cells erased, then the image's `rows` and first `cols`
-/// columns. A frame that shows the same part again writes it again, without encoding it.
-struct Shown {
-    rows: Range<u16>,
-    cols: u16,
-    seq: String,
+    Iterm2 {
+        id: Color,
+        size: Size,
+        rows: Box<[Box<str>]>,
+    },
 }
 
 /// What transmits a kitty image to the terminal. The first frame that paints the image sends it,
@@ -576,12 +590,20 @@ impl Eq for Encoded {}
 /// Kitty images encoded so far, which number the next one's id.
 static KITTY_IMAGES: AtomicU32 = AtomicU32::new(0);
 
+/// A new sixel or iTerm2 image's id, which tells its cells from another's between two frames: a
+/// color, as it takes the place of the cell's foreground.
+fn new_cover_id() -> Color {
+    static COVERS: AtomicU32 = AtomicU32::new(0);
+    let [_, r, g, b] = COVERS.fetch_add(1, Ordering::Relaxed).to_be_bytes();
+    Color::rgb(r, g, b)
+}
+
 /// Decode an image and encode it for the terminal, fitted to `key.size` cells. It's decoded
 /// straight to the pixels those cells hold ([`pixels::decode`]), so there is nothing left to
 /// resize. Kitty and half-blocks are drawn as print draws them, but for kitty images in shared
 /// memory, whose pixels are kept for the paint to put in an object. A sixel image is mapped to its
-/// palette here and written by the paint, which knows which rows are on screen; iTerm2's rows are
-/// all encoded here.
+/// palette here and written by the frame's encoder (`Encoded::draw`), which knows which rows the
+/// terminal lacks; iTerm2's rows are all encoded here.
 pub fn encode(encoder: &Encoder, key: &ImageKey) -> Result<Encoded, String> {
     let font = encoder.cell;
     let (cols, rows) = (key.size.width, key.size.height);
@@ -639,20 +661,21 @@ pub fn encode(encoder: &Encoder, key: &ImageKey) -> Result<Encoded, String> {
             // undithered: the best match to the source, and the fastest (the plan's Q1)
             let image = pixels::decode(&key.path, max)?;
             let pixels = sixel::Indexed::new(&image, sixel::MAX_COLORS, Dither::None);
-            // the bands from its top, so that its first paint only joins them; one cut at the
-            // screen's top writes its own, once
+            // the bands from its top, so that its first frame only joins them; one cut at the
+            // screen's top writes its own
             pixels.prepare();
             Image::Sixel {
+                id: new_cover_id(),
                 size: key.size,
                 cell: Size::new(font.width, font.height),
                 pixels: Box::new(pixels),
-                shown: Mutex::new(None),
             }
         }
         Proto::Iterm2 => {
             let image = pixels::decode(&key.path, max)?;
             let cell = (u32::from(font.width), u32::from(font.height));
             Image::Iterm2 {
+                id: new_cover_id(),
                 size: key.size,
                 rows: iterm::rows(&image, cell, cols, rows)
                     .map_err(|e| e.to_string())?
@@ -816,7 +839,7 @@ pub struct Rows {
 }
 
 /// What painting rows of an image takes, the same for [`render`]'s grid and [`Encoded::rows`]'
-/// text: each comes in the order the cells and sequences are to be written.
+/// text, in the order the cells and sequences are to be written.
 enum Part<'a> {
     /// Row `row`'s placeholders, the first `cols` columns, in the image's id color.
     Placeholders { row: u16, color: Color },
@@ -824,14 +847,14 @@ enum Part<'a> {
     Halfblocks { row: u16, cells: &'a [HalfBlock] },
     /// The kitty image's transmission, before the placeholder at row `row`'s first column.
     Transmit { row: u16, color: Color, seq: String },
-    /// A sequence that draws over `rows` rows from row `row`'s first cell.
-    Cover { row: u16, rows: u16, seq: &'a str },
+    /// Rows drawn over by the sequences [`Encoded::draw`] writes for them.
+    Cover { rows: Range<u16> },
 }
 
 impl Encoded {
     /// Rows `rows` of the image, its first `cols` columns, as text and the sequences to write
     /// after it (FEAT-037). The same parts [`render`] paints into a grid, so asking for them
-    /// marks a kitty image sent and keeps a sixel image's last rows, as painting does.
+    /// marks a kitty image sent, as painting does.
     pub fn rows(&self, rows: Range<u16>, cols: u16) -> Rows {
         let size = self.size();
         let rows = rows.start.min(size.height)..rows.end.min(size.height);
@@ -874,7 +897,14 @@ impl Encoded {
                 }
             }
             Part::Transmit { row, seq, .. } => seqs.push((row, seq)),
-            Part::Cover { row, seq, .. } => seqs.push((row, seq.to_owned())),
+            Part::Cover { rows } => {
+                let strip = if self.joins() { rows.len() } else { 1 };
+                for row in rows.clone().step_by(strip.max(1)) {
+                    let mut seq = Vec::new();
+                    self.draw(row..rows.end.min(row + strip as u16), cols, &mut seq);
+                    seqs.push((row, String::from_utf8(seq).unwrap_or_default()));
+                }
+            }
         });
         Rows { text, seqs }
     }
@@ -908,47 +938,42 @@ impl Encoded {
                     each(Part::Halfblocks { row, cells });
                 }
             }
-            Image::Sixel {
-                cell,
-                pixels,
-                shown,
-                ..
-            } => {
-                let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
-                let seq = match &*shown {
-                    Some(s) if (&s.rows, s.cols) == (&rows, cols) => &s.seq,
-                    _ => {
-                        let mut seq = Vec::new();
-                        erase(&mut seq, cols, rows.len() as u16);
-                        let px = |n: u16, by: u16| u32::from(n) * u32::from(by);
-                        let (top, bottom) =
-                            (px(rows.start, cell.height), px(rows.end, cell.height));
-                        pixels.encode(top..bottom, px(cols, cell.width), &mut seq);
-                        let seq = String::from_utf8(seq).unwrap_or_default();
-                        &shown
-                            .insert(Shown {
-                                rows: rows.clone(),
-                                cols,
-                                seq,
-                            })
-                            .seq
-                    }
-                };
-                each(Part::Cover {
-                    row: rows.start,
-                    rows: rows.len() as u16,
-                    seq,
-                });
-            }
             // a row cut on the right would need encoding again: such a row is left as it is, as
             // ratatui-image left it
-            Image::Iterm2 { size, rows: seqs } if cols == size.width => {
-                for row in rows {
-                    let seq = &seqs[usize::from(row)];
-                    each(Part::Cover { row, rows: 1, seq });
-                }
+            Image::Iterm2 { size, .. } if cols < size.width => {}
+            Image::Sixel { .. } | Image::Iterm2 { .. } => each(Part::Cover { rows }),
+        }
+    }
+
+    /// The id of a sixel or iTerm2 image, the color its cells hold in a grid.
+    pub(crate) fn cover_id(&self) -> Color {
+        match &*self.0 {
+            Image::Sixel { id, .. } | Image::Iterm2 { id, .. } => *id,
+            Image::Kitty { .. } | Image::Halfblocks { .. } => Color::RESET,
+        }
+    }
+
+    /// Whether [`Encoded::draw`] takes a run of rows: sixel writes them as one image, iTerm2 as an
+    /// image a row, each from its own first cell.
+    pub(crate) fn joins(&self) -> bool {
+        matches!(&*self.0, Image::Sixel { .. })
+    }
+
+    /// Append what draws rows `rows` of a sixel or iTerm2 image, its first `cols` columns, from the
+    /// cursor on their first cell: their cells erased, then the image. One row, unless the image
+    /// [`joins`](Encoded::joins) them.
+    pub(crate) fn draw(&self, rows: Range<u16>, cols: u16, out: &mut Vec<u8>) {
+        match &*self.0 {
+            Image::Sixel { cell, pixels, .. } => {
+                erase(out, cols, rows.len() as u16);
+                let px = |n: u16, by: u16| u32::from(n) * u32::from(by);
+                let (top, bottom) = (px(rows.start, cell.height), px(rows.end, cell.height));
+                pixels.encode(top..bottom, px(cols, cell.width), out);
             }
-            Image::Iterm2 { .. } => {}
+            Image::Iterm2 { rows: seqs, .. } => {
+                out.extend_from_slice(seqs[usize::from(rows.start)].as_bytes());
+            }
+            Image::Kitty { .. } | Image::Halfblocks { .. } => {}
         }
     }
 }
@@ -1012,9 +1037,10 @@ pub fn render(image: &Encoded, grid: &mut Grid, area: Rect, x: u16, y: i32) {
             seq.extend(kitty::placeholder(row, 0));
             grid.image_cell(at(row, 0), &seq, color);
         }
-        Part::Cover { row, rows, seq } => {
-            let (x, y) = at(row, 0);
-            grid.image(Rect::new(x, y, cols, rows), seq);
+        Part::Cover { rows } => {
+            let (x, y) = at(rows.start, 0);
+            let area = Rect::new(x, y, cols, rows.len() as u16);
+            grid.cover(area, rows.start, image);
         }
     });
 }
@@ -1050,6 +1076,67 @@ pub(crate) mod tests {
             image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7) as u8, (y * 5) as u8, 90]));
         img.save(&path).unwrap();
         path
+    }
+
+    /// A cell of the images [`sixels`] and [`iterms`] make, in pixels: no whole number of sixel
+    /// bands, so a cut starts its own at each row.
+    const CELL: Size = Size::new(2, 7);
+
+    /// A sixel image of `cols` × `rows` cells, each of them its own, the last row cut short.
+    pub(crate) fn sixels((cols, rows): (u16, u16), seed: u8) -> Encoded {
+        let (w, h) = (cols * CELL.width, rows * CELL.height - 2);
+        let image = image::RgbImage::from_fn(w.into(), h.into(), |x, y| {
+            let (col, row) = (
+                x / u32::from(CELL.width),
+                y as u16 / CELL.height * 255 / rows,
+            );
+            let half = u8::from(y as u16 % CELL.height < 3);
+            image::Rgb([row as u8, col as u8 * 40 + half * 20, seed.wrapping_mul(70)])
+        });
+        Encoded(Arc::new(Image::Sixel {
+            id: new_cover_id(),
+            size: Size::new(cols, rows),
+            cell: CELL,
+            pixels: Box::new(sixel::Indexed::new(
+                &image.into(),
+                sixel::MAX_COLORS,
+                Dither::None,
+            )),
+        }))
+    }
+
+    /// An iTerm2 image of `cols` × `rows` cells, each row's sequence its name for a picture.
+    pub(crate) fn iterms((cols, rows): (u16, u16), seed: u8) -> Encoded {
+        let row = |r| format!("\x1b[{cols}X\x1b]1337;{cols};{seed}.{r}\x1b\\").into();
+        Encoded(Arc::new(Image::Iterm2 {
+            id: new_cover_id(),
+            size: Size::new(cols, rows),
+            rows: (0..rows).map(row).collect(),
+        }))
+    }
+
+    /// What an image's sequence draws in each cell, row by row, and its columns: a sixel image of
+    /// [`sixels`], decoded, or a row of [`iterms`].
+    pub(crate) fn pixels(seq: &str) -> (usize, Vec<String>) {
+        if let Some(row) = seq.strip_prefix("\x1b]1337;") {
+            let (cols, name) = row
+                .strip_suffix("\x1b\\")
+                .and_then(|r| r.split_once(';'))
+                .expect("a row of `iterms`");
+            let cols = cols.parse().unwrap();
+            return (cols, (0..cols).map(|c| format!("{name}.{c}")).collect());
+        }
+        let (w, h, px) = sixel::tests::decode(seq.as_bytes());
+        let (cw, ch) = (usize::from(CELL.width), usize::from(CELL.height));
+        let cell = |(row, col): (usize, usize)| {
+            let ys = row * ch..((row + 1) * ch).min(h);
+            let px: Vec<_> = ys
+                .flat_map(|y| &px[y * w + col * cw..y * w + (col + 1) * cw])
+                .collect();
+            format!("{px:?}")
+        };
+        let cells = (0..h.div_ceil(ch)).flat_map(|row| (0..w / cw).map(move |col| (row, col)));
+        (w / cw, cells.map(cell).collect())
     }
 
     /// An image of `w`×`h` pixels as a file of extension `ext` has it.
@@ -1173,6 +1260,7 @@ pub(crate) mod tests {
             attributes: Some(attributes.to_vec()),
             cell,
             text_area,
+            version: None,
         };
         let decide = |found: &probe::Found, vars: &[(&str, &str)], winsize| {
             let g = decide(ask, found, env(vars), cells, winsize);
@@ -1233,6 +1321,22 @@ pub(crate) mod tests {
         assert_eq!(wire(&shm(&kitty, Some(false)), ask), Wire::Stream);
         assert_eq!(wire(&shm(&kitty, Some(true)), forced), Wire::Stream);
         assert_eq!(wire(&shm(&sixel, Some(true)), ask), Wire::Stream);
+        // images move with their rows in the terminals that were tried, by the name they give
+        for (version, carry) in [
+            (None, Carry::No),
+            (Some("XTerm(415)"), Carry::Yes),
+            (Some("WezTerm 20260716-abcdef"), Carry::Yes),
+            (Some("foot(1.29.0)"), Carry::Inside),
+            (Some("xterm.js(5.6.0)"), Carry::No),
+            (Some("mintty 3.8.0"), Carry::No),
+        ] {
+            let found = probe::Found {
+                version: version.map(str::to_owned),
+                ..sixel.clone()
+            };
+            let g = super::decide(ask, &found, env(&[]), cells, None);
+            assert_eq!(g.carry, carry, "{version:?}");
+        }
     }
 
     /// In shared memory, a kitty image's transmission names an object holding its pixels, a new
@@ -1513,8 +1617,8 @@ pub(crate) mod tests {
     }
 
     /// A sixel image is the rows on screen, written from their first cell over the cells it
-    /// erases first; a scroll writes the rows it shows then, and a frame that shows the same rows
-    /// writes nothing.
+    /// erases first; in a terminal that may not move them, a scroll writes the rows it shows then,
+    /// and a frame that shows the same rows writes nothing.
     #[test]
     fn sixel_images_are_the_rows_on_screen() {
         let (path, image) = encoded(Proto::Sixel, "sixel", (30, 40), Size::new(3, 2));

@@ -30,7 +30,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{self, Computed, Cursor, Dir, Effects, Msg, ScrollBy, Size, State};
 use crate::doc::{Embeds, Vault, embed};
-use crate::grid::Grid;
+use crate::grid::{Carry, Grid};
 use crate::images::{self, Probe, Proto, Wire};
 use crate::links::{LocalTarget, Resolved};
 use crate::source::{Action, Derived, MAX_STEPS, Source, Span};
@@ -64,7 +64,7 @@ macro_rules! messages {
 
 messages! {
     "init" => Init { size },
-    "graphics" => Graphics { proto, cell, wire },
+    "graphics" => Graphics { proto, cell, wire, carry },
     "resize" => Resize { size },
     "open" => Open { path },
     "scroll" => Scroll { by },
@@ -559,7 +559,6 @@ impl Field for Embeds {
     }
 }
 
-/// Absent from recordings made before IMG-002, whose images were streamed.
 /// Left out where a note is in no vault, as in recordings from before it was recorded.
 impl Field for Vault {
     fn write(&self, key: &str, line: &mut String, _: &mut Vec<u8>) {
@@ -580,6 +579,7 @@ impl Field for Vault {
     }
 }
 
+/// Absent from recordings made before IMG-002, whose images were streamed.
 impl Field for Wire {
     fn write(&self, key: &str, line: &mut String, _: &mut Vec<u8>) {
         inline(key, line, self.name());
@@ -594,6 +594,27 @@ impl Field for Wire {
 
     fn absent() -> Option<Self> {
         Some(Wire::Stream)
+    }
+}
+
+/// Left out for a terminal whose images hold rows where they are, as in recordings from before it
+/// was recorded (O-029).
+impl Field for Carry {
+    fn write(&self, key: &str, line: &mut String, _: &mut Vec<u8>) {
+        if *self != Carry::No {
+            inline(key, line, self.name());
+        }
+    }
+
+    fn read(value: Value) -> Option<Self> {
+        match value {
+            Value::Ident(s) => Carry::parse(&s),
+            _ => None,
+        }
+    }
+
+    fn absent() -> Option<Self> {
+        Some(Carry::No)
     }
 }
 
@@ -950,7 +971,11 @@ pub fn replay(
 fn step(state: &mut State, msg: Msg, effects: &mut Effects, live: bool) {
     let mut queue = VecDeque::from([msg]);
     while let Some(msg) = queue.pop_front() {
-        if live && let Msg::Graphics { proto, cell, wire } = &msg {
+        if live
+            && let Msg::Graphics {
+                proto, cell, wire, ..
+            } = &msg
+        {
             let cell = crate::geom::Size::new(cell.w, cell.h);
             effects.set_encoder(images::Encoder::new(*proto, cell).wire(*wire));
         }
@@ -1129,6 +1154,7 @@ mod tests {
                 proto: Proto::Kitty,
                 cell: Size { w: 9, h: 18 },
                 wire: Wire::Shm,
+                carry: Carry::Inside,
             },
             Msg::Resize {
                 size: Size { w: 100, h: 30 },
@@ -1498,6 +1524,7 @@ mod tests {
                     proto,
                     cell: Size { w: 10, h: 20 },
                     wire: Wire::Stream,
+                    carry: Carry::No,
                 },
                 Msg::Open { path: doc.clone() },
             ]
@@ -1507,9 +1534,10 @@ mod tests {
                 replay_headless(&session, &mut state, &mut Effects::new(None), true).unwrap();
             frames.last().cloned().unwrap_or_default()
         };
+        // a sixel image's cells are blank as text, where one not drawn is a frame with its name
         let sixel = frame(Proto::Sixel);
-        assert!(sixel.contains("\x1bP9;1;0q"), "{sixel:?}");
-        assert!(!sixel.contains('▀'), "{sixel:?}");
+        assert!(!sixel.contains(['▀', '┌']), "{sixel:?}");
+        assert!(frame(Proto::Kitty).contains('\u{10EEEE}'));
         assert!(frame(Proto::Halfblocks).contains('▀'));
         fs::remove_dir_all(png.parent().unwrap()).unwrap();
     }

@@ -10,7 +10,7 @@ use std::ops::Range;
 use crate::geom::{Rect, Size};
 use crate::style::{Color, Kind, Modifier};
 
-use super::{Cell, Grid, LONG};
+use super::{COVERED, Cell, Cover, Grid, LONG};
 use crate::kitty::{self, PLACEHOLDER as KITTY_PLACEHOLDER};
 
 /// Styles that show on a blank cell: a blank with none of them shows only its background.
@@ -32,6 +32,37 @@ const END_SYNC: &[u8] = b"\x1b[?2026l";
 /// a screen's first; `b2 flood` counts frames by it.
 const HIDE_CURSOR: &[u8] = b"\x1b[?25l";
 
+/// What the terminal does with a sixel or iTerm2 image's pixels when the rows they're in move within a
+/// scroll region. Kitty's placeholders are text, and always move.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Carry {
+    /// They may stay behind: rows don't move while such an image shows, and a changed row of a sixel
+    /// image has the whole image written again.
+    #[default]
+    No,
+    /// They move with the rows.
+    Yes,
+    /// They move, but an image pushed past the region's bottom is lost whole (foot): rows don't move
+    /// down then.
+    Inside,
+}
+
+impl Carry {
+    pub const ALL: [Carry; 3] = [Carry::No, Carry::Yes, Carry::Inside];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Carry::No => "no",
+            Carry::Yes => "yes",
+            Carry::Inside => "inside",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Carry> {
+        Carry::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
 /// The terminal, as the frames written to it left it.
 pub struct Screen<W: Write> {
     out: W,
@@ -44,6 +75,7 @@ pub struct Screen<W: Write> {
     /// A frame written has hidden the cursor. Nothing else shows it while the screen lives: the
     /// editor's return makes a new one.
     hidden: bool,
+    carry: Carry,
 }
 
 impl<W: Write> Screen<W> {
@@ -57,7 +89,13 @@ impl<W: Write> Screen<W> {
             bytes: Vec::new(),
             clear: false,
             hidden: false,
+            carry: Carry::No,
         }
+    }
+
+    /// What the terminal does with images' pixels in the rows a scroll moves, once it's known.
+    pub fn set_carry(&mut self, carry: Carry) {
+        self.carry = carry;
     }
 
     pub fn size(&self) -> Size {
@@ -89,11 +127,11 @@ impl<W: Write> Screen<W> {
         if std::mem::take(&mut self.clear) {
             self.bytes.extend_from_slice(b"\x1b[2J");
         }
-        if let Some(scroll) = Scroll::between(&self.last, &self.next) {
+        if let Some(scroll) = Scroll::between(&self.last, &self.next, self.carry) {
             scroll.encode(self.last.area.bottom(), &mut self.bytes);
             self.last.scroll_rows(scroll.rows, scroll.by);
         }
-        encode(&self.last, &self.next, &mut self.bytes);
+        encode(&self.last, &self.next, self.carry, &mut self.bytes);
         let changed = self.bytes.len() > BEGIN_SYNC.len();
         if !changed && self.hidden {
             std::mem::swap(&mut self.last, &mut self.next);
@@ -131,12 +169,11 @@ impl<W: Write> Screen<W> {
 /// are text like the rest, without the transmission the first cell may carry (the image goes to
 /// the terminal before, again: a transmission in shared memory can't be read twice). Other images' cells go as
 /// blanks on their background; then, from the saved cursor below the last line, each image's
-/// escape sequence is written up and across at its first cell.
+/// rows are drawn up and across from their first cell.
 fn keep(grid: &Grid, rows: u16, out: &mut Vec<u8>) {
     let w = usize::from(grid.area.width);
     let rows = rows.min(grid.area.height);
     let mut pen = Pen::new(grid.area);
-    let mut images = Vec::new();
     for y in 0..usize::from(rows) {
         let mut x = 0;
         while x < w {
@@ -145,9 +182,6 @@ fn keep(grid: &Grid, rows: u16, out: &mut Vec<u8>) {
             // a kitty image's cells are text, which takes its id from the foreground color
             let placeholder = c.forced() && grid.symbol_at(i).contains(KITTY_PLACEHOLDER);
             if c.is_image() && !placeholder {
-                if c.forced() {
-                    images.push(i);
-                }
                 pen.set((0, pen.fg, c.bg), out);
                 out.push(b' ');
                 x += 1;
@@ -174,7 +208,7 @@ fn keep(grid: &Grid, rows: u16, out: &mut Vec<u8>) {
         pen.set(PLAIN, out);
         out.extend_from_slice(b"\r\n");
     }
-    if images.is_empty() {
+    if grid.covers.iter().all(|c| c.area.top() >= rows) {
         return;
     }
     out.extend_from_slice(b"\x1b7");
@@ -189,46 +223,76 @@ fn keep(grid: &Grid, rows: u16, out: &mut Vec<u8>) {
             out.push(b'G');
         }
     };
-    for i in images {
-        to(i, out);
-        symbol(grid, i, out);
-        // the image erased its area: what was drawn over parts of it goes over it again, from
-        // the restored cursor's style, the default
-        let Some(&(_, area)) = grid.covers.iter().rfind(|(first, _)| *first == i) else {
-            continue;
-        };
-        for y in area.top()..area.bottom().min(rows) {
-            // each row from the restored cursor, in its style, the default; then across it
-            let mut at = None;
-            let mut x = usize::from(area.x);
-            while x < usize::from(area.right()) {
-                let k = usize::from(y) * w + x;
-                let c = &grid.cells[k];
-                let width = usize::from(c.width()).max(1);
-                if !c.skip() && k != i {
-                    match at {
-                        None => {
-                            to(k, out);
-                            (pen.modifier, pen.fg, pen.bg) = PLAIN;
+    for cover in &grid.covers {
+        for strip in cover.strips(cover.area.top()..cover.area.bottom().min(rows)) {
+            let first = cover.cells(grid, strip.start).start;
+            to(first, out);
+            // the restored cursor's style is the default
+            (pen.modifier, pen.fg, pen.bg) = PLAIN;
+            pen.set((0, pen.fg, grid.cells[first].bg), out);
+            cover.draw(strip.clone(), out);
+            // the image erased its area: what was drawn over parts of it goes over it again, from
+            // the restored cursor's style, the default
+            for y in strip {
+                // each row from the restored cursor, in its style, the default; then across it
+                let mut at = None;
+                let cells = cover.cells(grid, y);
+                let mut k = cells.start;
+                while k < cells.end {
+                    let c = &grid.cells[k];
+                    let width = usize::from(c.width()).max(1);
+                    if !c.skip() {
+                        match at {
+                            None => {
+                                to(k, out);
+                                (pen.modifier, pen.fg, pen.bg) = PLAIN;
+                            }
+                            Some(at) if at != k => {
+                                out.extend_from_slice(b"\x1b[");
+                                number(out, (k % w) as u16 + 1);
+                                out.push(b'G');
+                            }
+                            Some(_) => {}
                         }
-                        Some(at) if at != x => {
-                            out.extend_from_slice(b"\x1b[");
-                            number(out, x as u16 + 1);
-                            out.push(b'G');
-                        }
-                        Some(_) => {}
+                        pen.set(pen.wants(c), out);
+                        symbol(grid, k, out);
+                        // after a wide grapheme, the next cell goes where the grid has it
+                        at = Some(if width == 1 { k + 1 } else { usize::MAX });
                     }
-                    pen.set(pen.wants(c), out);
-                    symbol(grid, k, out);
-                    // after a wide grapheme, the next cell goes where the grid has it
-                    at = Some(if width == 1 { x + 1 } else { usize::MAX });
+                    k += width;
                 }
-                x += width;
             }
         }
     }
     // an image's escape sequence may leave a style set, which the restore resets
     out.extend_from_slice(b"\x1b8");
+}
+
+impl Cover {
+    /// The cells of `grid` the image covers on row `y`.
+    fn cells(&self, grid: &Grid, y: u16) -> Range<usize> {
+        let i = grid.index(self.area.x, y);
+        i..i + usize::from(self.area.width)
+    }
+
+    /// The grid's rows `rows` as the runs that one escape sequence each draws: a sixel image's
+    /// together, iTerm2's one by one.
+    fn strips(&self, rows: Range<u16>) -> impl Iterator<Item = Range<u16>> + use<> {
+        let most = if self.image.joins() {
+            rows.len().max(1)
+        } else {
+            1
+        };
+        let end = rows.end;
+        rows.step_by(most).map(move |y| y..end.min(y + most as u16))
+    }
+
+    /// Draw the image over the grid's rows `rows`, from the cursor on their first cell.
+    fn draw(&self, rows: Range<u16>, out: &mut Vec<u8>) {
+        let at = |y: u16| self.row + (y - self.area.y);
+        self.image
+            .draw(at(rows.start)..at(rows.end), self.area.width, out);
+    }
 }
 
 /// Rows the terminal moves before a frame is drawn: `rows` up by `by` rows, or down when it's
@@ -242,13 +306,15 @@ impl Scroll {
     /// The move that lets `next` keep the most of `last`'s rows, when the painter marked the same
     /// rows of both as one list from different rows, and more of them match moved than in place.
     /// Rows at either end that don't match moved, such as a table's sticky header, stay out.
-    fn between(last: &Grid, next: &Grid) -> Option<Scroll> {
+    ///
+    /// Sixel and iTerm2 images hold it back by what the terminal does with them (`carry`), and
+    /// anywhere when one is on both sides of the region's edge, which no terminal was tried with.
+    fn between(last: &Grid, next: &Grid, carry: Carry) -> Option<Scroll> {
         let ((top, bottom, from), (t, b, to)) = (last.scrolled?, next.scrolled?);
         if (top, bottom) != (t, b) || last.area != next.area {
             return None;
         }
-        // a sixel or iTerm2 image's pixels stay where they are in some terminals
-        if !last.covers.is_empty() || !next.covers.is_empty() {
+        if carry == Carry::No && !(last.covers.is_empty() && next.covers.is_empty()) {
             return None;
         }
         let by = i64::from(to) - i64::from(from);
@@ -266,6 +332,17 @@ impl Scroll {
             hi -= 1;
         }
         let rows = (i32::from(lo) + by.min(0)) as u16..(i32::from(hi) + by.max(0)) as u16;
+        // an image across the region's edge, or one foot would lose
+        let held = |c: &Cover| {
+            let (top, bottom) = (c.area.top(), c.area.bottom());
+            let meets = top < rows.end && bottom > rows.start;
+            let inside = top >= rows.start && bottom <= rows.end;
+            let pushed = i32::from(bottom) - by > i32::from(rows.end);
+            meets && (!inside || carry == Carry::Inside && pushed)
+        };
+        if last.covers.iter().any(held) {
+            return None;
+        }
         let kept = (lo..hi).filter(|&y| moved(y)).count();
         let in_place = rows.clone().filter(|&y| same_row(next, y, last, y)).count();
         (kept > in_place).then_some(Scroll { rows, by })
@@ -411,8 +488,9 @@ fn blanks(next: &Grid, last: &Grid, i: usize, end: usize, bg: u32) -> usize {
         .count()
 }
 
-/// The cells of `next` that differ from `last`, as ratatui's `BufferDiff` picks them, encoded.
-fn encode(last: &Grid, next: &Grid, out: &mut Vec<u8>) {
+/// The cells of `next` that differ from `last`, as ratatui's `BufferDiff` picks them, encoded, then
+/// the rows of its images that did.
+fn encode(last: &Grid, next: &Grid, carry: Carry, out: &mut Vec<u8>) {
     let mut pen = Pen::new(next.area);
     let len = next.cells.len().min(last.cells.len());
     let w = usize::from(next.area.width).max(1);
@@ -433,34 +511,8 @@ fn encode(last: &Grid, next: &Grid, out: &mut Vec<u8>) {
         let width = usize::from(cur.width());
         if cur.forced() {
             i += width.saturating_sub(1);
-            match next.covers.iter().rfind(|(first, _)| *first == at) {
-                // A sixel or iTerm2 image erases its whole area and draws over it, what was
-                // drawn over parts of it since included (a popup): when the image is written,
-                // so are they, after it, the same or not. And when any cell of its area changed,
-                // such as a popup over it closing, the image is written again.
-                Some(&(_, area)) => {
-                    let cells = |area: Rect| {
-                        (area.top()..area.bottom()).flat_map(move |y| {
-                            let row = usize::from(y) * w;
-                            row + usize::from(area.x)..row + usize::from(area.right())
-                        })
-                    };
-                    if !same(next, last, at) || cells(area).any(|k| !same(next, last, k)) {
-                        pen.cell(next, at, out);
-                        let mut k = at + 1;
-                        for k0 in cells(area).filter(|&k0| k0 > at) {
-                            if k0 < k {
-                                continue;
-                            }
-                            k = k0 + usize::from(next.cells[k0].width()).max(1);
-                            if !next.cells[k0].skip() {
-                                pen.cell(next, k0, out);
-                            }
-                        }
-                    }
-                }
-                None if !same(next, last, at) => pen.cell(next, at, out),
-                None => {}
+            if !same(next, last, at) {
+                pen.cell(next, at, out);
             }
             continue;
         }
@@ -522,8 +574,66 @@ fn encode(last: &Grid, next: &Grid, out: &mut Vec<u8>) {
             i = end;
         }
     }
+    covers(last, next, carry, &mut pen, out);
     if pen.styled() {
         out.extend_from_slice(b"\x1b[0m");
+    }
+}
+
+/// The rows of `next`'s sixel and iTerm2 images with a cell that differs from `last`: one that came
+/// in or changed, or that a popup was over. An image's sequence erases its cells and draws over
+/// them, so what covers part of such a row (a popup) goes over it again, the same or not. They come
+/// after the text, which may erase half a wide grapheme next to an image, and in the order they were
+/// painted, one drawn over another again with it.
+fn covers(last: &Grid, next: &Grid, carry: Carry, pen: &mut Pen, out: &mut Vec<u8>) {
+    let mut drawn: Vec<Rect> = Vec::new();
+    for cover in &next.covers {
+        let area = cover.area;
+        let id = cover.image.cover_id().bits();
+        let dirty = |y: u16| {
+            let row = Rect::new(area.x, y, area.width, 1);
+            let mut cells = cover.cells(next, y);
+            // a row nothing shows of, under a popup, needn't be drawn
+            (cells.clone()).any(|k| next.cells[k].len == COVERED && next.cells[k].fg == id)
+                && (cells.any(|k| !same(next, last, k))
+                    || drawn.iter().any(|d| !d.intersection(row).is_empty()))
+        };
+        let rows = area.top()..area.bottom();
+        let mut runs: Vec<Range<u16>> = Vec::new();
+        for y in rows.clone().filter(|&y| dirty(y)) {
+            match runs.last_mut() {
+                Some(run) if run.end == y => run.end = y + 1,
+                _ => runs.push(y..y + 1),
+            }
+        }
+        // a terminal that wasn't tried gets a sixel image whole, as one sequence
+        if carry == Carry::No && cover.image.joins() && !runs.is_empty() {
+            runs = vec![rows];
+        }
+        for strip in runs.into_iter().flat_map(|run| cover.strips(run)) {
+            let first = cover.cells(next, strip.start).start;
+            pen.goto_cup(pen.at(first), out);
+            pen.set((0, pen.fg, next.cells[first].bg), out);
+            cover.draw(strip.clone(), out);
+            // the sequence moves the cursor its own way
+            pen.cursor = None;
+            for y in strip.clone() {
+                let cells = cover.cells(next, y);
+                let mut k = cells.start;
+                while k < cells.end {
+                    if !next.cells[k].skip() {
+                        pen.cell(next, k, out);
+                    }
+                    k += usize::from(next.cells[k].width()).max(1);
+                }
+            }
+            drawn.push(Rect::new(
+                area.x,
+                strip.start,
+                area.width,
+                strip.len() as u16,
+            ));
+        }
     }
 }
 
@@ -893,6 +1003,7 @@ fn number(out: &mut Vec<u8>, n: u16) {
 mod tests {
     use super::*;
 
+    use crate::images::{self, Encoded};
     use crate::style::Style;
 
     /// A cell both bold and dim gets dim before bold however it's reached, so that a terminal
@@ -913,9 +1024,20 @@ mod tests {
         assert_eq!(run(b | d | i, b), "22;1;23;");
     }
 
+    /// What a cell of the replayed terminal holds of an image starts with it, then names the pixels.
+    const PIXELS: &str = "pixels ";
+
     /// What the encoder wrote, replayed over the terminal's cells, within the scroll margins
-    /// the terminal kept from the frame before.
-    fn replay(cells: &mut [(String, Style)], area: Rect, margins: &mut Range<usize>, bytes: &[u8]) {
+    /// the terminal kept from the frame before. Images' pixels are in the cells they're drawn
+    /// over, and do as `carry` says when their rows move: a terminal that doesn't move them
+    /// leaves them, and foot loses them all when some are pushed past the bottom margin.
+    fn replay(
+        cells: &mut [(String, Style)],
+        area: Rect,
+        margins: &mut Range<usize>,
+        carry: Carry,
+        bytes: &[u8],
+    ) {
         let (mut x, mut y, mut style) = (0usize, 0usize, Style::reset());
         let w = usize::from(area.width);
         // `n` rows from row `y` to the bottom margin move up, or down when negative, and the
@@ -923,6 +1045,16 @@ mod tests {
         let shift = |cells: &mut [(String, Style)], y: usize, end: usize, n: isize, bg| {
             let rows = &mut cells[y * w..end * w];
             let k = n.unsigned_abs().min(end - y) * w;
+            let pixels = |c: &(String, Style)| c.0.starts_with(PIXELS);
+            assert!(
+                carry != Carry::No || !rows.iter().any(pixels),
+                "rows moved under an image"
+            );
+            if carry == Carry::Inside && n < 0 && rows[rows.len() - k..].iter().any(pixels) {
+                for c in rows.iter_mut().filter(|c| pixels(c)) {
+                    *c = ("lost".to_owned(), Style::reset());
+                }
+            }
             if n > 0 {
                 rows.rotate_left(k);
             } else {
@@ -948,6 +1080,8 @@ mod tests {
                             c.parse::<usize>().unwrap() - 1,
                         );
                     }
+                    "A" => y -= params.parse::<usize>().unwrap(),
+                    "B" => y += params.parse::<usize>().unwrap_or(1),
                     "C" => x += params.parse::<usize>().unwrap(),
                     "G" => x = params.parse::<usize>().unwrap() - 1,
                     "K" | "X" => {
@@ -981,6 +1115,19 @@ mod tests {
                 rest = &seq[end + 1..];
                 continue;
             }
+            // an image, over the cells it was erased from; the cursor ends up anywhere
+            if rest.starts_with("\x1bP") || rest.starts_with("\x1b]") {
+                let end = rest.find("\x1b\\").unwrap() + 2;
+                let (cols, pixels) = images::tests::pixels(&rest[..end]);
+                for (i, p) in pixels.into_iter().enumerate() {
+                    let c = &mut cells[(y + i / cols) * w + x + i % cols];
+                    assert_eq!(c.0, " ", "drawn over cells not erased");
+                    *c = (format!("{PIXELS}{p}"), Style::reset());
+                }
+                (x, y) = (usize::MAX, usize::MAX);
+                rest = &rest[end..];
+                continue;
+            }
             if let Some(after) = rest.strip_prefix('\r') {
                 x = 0;
                 rest = after;
@@ -1007,6 +1154,31 @@ mod tests {
             x += width;
             rest = &rest[g.len()..];
         }
+    }
+
+    /// What the replayed terminal should hold in cell `i` of `grid`: its text, or an image's pixels.
+    fn shown(grid: &Grid, i: usize) -> (String, Style) {
+        let c = &grid.cells[i];
+        if c.len != COVERED {
+            return (grid.symbol_at(i).to_owned(), style_of(c));
+        }
+        let of = |cover: &&Cover| cover.image.cover_id() == c.fg();
+        let cover = grid.covers.iter().find(of).expect("the cell's image");
+        let [r0, r1, c0, c1] = c.sym;
+        let (row, col) = (u16::from_le_bytes([r0, r1]), u16::from_le_bytes([c0, c1]));
+        let mut seq = Vec::new();
+        cover.image.draw(row..row + 1, cover.area.width, &mut seq);
+        let seq = String::from_utf8(seq).unwrap();
+        // past the cells' erase
+        let from = seq
+            .find("\x1bP")
+            .or_else(|| seq.find("\x1b]"))
+            .expect("pixels");
+        let (_, pixels) = images::tests::pixels(&seq[from..]);
+        (
+            format!("{PIXELS}{}", pixels[usize::from(col)]),
+            Style::reset(),
+        )
     }
 
     fn style_of(c: &Cell) -> Style {
@@ -1115,17 +1287,13 @@ mod tests {
                 &mut self.cells,
                 screen.last.area,
                 &mut self.margins,
+                screen.carry,
                 &screen.out,
             );
             let full = 0..usize::from(screen.last.area.height);
             assert_eq!(self.margins, full, "a frame leaves the margins reset");
             let want: Vec<_> = (0..screen.last.cells.len())
-                .map(|i| {
-                    (
-                        screen.last.symbol_at(i).to_owned(),
-                        style_of(&screen.last.cells[i]),
-                    )
-                })
+                .map(|i| shown(&screen.last, i))
                 .collect();
             assert_eq!(seen(&self.cells), seen(&want));
         }
@@ -1418,6 +1586,8 @@ mod tests {
     /// A list that scrolls moves its rows in the terminal: only the rows that came in are drawn.
     #[test]
     fn a_scrolled_list_moves_its_rows() {
+        let image = images::tests::sixels((1, 1), 1);
+        let image = &image;
         let list = |top: u32, header: bool, images: bool| {
             move |g: &mut Grid| {
                 let rows = Rect::new(0, 0, 10, 5);
@@ -1433,7 +1603,7 @@ mod tests {
                     g.set_string(0, 5, format!("{top}%"), Style::new().reversed());
                 }
                 if images {
-                    g.covers.push((0, Rect::new(0, 0, 1, 1)));
+                    g.cover(Rect::new(8, 0, 1, 1), 0, image);
                 }
             }
         };
@@ -1458,7 +1628,8 @@ mod tests {
             three.starts_with("\x1b[1;5r\x1b[1H\x1b[3M\x1b[r"),
             "{three:?}"
         );
-        // a page down keeps no row, and sixel and iTerm2 images stay where they are
+        // a page down keeps no row, and sixel and iTerm2 images stay where they are in a terminal
+        // that wasn't tried
         for (top, images) in [(8, false), (9, true)] {
             let frame = draw(top, false, images);
             assert!(!frame.contains('r'), "{frame:?}");
@@ -1608,7 +1779,7 @@ mod tests {
         assert!(!out.contains(&b'H'), "{:?}", out.escape_ascii());
         let blank = (" ".to_owned(), style_of(&Cell::BLANK));
         let mut cells = vec![blank; area.area() as usize];
-        replay(&mut cells, area, &mut (0..3), &out);
+        replay(&mut cells, area, &mut (0..3), Carry::No, &out);
         let want: Vec<_> = (0..20)
             .map(|i| {
                 let last = &term.screen.last;
@@ -1645,23 +1816,171 @@ mod tests {
         assert!(out.contains(&cell), "{out:?}");
     }
 
-    /// An image's cells are kept as blanks, then its escape sequence goes over them, moved to
-    /// from the saved cursor below the lines.
+    /// An image's cells are kept as blanks, then its rows go over them, moved to from the saved
+    /// cursor below the lines, but for those below the rows kept.
     #[test]
     fn kept_images_are_drawn_over_their_cells() {
-        let mut screen = Screen::new(Vec::new(), Size::new(6, 3));
+        let mut screen = Screen::new(Vec::new(), Size::new(6, 4));
+        let image = images::tests::iterms((3, 3), 0);
         screen
-            .draw(|g| g.image(Rect::new(1, 1, 3, 1), "\x1bPq#0!3~\x1b\\"))
+            .draw(|g| g.cover(Rect::new(1, 1, 3, 3), 0, &image))
             .unwrap();
         screen.out.clear();
         screen.keep(3).unwrap();
         let out = String::from_utf8(screen.out).unwrap();
-        assert!(
-            out.ends_with("\x1b7\x1b8\x1b[2A\x1b[2G\x1bPq#0!3~\x1b\\\x1b8"),
-            "{out:?}"
+        let row = |r| format!("\x1b[3X\x1b]1337;3;0.{r}\x1b\\");
+        let rows = format!(
+            "\x1b7\x1b8\x1b[2A\x1b[2G{}\x1b8\x1b[1A\x1b[2G{}\x1b8",
+            row(0),
+            row(1)
         );
+        assert!(out.ends_with(&rows), "{out:?}");
         let lines: Vec<_> = out.split("\r\n").collect();
         assert_eq!(lines[1], "      ", "the image's cells as blanks");
+    }
+
+    /// An image on `carry`'s terminal, scrolled past a line at a time: the bytes of a frame past
+    /// the first, and whether its rows moved.
+    fn scrolled_past(image: &Encoded, carry: Carry, tops: &[u16]) -> Vec<(usize, bool)> {
+        let mut term = Term::new(Rect::new(0, 0, 8, 9));
+        term.screen.set_carry(carry);
+        let rows = image.size().height;
+        tops.iter()
+            .map(|&top| {
+                term.draw(|g| {
+                    // four lines, the image and more lines, over a status bar
+                    g.set_scroll(Rect::new(0, 0, 8, 8), top.into());
+                    for y in 0..8 {
+                        match (top + y).checked_sub(4).filter(|&r| r < rows) {
+                            Some(row) if row == 0 || y == 0 => {
+                                let most = (rows - row).min(8 - y);
+                                g.cover(Rect::new(1, y, 5, most), row, image);
+                            }
+                            Some(_) => {}
+                            None => g.set_string(0, y, format!("line {}", top + y), Style::new()),
+                        }
+                    }
+                    g.set_string(0, 8, format!("{top}%"), Style::new());
+                });
+                let moved = term.screen.out.windows(6).any(|w| w == b"\x1b[1;8r");
+                (term.screen.out.len(), moved)
+            })
+            .collect()
+    }
+
+    /// In a terminal that moves an image's pixels with its rows, a line scrolled past the image
+    /// draws the image's row that came in and no other (O-029); foot keeps its rows in place where
+    /// the move would push some of an image past the region's bottom.
+    #[test]
+    fn an_image_moves_with_its_rows() {
+        let tops: Vec<u16> = (0..10).chain((0..9).rev()).collect();
+        for image in [
+            images::tests::sixels((5, 6), 0),
+            images::tests::iterms((5, 6), 0),
+        ] {
+            let moves = |carry| {
+                let frames = scrolled_past(&image, carry, &tops);
+                (
+                    frames.iter().map(|f| f.0).sum::<usize>(),
+                    frames.iter().filter(|f| f.1).count(),
+                )
+            };
+            let (still, none) = moves(Carry::No);
+            let (bytes, all) = moves(Carry::Yes);
+            assert_eq!((none, all), (0, tops.len() - 1));
+            assert!(bytes < still / 2, "{bytes} of {still}");
+            // up from 9, the image ends in the region's rows until it's back at row 2
+            let (_, inside) = moves(Carry::Inside);
+            assert_eq!(inside, 9 + 7);
+        }
+    }
+
+    /// Images and lines scrolled at random, with popups over them that come, go and stay while the
+    /// rows under them move, and images changed for others: every frame shows, in a terminal that
+    /// moves images with their rows, in one that doesn't, and in foot.
+    #[test]
+    fn random_frames_of_images_replay_to_the_frames() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        use images::tests::{iterms, sixels};
+        // each one's first row in the document, and its column
+        let mut images = [
+            (3, 2, sixels((5, 4), 0)),
+            (9, 0, iterms((9, 6), 1)),
+            // one next to another
+            (16, 1, sixels((6, 12), 2)),
+            (17, 9, iterms((4, 3), 3)),
+            (33, 15, sixels((9, 9), 4)),
+        ];
+        let area = Rect::new(0, 0, 20, 14);
+        // a header, the list and a status bar
+        let list = Rect::new(0, 1, 20, 12);
+        let frames = if cfg!(miri) { 40 } else { 600 };
+        for carry in Carry::ALL {
+            let mut term = Term::new(area);
+            term.screen.set_carry(carry);
+            let (mut top, mut popup, mut moved) = (0u16, None, 0);
+            for frame in 0..frames {
+                top = match next(12) {
+                    0 => next(34) as u16,
+                    _ => (top + next(7) as u16).saturating_sub(3).min(34),
+                };
+                match next(6) {
+                    0 => {
+                        let (x, y) = (next(12) as u16, next(8) as u16 + 1);
+                        popup = Some(Rect::new(x, y, next(8) as u16 + 1, next(4) as u16 + 1));
+                    }
+                    1 | 2 => popup = None,
+                    _ => {}
+                }
+                if next(20) == 0 {
+                    images[0].2 = sixels((5, 4), frame as u8);
+                }
+                let bg = Style::new().bg(Color::rgb(40, 40, 40));
+                term.draw(|g| {
+                    if frame % 9 < 5 {
+                        g.fill(bg);
+                    }
+                    g.set_string(0, 0, "header", Style::new());
+                    g.set_scroll(list, top.into());
+                    for y in 0..list.height {
+                        let line = format!("{:>20}", format!("row {}", top + y));
+                        g.set_string(0, list.y + y, line, Style::new());
+                    }
+                    for (at, x, image) in &images {
+                        let y = *at - i32::from(top);
+                        images::render(image, g, list, *x, y);
+                    }
+                    if let Some(popup) = popup {
+                        for y in popup.top()..popup.bottom() {
+                            for x in popup.left()..popup.right() {
+                                g[(x, y)].reset();
+                            }
+                            let text = "p".repeat(popup.width.into());
+                            g.set_string(popup.x, y, text, Style::new().bold());
+                        }
+                    }
+                    g.set_string(0, 13, format!("{top}%"), Style::new());
+                });
+                // the margins, which a frame starts with
+                let kind = term.screen.out.iter().find(|b| b.is_ascii_alphabetic());
+                moved += usize::from(kind == Some(&b'r'));
+            }
+            let most = match carry {
+                Carry::No => 0..frames / 10,
+                Carry::Yes => frames / 3..frames,
+                Carry::Inside => frames / 5..frames,
+            };
+            assert!(
+                most.contains(&moved),
+                "{carry:?}: {moved} of {frames} moved"
+            );
+        }
     }
 
     /// A sixel or iTerm2 image erases its area and draws over it: what a popup drew over part of
@@ -1670,11 +1989,11 @@ mod tests {
     #[test]
     fn what_is_drawn_over_an_image_goes_after_it() {
         let mut screen = Screen::new(Vec::new(), Size::new(6, 3));
-        let draw = |screen: &mut Screen<Vec<u8>>, seq: &str, popup: bool| {
+        let draw = |screen: &mut Screen<Vec<u8>>, image: &Encoded, popup: bool| {
             screen.out.clear();
             screen
                 .draw(|g| {
-                    g.image(Rect::new(0, 1, 6, 2), seq);
+                    g.cover(Rect::new(0, 1, 6, 2), 0, image);
                     if popup {
                         // a popup clears its cells first, which an image's skipped cells need
                         g[(2, 1)].reset();
@@ -1685,22 +2004,34 @@ mod tests {
                 .unwrap();
             String::from_utf8(std::mem::take(&mut screen.out)).unwrap()
         };
-        let after = |out: &str, seq: &str| out.find(seq).is_some_and(|i| out[i..].contains("ab"));
-        let (a, b) = ("\x1bPq#0!6~\x1b\\", "\x1bPq#1!6~\x1b\\");
+        // the rows of cells in the frame's sixel images, one after another
+        let rows = |out: &str| -> Vec<usize> {
+            let images = out.split("\x1bP").skip(1);
+            let height = |i: &str| i.split([';', '#']).nth(5)?.parse::<usize>().ok();
+            images.map(|i| height(i).unwrap().div_ceil(7)).collect()
+        };
+        let after = |out: &str| out.rfind("\x1bP").is_some_and(|i| out[i..].contains("ab"));
+        let sixels = |seed| images::tests::sixels((6, 2), seed);
+        let (a, b) = (&sixels(0), &sixels(1));
         let first = draw(&mut screen, a, true);
-        assert!(after(&first, a), "{first:?}");
+        assert!(after(&first), "{first:?}");
         // the image written again, a scroll's other rows say, and the popup the same
-        assert!(after(&draw(&mut screen, b, true), b));
+        let other = draw(&mut screen, b, true);
+        assert!(after(&other) && rows(&other) == [2], "{other:?}");
         // nothing changed: nothing written
-        assert!(!draw(&mut screen, b, true).contains(b));
-        // the popup closed: the image again, over where it was
-        assert!(draw(&mut screen, b, false).contains(b));
+        assert_eq!(draw(&mut screen, b, true), "");
+        // the popup closed: the image again, over where it was, whole
+        assert_eq!(rows(&draw(&mut screen, b, false)), [2]);
+        // and only the row it was over in a terminal that was tried
+        screen.set_carry(Carry::Yes);
+        draw(&mut screen, b, true);
+        assert_eq!(rows(&draw(&mut screen, b, false)), [1]);
         // and kept on quit: the image, then the popup over it
         draw(&mut screen, a, true);
         screen.keep(3).unwrap();
         let out = String::from_utf8(screen.out).unwrap();
-        assert!(after(&out, a), "{out:?}");
-        assert_eq!(out.matches(a).count(), 1, "{out:?}");
+        assert!(after(&out), "{out:?}");
+        assert_eq!(rows(&out), [2], "{out:?}");
     }
 
     /// A kitty image's cells are text in its color, which names the image: they're kept in the

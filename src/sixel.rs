@@ -4,7 +4,8 @@
 //! The palette is made once per image ([`Palette::new`]) and each encoding maps pixels to it
 //! ([`Palette::encode`]), so a scroll that shows other rows of the image encodes those rows
 //! again without choosing colors again. [`Indexed`] maps the whole image once, which leaves a
-//! scroll only the bands to write: the TUI's images.
+//! scroll only bands to write, of the row it brings in where the terminal moves the others: the
+//! TUI's images.
 //!
 //! <https://vt100.net/docs/vt3xx-gp/chapter14.html>
 
@@ -18,6 +19,9 @@ use image::DynamicImage;
 pub const MAX_COLORS: usize = 255;
 
 const TRANSPARENT: u8 = 255;
+
+/// A cut is a small part of its image from one in this many of its rows down.
+const SMALL: usize = 8;
 
 /// Bits per channel of the histogram the palette is chosen from.
 const HIST_BITS: u32 = 5;
@@ -178,7 +182,8 @@ impl Palette {
 /// picks one of six ways to band the image; a scroll by whole cells steps through a few of them.
 /// Each band is written once, by [`Indexed::prepare`] (those from the image's top) or the first
 /// cut that shows it, and kept: a cut joins those it shows, writing anew only its last band cut
-/// short.
+/// short. A small part of the image, such as the row a scroll brings in, keeps none of its own: they
+/// are quick to write, and all of them, a row at a time, are the image's size again for each offset.
 pub struct Indexed {
     palette: Palette,
     width: u32,
@@ -235,7 +240,12 @@ impl Indexed {
             self.palette.write(&cut, w, out);
             return;
         }
-        self.palette.header(w, rows.len(), &self.used, out);
+        // a small part names its own colors alone: all of them would be most of a drawing's row
+        let small = rows.len() * SMALL <= self.height as usize;
+        match small {
+            true => self.palette.header(w, rows.len(), &used(indices), out),
+            false => self.palette.header(w, rows.len(), &self.used, out),
+        }
         let offset = rows.start % 6;
         // the bands that end inside the rows, the image's last however short; then the rest,
         // cut short at the rows' end
@@ -247,7 +257,7 @@ impl Indexed {
             (last, offset + last * 6..rows.end)
         };
         let mut sixels = None;
-        self.each_band(offset, first..last, &mut sixels, |band| {
+        self.each_band(offset, first..last, !small, &mut sixels, |band| {
             out.extend_from_slice(band);
         });
         if rest.is_empty() {
@@ -261,19 +271,20 @@ impl Indexed {
     }
 
     /// Write the bands of every cut that starts at the image's top, which is how an image is first
-    /// shown: whole, or cut at the bottom. A cut further down writes the bands it shows itself, the
-    /// first time.
+    /// shown: whole, or cut at the bottom. A cut further down writes the bands it shows itself: the
+    /// first time, or each time when it's a small part.
     pub fn prepare(&self) {
         let bands = (self.indices.len()).div_ceil((self.width as usize * 6).max(1));
-        self.each_band(0, 0..bands, &mut None, |_| ());
+        self.each_band(0, 0..bands, true, &mut None, |_| ());
     }
 
-    /// Pass bands `which` of those from row `offset` to `each`, in order, writing the ones no cut
-    /// has shown yet with `sixels`, made when the first is.
+    /// Pass bands `which` of those from row `offset` to `each`, in order, writing the ones not kept
+    /// yet with `sixels`, made when the first is, and keeping them if `keep` says so.
     fn each_band(
         &self,
         offset: usize,
         which: Range<usize>,
+        keep: bool,
         sixels: &mut Option<Sixels>,
         mut each: impl FnMut(&[u8]),
     ) {
@@ -284,18 +295,23 @@ impl Indexed {
         let size = self.width as usize * 6;
         let mut banded = self.banded.lock().unwrap_or_else(PoisonError::into_inner);
         let banded = &mut banded[offset];
-        if banded.is_empty() {
+        if banded.is_empty() && keep {
             *banded = vec![None; rows.len().div_ceil(size)].into();
         }
         let mut buf = Vec::new();
-        for (i, band) in which.clone().zip(&mut banded[which]) {
-            each(band.get_or_insert_with(|| {
-                let sixels = sixels.get_or_insert_with(|| self.sixels());
-                buf.clear();
-                sixels.band(&rows[i * size..rows.len().min((i + 1) * size)], &mut buf);
-                buf.push(b'-');
-                buf.as_slice().into()
-            }));
+        for i in which {
+            if let Some(Some(band)) = banded.get(i) {
+                each(band);
+                continue;
+            }
+            let sixels = sixels.get_or_insert_with(|| self.sixels());
+            buf.clear();
+            sixels.band(&rows[i * size..rows.len().min((i + 1) * size)], &mut buf);
+            buf.push(b'-');
+            each(&buf);
+            if keep {
+                banded[i] = Some(buf.as_slice().into());
+            }
         }
     }
 
@@ -680,13 +696,13 @@ impl Nearest {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use image::{Rgb, RgbImage, Rgba, RgbaImage};
 
     use super::*;
 
     /// A sixel image decoded: its size and each pixel's color, `None` where nothing was drawn.
-    fn decode(data: &[u8]) -> (usize, usize, Vec<Option<[u8; 3]>>) {
+    pub(crate) fn decode(data: &[u8]) -> (usize, usize, Vec<Option<[u8; 3]>>) {
         let body = data
             .strip_prefix(b"\x1bP9;1;0q")
             .and_then(|d| d.strip_suffix(b"\x1b\\"))
@@ -849,7 +865,8 @@ mod tests {
         indexed.prepare();
         assert_eq!(ready(&indexed), [5, 0, 0, 0, 0, 0]);
         // rows 8 to 20 are two bands from offset 2, and 14 to 29 one more and a cut one, not kept
-        for (rows, kept) in [(8..20, 2), (8..20, 2), (14..29, 3), (26..30, 4)] {
+        // a small part, rows 2 to 5, keeps none
+        for (rows, kept) in [(2..5, 0), (8..20, 2), (8..20, 2), (14..29, 3), (26..30, 4)] {
             indexed.encode(rows, 9, &mut Vec::new());
             assert_eq!(ready(&indexed), [5, 0, kept, 0, 0, 0]);
         }

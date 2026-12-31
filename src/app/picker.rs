@@ -2697,6 +2697,7 @@ mod tests {
             proto: crate::images::Proto::Halfblocks,
             cell: Size { w: 10, h: 20 },
             wire: Default::default(),
+            carry: Default::default(),
         };
         update(&mut state, graphics);
         update(&mut state, Msg::PickOpen);

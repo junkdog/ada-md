@@ -243,6 +243,8 @@ pub(crate) fn draw_frame(terminal: &mut Term, state: &State) -> io::Result<()> {
     if Cells::new(w, h) != terminal.size() {
         terminal.resize(Cells::new(w, h));
     }
+    // here, not when the answer comes: the editor's return makes a new screen
+    terminal.set_carry(state.graphics.map(|g| g.carry).unwrap_or_default());
     terminal.draw(|grid| ui::view(state, grid))
 }
 
@@ -435,7 +437,10 @@ fn event_loop(
                 rec.log(&msg).map_err(|e| format!("recording: {e}"))?;
             }
             shown |= state.may_show(&msg);
-            if let Msg::Graphics { proto, cell, wire } = msg {
+            if let Msg::Graphics {
+                proto, cell, wire, ..
+            } = msg
+            {
                 let cell = Cells::new(cell.w, cell.h);
                 effects.set_encoder(images::Encoder::new(proto, cell).wire(wire));
             }

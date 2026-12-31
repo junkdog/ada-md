@@ -1,7 +1,8 @@
 //! iTerm2's inline images, for iTerm2 and WezTerm (the clean-slate plan's CS-3): a PNG in an
-//! `OSC 1337 ; File=` sequence, drawn over the cells at the cursor. Unlike kitty's placeholders,
-//! the terminal keeps no image to move with the text, so each scroll that changes what's visible
-//! sends the rows on screen again: the TUI keeps a PNG a row ([`rows`]).
+//! `OSC 1337 ; File=` sequence, drawn over the cells at the cursor. Unlike with kitty's
+//! placeholders, there is no image to refer to again, so a row is sent whenever it comes in, and in
+//! a terminal not known to move the pixels with their rows (`grid::Carry`) each scroll sends all
+//! those on screen: the TUI keeps a PNG a row ([`rows`]).
 //!
 //! <https://iterm2.com/documentation-images.html>
 

@@ -7,11 +7,12 @@
 
 mod screen;
 
-pub use screen::Screen;
+pub use screen::{Carry, Screen};
 
 use std::ops::{Index, IndexMut, Range};
 
 use crate::geom::{self, Rect};
+use crate::images::Encoded;
 use crate::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -21,6 +22,9 @@ const LONG: u8 = u8::MAX;
 /// `Cell::len` for a kitty image's placeholder: `sym` holds its row and column in the image, two
 /// bytes each, and the encoder writes the diacritics that number them.
 const PLACED: u8 = LONG - 1;
+/// `Cell::len` for a sixel or iTerm2 image's cell: `sym` holds its row and column in the image, as a
+/// placeholder's does, and the foreground the image's id. It reads as a blank.
+const COVERED: u8 = LONG - 2;
 /// A placeholder's symbol, as it reads: kitty's placeholder character, without its diacritics.
 const PLACEHOLDER: &str = "\u{10EEEE}";
 /// `Cell::meta`: the low four bits are the width in columns.
@@ -141,6 +145,17 @@ impl Patch {
     }
 }
 
+/// A sixel or iTerm2 image on a grid: `area` shows it from its row `row` and first column on. Its
+/// rows are drawn by escape sequences that erase their cells first, and [`Screen`] asks the image
+/// for those of the rows it writes. A terminal may not move the pixels with the rows, as it does a
+/// kitty image's placeholders, which are text ([`Carry`]).
+#[derive(Clone, Debug)]
+struct Cover {
+    area: Rect,
+    row: u16,
+    image: Encoded,
+}
+
 /// The cells of `area`, row by row.
 #[derive(Clone, Debug)]
 pub struct Grid {
@@ -150,11 +165,8 @@ pub struct Grid {
     long: Vec<String>,
     /// The rows that show a scrolled list, and the list's row at the first of them.
     scrolled: Option<(u16, u16, u32)>,
-    /// The sixel and iTerm2 images: each one's first cell, where its escape sequence is, and the
-    /// area it covers. Written, the sequence erases the whole area and draws over it. A terminal
-    /// may not move its pixels with the rows, as it does a kitty image's placeholders, which are
-    /// text.
-    pub(crate) covers: Vec<(usize, Rect)>,
+    /// The sixel and iTerm2 images, in the order they were painted.
+    covers: Vec<Cover>,
     /// Per row, whether a cell of it may be other than a narrow symbol of up to four bytes: a
     /// wide or long one, or an image's. A row without one compares with another as plain bytes
     /// (TRM-04). Set by what paints such a cell and kept until the grid is blank again.
@@ -257,7 +269,7 @@ impl Grid {
             self.odd[y]
                 || self.cells[y * w..(y + 1) * w]
                     .iter()
-                    .all(|c| c.meta == 1 && c.len != LONG && c.len != PLACED),
+                    .all(|c| c.meta == 1 && c.len < COVERED),
             "row {y} has a cell that isn't plain"
         );
         !self.odd[y]
@@ -283,6 +295,8 @@ impl Grid {
             &self.long[u32::from_le_bytes(c.sym) as usize]
         } else if c.len == PLACED {
             PLACEHOLDER
+        } else if c.len == COVERED {
+            " "
         } else {
             std::str::from_utf8(&c.sym[..usize::from(c.len)]).unwrap_or(" ")
         }
@@ -295,6 +309,8 @@ impl Grid {
             self.long[u32::from_le_bytes(c.sym) as usize].as_bytes()
         } else if c.len == PLACED {
             PLACEHOLDER.as_bytes()
+        } else if c.len == COVERED {
+            b" "
         } else {
             &c.sym[..usize::from(c.len)]
         }
@@ -488,26 +504,40 @@ impl Grid {
         self.odd_at(i);
     }
 
-    /// Cover `area` with an image that `seq` draws from its first cell: a sixel or iTerm2 image,
-    /// whose escape sequence is written as is there, in the cell's style, and moves the cursor
-    /// its own way. The terminal leaves the rest of the area alone, as the image covers it.
-    pub fn image(&mut self, area: Rect, seq: &str) {
-        let area = self.area.intersection(area);
+    /// Cover `area` with the sixel or iTerm2 image `image`, from its row `row` and first column on.
+    /// Each cell names the image, its row and its column, on the cell's background, so that rows
+    /// compare after a scroll; the terminal leaves them alone, and [`Screen`] draws the image's rows
+    /// over them.
+    pub(crate) fn cover(&mut self, area: Rect, row: u16, image: &Encoded) {
+        debug_assert_eq!(area, self.area.intersection(area), "outside the grid");
         if area.is_empty() {
             return;
         }
-        for y in area.top()..area.bottom() {
-            let row = self.index(area.x, y);
-            for c in &mut self.cells[row..row + usize::from(area.width)] {
-                c.meta = c.meta & WIDTH | SKIP;
+        let id = image.cover_id().bits();
+        for (y, row) in (area.top()..area.bottom()).zip(row..) {
+            let i = self.index(area.x, y);
+            let [r0, r1] = row.to_le_bytes();
+            for (c, col) in self.cells[i..i + usize::from(area.width)]
+                .iter_mut()
+                .zip(0u16..)
+            {
+                let [c0, c1] = col.to_le_bytes();
+                *c = Cell {
+                    sym: [r0, r1, c0, c1],
+                    len: COVERED,
+                    meta: SKIP | 1,
+                    modifier: 0,
+                    fg: id,
+                    bg: c.bg,
+                };
             }
-            self.odd_at(row);
+            self.odd_at(i);
         }
-        let first = self.index(area.x, area.y);
-        self.cells[first].meta = 0;
-        self.put(first, seq, 1);
-        self.cells[first].meta = FORCED | 1;
-        self.covers.push((first, area));
+        self.covers.push(Cover {
+            area,
+            row,
+            image: image.clone(),
+        });
     }
 }
 

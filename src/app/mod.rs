@@ -35,6 +35,7 @@ use crate::doc::{
 };
 use crate::filetype::{FileType, Typing};
 use crate::git::{self, LineMarks};
+use crate::grid::Carry;
 use crate::highlight::{self, CodeSpans, Epoch, Grown, Highlights, Job, LineLexer, SyntaxTheme};
 use crate::images::{self, Encoded, Graphics, ImageCache, ImageKey, ImageMode, Probe, Proto, Wire};
 use crate::layout::{
@@ -105,12 +106,14 @@ pub enum Msg {
     Init {
         size: Size,
     },
-    /// The terminal can show images: its protocol, its font's cell size in pixels, and how kitty
-    /// images reach it. Sent after `Init` when images are on.
+    /// The terminal can show images: its protocol, its font's cell size in pixels, how kitty
+    /// images reach it, and what it does with the others in rows that move. Sent after `Init`
+    /// when images are on.
     Graphics {
         proto: Proto,
         cell: Size,
         wire: Wire,
+        carry: Carry,
     },
     Resize {
         size: Size,
@@ -2536,12 +2539,20 @@ fn update_msg(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.relayout();
             state.visible_jobs()
         }
-        Msg::Graphics { proto, cell, wire } => {
+        Msg::Graphics {
+            proto,
+            cell,
+            wire,
+            carry,
+        } => {
             let cell = crate::geom::Size::new(cell.w.max(1), cell.h.max(1));
-            let first = state
-                .graphics
-                .replace(Graphics { proto, cell, wire })
-                .is_none();
+            let graphics = Graphics {
+                proto,
+                cell,
+                wire,
+                carry,
+            };
+            let first = state.graphics.replace(graphics).is_none();
             state.relayout();
             let mut cmds = state.visible_jobs();
             if first {
@@ -4581,6 +4592,7 @@ mod tests {
             proto: Proto::Halfblocks,
             cell: Size { w: 10, h: 20 },
             wire: Wire::Stream,
+            carry: Carry::No,
         };
         update(&mut state, graphics);
         let diff = "diff --git a/cat.png b/cat.png\nindex 1..2 100644\nBinary files differ\n";
@@ -7372,6 +7384,7 @@ mod tests {
                     proto: Proto::Halfblocks,
                     cell: Size { w: 10, h: 20 },
                     wire: Wire::Stream,
+                    carry: Carry::No,
                 },
             );
         }
@@ -7593,6 +7606,7 @@ mod tests {
             proto: Proto::Halfblocks,
             cell: Size { w: 10, h: 20 },
             wire: Wire::Stream,
+            carry: Carry::No,
         };
         let cmds = update(&mut state, graphics.clone());
         assert_eq!(
@@ -7615,6 +7629,7 @@ mod tests {
             proto: Proto::Halfblocks,
             cell: Size { w: 10, h: 20 },
             wire: Wire::Stream,
+            carry: Carry::No,
         };
         update(&mut state, graphics);
         let doc = state.doc.as_ref().unwrap();
@@ -7785,6 +7800,7 @@ mod tests {
                 proto: Proto::Halfblocks,
                 cell: Size { w: 10, h: 20 },
                 wire: Wire::Stream,
+                carry: Carry::No,
             },
         );
         let cmds = load_at(&mut state, "pics/cat.png", "");

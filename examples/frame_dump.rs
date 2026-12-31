@@ -5,7 +5,9 @@
 //! `--proto LIST` (comma-separated: kitty, sixel, iterm2, halfblocks) runs each file again for
 //! each protocol, with cells of 10×20 px, and its images resolved, probed and decoded inline, as
 //! the TUI's workers would. Without it, images stay frames with their alt text, as before.
-//! Kitty's image ids, which differ from run to run, are renumbered (`id1`, `id2`, …).
+//! Kitty's image ids, which differ from run to run, are renumbered (`id1`, `id2`, …). `--carry`
+//! says what the terminal does with sixel and iTerm2 images in rows that move: `no` (the default),
+//! `yes` (xterm, WezTerm) or `inside` (foot).
 //!
 //! ```zsh
 //! cargo run --release --example frame_dump -- bench/b2/root/corpus/*.md > new.bin
@@ -20,7 +22,7 @@ use std::{env, fs};
 
 use ada::app::{Cmd, Computed, Config, Cursor, Dir, Effects, Msg, ScrollBy, Size, State, update};
 use ada::geom::Size as Cells;
-use ada::grid::Screen;
+use ada::grid::{Carry, Screen};
 use ada::images::{Encoder, Proto, Wire};
 use ada::theme::Theme;
 use ada::ui;
@@ -89,7 +91,7 @@ fn step(state: &mut State, mut effects: Option<&mut Effects>, msg: Msg) {
 fn main() {
     let theme = Theme::builtin();
     let mut stdout = io::stdout().lock();
-    let (mut paths, mut protos) = (Vec::new(), vec![None]);
+    let (mut paths, mut protos, mut carry) = (Vec::new(), vec![None], Carry::No);
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--proto" {
@@ -98,6 +100,9 @@ fn main() {
                 .split(',')
                 .map(|name| Some(Proto::parse(name).unwrap_or_else(|| panic!("--proto {name}?"))))
                 .collect();
+        } else if arg == "--carry" {
+            let name = args.next().unwrap_or_default();
+            carry = Carry::parse(&name).unwrap_or_else(|| panic!("--carry {name}?"));
         } else {
             paths.push(arg);
         }
@@ -112,6 +117,7 @@ fn main() {
         {
             let out = Shared::default();
             let mut screen = Screen::new(out.clone(), Cells::new(w, h));
+            screen.set_carry(carry);
             let mut state = State::new(theme.clone(), Config::default());
             let mut effects = proto.map(|proto| {
                 let mut effects = Effects::new(None);
@@ -146,6 +152,7 @@ fn main() {
                             h: CELL.height,
                         },
                         wire: Wire::Stream,
+                        carry,
                     },
                 );
             }

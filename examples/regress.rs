@@ -30,7 +30,8 @@ use std::{env, fs, hint, io};
 
 use ada::app::{Cmd, Computed, Config, Cursor, Dir, Msg, ScrollBy, Size, State, update};
 use ada::geom::{Rect, Size as Cells};
-use ada::grid::{Grid, Screen};
+use ada::grid::{Carry, Grid, Screen};
+use ada::images::{self, Encoded, Encoder, ImageKey, Proto};
 use ada::layout::{LayoutParams, LineNumbers};
 use ada::links::Resolved;
 use ada::sixel::{Dither, Indexed, MAX_COLORS};
@@ -680,6 +681,40 @@ fn images(b: &mut Bench) {
             }
         },
     );
+    // the sixel image again, its rows scrolled in from under the screen a line at a time in a terminal
+    // that moves its pixels with them: each frame writes the row that came in, once (O-029)
+    let path = env::temp_dir().join(format!("ada-regress-{}.png", std::process::id()));
+    source.save(&path).expect("a PNG");
+    let key = ImageKey {
+        path: path.clone(),
+        mtime: None,
+        size: Cells::new(64, 24),
+    };
+    let encoder = Encoder::new(Proto::Sixel, Cells::new(10, CELL as u16));
+    let new = || images::encode(&encoder, &key).expect("an image");
+    let sixel = |screen: &mut Screen<io::Sink>, image: &Encoded, top: u16| {
+        let list = Rect::new(0, 0, SIZE.w, SIZE.h - 1);
+        let paint = |g: &mut Grid| {
+            g.set_scroll(list, u32::from(top));
+            images::render(image, g, list, 0, i32::from(list.height) - i32::from(top));
+        };
+        screen.draw(paint).expect("a frame");
+    };
+    screen.set_carry(Carry::Yes);
+    b.cell(
+        "sixel image, 24 rows: scrolled in",
+        &mut (screen, new()),
+        |(screen, image)| {
+            *image = new();
+            sixel(screen, image, 0);
+        },
+        |(screen, image)| {
+            for top in 1..=24 {
+                sixel(screen, image, top);
+            }
+        },
+    );
+    fs::remove_file(&path).expect("the PNG");
 }
 
 /// The highlighting a load of `text` as `path` asks for.

@@ -1,8 +1,9 @@
 //! What a scroll past an image costs the UI thread (CS-3 of the clean-slate plan): each image
 //! encoded by the worker for `--proto P` (sixel or iterm2) at the size a block image takes in
 //! `--cells` (100×50 by default) of 10×20 pixels, then painted a row higher each frame until its
-//! last row leaves the top, as a scroll by line paints it. Headless: the frames go to a buffer,
-//! not a terminal. Prints the worker's time, and each frame's time (paint, diff and encode, on
+//! last row leaves the top, as a scroll by line paints it; or with `--carry yes` or `inside`, for a
+//! terminal that moves images with their rows, from right under the screen until its last row is in.
+//! Headless: the frames go to a buffer, not a terminal. Prints the worker's time, and each frame's time (paint, diff and encode, on
 //! this thread) and bytes, as medians over the frames and their worst.
 //!
 //! ```zsh
@@ -16,7 +17,7 @@ use std::time::Instant;
 
 use ada::app::{Computed, Msg};
 use ada::geom::{Rect, Size};
-use ada::grid::{Grid, Screen};
+use ada::grid::{Carry, Grid, Screen};
 use ada::images::{self, Encoder, Proto};
 
 mod common;
@@ -26,11 +27,18 @@ use common::Shared;
 fn main() {
     let mut paths = Vec::new();
     let (mut cells, mut runs, mut proto) = (Size::new(100, 50), 7, Proto::Sixel);
+    let mut carry = Carry::No;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--cells" => cells = common::cells_arg(args.next()),
             "--runs" => runs = args.next().and_then(|n| n.parse().ok()).expect("--runs N"),
+            "--carry" => {
+                carry = args
+                    .next()
+                    .and_then(|n| Carry::parse(&n))
+                    .expect("--carry no|yes|inside");
+            }
             "--proto" => {
                 proto = match args.next().as_deref() {
                     Some("sixel") => Proto::Sixel,
@@ -71,9 +79,14 @@ fn main() {
             let area = Rect::new(0, 0, cells.width, cells.height);
             let out = Shared::default();
             let mut screen = Screen::new(out.clone(), cells);
+            screen.set_carry(carry);
+            let from = if carry == Carry::No { 0 } else { cells.height };
             let paint = |screen: &mut Screen<Shared>, y: i32| {
                 screen
-                    .draw(|grid: &mut Grid| images::render(&image, grid, area, 0, y))
+                    .draw(|grid: &mut Grid| {
+                        grid.set_scroll(area, y.unsigned_abs());
+                        images::render(&image, grid, area, 0, i32::from(from) + y);
+                    })
                     .unwrap();
             };
             paint(&mut screen, 0);

@@ -123,11 +123,12 @@ fn main() {
         let g = images::decide(plan, &found, env, Size::new(w, h), images::winsize_cell());
         writeln!(
             report,
-            "ada {plan:?}: {} at {}x{}, kitty images {}",
+            "ada {plan:?}: {} at {}x{}, kitty images {}, others move with their rows: {}",
             g.proto.name(),
             g.cell.width,
             g.cell.height,
-            g.wire.name()
+            g.wire.name(),
+            g.carry.name()
         )
         .unwrap();
     }

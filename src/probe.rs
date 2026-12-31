@@ -1,7 +1,7 @@
 //! The terminal probe's replies, read from the tty's raw bytes (the clean-slate plan's CS-2): what
 //! the terminal says to kitty's graphics queries (one with its pixel in shared memory, where ada
-//! asks it, [`kitty::shm_query`]), the primary device attributes (`CSI c`) and the pixel sizes
-//! (`CSI 16t`, `CSI 14t`), until it answers the `CSI 5n` sent last.
+//! asks it, [`kitty::shm_query`]), the primary device attributes (`CSI c`), the pixel sizes
+//! (`CSI 16t`, `CSI 14t`) and its name (`CSI > q`), until it answers the `CSI 5n` sent last.
 //!
 //! The probe reads the tty itself, not through crossterm: crossterm's parser turns a reply it
 //! doesn't know into keys (kitty's `ESC _ G…` becomes Alt+`_`, then `G`, …). Keys typed while the
@@ -21,10 +21,11 @@ use crate::kitty;
 pub const WAIT: Duration = Duration::from_secs(2);
 
 /// The queries, in order: kitty's graphics query (a 1×1 RGB image, id 31, `a=q`: checked, not
-/// stored), the primary device attributes, the cell's size in pixels, the text area's, and the
-/// device status, which every terminal answers, last. [`crate::images::query`] puts kitty's shared
-/// memory query before them.
-pub const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c\x1b[16t\x1b[14t\x1b[5n";
+/// stored), the primary device attributes, the cell's size in pixels, the text area's, the
+/// terminal's name and version (`XTVERSION`), and the device status, which every terminal answers,
+/// last. [`crate::images::query`] puts kitty's shared memory query before them.
+pub const QUERY: &[u8] =
+    b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c\x1b[16t\x1b[14t\x1b[>q\x1b[5n";
 
 /// The kitty query's image id.
 const KITTY_ID: &str = "31";
@@ -47,6 +48,8 @@ pub struct Found {
     pub cell: Option<(u16, u16)>,
     /// The text area's size in pixels, width and height (`CSI 4 ; h ; w t`).
     pub text_area: Option<(u16, u16)>,
+    /// The terminal's name and version, as it writes them (`DCS > | XTerm(415) ST`).
+    pub version: Option<String>,
 }
 
 impl Found {
@@ -127,8 +130,11 @@ impl Replies {
             // APC (kitty's reply), DCS, OSC, SOS, PM: strings that end at ST, or BEL for OSC
             b'_' | b'P' | b']' | b'X' | b'^' => {
                 let end = string_end(&b[2..])?;
-                if b[1] == b'_' {
-                    self.apc(&b[2..2 + end.0]);
+                let body = &b[2..2 + end.0];
+                match b[1] {
+                    b'_' => self.apc(body),
+                    b'P' => self.dcs(body),
+                    _ => {}
                 }
                 Some((2 + end.0 + end.1, Some(Item::Sequence)))
             }
@@ -201,6 +207,13 @@ impl Replies {
                 Some(kitty::SHM_QUERY_ID) => self.found.kitty_shm = ok,
                 _ => {}
             }
+        }
+    }
+
+    /// A device control string: the terminal's name is what follows `>|`.
+    fn dcs(&mut self, body: &[u8]) {
+        if let Some(name) = body.strip_prefix(b">|") {
+            self.found.version = Some(String::from_utf8_lossy(name).into_owned());
         }
     }
 }
@@ -468,9 +481,23 @@ mod tests {
                 attributes: Some(vec![62, 22]),
                 cell: Some((10, 20)),
                 text_area: Some((1000, 800)),
+                version: None,
             }
         );
         assert!(!found.sixel());
+    }
+
+    /// `XTVERSION`'s answer names the terminal, ended by ST or BEL; another device control string
+    /// doesn't.
+    #[test]
+    fn the_terminals_name() {
+        let (found, done, keys) = read(&[b"\x1bP>|XTerm(415)\x1b\\\x1b[0n"]);
+        assert!(done && keys.is_empty());
+        assert_eq!(found.version.as_deref(), Some("XTerm(415)"));
+        let (found, ..) = read(&[b"\x1bP>|WezTerm 20260716\x07\x1b[0n"]);
+        assert_eq!(found.version.as_deref(), Some("WezTerm 20260716"));
+        let (found, ..) = read(&[b"\x1bP1$r0m\x1b\\\x1b[0n"]);
+        assert_eq!(found.version, None);
     }
 
     /// The shared memory query's answer, apart from the plain query's.
@@ -503,7 +530,8 @@ mod tests {
 
     #[test]
     fn replies_split_anywhere() {
-        let all: &[u8] = b"\x1b_Gi=31;OK\x1b\\\x1b[?62;4c\x1b[6;16;8t\x1b[0n";
+        let all: &[u8] =
+            b"\x1b_Gi=31;OK\x1b\\\x1b[?62;4c\x1b[6;16;8t\x1bP>|foot(1.29.0)\x1b\\\x1b[0n";
         let (whole, ..) = read(&[all]);
         for cut in 1..all.len() {
             let (found, done, keys) = read(&[&all[..cut], &all[cut..]]);

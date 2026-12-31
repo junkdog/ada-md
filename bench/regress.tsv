@@ -21,7 +21,7 @@ diff, 1.5 MB: open	116996583	4333239
 diff, 1.5 MB: the end, first	39003297	23556
 hub, 15,000 links: Tab	426043	30000
 hub, 15,000 links: a line, one focused	138311	312
-kitty image, 24 rows: scrolled past	10945139	0
+kitty image, 24 rows: scrolled past	10486677	0
 log, 2 MB: a line down	410213	312
 log, 2 MB: a page down	946950	312
 log, 2 MB: o	422029	318
@@ -52,8 +52,9 @@ print: a note, 12 KB	1191674	-
 print: code, 300 KB	52433831	-
 print: colored text, 300 KB	38610615	-
 print: colored text, 300 KB, streamed	37729080	-
-sixel image, 640×480: scrolled past	32415798	620099
-sixel image, 640×480: shown	16244730	402429
+sixel image, 24 rows: scrolled in	24622007	0
+sixel image, 640×480: scrolled past	32859685	620099
+sixel image, 640×480: shown	16246065	402429
 view of 4,000 records: Tab	1643213	144004
 view of 4,000 records: a line, one focused	401382	312
 view of 4,000 records: a move in o	19142933	2097470
