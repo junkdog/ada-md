@@ -1412,6 +1412,10 @@ fn elixir() {
         "    x = [?a, ?\\n, 0x1F, 1.5e-3, ^pin, 'chars', \"s \\t #{a <> b}\"]\n",
         "    f = fn y when y > 0 -> y; _ -> nil end\n",
         "    <<len::size(8), rest::binary-size(len), \"ab\", 1::utf8>> = x\n",
+        // X-231: a character, a sigil and comments in a binary
+        "    <<?\", b::8, # it's\n",
+        "      ~s|\"|, c::binary # don't\n",
+        "    >> = x\n",
         "    ~w(a b c)a ++ ~S(p \\) q) ++ ~HTML\"<p>\"\n",
         "    r = ~r/^(?<y>\\d{4})-[a-z\\/]+$/iu\n",
         "    Regex.compile!(\"^\\\\d+$\")\n",
@@ -1424,6 +1428,8 @@ fn elixir() {
         "    <div class={@class} phx-click=\"go\">\n",
         "      <.link navigate={~p\"/a\"}>{@name}</.link>\n",
         "      <%= if @x do %><b>&amp;</b><% end %>\n",
+        // X-231: a comment ends with its island
+        "      {# it's here}<% # don't %><i>x</i>\n",
         "    </div>\n",
         "    \"\"\"\n",
         "  end\n",

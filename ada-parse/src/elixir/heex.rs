@@ -66,8 +66,9 @@ impl Heex {
     }
 }
 
-/// Where the island whose `{` is at `q - 1` ends on the line (past its `}`: braces balanced,
-/// Elixir's strings and characters inside skipped), or `end`.
+/// Where the island whose `{` is at `q - 1` ends on the line (past its `}`), or `end`: braces
+/// balanced, but for `\{` and `\}`, whatever strings and comments they stand in, as LiveView's
+/// tokenizer finds it. Quotes paired here went wrong in `{"#{if a, do: "#fff"}"}` (X-231).
 fn island_end(b: &[u8], mut q: usize, end: usize) -> usize {
     let mut depth = 1u32;
     while q < end {
@@ -79,13 +80,7 @@ fn island_end(b: &[u8], mut q: usize, end: usize) -> usize {
                     return q + 1;
                 }
             }
-            b'?' => q += 1,
-            c @ (b'"' | b'\'') => {
-                q += 1;
-                while q < end && b[q] != c {
-                    q += if b[q] == b'\\' { 2 } else { 1 };
-                }
-            }
+            b'\\' if matches!(b.get(q + 1), Some(b'{' | b'}')) => q += 1,
             _ => {}
         }
         q += 1;
@@ -270,7 +265,20 @@ impl<K: Sink> Scan<'_, '_, K> {
     /// template goes on).
     #[cold]
     #[inline(never)]
-    pub(super) fn heex_text(&mut self, p: usize, sk: u8) -> usize {
+    pub(super) fn heex_text(&mut self, mut p: usize, sk: u8) -> usize {
+        // a loop: a line of 60,000 comments was as many calls deep, past the stack (X-231)
+        loop {
+            let (e, more) = self.heex_piece(p, sk);
+            if !more {
+                return e;
+            }
+            p = e;
+        }
+    }
+
+    /// [`Scan::heex_text`] to the next island or comment; whether the template's text goes on
+    /// from there, past a comment.
+    fn heex_piece(&mut self, p: usize, sk: u8) -> (usize, bool) {
         let b = self.b;
         let n = b.len();
         let heredoc = sk & HEREDOC != 0;
@@ -292,11 +300,11 @@ impl<K: Sink> Scan<'_, '_, K> {
             let Some(e) = find_end(b, p, end, mark) else {
                 self.put(p, end, COMMENT);
                 if end < n {
-                    return self.str_close(end, sk);
+                    return (self.str_close(end, sk), false);
                 }
                 self.mode = M_STRING;
                 self.suspend(sk);
-                return n;
+                return (n, false);
             };
             self.put(p, e, COMMENT);
             self.heex().r = R_TEXT;
@@ -317,22 +325,22 @@ impl<K: Sink> Scan<'_, '_, K> {
             return self.island_open(q, sk);
         }
         if end < n {
-            return self.str_close(end, sk);
+            return (self.str_close(end, sk), false);
         }
         self.mode = M_STRING;
         self.suspend(sk);
-        n
+        (n, false)
     }
 
     /// An island at `q` (`{`, `<%=`, `<%`, `<%#`): its opener, and code to its end; an EEx
-    /// comment to its `%>` here.
-    fn island_open(&mut self, q: usize, sk: u8) -> usize {
+    /// comment to its `%>` here, the template's text after it (`true`).
+    fn island_open(&mut self, q: usize, sk: u8) -> (usize, bool) {
         let b = self.b;
         if b[q] == b'{' {
             self.put(q, q + 1, EMBED_BEGIN);
             self.suspend(sk);
             self.push(F_ISLAND);
-            return q + 1;
+            return (q + 1, false);
         }
         // `<%`: an EEx or a HEEx comment to its end, across lines
         let dash = b[q..].starts_with(b"<%!--");
@@ -347,10 +355,10 @@ impl<K: Sink> Scan<'_, '_, K> {
                 self.heex().r = if dash { R_EEXC_DASH } else { R_EEXC };
                 self.mode = M_STRING;
                 self.suspend(sk);
-                return b.len();
+                return (b.len(), false);
             };
             self.put(q, e, COMMENT);
-            return self.heex_text(e, sk);
+            return (e, true);
         }
         let e = if b.get(q + 2) == Some(&b'=') {
             q + 3
@@ -360,7 +368,7 @@ impl<K: Sink> Scan<'_, '_, K> {
         self.put(q, e, EMBED_BEGIN);
         self.suspend(sk);
         self.push(F_EEX);
-        e
+        (e, false)
     }
 
     /// The `}` at `p` closing an island: the template goes on.
@@ -368,6 +376,7 @@ impl<K: Sink> Scan<'_, '_, K> {
     #[inline(never)]
     pub(super) fn island_close(&mut self, p: usize, len: usize) -> usize {
         self.pop();
+        self.carried &= !BRACES_MASK;
         self.put(p, p + len, EMBED_END);
         let sk = self.resume();
         if sk & KIND != K_HEEX {
@@ -375,6 +384,51 @@ impl<K: Sink> Scan<'_, '_, K> {
             return p + len;
         }
         self.heex_text(p + len, sk)
+    }
+
+    /// Where the comment at `p` ends on a line with a template: at the `}` or `%>` that ends the
+    /// island it stands in, else at the line's end. LiveView finds an island's `}` by counting
+    /// braces before Elixir reads the code, a comment's too (`{# render inside }`), over lines
+    /// ([`BRACES_MASK`]); EEx ends a tag at the first `%>`. An island whose template is lost past
+    /// the strings kept ends no comment: [`Scan::heex`] is no sign of one, as a block keeps it
+    /// where a line's state doesn't.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn island_comment(&mut self, p: usize) -> usize {
+        let b = self.b;
+        let n = b.len();
+        if !self.in_template() {
+            return n;
+        }
+        let levels = self.depth.min(LEVELS);
+        let mut nested = false;
+        for i in 0..levels {
+            match self.frame(i) {
+                // as far down as `percent_close` looks
+                F_EEX if i < 6 => return find_end(b, p, n, b"%>").map_or(n, |e| e - 2),
+                // code's own braces are open: a `}` in the comment isn't the island's
+                F_ISLAND if nested => return n,
+                F_ISLAND => {
+                    let mut open = (self.carried & BRACES_MASK) >> ARG_BRACES;
+                    let mut q = p;
+                    while q < n {
+                        match b[q] {
+                            b'\\' if matches!(b.get(q + 1), Some(b'{' | b'}')) => q += 1,
+                            b'{' => open = open.saturating_add(1),
+                            b'}' if open == 0 => return q,
+                            b'}' => open -= 1,
+                            _ => {}
+                        }
+                        q += 1;
+                    }
+                    self.carried = self.carried & !BRACES_MASK | open.min(15) << ARG_BRACES;
+                    return n;
+                }
+                F_TUPLE | F_INTERP => nested = true,
+                _ => {}
+            }
+        }
+        n
     }
 
     /// `%` at `p`: an EEx tag's `%>` closing its island, the frames left open in it dropped; a

@@ -713,6 +713,10 @@ const M_STRING: u8 = 1;
 /// [`State::arg`]'s bit for a function's head whose line ended where it goes on (a `,`, an
 /// operator, `when`).
 const ARG_CONT: u16 = 1 << 2;
+/// [`State::arg`]'s four bits for the `{`s open in the comments of a template's island
+/// ([`Scan::island_comment`]).
+const ARG_BRACES: u32 = 3;
+const BRACES_MASK: u16 = 15 << ARG_BRACES;
 
 /// No `fn` waiting for its `->` on the line ([`Scan::fn_depth`]).
 const NO_FN: u16 = u16::MAX;
@@ -814,7 +818,7 @@ struct Scan<'b, 'c, K: Sink> {
     strs: u64,
     /// A SQL string's context, or a regex string's state, across a `#{…}` or a line's end.
     ctx: u8,
-    /// [`State::arg`]'s carried bits ([`ARG_CONT`]).
+    /// [`State::arg`]'s carried bits ([`ARG_CONT`], [`BRACES_MASK`]).
     carried: u16,
     // The line's own, reset at its start:
     /// Where the line's first non-blank is, if it starts in code; `usize::MAX` if not.
@@ -878,7 +882,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.strs = u64::from_le_bytes(s);
         self.ctx = state.withs[8];
         self.mode = (state.arg & 3) as u8;
-        self.carried = state.arg & ARG_CONT;
+        self.carried = state.arg & (ARG_CONT | BRACES_MASK);
         if state.withs[9] != 0 {
             // a template's HTML below an island
             self.load_below(state);
@@ -906,10 +910,15 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             return self.state_heex(sk);
         }
         let mut s = self.state_code();
-        if (0..8).any(|i| (self.strs >> (8 * i)) as u8 & KIND == K_HEEX) {
+        if self.in_template() {
             self.html_below(&mut s);
         }
         s
+    }
+
+    /// Whether a template is among the strings kept ([`Scan::strs`]).
+    fn in_template(&self) -> bool {
+        (0..8).any(|i| (self.strs >> (8 * i)) as u8 & KIND == K_HEEX)
     }
 
     #[inline(always)]
@@ -1579,35 +1588,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     /// `?`.
     #[inline(always)]
     fn quest(&mut self, p: usize) -> usize {
-        let b = self.b;
-        let n = b.len();
-        if word_before(b, p) {
+        let Some(e) = character_end(self.b, p) else {
             return p + 1;
-        }
-        let Some(&c) = b.get(p + 1) else {
-            return p + 1;
-        };
-        let e = match c {
-            b'\\' => match b.get(p + 2) {
-                None => p + 2,
-                Some(b'x') => {
-                    let mut e = p + 3;
-                    while e < n && e < p + 5 && b[e].is_ascii_hexdigit() {
-                        e += 1;
-                    }
-                    if e == p + 3
-                        || (e < n && b[e].is_ascii_hexdigit())
-                        || (e < n && WORD[usize::from(b[e])])
-                    {
-                        return p + 1;
-                    }
-                    e
-                }
-                Some(b'M' | b'C') => return p + 1,
-                Some(&d) => (p + 2 + char_len(d)).min(n),
-            },
-            b' ' | b'\t' | b'\r' | 0x0b | 0x0c => return p + 1,
-            _ => (p + 1 + char_len(c)).min(n),
         };
         self.put(p, e, NUMBER);
         e
@@ -1816,8 +1798,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// A binary's segments from `p` (bat's `binary` context, its type's after `::`): numbers,
-    /// strings, `,` and `::` colored, the rest plain, to its `>>` or the line's end; a string
-    /// whose `#{` opens hands the line to the code loop.
+    /// strings, `,` and `::` colored, and ada's characters (`?"`), sigils and comments, whose
+    /// quotes opened strings (X-231); the rest plain, to its `>>` or the line's end. A string
+    /// whose `#{` opens, and a comment that its template's island ends, hand the line to the code
+    /// loop.
     #[inline(never)]
     fn binary(&mut self, mut p: usize) -> usize {
         let b = self.b;
@@ -1849,6 +1833,20 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                         return p;
                     }
                 }
+                b'~' if b.get(p + 1).is_some_and(u8::is_ascii_alphabetic) => {
+                    p = self.sigil(p);
+                    if self.mode != M_CODE || !matches!(self.top(), F_BINARY | F_BINTYPE) {
+                        return p;
+                    }
+                }
+                b'?' => {
+                    let e = character_end(b, p);
+                    if let Some(e) = e {
+                        self.put(p, e, BIN_NUM);
+                    }
+                    p = e.unwrap_or(p + 1);
+                }
+                b'#' => return self.hash(p),
                 b'0'..=b'9' if !word_before(b, p) => {
                     let e = number_end(b, p);
                     if e < n && WORD[usize::from(b[e])] {
@@ -1866,8 +1864,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// A segment's type from `p` (bat's after `::`: every byte its, a name with a number or a
-    /// name in parentheses, `size(8)`, `size(len)`, a number), to its `,` or the binary's `>>`
-    /// (popped there), or the line's end.
+    /// name in parentheses, `size(8)`, `size(len)`, a number, a character), to its `,`, a
+    /// comment or the binary's `>>` (popped there), or the line's end.
     #[inline(never)]
     fn bintype(&mut self, mut p: usize) -> usize {
         let b = self.b;
@@ -1876,8 +1874,14 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         while p < n {
             let c = b[p];
             match c {
-                b',' => break,
+                b'#' if p == self.lead => {
+                    // the blanks before it are the comment's
+                    self.pop();
+                    return p;
+                }
+                b',' | b'#' => break,
                 b'>' if b.get(p + 1) == Some(&b'>') && b.get(p + 2) != Some(&b'>') => break,
+                b'?' => p = character_end(b, p).unwrap_or(p + 1),
                 b'a'..=b'z' => {
                     let mut e = p + 1;
                     while e < n && (WORD[usize::from(b[e])] || b[e] == b'-') {
@@ -1933,6 +1937,39 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
         p
     }
+}
+
+/// Where the character whose `?` is at `p` ends (`?a`, `?"`, `?\n`, `?\x41`); `None` for a plain
+/// `?`.
+#[inline(always)]
+fn character_end(b: &[u8], p: usize) -> Option<usize> {
+    let n = b.len();
+    if word_before(b, p) {
+        return None;
+    }
+    let e = match *b.get(p + 1)? {
+        b'\\' => match b.get(p + 2) {
+            None => p + 2,
+            Some(b'x') => {
+                let mut e = p + 3;
+                while e < n && e < p + 5 && b[e].is_ascii_hexdigit() {
+                    e += 1;
+                }
+                if e == p + 3
+                    || (e < n && b[e].is_ascii_hexdigit())
+                    || (e < n && WORD[usize::from(b[e])])
+                {
+                    return None;
+                }
+                e
+            }
+            Some(b'M' | b'C') => return None,
+            Some(&d) => (p + 2 + char_len(d)).min(n),
+        },
+        b' ' | b'\t' | b'\r' | 0x0b | 0x0c => return None,
+        c => (p + 1 + char_len(c)).min(n),
+    };
+    Some(e)
 }
 
 /// Where a key's name that a `?`, `!` or `@` follows at `e` ends: bat's `[\w@]*[?!]?`.

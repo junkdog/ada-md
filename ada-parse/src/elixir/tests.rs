@@ -190,6 +190,72 @@ fn sql_and_regexes_in_strings() {
     assert_eq!(leaf(&t, 8, "SELECT 1"), "string.quoted.double.elixir");
 }
 
+/// A line after a form reads as it does alone, whatever quotes the form's characters and comments
+/// hold (X-231).
+#[test]
+fn what_follows_a_form_reads_as_alone() {
+    const AFTER: &str = "x = foo(\"a\", 12) # it is";
+    let alone = toks(AFTER);
+    for form in [
+        // a character in a binary
+        "<<?\", rest::binary>> = x",
+        "<<a, ?', ?\\\", ?>, ?#, ?,>> = x",
+        "<<acc::binary, ?\">>",
+        "<<x::size(?')>>",
+        "<<valid?(\"a\")::8>>",
+        // a comment in one, after a segment and after a type
+        "<<a::8, # the tag's length\n  b>>",
+        "<<\n  # it's >> \"\n  a::8 # don't\n>>",
+        // a sigil's quotes
+        "<<a::binary, ~s|it's|, ~S(\")>>",
+        "<<~s|#{\"a\"}\"|, 1>>",
+        // a comment that is a template's island, or ends one
+        "~H\"\"\"\n{# render inside }\n\"\"\"",
+        "~H\"\"\"\n<p a={@b # it's }>{# don't {a} \\} \"}</p>\n\"\"\"",
+        "~H\"\"\"\n{\n # it's\n @a # \"}\n\"\"\"",
+        "~H\"\"\"\n{[<<a, # it's }\n\"\"\"",
+        "~H\"{# it's}\"",
+        // commented-out code over lines, its braces counted
+        "~H\"\"\"\n<p {\n # %{\n #  a: \"\n # }\n @b}>\n\"\"\"",
+        // braces of the code's own
+        "~H\"\"\"\n{%{a: 1, # it's }\n b: 2}}\n\"\"\"",
+        // an EEx tag's, at its `%>`
+        "~H\"\"\"\n<% # it's a hack,\n# isn't it %>\n<%= @a # \" %>\n\"\"\"",
+        "~H\"<% # it's %>\"",
+    ] {
+        let got = toks(&format!("{form}\n{AFTER}"));
+        assert!(got.ends_with(&alone), "{form}: {got:#?}");
+    }
+    let t = toks("<<?\", b::8 # it's\n>>");
+    assert_eq!(leaf(&t, 0, "?\""), "constant.numeric.elixir");
+    assert_eq!(leaf(&t, 0, " it's"), "comment.line.number-sign.elixir");
+    // a comment's line where a type goes on: its blanks are written once
+    let t = toks("<<a::\n  # it's\n  8>>");
+    let line: String = t[1].iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(line, "  # it's");
+    // an island ends where its braces balance, whatever its strings nest and hold
+    for value in [
+        "{\"color: #{if @a, do: \"#16a34a\", else: \"#fff\"};\"}",
+        "{\"#{if @a, do: \"it's\"}\"}",
+        "{[\"\\{ '\", @a]}",
+        "{not @open?}",
+    ] {
+        let t = toks(&format!(
+            "~H\"\"\"\n<b x={value} id=\"c\">{{@d}}</b>\n\"\"\""
+        ));
+        let id = "entity.other.attribute-name.id.html";
+        assert_eq!(leaf(&t, 1, "id"), id, "{value}: {:#?}", t[1]);
+        let ends = t[1].iter().filter(|(s, _)| s == "b").count();
+        assert_eq!(ends, 2, "{value}: {:#?}", t[1]);
+    }
+    // the template goes on after an island that a comment ends in
+    let t = toks("~H\"\"\"\n{# it's}<p>{@a}</p>\n<% # don't %><i>x</i>\n\"\"\"");
+    assert_eq!(leaf(&t, 1, " it's"), "comment.line.number-sign.elixir");
+    assert_eq!(leaf(&t, 1, "p"), "entity.name.tag.block.any.html");
+    assert_eq!(leaf(&t, 2, " don't "), "comment.line.number-sign.elixir");
+    assert_eq!(leaf(&t, 2, "i"), "entity.name.tag.inline.any.html");
+}
+
 /// A text that drives every field the state keeps: frames past their levels, strings inside
 /// `#{…}` past eight, a heredoc, a binary's type, a head across lines, SQL and a regex across
 /// lines.
@@ -204,7 +270,7 @@ fn deep_text() -> String {
     s.push_str(
         "execute \"\"\"\n SELECT 1 /* c\n */ FROM t\n\"\"\"\n~r\"\"\"\n (a [b\n c]) # x\n\"\"\"x\n",
     );
-    s.push_str("~H\"\"\"\n<div\n  class={[\n \"a\",\n @b]} id=\"x\">\n<%= if @c do %>{@d}<% end %>\n<p style=\"color:\n red\">\n\"\"\"\n");
+    s.push_str("~H\"\"\"\n<div\n  class={[\n \"a\",\n @b]} id=\"x\">\n<%= if @c do %>{@d}<% end %>\n<p style=\"color:\n red\">\n{[ # {{\n # }\n # } it's }\n<<~s|\"|, # b\n c>>\n\"\"\"\n");
     s.push_str(&")}]".repeat(12));
     s
 }
@@ -286,7 +352,16 @@ fn heex_templates() {
 
 #[test]
 fn a_block_lexes_as_its_lines() {
-    let text = deep_text();
+    block_as_lines(&deep_text());
+    // a template lost past the eight strings kept, its island's frame still there: a line alone
+    // knows no template, so a block's comment doesn't end at the island's `}` either (X-231's
+    // smoke)
+    let (open, close) = ("\"#{".repeat(9), "}\"".repeat(9));
+    block_as_lines(&format!("~H\"{{{open}{close}\n# a }} b\nc # }}\n"));
+    block_as_lines(&format!("~H\"<%= {open}{close}\n# a %> b\nc # %>\n"));
+}
+
+fn block_as_lines(text: &str) {
     let lines: Vec<&str> = text.lines().collect();
     let mut st = State::default();
     let mut v = Vec::new();
@@ -348,6 +423,10 @@ fn arrows_and_templates_lex_in_linear_time() {
         ("~H\"", "<%= a %>", "\" -> x"),
         ("", "~H\"", ""),
         ("", "~H\"<a> {b}\" ", ""),
+        ("~H\"", "{#}", ""),
+        ("~H\"", "{# '{}'}<%#%><% #%>", ""),
+        ("~H\"{", "[<<a, #", ""),
+        ("<<", "?\", ~s|'|, a::8, ", ""),
     ] {
         let run = |n: usize| {
             let line = format!("{head}{}{tail}", unit.repeat(n));
@@ -357,6 +436,20 @@ fn arrows_and_templates_lex_in_linear_time() {
             }
         };
         crate::tests::assert_linear(unit, run(2_000), run(8_000));
+    }
+}
+
+/// Each comment in a template was read inside the call for the one before: 60,000 on a line
+/// overflowed the stack.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_line_of_template_comments_keeps_to_the_stack() {
+    for comment in ["<%# %>", "<%!-- --%>"] {
+        let line = format!("~H\"{}\" <> x", comment.repeat(100_000));
+        let (mut st, mut v) = (State::default(), Vec::new());
+        crate::lex(Lang::Elixir, &line, &mut st, &mut v);
+        assert_eq!(st, State::default());
+        assert_eq!(v.last().map(|s| s.kind), Some(OP_CONCAT));
     }
 }
 

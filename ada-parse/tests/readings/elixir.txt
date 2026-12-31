@@ -205,7 +205,29 @@
        "utf8" binary.elixir keyword.type.binary.elixir
        ">>" binary.elixir punctuation.definition.binary.end.elixir
        "=" keyword.operator.assignment.elixir
-  24 |     ~w(a b c)a ++ ~S(p \) q) ++ ~HTML"<p>"
+  24 |     <<?", b::8, # it's
+       "<<" binary.elixir punctuation.definition.binary.begin.elixir
+       "?\"" binary.elixir constant.numeric.elixir
+       "," binary.elixir punctuation.binary.elixir
+       "::" binary.elixir keyword.type.binary.elixir punctuation.binary.elixir
+       "8" binary.elixir keyword.type.binary.elixir constant.numeric.elixir
+       "," binary.elixir punctuation.binary.elixir
+       "#" comment.line.number-sign.elixir punctuation.definition.comment.elixir
+       " it's" comment.line.number-sign.elixir
+  25 |       ~s|"|, c::binary # don't
+       "~s" storage.type.string.elixir
+       "|" string.quoted.other.literal.lower.elixir punctuation.definition.string.begin.elixir
+       "\"" string.quoted.other.literal.lower.elixir
+       "|" string.quoted.other.literal.lower.elixir punctuation.definition.string.end.elixir
+       "," binary.elixir punctuation.binary.elixir
+       "::" binary.elixir keyword.type.binary.elixir punctuation.binary.elixir
+       "binary " binary.elixir keyword.type.binary.elixir
+       "#" comment.line.number-sign.elixir punctuation.definition.comment.elixir
+       " don't" comment.line.number-sign.elixir
+  26 |     >> = x
+       ">>" binary.elixir punctuation.definition.binary.end.elixir
+       "=" keyword.operator.assignment.elixir
+  27 |     ~w(a b c)a ++ ~S(p \) q) ++ ~HTML"<p>"
        "~w" storage.type.string.elixir
        "(" string.interpolated.elixir punctuation.definition.string.begin.elixir
        "a b c" string.interpolated.elixir
@@ -221,7 +243,7 @@
        "\"" string.quoted.other.literal.upper.elixir punctuation.definition.string.begin.elixir
        "<p>" string.quoted.other.literal.upper.elixir
        "\"" string.quoted.other.literal.upper.elixir punctuation.definition.string.end.elixir
-  25 |     r = ~r/^(?<y>\d{4})-[a-z\/]+$/iu
+  28 |     r = ~r/^(?<y>\d{4})-[a-z\/]+$/iu
        "=" keyword.operator.assignment.elixir
        "~r" storage.type.string.elixir
        "/" string.interpolated.elixir punctuation.definition.string.begin.elixir
@@ -247,7 +269,7 @@
        "$" string.interpolated.elixir keyword.control.anchor.regexp
        "/" string.interpolated.elixir punctuation.definition.string.end.elixir
        "iu" string.quoted.modifiers.elixir storage.type.string.elixir
-  26 |     Regex.compile!("^\\d+$")
+  29 |     Regex.compile!("^\\d+$")
        "Regex" entity.name.class.elixir
        "." punctuation.separator.method.elixir
        "(" punctuation.section.function.elixir
@@ -258,7 +280,7 @@
        "$" string.quoted.double.elixir keyword.control.anchor.regexp
        "\"" string.quoted.double.elixir punctuation.definition.string.end.elixir
        ")" punctuation.section.function.elixir
-  27 |     from(u in User, where: fragment("lower(?) = ?", u.email, ^a))
+  30 |     from(u in User, where: fragment("lower(?) = ?", u.email, ^a))
        "(" punctuation.section.function.elixir
        "in" keyword.operator.elixir
        "User" entity.name.class.elixir
@@ -281,7 +303,7 @@
        "^" variable.other.pin.elixir keyword.operator.pin.elixir
        "a" variable.other.pin.elixir
        "))" punctuation.section.function.elixir
-  28 |     Repo.query!("SELECT * FROM users WHERE id = $1", [b]) # done
+  31 |     Repo.query!("SELECT * FROM users WHERE id = $1", [b]) # done
        "Repo" entity.name.class.elixir
        "." punctuation.separator.method.elixir
        "(" punctuation.section.function.elixir
@@ -304,22 +326,22 @@
        ")" punctuation.section.function.elixir
        "#" comment.line.number-sign.elixir punctuation.definition.comment.elixir
        " done" comment.line.number-sign.elixir
-  29 |   end
+  32 |   end
        "end" keyword.control.elixir
-  30 |   ## Section
+  33 |   ## Section
        "  " comment.line.section.elixir
        "##" comment.line.section.elixir punctuation.definition.comment.elixir
        " Section" comment.line.section.elixir
-  31 |   def render(assigns) do
+  34 |   def render(assigns) do
        "def" keyword.control.module.elixir
        "render" entity.name.function.public.elixir
        "(" punctuation.definition.parameters.elixir
        ")" punctuation.section.function.elixir
        "do" keyword.control.module.elixir
-  32 |     ~H"""
+  35 |     ~H"""
        "~H" storage.type.string.elixir
        "\"\"\"" string.quoted.triple.double.elixir punctuation.definition.string.begin.elixir
-  33 |     <div class={@class} phx-click="go">
+  36 |     <div class={@class} phx-click="go">
        "<" punctuation.definition.tag.begin.html
        "div" entity.name.tag.block.any.html
        "class" entity.other.attribute-name.class.html
@@ -334,7 +356,7 @@
        "go" string.quoted.double.html
        "\"" string.quoted.double.html punctuation.definition.string.end.html
        ">" punctuation.definition.tag.end.html
-  34 |       <.link navigate={~p"/a"}>{@name}</.link>
+  37 |       <.link navigate={~p"/a"}>{@name}</.link>
        "<" punctuation.definition.tag.begin.html
        ".link" entity.name.tag.other.html
        "navigate" entity.other.attribute-name.html
@@ -353,7 +375,7 @@
        "</" punctuation.definition.tag.begin.html
        ".link" entity.name.tag.other.html
        ">" punctuation.definition.tag.end.html
-  35 |       <%= if @x do %><b>&amp;</b><% end %>
+  38 |       <%= if @x do %><b>&amp;</b><% end %>
        "<%=" punctuation.section.embedded.begin.elixir
        "if" keyword.control.elixir
        "@" variable.other.module.elixir keyword.operator.definition.constant.elixir
@@ -372,34 +394,49 @@
        "<%" punctuation.section.embedded.begin.elixir
        "end" keyword.control.elixir
        "%>" punctuation.section.embedded.end.elixir
-  36 |     </div>
+  39 |       {# it's here}<% # don't %><i>x</i>
+       "{" punctuation.section.embedded.begin.elixir
+       "#" comment.line.number-sign.elixir punctuation.definition.comment.elixir
+       " it's here" comment.line.number-sign.elixir
+       "}" punctuation.section.embedded.end.elixir
+       "<%" punctuation.section.embedded.begin.elixir
+       "#" comment.line.number-sign.elixir punctuation.definition.comment.elixir
+       " don't " comment.line.number-sign.elixir
+       "%>" punctuation.section.embedded.end.elixir
+       "<" punctuation.definition.tag.begin.html
+       "i" entity.name.tag.inline.any.html
+       ">" punctuation.definition.tag.end.html
+       "</" punctuation.definition.tag.begin.html
+       "i" entity.name.tag.inline.any.html
+       ">" punctuation.definition.tag.end.html
+  40 |     </div>
        "</" punctuation.definition.tag.begin.html
        "div" entity.name.tag.block.any.html
        ">" punctuation.definition.tag.end.html
-  37 |     """
+  41 |     """
        "    " string.quoted.triple.double.elixir
        "\"\"\"" string.quoted.triple.double.elixir punctuation.definition.string.end.elixir
-  38 |   end
+  42 |   end
        "end" keyword.control.elixir
-  39 | end
+  43 | end
        "end" keyword.control.elixir
-  40 | defprotocol Size do
+  44 | defprotocol Size do
        "defprotocol" keyword.control.protocol.elixir
        "Size" entity.name.protocol.elixir
        "do" keyword.control.protocol.elixir
-  41 |   def size(data)
+  45 |   def size(data)
        "def" keyword.control.module.elixir
        "size" entity.name.function.public.elixir
        "(" punctuation.definition.parameters.elixir
        ")" punctuation.section.function.elixir
-  42 | end
+  46 | end
        "end" keyword.control.elixir
-  43 | defimpl Size, for: BitString do
+  47 | defimpl Size, for: BitString do
        "defimpl" keyword.control.protocol.elixir
        "Size" entity.name.protocol.elixir
        "BitString" entity.name.protocol.elixir
        "do" keyword.control.protocol.elixir
-  44 |   def size(s), do: byte_size(s)
+  48 |   def size(s), do: byte_size(s)
        "def" keyword.control.module.elixir
        "size" entity.name.function.public.elixir
        "(" punctuation.definition.parameters.elixir
@@ -408,16 +445,16 @@
        "do:" constant.other.keywords.elixir
        "(" punctuation.section.function.elixir
        ")" punctuation.section.function.elixir
-  45 | end
+  49 | end
        "end" keyword.control.elixir
-  46 | defmodule MyApp.Repo.Migrations.Index do
+  50 | defmodule MyApp.Repo.Migrations.Index do
        "defmodule" keyword.control.module.elixir
        "MyApp" entity.name.class.elixir
        "Repo" entity.name.class.elixir
        "Migrations" entity.name.class.elixir
        "Index" entity.name.class.elixir
        "do" keyword.control.module.elixir
-  47 |   def up, do: execute "CREATE INDEX i ON users (lower(email))"
+  51 |   def up, do: execute "CREATE INDEX i ON users (lower(email))"
        "def" keyword.control.module.elixir
        "up" entity.name.function.public.elixir
        "," punctuation.separator.object.elixir
@@ -434,5 +471,5 @@
        "lower" string.quoted.double.elixir support.function.string.sql
        "(email))" string.quoted.double.elixir
        "\"" string.quoted.double.elixir punctuation.definition.string.end.elixir
-  48 | end
+  52 | end
        "end" keyword.control.elixir

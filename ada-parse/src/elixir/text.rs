@@ -433,10 +433,15 @@ impl<K: Sink> Scan<'_, '_, K> {
     }
 
     /// `#` at `p`: a comment to the line's end, the blanks before it with it where it starts
-    /// the line (bat's `(?:^[ \t]+)?(#)`), `##` there a section's.
+    /// the line (bat's `(?:^[ \t]+)?(#)`), `##` there a section's. In a template's island it may
+    /// end sooner ([`Scan::island_comment`]).
     #[inline(always)]
     pub(super) fn hash(&mut self, p: usize) -> usize {
-        let n = self.b.len();
+        let n = if self.heex.is_some() {
+            self.island_comment(p)
+        } else {
+            self.b.len()
+        };
         if p == self.lead {
             if self.b.get(p + 1) == Some(&b'#') {
                 if p > 0 {
