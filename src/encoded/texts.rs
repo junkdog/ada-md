@@ -61,6 +61,7 @@ fn decoded(form: Form, text: String) -> Option<Decoded> {
         form,
         holds,
         packed: None,
+        twice: false,
         bytes: text.into_bytes(),
         params: Vec::new(),
     })

@@ -257,9 +257,9 @@ Base64 or hex of gzip or zlib is shown as what comes out of it, here JSON.
 release: H4sIAAAAAAACA12OzQoCMQyEX6XkXET8ufQBfAnxUO0UCzVZ2qzLsuy7m9WbkEtmJvNlIY4vUKAMJDTy9EbrRZjC0VPhLBQW6hp17JZKGKrMSJZjUWzSpdTq9AnXFajuLpOtU3nARZfi7F3k9O8L/xTJ0TGMuKPVyLGOW+VCW8iqvxeGGqSpvWTW9bT3NofzzVNDNjQFbSPW9QON9bylyQAAAA==
 ```
 
-The same as Helm keeps a release in a Kubernetes secret, in base64 once more: view the text, and press `a` again there.
+The same as a Kubernetes secret has a release of Helm's, in base64 once more.
 
-**Menu:** `base64 · text, 220 B`
+**Menu:** `base64 of base64 of gzip · JSON, 201 B`
 
 ```yaml
 release: SDRzSUFBQUFBQUFDQTEyT3pRb0NNUXlFWDZYa1hFVDh1ZlFCZkFueFVPMFVDelZaMnF6THN1eTdtOVdia0V0bUp2TmxJWTR2VUtBTUpEVHk5RWJyUlpqQzBWUGhMQlFXNmhwMTdKWktHS3JNU0paalVXelNwZFRxOUFuWEZhanVMcE90VTNuQVJaZmk3RjNrOU84TC94VEowVEdNdUtQVnlMR09XK1ZDVzhpcXZ4ZUdHcVNwdldUVzliVDNOb2Z6elZORE5qUUZiU1BXOVFPTjlieWx5UUFBQUE9PQ==

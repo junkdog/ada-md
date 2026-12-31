@@ -23,8 +23,8 @@
 //!   - so are they as a literal of Python's; and a text shows the same in UTF-16, when it shows as items (ACT-028)
 //!   - a text percent-encoded, alone and in a query, or as a JSON string, is found whole when it is found, and
 //!     decodes to the text (ACT-033, ACT-035)
-//!   - the input compressed as gzip and as zlib, in base64 and in hex, is found whole, and is the input inflated;
-//!     read as a stream of deflate itself, it inflates or not, in bounds (ACT-034)
+//!   - the input compressed as gzip and as zlib, in base64, once and twice over, and in hex, is found whole, and is
+//!     the input inflated; read as a stream of deflate itself, it inflates or not, in bounds (ACT-034)
 //!   - an input that is a whole image, in base64 and in hex, is found whole, and is the image (ACT-040)
 //!   - the values that are almost JSON in a text are in order, apart and none of them JSON, and are written out
 //!     with other blanks alone; one without what a line's end may cut is written the same again (ACT-036)
@@ -746,8 +746,8 @@ fn objects(text: &str) {
     }
 }
 
-/// `bytes` compressed, in base64 and in hex, are found in a line as what they are compressed as, and are themselves
-/// inflated (ACT-034).
+/// `bytes` compressed, in base64, once and twice over, and in hex, are found in a line as what they are compressed
+/// as, and are themselves inflated (ACT-034).
 fn compressed(bytes: &[u8]) {
     let zlib = fdeflate::compress_to_vec(bytes);
     let deflate = &zlib[2..zlib.len() - 4];
@@ -758,16 +758,23 @@ fn compressed(bytes: &[u8]) {
     for (packed, written) in [(Packed::Gzip, gzip), (Packed::Zlib, zlib)] {
         // these start with a letter in each case (`H4`, `eA`), and no hex has the first
         let digits: String = written.iter().map(|b| format!("{b:02x}")).collect();
-        for (form, text) in [(Form::Base64, to_base64(&written)), (Form::Hex, digits)] {
+        let once = to_base64(&written);
+        let again = to_base64(once.as_bytes());
+        for (form, twice, text) in [
+            (Form::Base64, false, once),
+            (Form::Base64, true, again),
+            (Form::Hex, false, digits),
+        ] {
+            let is = (form, twice, Some(packed));
             let line = format!("12:00 INFO body=\"{text}\", done\n");
             let found = encoded::find(&line, &Room::default());
             let found = found.iter().find(|f| f.range == (17..17 + text.len()));
-            let told = found.is_some_and(|f| (f.form, f.packed) == (form, Some(packed)));
+            let told = found.is_some_and(|f| (f.form, f.twice, f.packed) == is);
             // nothing to show, which hex is the bytes of all the same
             assert_eq!(told, !bytes.is_empty(), "{found:?} in {line:?}");
             if told {
                 let decoded = encoded::decode(&text).expect("found");
-                assert_eq!((decoded.form, decoded.packed), (form, Some(packed)));
+                assert_eq!((decoded.form, decoded.twice, decoded.packed), is);
                 assert!(decoded.bytes == bytes, "{packed:?}: {text:?}");
             }
         }
@@ -813,10 +820,17 @@ fn encoded_in(text: &str) {
             (
                 decoded.form,
                 decoded.packed,
+                decoded.twice,
                 decoded.holds,
                 decoded.bytes.len()
             ),
-            (found.form, found.packed, found.holds, found.len),
+            (
+                found.form,
+                found.packed,
+                found.twice,
+                found.holds,
+                found.len
+            ),
             "{span:?}"
         );
         // what is offered as text is

@@ -132,6 +132,7 @@ impl What {
                 };
                 let comma = if holds.is_empty() { "" } else { ", " };
                 let form = match found.form {
+                    Form::Base64 if found.twice => "base64 of base64",
                     Form::Percent => "percent-encoded",
                     form => form.name(),
                 };
@@ -2254,8 +2255,8 @@ mod tests {
         assert_eq!(titles(&state), ["base64 · JSON, 17 B", "JSON · 32 B"]);
     }
 
-    /// ACT-034: what is compressed is shown and copied inflated, by its kind. Helm's release, base64 twice
-    /// over in a Kubernetes secret, is two views deep.
+    /// ACT-034: what is compressed is shown and copied inflated, by its kind, and so is Helm's release, base64 twice
+    /// over in a Kubernetes secret.
     #[test]
     fn compressed_data_is_viewed_and_copied() {
         let release = gzipped("{\"name\":\"feeder\",\"version\":3}");
@@ -2264,11 +2265,10 @@ mod tests {
         let text = format!("release: {twice}\nlog {}\nraw {bytes}\n", gzipped("a\nb\n"));
         let mut state = loaded("app.log", &text, 200, 24);
         labeled(&mut state);
-        let length = release.len();
         assert_eq!(
             titles(&state),
             [
-                &*format!("base64 · text, {length} B"),
+                "base64 of base64 of gzip · JSON, 29 B",
                 "base64 of gzip · text, 4 B",
                 "base64 of gzip · 40 B",
             ]
@@ -2281,11 +2281,10 @@ mod tests {
             "copied the base64 decoded, 4 B"
         );
 
-        view(&mut state, "a");
-        assert_eq!(shown(&state).0, release);
-        assert_eq!(labeled(&mut state), [&*release]);
-        assert_eq!(titles(&state), ["base64 of gzip · JSON, 29 B"]);
-        update(&mut state, Msg::PickClose);
+        labeled(&mut state);
+        typed(&mut state, "a");
+        let cmds = act(&mut state, "copy decoded");
+        assert_eq!(copied(&cmds), Some("{\"name\":\"feeder\",\"version\":3}"));
         view(&mut state, "a");
         assert_eq!(
             shown(&state).0,

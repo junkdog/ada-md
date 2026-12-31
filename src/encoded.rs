@@ -11,7 +11,8 @@
 //! Text written with escapes, a string with line ends in it or what a URL has percent-encoded, is found
 //! apart from those ([`texts`]), as it may have some of them in it.
 //!
-//! Bytes that are compressed are inflated, and hold what comes out (`packed`, ACT-034).
+//! Bytes that are compressed are inflated, and hold what comes out (`packed`, ACT-034), those in base64 twice
+//! over too.
 //!
 //! [`find`], [`whole`] and [`body`] find them, and [`decode`] reads a found one again: a document made of one
 //! (`source`) keeps its place alone, not what it was taken for. A file or stdin that is nothing else shows
@@ -224,6 +225,8 @@ pub struct Found {
     pub holds: Holds,
     /// How those bytes are compressed in the ones written.
     pub packed: Option<Packed>,
+    /// Whether those are in base64 twice over.
+    pub twice: bool,
     /// How many bytes it holds, inflated; a token's, its header's and its payload's.
     pub len: usize,
 }
@@ -247,6 +250,8 @@ pub struct Decoded {
     pub holds: Holds,
     /// How `bytes` were compressed in the ones written.
     pub packed: Option<Packed>,
+    /// Whether those are in base64 twice over, as a Kubernetes secret has Helm's release: only of gzip or zlib.
+    pub twice: bool,
     /// A token's are its header's and its payload's, a line each.
     pub bytes: Vec<u8>,
     /// The parameters of a query, decoded: a name each, and most often a value.
@@ -260,6 +265,7 @@ impl Decoded {
             form,
             holds: Holds::of(&bytes),
             packed: None,
+            twice: false,
             bytes,
             params: Vec::new(),
         };
@@ -289,6 +295,7 @@ impl Decoded {
             form: self.form,
             holds: self.holds,
             packed: self.packed,
+            twice: self.twice,
             len: self.bytes.len(),
         }
     }
@@ -572,6 +579,7 @@ fn pem_block(text: &str) -> Option<Decoded> {
         form: Form::Pem,
         holds: Holds::Asn1,
         packed: None,
+        twice: false,
         bytes: block.bytes,
         params: Vec::new(),
     })
@@ -794,6 +802,7 @@ fn token(text: &str) -> Option<Decoded> {
         form: Form::Jwt,
         holds: Holds::Json,
         packed: None,
+        twice: false,
         bytes: format!("{header}\n{}", object(payload)?).into_bytes(),
         params: Vec::new(),
     })
@@ -1274,12 +1283,28 @@ fn base64_text(text: &str, room: &Room) -> Option<Decoded> {
     }
     let bytes = base64::decode(text.as_bytes())?;
     let decoded = Decoded::new(Form::Base64, bytes, room);
+    if decoded.holds == Holds::Text
+        && decoded.packed.is_none()
+        && let Some((packed, bytes)) = inflated_again(&decoded, room)
+    {
+        return Some(Decoded {
+            twice: true,
+            ..decoded.inflated(packed, bytes)
+        });
+    }
     if decoded.holds != Holds::Bytes || decoded.packed.is_some() {
         return Some(decoded);
     }
     // SAML's, in a URL
     let xml = packed::inflate_xml(&decoded.bytes, room)?;
     Some(decoded.inflated(Packed::Deflate, xml)).filter(|d| d.holds == Holds::Text)
+}
+
+/// What gzip or zlib has in the text that `once` holds, all of it base64 again. Of anything else that second base64
+/// is no proof: a password or a key may read as some, and is what was asked for.
+fn inflated_again(once: &Decoded, room: &Room) -> Option<(Packed, Vec<u8>)> {
+    let bytes = base64::decode(once.text()?.as_bytes())?;
+    packed::inflate(&bytes, room)
 }
 
 fn has_both_cases(text: &[u8]) -> bool {

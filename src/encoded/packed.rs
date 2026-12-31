@@ -2,7 +2,8 @@
 //! zlib, or the deflate alone that SAML has in a URL.
 //!
 //! gzip and zlib each start with a mark of their own and end with a checksum, so what inflates whole is sure to
-//! be one, whatever it holds. Deflate alone has neither, and counts only when XML comes out ([`Packed::Deflate`]).
+//! be one, whatever it holds, in base64 twice over too. Deflate alone has neither, and counts only when XML comes
+//! out ([`Packed::Deflate`]).
 //!
 //! A small input may hold a thousand times its size, so what is inflated is counted ([`Room`]).
 
@@ -335,6 +336,58 @@ pub(crate) mod tests {
         let cut = &digits[..digits.len() - 2];
         assert_eq!(found(cut), [(Hex, None, Holds::Bytes, cut)]);
         assert_eq!(found(&RELEASE[..RELEASE.len() - 8]), []);
+    }
+
+    /// As a Kubernetes secret has Helm's release.
+    #[test]
+    fn base64_twice_over() {
+        let gzip = Some(Packed::Gzip);
+        let der = decode(DER).unwrap().bytes;
+        let wrapped = RELEASE.as_bytes().chunks(76).collect::<Vec<_>>();
+        let wide: Vec<u8> = RELEASE.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for (once, packed, holds) in [
+            (RELEASE.as_bytes().to_vec(), gzip, Holds::Json),
+            // as `base64` writes it, and `echo` before it
+            (wrapped.join(&b'\n'), gzip, Holds::Json),
+            (format!("{RELEASE}\n").into_bytes(), gzip, Holds::Json),
+            (wide, gzip, Holds::Json),
+            (to_base64(&gzip_of(&der)).into(), gzip, Holds::Asn1),
+            // whatever it is
+            (to_base64(&gzip_of(&[0xff; 9])).into(), gzip, Holds::Bytes),
+            (
+                to_base64(&zlib_of(b"some words")).into(),
+                Some(Packed::Zlib),
+                Holds::Text,
+            ),
+        ] {
+            let text = to_base64(&once);
+            let decoded = decode(&text).unwrap();
+            assert!(decoded.twice, "{text}");
+            let line = format!("release: {text}");
+            assert_eq!(found(&line), [(Form::Base64, packed, holds, &*text)]);
+            let [one] = &find(&line, &Room::default())[..] else {
+                panic!("one in {line}");
+            };
+            assert_eq!((one.twice, one.len), (true, decoded.bytes.len()));
+        }
+        let twice = decode(&to_base64(RELEASE.as_bytes())).unwrap();
+        assert_eq!(twice.bytes, decode(RELEASE).unwrap().bytes);
+
+        // once, it isn't
+        assert!(!decode(RELEASE).unwrap().twice);
+        // what no checksum proves is the text it was: JSON, a cut release, and SAML's deflate; so is a third base64
+        let third = to_base64(RELEASE.as_bytes());
+        for once in [
+            &to_base64(b"{\"bowl\":\"steel\"}"),
+            &RELEASE[..RELEASE.len() - 8],
+            SAML,
+            &third,
+        ] {
+            let decoded = decode(&to_base64(once.as_bytes())).unwrap();
+            let is = (decoded.twice, decoded.packed, decoded.holds);
+            assert_eq!(is, (false, None, Holds::Text), "{once}");
+            assert_eq!(decoded.bytes, once.as_bytes());
+        }
     }
 
     #[test]
