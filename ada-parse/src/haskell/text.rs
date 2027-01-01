@@ -15,8 +15,9 @@ static YIELDS: [[bool; 256]; 2] = {
 };
 
 /// A regex in a quasi-quote (`[re|…|]`, PCRE: Java's dialect), then in a string (POSIX's ERE,
-/// regex-tdfa's and regex-compat's), the string cut at its end.
-static RE_EMBEDS: [regex::Embed<'static>; 2] = [
+/// regex-tdfa's and regex-compat's), the string cut at its end, then in a `"""` string, where a
+/// `"` before the cut is the regex's.
+static RE_EMBEDS: [regex::Embed<'static>; 3] = [
     regex::Embed {
         dialect: regex::Dialect::Java,
         cooked: false,
@@ -34,6 +35,18 @@ static RE_EMBEDS: [regex::Embed<'static>; 2] = [
         cooked: true,
         yields: &YIELDS[0],
         stop: |b, p, _| b[p] == b'"',
+        arg: 0,
+        escape: haskell_escape,
+        top_only: false,
+        continues: false,
+        base: RE_S,
+        text: STRING,
+    },
+    regex::Embed {
+        dialect: regex::Dialect::Ere,
+        cooked: true,
+        yields: &YIELDS[0],
+        stop: |_, _, _| false,
         arg: 0,
         escape: haskell_escape,
         top_only: false,
@@ -101,9 +114,16 @@ fn escape_at(b: &[u8], p: usize) -> Option<(usize, u8)> {
     }
 }
 
-/// [`regex::Embed::escape`] for a Haskell string: where the escape at `p` ends, `p` for none.
+/// [`regex::Embed::escape`] for a Haskell string: where the escape or the gap at `p` ends, as
+/// [`string_end`] steps over them, `p` for neither.
 fn haskell_escape(b: &[u8], p: usize) -> usize {
-    escape_at(b, p).map_or(p, |(e, _)| e)
+    if let Some((e, _)) = escape_at(b, p) {
+        return e;
+    }
+    match gap_at(b, p) {
+        Some(q) if q < b.len() => q + 1,
+        _ => p,
+    }
 }
 
 /// Whether `\` at `p` opens a gap: blanks after it to the line's end, or to another `\`.
@@ -117,14 +137,38 @@ fn gap_at(b: &[u8], p: usize) -> Option<usize> {
     (q == b.len() || b[q] == b'\\').then_some(q)
 }
 
-/// Where a string's text from `p` ends: its `"`, a gap's `\` that runs to the line's end, or
-/// the line's end.
-fn string_end(b: &[u8], mut p: usize) -> usize {
+/// Whether three quotes stand at `p`: a `"""` string's start, or its end.
+#[inline(always)]
+pub(super) fn three_quotes(b: &[u8], p: usize) -> bool {
+    b.get(p..p + 3) == Some(b"\"\"\"")
+}
+
+/// Where a `"""` string's text from `p` runs to: its end, a `\`, or the line's end.
+fn string_end_or_escape(b: &[u8], mut p: usize) -> usize {
+    loop {
+        p = find_any(b, p, *b"\"\\");
+        if p >= b.len() || b[p] == b'\\' || three_quotes(b, p) {
+            return p;
+        }
+        p += 1;
+    }
+}
+
+/// Where a string's text from `p` ends: its `"` (a `"""` one's three, `long`), a gap's `\` that
+/// runs to the line's end, or the line's end.
+fn string_end(b: &[u8], mut p: usize, long: bool) -> usize {
     let n = b.len();
     while p < n {
         p = find_any(b, p, *b"\"\\");
-        if p >= n || b[p] == b'"' {
+        if p >= n {
             return p;
+        }
+        if b[p] == b'"' {
+            if !long || three_quotes(b, p) {
+                return p;
+            }
+            p += 1;
+            continue;
         }
         // as [`Scan::backslash`] reads it: an escape, a gap, or a `\` of the string's text
         if let Some((e, _)) = escape_at(b, p) {
@@ -240,26 +284,98 @@ impl<K: Sink> Scan<'_, '_, K> {
         n
     }
 
-    /// `"` at `p`: a string, its text SQL's or a regex's where the call before it takes one.
+    /// `"` at `p`: a string, its text SQL's or a regex's where the call before it takes one; a
+    /// `"""` one's first ([`Scan::long_open`]).
     #[inline(always)]
     pub(super) fn dquote(&mut self, p: usize) -> usize {
+        if !SOL && self.b.get(p + 1) == Some(&b'"') && three_quotes(self.b, p) {
+            return self.long_open(p);
+        }
         self.put_hot(p, p + 1, STRING_BEGIN);
         if !SOL && (self.sqlw != usize::MAX || self.rew != usize::MAX) {
-            // a call's string is its first after it: past it, the call's place is gone
-            let sql = self.sqlw != usize::MAX && self.sql_place(p) != 0;
-            let re = self.rew != usize::MAX && blanks(self.b, self.rew) == p;
-            self.sqlw = usize::MAX;
-            self.rew = usize::MAX;
-            if sql {
-                self.ctx = sql::MAIN;
-                return self.sql_text(p + 1);
-            }
-            if re {
-                self.ctx = 0;
-                return self.regex_text(p + 1);
+            match self.string_kind(p) {
+                S_SQL => return self.sql_text(p + 1, false),
+                S_RE => return self.regex_text(p + 1, false),
+                _ => {}
             }
         }
         self.string(p + 1)
+    }
+
+    /// What the string at `p` holds by the SQL or regex call on its line ([`S_PLAIN`]…), the
+    /// scan's context set for it.
+    #[inline(always)]
+    fn string_kind(&mut self, p: usize) -> u8 {
+        // a call's string is its first after it: past it, the call's place is gone
+        let sql = self.sqlw != usize::MAX && self.sql_place(p) != 0;
+        let re = self.rew != usize::MAX && blanks(self.b, self.rew) == p;
+        self.sqlw = usize::MAX;
+        self.rew = usize::MAX;
+        if sql {
+            self.ctx = sql::MAIN;
+            S_SQL
+        } else if re {
+            self.ctx = 0;
+            S_RE
+        } else {
+            S_PLAIN
+        }
+    }
+
+    /// `"""` at `p`: a string over lines (GHC 9.12's `MultilineStrings`), to its next `"""` that
+    /// no `\` escapes; its escapes and gaps a string's, a `"` or two its text.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn long_open(&mut self, p: usize) -> usize {
+        self.put(p, p + 3, STRING_BEGIN);
+        self.gap = self.string_kind(p);
+        self.long_rest(p + 3)
+    }
+
+    /// A `"""` string's text from `p` ([`M_LONG`]), by its kind ([`Scan::gap`]).
+    #[cold]
+    pub(super) fn long_rest(&mut self, p: usize) -> usize {
+        match self.gap {
+            S_SQL => self.sql_text(p, true),
+            S_RE => self.regex_text(p, true),
+            _ => self.long_string(p),
+        }
+    }
+
+    /// [`Scan::string`] of a `"""` string.
+    fn long_string(&mut self, p: usize) -> usize {
+        let b = self.b;
+        let n = b.len();
+        let mut at = p;
+        loop {
+            let q = string_end_or_escape(b, at);
+            self.put(at, q, STRING);
+            if q >= n {
+                return self.long_line_end(S_PLAIN);
+            }
+            if b[q] == b'"' {
+                return self.long_close(q);
+            }
+            match self.backslash(q, S_PLAIN, true) {
+                Some(e) => at = e,
+                None => return n,
+            }
+        }
+    }
+
+    /// The `"""` at `p` that ends its string.
+    fn long_close(&mut self, p: usize) -> usize {
+        self.put(p, p + 3, STRING_END);
+        self.mode = M_CODE;
+        self.ctx = 0;
+        p + 3
+    }
+
+    /// A line's end in a `"""` string of kind `sk`: it goes on ([`M_LONG`]).
+    fn long_line_end(&mut self, sk: u8) -> usize {
+        self.mode = M_LONG;
+        self.gap = sk;
+        self.b.len()
     }
 
     /// A string's text from `p`: escapes, a gap, to its `"` or the line's end.
@@ -280,17 +396,18 @@ impl<K: Sink> Scan<'_, '_, K> {
                 self.put(q, q + 1, STRING_END);
                 return q + 1;
             }
-            match self.backslash(q, S_PLAIN) {
+            match self.backslash(q, S_PLAIN, false) {
                 Some(e) => (q, at) = (e, e),
                 None => return n,
             }
         }
     }
 
-    /// `\` at `q` in a string of kind `sk` ([`S_PLAIN`]…): an escape, a gap, or the string's
-    /// text. Where the string goes on, `None` where the gap runs past the line.
+    /// `\` at `q` in a string of kind `sk` ([`S_PLAIN`]…), a `"""` one where `long`: an escape,
+    /// a gap, or the string's text. Where the string goes on, `None` where the gap runs past the
+    /// line.
     #[inline]
-    fn backslash(&mut self, q: usize, sk: u8) -> Option<usize> {
+    fn backslash(&mut self, q: usize, sk: u8, long: bool) -> Option<usize> {
         let b = self.b;
         if let Some((e, form)) = escape_at(b, q) {
             let kind = match form {
@@ -304,7 +421,7 @@ impl<K: Sink> Scan<'_, '_, K> {
         match gap_at(b, q) {
             Some(g) if g == b.len() => {
                 self.put(q, q + 1, ESCAPE);
-                self.mode = M_GAP;
+                self.mode = if long { M_LONG_GAP } else { M_GAP };
                 self.gap = sk;
                 None
             }
@@ -322,10 +439,21 @@ impl<K: Sink> Scan<'_, '_, K> {
     }
 
     /// A line in a string's gap ([`M_GAP`]) from `p`: blanks, then the gap's closing `\` and the
-    /// string on; without one, the string ended at the gap.
+    /// string on; without one, the string ended at the gap. A `"""` string's gap
+    /// ([`M_LONG_GAP`]) runs over blank lines, and without its `\` the string goes on.
     pub(super) fn gap_rest(&mut self, p: usize) -> usize {
         let b = self.b;
         let q = blanks(b, p);
+        if self.mode == M_LONG_GAP {
+            if q >= b.len() {
+                return b.len();
+            }
+            if b[q] != b'\\' {
+                return self.long_rest(p);
+            }
+            self.put(q, q + 1, ESCAPE);
+            return self.long_rest(q + 1);
+        }
         self.mode = M_CODE;
         if q >= b.len() || b[q] != b'\\' {
             self.ctx = 0;
@@ -334,8 +462,8 @@ impl<K: Sink> Scan<'_, '_, K> {
         // the gap's indent is no more the string's than the line's is
         self.put(q, q + 1, ESCAPE);
         match self.gap {
-            S_SQL => self.sql_text(q + 1),
-            S_RE => self.regex_text(q + 1),
+            S_SQL => self.sql_text(q + 1, false),
+            S_RE => self.regex_text(q + 1, false),
             _ => self.string(q + 1),
         }
     }
@@ -499,13 +627,14 @@ impl<K: Sink> Scan<'_, '_, K> {
 
     /// A SQL string's text from `p` ([`crate::sql`], in context [`Scan::ctx`]): the string's
     /// escapes first, SQL's between, the line cut at the string's end so no SQL token runs
-    /// past it; a gap at the line's end carries it on.
+    /// past it; a gap at the line's end carries it on, and so does the line's end in a `"""`
+    /// string (`long`).
     #[cold]
     #[inline(never)]
-    fn sql_text(&mut self, p: usize) -> usize {
+    fn sql_text(&mut self, p: usize, long: bool) -> usize {
         let b = self.b;
         let n = b.len();
-        let end = string_end(b, p);
+        let end = string_end(b, p, long);
         let line = &b[..end];
         let host = sql::Embed {
             yields: &YIELDS[0],
@@ -516,7 +645,7 @@ impl<K: Sink> Scan<'_, '_, K> {
         let mut q = p;
         while q < end {
             if b[q] == b'\\' {
-                match self.backslash(q, S_SQL) {
+                match self.backslash(q, S_SQL, long) {
                     Some(e) => q = e,
                     None => return n,
                 }
@@ -525,16 +654,23 @@ impl<K: Sink> Scan<'_, '_, K> {
             q = self.sql_turn(line, q, &host);
         }
         if end < n && b[end] == b'"' {
+            if long {
+                return self.long_close(end);
+            }
             self.put(end, end + 1, STRING_END);
             self.ctx = 0;
             return end + 1;
         }
         if end < n {
             // a gap at the line's end
-            if self.backslash(end, S_SQL).is_none() {
+            if self.backslash(end, S_SQL, long).is_none() {
                 self.sql_line_end(b, &host);
             }
             return n;
+        }
+        if long {
+            self.sql_line_end(b, &host);
+            return self.long_line_end(S_SQL);
         }
         self.ctx = 0;
         n
@@ -606,15 +742,16 @@ impl<K: Sink> Scan<'_, '_, K> {
     }
 
     /// A regex string's text from `p` (POSIX's ERE, in state [`Scan::ctx`]): the string's
-    /// escapes and the regex's tokens, to the string's end.
+    /// escapes and the regex's tokens, to the string's end; a `"""` string (`long`) goes on past
+    /// the line's.
     #[cold]
     #[inline(never)]
-    fn regex_text(&mut self, p: usize) -> usize {
+    fn regex_text(&mut self, p: usize, long: bool) -> usize {
         let b = self.b;
         let n = b.len();
-        let end = string_end(b, p);
+        let end = string_end(b, p, long);
         let line = &b[..end];
-        let embed = &RE_EMBEDS[1];
+        let embed = &RE_EMBEDS[1 + usize::from(long)];
         let mut at = p;
         let mut q = p;
         while q < end {
@@ -622,7 +759,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             if c == b'\\' && b.get(q + 1) != Some(&b'\\') {
                 // the string's escape (`\n`, `\"`), or a gap inside the line
                 self.put(at, q, STRING);
-                match self.backslash(q, S_RE) {
+                match self.backslash(q, S_RE, long) {
                     Some(e) => (q, at) = (e, e),
                     None => return n,
                 }
@@ -639,14 +776,20 @@ impl<K: Sink> Scan<'_, '_, K> {
         }
         self.put(at, end, STRING);
         if end < n && b[end] == b'"' {
+            if long {
+                return self.long_close(end);
+            }
             self.put(end, end + 1, STRING_END);
             self.ctx = 0;
             return end + 1;
         }
         if end < n {
             // a gap at the line's end
-            self.backslash(end, S_RE);
+            self.backslash(end, S_RE, long);
             return n;
+        }
+        if long {
+            return self.long_line_end(S_RE);
         }
         self.ctx = 0;
         n

@@ -427,3 +427,32 @@
        "W" storage.type.haskell
        "a" variable.other.generic-type.haskell
        "where" keyword.other.haskell
+  60 | m = """
+       "=" keyword.operator.haskell
+       "\"\"\"" string.quoted.double.haskell punctuation.definition.string.begin.haskell
+  61 |   a "b" {- \n \""" \
+       "  a \"b\" {- " string.quoted.double.haskell
+       "\\n" string.quoted.double.haskell constant.character.escape.haskell
+       " " string.quoted.double.haskell
+       "\\\"" string.quoted.double.haskell constant.character.escape.haskell
+       "\"\" " string.quoted.double.haskell
+       "\\" string.quoted.double.haskell constant.character.escape.haskell
+  62 |   \ c
+       "\\" string.quoted.double.haskell constant.character.escape.haskell
+       " c" string.quoted.double.haskell
+  63 |   """ <> query c """
+       "  " string.quoted.double.haskell
+       "\"\"\"" string.quoted.double.haskell punctuation.definition.string.end.haskell
+       "<>" keyword.operator.haskell
+       "\"\"\"" string.quoted.double.haskell punctuation.definition.string.begin.haskell
+  64 |   SELECT "d" FROM t""" e
+       "  " string.quoted.double.haskell
+       "SELECT" string.quoted.double.haskell keyword.other.DML.sql
+       " " string.quoted.double.haskell
+       "\"" string.quoted.double.haskell string.quoted.double.sql punctuation.definition.string.begin.sql
+       "d" string.quoted.double.haskell string.quoted.double.sql
+       "\"" string.quoted.double.haskell string.quoted.double.sql punctuation.definition.string.end.sql
+       " " string.quoted.double.haskell
+       "FROM" string.quoted.double.haskell keyword.other.DML.sql
+       " t" string.quoted.double.haskell
+       "\"\"\"" string.quoted.double.haskell punctuation.definition.string.end.haskell

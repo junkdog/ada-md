@@ -1,3 +1,4 @@
+use super::{block_racket, block_scheme};
 use crate::tests::marked;
 use crate::{Lang, State, lex};
 
@@ -159,6 +160,11 @@ fn long_lines_stay_linear() {
         (Lang::Scheme, "'#"),
         (Lang::Racket, "#{"),
         (Lang::Racket, "#lang "),
+        (Lang::Racket, "#<<"),
+        (Lang::Racket, "#;(#<<>"),
+        (Lang::Scheme, "#<<a "),
+        (Lang::Scheme, "#! "),
+        (Lang::Scheme, "#! !#"),
         (Lang::Clojure, "\\"),
         (Lang::Clojure, "#\"\\"),
         (Lang::Clojure, "#\"(["),
@@ -349,6 +355,132 @@ fn guile_extended_symbols() {
     assert_eq!(s("  any [text] ("), "variable.other.lisp");
     assert_eq!(s("f"), "variable.function.lisp");
 }
+
+/// Here-strings (`#<<EOF`, to the line that is the tag alone) and Guile's `#!…!#` (X-234).
+#[test]
+fn here_strings_and_guiles_comments() {
+    let l = [
+        "(display #<<HERE STRING",
+        "  a \"b ( #| ",
+        "HERE STRING ",
+        "",
+        "HERE STRING",
+        "  c)",
+    ];
+    let s = |t: &str| scheme_scope_of(Lang::Racket, &l, t);
+    let text = "string.quoted.double.lisp";
+    assert_eq!(s("#<<"), "storage.type.string.lisp");
+    assert_eq!(
+        s("HERE STRING"),
+        "string.quoted.double.lisp punctuation.definition.string.begin.lisp"
+    );
+    assert_eq!(s("  a \"b ( #| "), text);
+    assert_eq!(s("HERE STRING "), text, "a blank after it: no tag");
+    assert_eq!(s("c"), "variable.other.lisp");
+    let m = marked(Lang::Racket, &l);
+    assert!(m.contains(&(
+        "HERE STRING",
+        "string.quoted.double.lisp punctuation.definition.string.end.lisp"
+    )));
+    let l = [
+        "#!/usr/bin/guile -s",
+        "a \"b",
+        "!# (define c 1)",
+        "#! d !# e",
+    ];
+    let s = |t: &str| scheme_scope_of(Lang::Scheme, &l, t);
+    assert_eq!(s("a \"b"), "comment.block.lisp");
+    assert_eq!(
+        s("!#"),
+        "comment.block.lisp punctuation.definition.comment.end.lisp"
+    );
+    assert_eq!(s("define"), "keyword.declaration.function.lisp");
+}
+
+/// A line after a form reads as it does alone (X-234). Add a form that spoiled it here.
+#[test]
+fn what_follows_a_form_reads_as_alone() {
+    const AFTER: &str = "(define (f x) (g \"a\" x)) ; it is";
+    use Lang::{Racket, Scheme};
+    for (lang, form) in [
+        (Racket, "(display #<<EOF\nit's \"a\n(b\nEOF\n)"),
+        (Racket, "(a '(b #<<END\n\"\nEND\n))"),
+        (Racket, "#<<\n\"\n\n"),
+        (Racket, "#;#<<EOF\n\"\nEOF"),
+        (Racket, "#;(a #<<EOF\n)\"\nEOF\n)"),
+        // two datums commented out, as Typed Racket's tests have them
+        (Racket, "#;#;\n#<<END\n\"\nEND\n#<<END\n(\nEND"),
+        (Racket, "#;#;(a \")\") b"),
+        (Racket, "#;(a #;(b) c)"),
+        (Racket, "(define a #<<EOF)\n\"\nEOF)\n)"),
+        (Racket, "'#<<point>"),
+        (Racket, "#! /usr/bin/env racket"),
+        (Racket, "#!/bin/sh\n#|\nexec racket \"$0\n|#"),
+        (Scheme, "(display #<<EOF\n\"\nEOF\n)"),
+        (Scheme, "'#<<point> x:"),
+        (Scheme, "#!/usr/bin/guile \\\n-e main -s\n\"\n!#"),
+        (Scheme, "#!/usr/bin/env -S guile -s\n!#"),
+        (Scheme, "#!/usr/bin/env -S guile -s !#"),
+        (Scheme, "#!/bin/sh\n# it's\nexec guile -s \"$0\" \"$@\n!#"),
+        (Scheme, "#!/usr/bin/env bash\n\nexec guile -s \"$0\n!#"),
+        (Scheme, "#! /bin/sh\n#|\nexec csi -s \"$0\n|#"),
+        (Scheme, "#!/bin/sh"),
+        (Scheme, "#!/usr/bin/env chibi-scheme"),
+        (Scheme, "#! /usr/bin/scheme --program"),
+        (Scheme, "#!\n it's \"\n!#"),
+        (Scheme, "#!r6rs"),
+    ] {
+        let (mut spans, mut state) = (Vec::new(), State::default());
+        for l in form.split('\n') {
+            lex(lang, l, &mut state, &mut spans);
+        }
+        lex(lang, AFTER, &mut state, &mut spans);
+        let (mut alone, mut fresh) = (Vec::new(), State::default());
+        lex(lang, AFTER, &mut fresh, &mut alone);
+        assert_eq!(spans, alone, "{lang:?} {form}");
+        assert_eq!(state, fresh, "{lang:?} {form}");
+    }
+}
+
+/// A block of Racket or Scheme lexes as its lines do, a here-string's tag and Guile's comments
+/// carried, under more frames than a state keeps.
+#[test]
+fn a_block_lexes_as_its_lines() {
+    let deep = "(a '(b [".repeat(60);
+    let here = format!(
+        "{deep}\n#<<EOF\n(\"\nEOF \nEOF\n{}\n#<<\n\"\n\n'a\n",
+        ")]".repeat(90)
+    );
+    let guile = format!("#!/bin/sh\n\n# it's\n!#\n{deep}\n#!\n\"\n!# a\n#<<E-1\nE-\nE-1\nb\n");
+    for (lang, block, text) in [
+        (Lang::Racket, block_racket as Block, &here),
+        (Lang::Scheme, block_scheme, &guile),
+        (Lang::Scheme, block_scheme, &here),
+    ] {
+        let (mut spans, mut state) = (Vec::new(), State::default());
+        let one: Vec<_> = text
+            .lines()
+            .map(|l| {
+                lex(lang, l, &mut state, &mut spans);
+                spans.clone()
+            })
+            .collect();
+        let (mut all, mut v, mut end) = (Vec::new(), Vec::new(), State::default());
+        block(&mut end, &mut v, &mut |c| {
+            all.extend(text.lines().map(|l| c.next(l.as_bytes()).to_vec()));
+            None
+        });
+        assert_eq!(all, one, "{lang:?}");
+        assert_eq!(end, state, "{lang:?}");
+    }
+}
+
+/// [`block_racket`]'s signature.
+type Block = fn(
+    &mut State,
+    &mut Vec<crate::Span>,
+    &mut dyn FnMut(&mut dyn crate::Carry) -> Option<usize>,
+) -> Option<usize>;
 
 /// `|#%kernel|` is a symbol in Scheme, not a stray `|#`; Typed Racket's `#{x : T}` is a list.
 #[test]

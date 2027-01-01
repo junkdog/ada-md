@@ -229,3 +229,28 @@
        "z" entity.name.variable.kotlin
        "=" keyword.operator.assignment.kotlin
        "100" constant.numeric.kotlin
+  29 | val j = $$"a $b $$c $${d}" + $$"""{ "$id": 1,
+       "val" keyword.other.kotlin
+       "j" entity.name.variable.kotlin
+       "=" keyword.operator.assignment.kotlin
+       "$$\"" string.quoted.double.kotlin punctuation.definition.string.begin.kotlin
+       "a $b " string.quoted.double.kotlin
+       "$$c" string.quoted.double.kotlin variable.parameter.template.kotlin
+       " " string.quoted.double.kotlin
+       "$${d}" string.quoted.double.kotlin variable.parameter.template.kotlin
+       "\"" string.quoted.double.kotlin punctuation.definition.string.end.kotlin
+       "+" keyword.operator.arithmetic.kotlin
+       "$$\"\"\"" string.quoted.third.kotlin punctuation.definition.string.begin.kotlin
+       "{ \"$id\": 1," string.quoted.third.kotlin
+  30 |   "$${e(
+       "  \"" string.quoted.third.kotlin
+       "$${" string.quoted.third.kotlin variable.parameter.template.kotlin
+  31 |   "$f")}": $$$g }"""
+       "\"" string.quoted.double.kotlin punctuation.definition.string.begin.kotlin
+       "$f" string.quoted.double.kotlin variable.parameter.template.kotlin
+       "\"" string.quoted.double.kotlin punctuation.definition.string.end.kotlin
+       "}" string.quoted.third.kotlin variable.parameter.template.kotlin
+       "\": $" string.quoted.third.kotlin
+       "$$g" string.quoted.third.kotlin variable.parameter.template.kotlin
+       " }" string.quoted.third.kotlin
+       "\"\"\"" string.quoted.third.kotlin punctuation.definition.string.end.kotlin

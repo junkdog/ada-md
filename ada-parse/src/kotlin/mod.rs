@@ -15,12 +15,13 @@
 //! braces nest; `===`, `!in`, `!is`, `as?`, `..`, `!!` are one operator each; numbers are Kotlin's
 //! (`1_000`, `0b1`, `1u`, `1.` before a word the number `1`); a `"` string and a character end
 //! with their line, but for a template open across lines; `"""` strings have no escapes and end at
-//! a quote run's last three; block comments nest; comments are comments in a declaration's head; a
-//! backticked name is a name; `${…}` ends at its own `}`; modifiers are modifiers only where they
-//! modify ([`Scan::modifies`]), `in` an operator outside types. SQL and regexes in strings as
-//! before X-130: SQL by call sites and markers ([`crate::sql`]'s `jvm_call`, `@Query`,
-//! `@Language("SQL")`, `// language=SQL`), regexes in `Regex("…")`, `Pattern.compile("…")`,
-//! `"…".toRegex()` ([`crate::regex`], Java's dialect).
+//! a quote run's last three; a string with `$`s before its quote (`$$"…"`, Kotlin 2.2's) has
+//! templates of as many, fewer are text ([`Scan::dollars`]); block comments nest; comments are
+//! comments in a declaration's head; a backticked name is a name; `${…}` ends at its own `}`;
+//! modifiers are modifiers only where they modify ([`Scan::modifies`]), `in` an operator outside
+//! types. SQL and regexes in strings as before X-130: SQL by call sites and markers
+//! ([`crate::sql`]'s `jvm_call`, `@Query`, `@Language("SQL")`, `// language=SQL`), regexes in
+//! `Regex("…")`, `Pattern.compile("…")`, `"…".toRegex()` ([`crate::regex`], Java's dialect).
 
 #[cfg(test)]
 mod tests;
@@ -200,6 +201,8 @@ const A_SEMI: u8 = 16;
 const A_AT: u8 = 17;
 /// A byte past ASCII: a word's character, or another.
 const A_WIDE: u8 = 18;
+/// `$`: a string's, before its quote.
+const A_DOLLAR: u8 = 19;
 
 static ACT: [u8; 256] = {
     let mut t = [A_WIDE; 256];
@@ -225,6 +228,7 @@ static ACT: [u8; 256] = {
             b',' => A_COMMA,
             b';' => A_SEMI,
             b'@' => A_AT,
+            b'$' => A_DOLLAR,
             _ => A_OTHER,
         };
         c += 1;
@@ -660,6 +664,11 @@ struct Scan<'b, 'c, K: Sink> {
     nest: u8,
     /// A `"""` string's SQL context ([`M_RAW_SQL`]) or regex state ([`M_RAW_RE`]).
     ctx: u8,
+    /// How many `$`s past the first a template starts with (`$$"…"`'s 1, up to 15), four bits a
+    /// string: the open one's lowest (0 in code), above it those of the strings whose templates
+    /// are open ([`F_TMPL_DQ`], [`F_TMPL_RAW`]), the innermost first; past eight the outer ones
+    /// are lost, and read as 0.
+    dollars: u32,
     /// A SQL marker waits for its string past the line ([`MARKED`]).
     marked: bool,
     // The line's own, reset at its start:
@@ -695,6 +704,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             mode: M_CODE,
             nest: 0,
             ctx: 0,
+            dollars: 0,
             marked: false,
             prev: P_START,
             head: H_NONE,
@@ -712,8 +722,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
     }
 
     /// The scan's fields from `state`: the frames in its levels and the first two withs, the
-    /// comment's depth and the string's context in the next two, the mode and the marker in
-    /// [`State::arg`].
+    /// comment's depth and the string's context in the next two, the strings' `$`s in the four
+    /// after, the mode and the marker in [`State::arg`].
     #[inline(always)]
     fn load(&mut self, state: &State) {
         let mut w = [0u8; 16];
@@ -724,6 +734,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.depth = state.depth;
         self.nest = state.withs[2];
         self.ctx = state.withs[3];
+        let w = &state.withs;
+        self.dollars = u32::from_le_bytes([w[4], w[5], w[6], w[7]]);
         self.mode = (state.arg & 7) as u8;
         self.marked = state.arg & MARKED != 0;
     }
@@ -739,6 +751,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         s.withs[1] = w[15];
         s.withs[2] = self.nest;
         s.withs[3] = self.ctx;
+        s.withs[4..8].copy_from_slice(&self.dollars.to_le_bytes());
         s.depth = self.depth;
         s.arg = u16::from(self.mode) | if self.marked { MARKED } else { 0 };
         s
@@ -917,6 +930,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     p + 1
                 }
                 A_AT => self.at_sign(p),
+                A_DOLLAR => self.dollar(p),
                 A_WIDE => {
                     if is_word_starting(b, p) {
                         self.name(p)
@@ -1056,7 +1070,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let text = if raw { RAW_TEXT } else { STRING_TEXT };
         self.put(p, p + 1, text + TEMPLATE);
         self.prev = P_VALUE;
-        self.string(p + 1, raw)
+        self.template_string(p + 1, raw)
     }
 
     /// `,` at `p`: a parameter's, a type parameter's, a SQL call's first argument's end.

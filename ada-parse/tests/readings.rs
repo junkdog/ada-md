@@ -384,6 +384,10 @@ fn kotlin() {
         "sealed interface S\n",
         "object Single : Base() { suspend inline fun <reified T> t(): T? = null }\n",
         "val y = 1e10; val z = 100\n",
+        // a string with `$`s before its quote has templates of as many (X-234)
+        "val j = $$\"a $b $$c $${d}\" + $$\"\"\"{ \"$id\": 1,\n",
+        "  \"$${e(\n",
+        "  \"$f\")}\": $$$g }\"\"\"\n",
     );
     readings("kotlin", Lang::Kotlin, text);
 }
@@ -1519,6 +1523,12 @@ fn haskell() {
         "instance\n",
         "  (Show a) =>\n",
         "  Show (W a) where\n",
+        // a string over lines (X-234)
+        "m = \"\"\"\n",
+        "  a \"b\" {- \\n \\\"\"\" \\\n",
+        "  \\ c\n",
+        "  \"\"\" <> query c \"\"\"\n",
+        "  SELECT \"d\" FROM t\"\"\" e\n",
     );
     readings("haskell", Lang::Haskell, text);
 }

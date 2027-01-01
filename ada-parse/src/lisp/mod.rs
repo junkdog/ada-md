@@ -323,6 +323,32 @@ const DATUM_STRING: u8 = 52;
 const REGEX: u8 = 53;
 /// Guile's `#{…}#` symbol, past a line.
 const XSYMBOL: u8 = 54;
+/// A here-string (Racket's `#<<EOF`), to the line that is its tag alone: the tag's hash in the
+/// [`TAG_FRAMES`] frames under it ([`tag_frames`]).
+const HERE: u8 = 55;
+/// Guile's `#!…!#` comment, over lines.
+const HASH_BANG: u8 = 56;
+/// After `#!/bin/sh` in Scheme: Guile's comment if the next line is the shell's, and code if it
+/// is Scheme's ([`Scan::shell_line`]).
+const SHELL: u8 = 57;
+/// A here-string a `#;` comments out, as [`HERE`].
+const HERE_DATUM: u8 = 58;
+
+/// How many frames hold a here-string's tag. They are always under the top one, so a state keeps
+/// them ([`keep`] drops from the bottom).
+const TAG_FRAMES: usize = 4;
+/// A frame of a tag's hash: this bit, no other frame's, over six bits of it.
+const TAG: u8 = 0x40;
+const _: () = assert!(HERE_DATUM < TAG && TAG < RUN);
+
+/// A here-string's tag as frames: 24 bits of its hash (FNV-1a).
+fn tag_frames(tag: &[u8]) -> [u8; TAG_FRAMES] {
+    let h = tag.iter().fold(0x811c_9dc5_u32, |h, &c| {
+        (h ^ u32::from(c)).wrapping_mul(0x0100_0193)
+    });
+    let h = h ^ h >> 24;
+    std::array::from_fn(|i| TAG | (h >> (6 * i)) as u8 & 0x3f)
+}
 
 /// How many frames a line holds; past it the bottom one drops (counted, if a body).
 const MAX: usize = 128;
@@ -848,6 +874,9 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 DATUM_LIST | DATUM_STRING => self.datum_text(p, top),
                 REGEX => self.regex_text(p),
                 XSYMBOL => self.xsymbol_text(p),
+                HERE | HERE_DATUM => self.here_text(p),
+                HASH_BANG => self.hash_bang_text(p),
+                SHELL => self.shell_line(p),
                 _ => {
                     p = self.skip_spaces(p);
                     if p >= self.b.len() {
@@ -2678,11 +2707,15 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                     self.put(s, e, L::ModuleName);
                     return Some(e.max(p + 5));
                 }
-                // `#!/usr/bin/env racket` a line's comment; `#!r6rs`, `#!fold-case` directives
+                // `#<<EOF`, a here-string
+                if let Some(tag) = self.here_tag(p) {
+                    return Some(self.here_open(p, tag, HERE));
+                }
+                // `#!/usr/bin/env racket` a line's comment, Guile's to its `!#`; `#!r6rs`,
+                // `#!fold-case` directives
                 if c1 == b'!' && p + 1 < n {
-                    if p == 0 && self.at(2) == b'/' {
-                        self.put(0, n, L::LineComment);
-                        return Some(n);
+                    if let Some(e) = self.hash_bang(p) {
+                        return Some(e);
                     }
                     let (e, _, _) = self.run_at(p + 2);
                     self.put(p, e, L::Decl);
@@ -2705,6 +2738,128 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 None
             }
         }
+    }
+
+    /// Where the tag of the here-string that opens at `p` starts (`#<<EOF`): the line's rest, as
+    /// Racket reads it. In Scheme (Gambit's, Chicken's) a word alone; and never one that ends in
+    /// `>`, a record printed (`#<<point> x: 1>`).
+    fn here_tag(&self, p: usize) -> Option<usize> {
+        let tag = self.b[p..].strip_prefix(b"#<<")?;
+        let word = |t: &[u8]| {
+            !t.is_empty()
+                && t.iter()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        };
+        (tag.last() != Some(&b'>') && (self.racket || word(tag))).then_some(p + 3)
+    }
+
+    /// A here-string's first line from its `#<<` at `p`, its tag at `tag`, to the line's end, and
+    /// its `frame` ([`HERE`], [`HERE_DATUM`]).
+    #[cold]
+    fn here_open(&mut self, p: usize, tag: usize, frame: u8) -> usize {
+        let (b, n) = (self.b, self.b.len());
+        if frame == HERE {
+            self.put(p, tag, L::StringPrefix);
+            self.put(tag, n, L::StrBegin);
+        } else {
+            self.put_merged(p, n, L::Block);
+        }
+        for f in tag_frames(&b[tag..]) {
+            self.push(f);
+        }
+        self.push(frame);
+        n
+    }
+
+    /// A line of a here-string from `p`, its start: text, or the tag that ends it.
+    #[cold]
+    fn here_text(&mut self, p: usize) -> usize {
+        let (b, n) = (self.b, self.b.len());
+        let (text, end) = if self.top() == HERE {
+            (L::Str, L::StrEnd)
+        } else {
+            (L::Block, L::Block)
+        };
+        let tag =
+            (self.depth > TAG_FRAMES).then(|| &self.stack[self.depth - TAG_FRAMES..self.depth]);
+        if tag.is_some_and(|t| t != tag_frames(&b[p..])) {
+            self.put_merged(p, n, text);
+            return n;
+        }
+        self.put_merged(p, n, end);
+        for _ in 0..=TAG_FRAMES {
+            self.pop();
+        }
+        n
+    }
+
+    /// `#!` at `p` where it starts a comment: a script's first line (`#!/usr/bin/env racket`,
+    /// `#! /usr/bin/scheme`), and Guile's over lines to its `!#`, by the interpreter's name, a
+    /// shell's (Guile's scripts that start as the shell's, `exec guile …` on the next line), or
+    /// with nothing after the `#!`. `None` for a directive.
+    #[cold]
+    fn hash_bang(&mut self, p: usize) -> Option<usize> {
+        let (b, n) = (self.b, self.b.len());
+        let path = self.skip_spaces(p + 2);
+        let script = p == 0 && matches!(self.at(path), b'/' | b'.') && path < n;
+        let over_lines = !self.racket
+            && if script {
+                let named = |w: &[u8]| b[path..].windows(w.len()).any(|s| s == w);
+                if is_shell(&b[path..]) {
+                    self.put(0, n, L::LineComment);
+                    self.push(SHELL);
+                    return Some(n);
+                }
+                named(b"guile") || named(b"guild")
+            } else {
+                path == n
+            };
+        if over_lines {
+            self.put(p, p + 2, L::BlockBegin);
+            self.push(HASH_BANG);
+            return Some(self.hash_bang_text(p + 2));
+        }
+        script.then(|| {
+            self.put(0, n, L::LineComment);
+            n
+        })
+    }
+
+    /// The text of Guile's `#!…!#` from `p`, to its `!#` or the line's end.
+    #[cold]
+    fn hash_bang_text(&mut self, p: usize) -> usize {
+        let (b, n) = (self.b, self.b.len());
+        match b[p..].windows(2).position(|w| w == b"!#") {
+            Some(i) => {
+                self.put_merged(p, p + i, L::Block);
+                self.put(p + i, p + i + 2, L::BlockEnd);
+                self.pop();
+                p + i + 2
+            }
+            None => {
+                self.put_merged(p, n, L::Block);
+                n
+            }
+        }
+    }
+
+    /// The line after a `#!/bin/sh`, from `p`, its start: blank, still waiting; Scheme's (a `(`,
+    /// a `;`, a string, `#|` as Chicken's and Chez's scripts hide their `exec` in), code; else
+    /// the shell's, in Guile's `#!…!#`.
+    #[cold]
+    fn shell_line(&mut self, p: usize) -> usize {
+        let q = self.skip_spaces(p);
+        if q >= self.b.len() {
+            return self.b.len();
+        }
+        self.pop();
+        if matches!(self.b[q], b'(' | b'[' | b';' | b'"' | b':')
+            || (self.b[q] == b'#' && matches!(self.at(q + 1), b'|' | b';' | b'!'))
+        {
+            return p;
+        }
+        self.push(HASH_BANG);
+        self.hash_bang_text(p)
     }
 
     /// A `#{…}` symbol's text from `p`, on a line after its `#{`: to its `}` (a `#` after it
@@ -2760,6 +2915,16 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 if b[p + 1] == b'|' {
                     return self.block_open(p);
                 }
+                if b[p + 1] == b';' {
+                    // `#;#; a b`: two datums
+                    self.put(p, p + 2, L::DatumPunct);
+                    self.push(DATUM);
+                    return p + 2;
+                }
+                if let Some(tag) = self.here_tag(p) {
+                    self.pop();
+                    return self.here_open(p, tag, HERE_DATUM);
+                }
                 self.put_merged(p, p + 1, L::Block);
                 return p + 1;
             }
@@ -2808,6 +2973,12 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                     return self.line_comment(q);
                 }
                 b'#' if self.at(q + 1) == b'\\' => q = (q + 3).min(n),
+                b'#' if self.at(q + 1) == b'<' && self.here_tag(q).is_some() => {
+                    self.put_merged(p, q, L::Block);
+                    return self.here_open(q, q + 3, HERE_DATUM);
+                }
+                // `#;` in it: the datum after is the list's own, its brackets balanced
+                b'#' if self.at(q + 1) == b';' => q += 2,
                 b'\\' => q = (q + 2).min(n),
                 c if self.opens(c) => {
                     self.put_merged(p, q + 1, L::Block);
@@ -3153,6 +3324,22 @@ fn expand(state: &State, body: u8, stack: &mut [u8]) -> Option<usize> {
         }
     }
     Some(d)
+}
+
+/// Whether a script's first line, from its interpreter's path on, names a shell (`/bin/sh`,
+/// `/usr/bin/env bash`).
+fn is_shell(path: &[u8]) -> bool {
+    let mut words = path
+        .split(|c| matches!(c, b' ' | b'\t' | b'\r'))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.rsplit(|&c| c == b'/').next().unwrap_or(w));
+    let first = words.next();
+    let name = if first == Some(b"env") {
+        words.next()
+    } else {
+        first
+    };
+    name.is_some_and(|w| matches!(w, b"sh" | b"bash" | b"dash" | b"ksh" | b"zsh"))
 }
 
 /// Where a run of ` ` at `p` ends, eight bytes a step while eight are left: a line's

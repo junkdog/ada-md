@@ -50,6 +50,21 @@ pub(super) fn template_end(b: &[u8], p: usize) -> Option<usize> {
     }
 }
 
+/// [`template_end`] in a string with `more` `$`s before its quote past a first (`$$"…"`'s 1): a
+/// template there starts with that many more.
+fn template_at(b: &[u8], p: usize, more: usize) -> Option<usize> {
+    if more > 0 && !dollars_at(b, p, more) {
+        return None;
+    }
+    template_end(b, p + more)
+}
+
+/// Whether `more + 1` `$`s stand at `p`.
+fn dollars_at(b: &[u8], p: usize, more: usize) -> bool {
+    b.get(p..=p + more)
+        .is_some_and(|s| s.iter().all(|&c| c == b'$'))
+}
+
 /// Whether a `"""` string ends at `p`: the last three quotes of a run, as Kotlin reads them.
 pub(super) fn raw_end(b: &[u8], p: usize) -> bool {
     b[p..].starts_with(b"\"\"\"") && b.get(p + 3) != Some(&b'"')
@@ -62,12 +77,12 @@ fn escape_end(b: &[u8], p: usize) -> usize {
 }
 
 /// Where the string SQL is in ends, from `p` inside it: its quote (a raw string's last three of
-/// a run), past escapes and templates, or the line's end.
-fn string_end(b: &[u8], mut p: usize, raw: bool) -> usize {
+/// a run), past escapes and templates (of `more + 1` `$`s), or the line's end.
+fn string_end(b: &[u8], mut p: usize, raw: bool, more: usize) -> usize {
     while p < b.len() {
         match b[p] {
             b'\\' if !raw => p += 2,
-            b'$' => p = template_end(b, p).unwrap_or(p + 1),
+            b'$' => p = template_at(b, p, more).unwrap_or(p + 1),
             b'"' if !raw || raw_end(b, p) => return p,
             _ => p += 1,
         }
@@ -86,13 +101,14 @@ static YIELDS: [[bool; 256]; 2] = {
     t
 };
 
-/// A regex in a `"…"` string, then in a `"""…"""` one.
+/// A regex in a `"…"` string, then in a `"""…"""` one; `arg` the `$`s a template starts with
+/// past the first ([`template_at`]).
 static RE_EMBEDS: [regex::Embed<'static>; 2] = [
     regex::Embed {
         dialect: regex::Dialect::Java,
         cooked: true,
         yields: &YIELDS[0],
-        stop: |b, p, _| b[p] == b'"' || template_end(b, p).is_some(),
+        stop: |b, p, more| b[p] == b'"' || template_at(b, p, more).is_some(),
         arg: 0,
         escape: regex::java_escape,
         top_only: false,
@@ -104,7 +120,7 @@ static RE_EMBEDS: [regex::Embed<'static>; 2] = [
         dialect: regex::Dialect::Java,
         cooked: false,
         yields: &YIELDS[1],
-        stop: |b, p, _| raw_end(b, p) || (b[p] == b'$' && template_end(b, p).is_some()),
+        stop: |b, p, more| raw_end(b, p) || (b[p] == b'$' && template_at(b, p, more).is_some()),
         arg: 0,
         escape: regex::java_escape,
         top_only: false,
@@ -160,6 +176,134 @@ impl<K: Sink> Scan<'_, '_, K> {
         self.string(s, raw)
     }
 
+    /// `$` at `p`: before a `"`, the `$`s of a string whose templates start with as many
+    /// (`$$"a $b $$c"`, one template; [`Scan::dollars`]); else nothing of Kotlin's. The string
+    /// as [`Scan::dquote`] opens one.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn dollar(&mut self, p: usize) -> usize {
+        let b = self.b;
+        let mut q = p + 1;
+        while b.get(q) == Some(&b'$') {
+            q += 1;
+        }
+        if b.get(q) != Some(&b'"') {
+            self.prev = P_OP;
+            return q;
+        }
+        let raw = b.get(q + 1..q + 3) == Some(b"\"\"");
+        let (n, text) = if raw { (3, RAW_TEXT) } else { (1, STRING_TEXT) };
+        self.put(p, q + n, text + BEGIN);
+        self.prev = P_VALUE;
+        self.dollars |= (q - p - 1).min(15) as u32;
+        let s = q + n;
+        let e = if matches!(self.top(), F_SQLCALL | F_SQLANNOT)
+            || (p >= self.mark && self.marked_at(p))
+        {
+            self.mark = usize::MAX;
+            self.ctx = sql::MAIN;
+            self.sql_text(s, raw)
+        } else if regex_string(b, p) {
+            self.ctx = 0;
+            self.regex_text(s, raw)
+        } else {
+            self.opened = Some((s, self.k.mark(self.out)));
+            self.dollar_string(s, raw)
+        };
+        self.settle_dollars();
+        e
+    }
+
+    /// The `$`s a template of the open string starts with, past the first.
+    #[inline(always)]
+    fn more(&self) -> usize {
+        (self.dollars & 15) as usize
+    }
+
+    /// The open string's `$`s dropped where it ended: in code there are none.
+    fn settle_dollars(&mut self) {
+        if self.mode == M_CODE {
+            self.dollars &= !15;
+        }
+    }
+
+    /// The rest of the string a line or a template's `}` goes on with, by its `$`s
+    /// ([`Scan::dollars`]).
+    fn string_on(&mut self, p: usize, raw: bool) -> usize {
+        if self.more() == 0 {
+            return self.string(p, raw);
+        }
+        let e = self.dollar_string(p, raw);
+        self.settle_dollars();
+        e
+    }
+
+    /// [`Scan::string`] of a string with `$`s before its quote: fewer are text.
+    #[cold]
+    #[inline(never)]
+    fn dollar_string(&mut self, mut p: usize, raw: bool) -> usize {
+        let b = self.b;
+        let n = b.len();
+        let more = self.more();
+        let text = if raw { RAW_TEXT } else { STRING_TEXT };
+        loop {
+            let q = if raw {
+                find_in(b, p, n, *b"\"$")
+            } else {
+                find_in(b, p, n, *b"\"$\\")
+            };
+            self.put(p, q.min(n), text);
+            if q >= n {
+                self.mode = if raw { M_RAW } else { M_CODE };
+                return n;
+            }
+            p = match b[q] {
+                b'"' if !raw || raw_end(b, q) => {
+                    return self.string_close(q, if raw { 3 } else { 1 }, text);
+                }
+                b'$' => match template_at(b, q, more) {
+                    Some(e) => {
+                        self.put(q, e, text + TEMPLATE);
+                        e
+                    }
+                    None if b.get(q + more + 1) == Some(&b'{') && dollars_at(b, q, more) => {
+                        self.put(q, q + more + 2, text + TEMPLATE);
+                        self.template_open(raw);
+                        return q + more + 2;
+                    }
+                    None => {
+                        self.put(q, q + 1, text);
+                        q + 1
+                    }
+                },
+                b'\\' => {
+                    let e = escape_end(b, q);
+                    self.put(q, e, text + ESCAPE);
+                    e
+                }
+                _ => {
+                    self.put(q, q + 1, text);
+                    q + 1
+                }
+            };
+        }
+    }
+
+    /// A template left open at the line's end: code to its `}`, its string's `$`s kept under it.
+    #[cold]
+    fn template_open(&mut self, raw: bool) {
+        self.push(if raw { F_TMPL_RAW } else { F_TMPL_DQ });
+        self.dollars <<= 4;
+        self.mode = M_CODE;
+        self.prev = P_OP;
+    }
+
+    /// The string of the template whose `}` ends at `p` goes on, its frame popped.
+    pub(super) fn template_string(&mut self, p: usize, raw: bool) -> usize {
+        self.dollars >>= 4;
+        self.string_on(p, raw)
+    }
+
     /// Whether the SQL marker still holds at `p`; it's dropped if not.
     #[cold]
     fn marked_at(&mut self, p: usize) -> bool {
@@ -173,11 +317,13 @@ impl<K: Sink> Scan<'_, '_, K> {
     /// A `"""` string's rest at a line's start: plain, SQL's or a regex's by the mode.
     #[cold]
     pub(super) fn raw_rest(&mut self) -> usize {
-        match self.mode {
+        let e = match self.mode {
             M_RAW_SQL => self.sql_text(0, true),
             M_RAW_RE => self.regex_text(0, true),
-            _ => self.string(0, true),
-        }
+            _ => return self.string_on(0, true),
+        };
+        self.settle_dollars();
+        e
     }
 
     /// A string's text from `p`, its templates and (in a `"…"` one) escapes, to its end quote
@@ -217,9 +363,7 @@ impl<K: Sink> Scan<'_, '_, K> {
                     None if !SOL && b.get(q + 1) == Some(&b'{') => {
                         self.put_hot(p, q, text);
                         self.put(q, q + 2, text + TEMPLATE);
-                        self.push(if raw { F_TMPL_RAW } else { F_TMPL_DQ });
-                        self.mode = M_CODE;
-                        self.prev = P_OP;
+                        self.template_open(raw);
                         return q + 2;
                     }
                     None => {
@@ -274,7 +418,11 @@ impl<K: Sink> Scan<'_, '_, K> {
         let b = self.b;
         let n = b.len();
         let text = if raw { RAW_TEXT } else { STRING_TEXT };
-        let embed = &RE_EMBEDS[usize::from(raw)];
+        let more = self.more();
+        let embed = &regex::Embed {
+            arg: more,
+            ..RE_EMBEDS[usize::from(raw)]
+        };
         let mut at = p;
         let mut q = p;
         while q < n {
@@ -288,7 +436,7 @@ impl<K: Sink> Scan<'_, '_, K> {
                 return q + k;
             }
             if c == b'$'
-                && let Some(e) = template_end(b, q)
+                && let Some(e) = template_at(b, q, more)
             {
                 self.put(at, q, text);
                 self.put(q, e, text + TEMPLATE);
@@ -340,14 +488,15 @@ impl<K: Sink> Scan<'_, '_, K> {
             base,
             text,
         };
-        let end = string_end(b, p, raw);
+        let more = self.more();
+        let end = string_end(b, p, raw, more);
         let line = &b[..end];
         self.sql.is_end = usize::MAX;
         let mut q = p;
         while q < end {
             let c = b[q];
             if c == b'$'
-                && let Some(e) = template_end(b, q)
+                && let Some(e) = template_at(b, q, more)
             {
                 self.put(q, e, text + TEMPLATE);
                 q = e;

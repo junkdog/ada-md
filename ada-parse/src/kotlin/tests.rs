@@ -304,12 +304,16 @@ fn lines(text: &str) -> Vec<(Vec<crate::Span>, State)> {
 #[test]
 fn a_block_lexes_as_its_lines() {
     // every field a line hands the next: frames past the levels (of every kind), a comment's
-    // depth, a raw string's, a SQL raw string's context, a regex raw string's state, a marker
+    // depth, a raw string's, a SQL raw string's context, a regex raw string's state, a marker,
+    // the `$`s of strings, more of them open than are kept
     let kinds = "fun h(d = fun f(a: List<(b, c = [fun <T : (".repeat(6);
+    let strings = "$$\"$${\n".repeat(10) + &"}\"".repeat(10);
     let text = format!(
         "val a = {kinds}\n)]))))\n/* a /* b /* c\n*/ */ d */ x\nval r = \"\"\"a\n  b $c\n\"\"\" y\n\
          // language=SQL\nval q = \"\"\"SELECT a /* x\n  */ FROM t -- c\n  WHERE\"\"\"\n\
-         val re = Regex(\"\"\"(a\n  [b\"\"\")\nfun f(\n  a: Int,\n  b: T = 1\n): Int {{\n}}\nval t = \"a ${{b(\n  c)}} d $e\"\n"
+         val re = Regex(\"\"\"(a\n  [b\"\"\")\nfun f(\n  a: Int,\n  b: T = 1\n): Int {{\n}}\nval t = \"a ${{b(\n  c)}} d $e\"\n\
+         {strings}\nval u = $$$$\"\"\"\n $a $$$${{b(\n $$\"\"\"$c $${{d\n}} $e $$f\n\"\"\" + \"${{\n}}\"\n)}} $$$g $$$$h\n\"\"\" $\n\
+         // language=SQL\nval w = $$\"\"\"SELECT $1, $$a\n FROM $2\"\"\"\nval x = Regex($$\"\"\"^$a$\n $$b\"\"\")\n"
     );
     let one = lines(&text);
     let mut state = State::default();
@@ -351,11 +355,90 @@ fn long_lines_lex_in_linear_time() {
         "val (",
         "class A<",
         "import a.",
+        "$",
+        "$$\"",
+        "$$\"$${",
+        "$$\"\"\" $$$",
+        "$$\"$",
+        "$$$$$$$$$$$$$$$$\"${$",
     ] {
         let l = unit.repeat(20_000);
         let t = std::time::Instant::now();
         lines(&l);
         assert!(t.elapsed().as_millis() < 200, "{unit:?}: {:?}", t.elapsed());
+    }
+}
+
+/// A string with `$`s before its quote: templates start with as many, fewer are text (X-234).
+#[test]
+fn dollars_before_a_string() {
+    const DQ: &str = "string.quoted.double.kotlin";
+    const RAW: &str = "string.quoted.third.kotlin";
+    let template = |t: &str| format!("{t} variable.parameter.template.kotlin");
+    let l = [r#"val a = $$"$b ${c} $$d $$${e} \u0041 $$""#];
+    has(
+        &l,
+        "$$\"",
+        &format!("{DQ} punctuation.definition.string.begin.kotlin"),
+    );
+    has(&l, "$b ${c} ", DQ);
+    has(&l, "$$d", &template(DQ));
+    has(&l, " $", DQ);
+    has(&l, "$${e}", &template(DQ));
+    has(
+        &l,
+        r"\u0041",
+        &format!("{DQ} constant.character.escape.kotlin"),
+    );
+    has(&l, " $$", DQ);
+    let l = [
+        r#"val schema = $$"""{"$id": "$$id","#,
+        r#"  "$schema": "$${base("#,
+        r#""}")}/schema" }""""#,
+        r#"val b = "$c""#,
+    ];
+    has(&l, "{\"$id\": \"", RAW);
+    has(&l, "$$id", &template(RAW));
+    has(&l, "  \"$schema\": \"", RAW);
+    has(&l, "$${", &template(RAW));
+    plain(&l, "base");
+    has(&l, "$c", &template(DQ));
+    // SQL's `$1` and a regex's `$` in one
+    let l = [
+        "// language=SQL",
+        r#"val q = $$"SELECT a FROM t WHERE b = $c AND d = $$e""#,
+        r#"val r = Regex($$"""^\d$$$f""")"#,
+        r#"val s = $$"a*$".toRegex()"#,
+    ];
+    has(&l, "SELECT", &format!("{DQ} keyword.other.DML.sql"));
+    never(&l, "$c", &template(DQ));
+    has(&l, "$$e", &template(DQ));
+    has(&l, "^", &format!("{RAW} keyword.control.anchor.regexp"));
+    has(&l, "$$f", &template(RAW));
+    has(&l, "*", &format!("{DQ} keyword.operator.quantifier.regexp"));
+}
+
+/// A line after a form reads as it does alone (X-234). Add a form that spoiled it here.
+#[test]
+fn what_follows_a_form_reads_as_alone() {
+    const AFTER: &str = "val x = foo(\"a\", 12) // it is";
+    let alone = of(&[AFTER]);
+    for form in [
+        "val a = $$\"${\"",
+        "val a = $$\"${b\" + $$\"{\"",
+        "val a = $$\"\"\"\n${\"\n\"\"\"",
+        "val a = $$\"\"\"{\"$ref\": \"${\"}\"\"\"",
+        "val a = $$$\"$${ $$${b} \"",
+        "val a = $$\"\"\"$${listOf(\n\"}\", $$\"${\")} ${\n\"\"\"",
+        "foo($$\"$\", $\"\", $)",
+        "// language=SQL\nval a = $$\"\"\"SELECT '${'\n\"\"\"",
+        "val a = Regex($$\"\"\"[${]\n\"\"\")",
+        "val a = $$\"${\".toRegex()",
+    ] {
+        let mut l: Vec<&str> = form.split('\n').collect();
+        l.push(AFTER);
+        let got = of(&l);
+        assert!(got.ends_with(&alone), "{form}: {got:#?}");
     }
 }
 

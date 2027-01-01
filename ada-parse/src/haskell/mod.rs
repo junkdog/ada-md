@@ -22,6 +22,8 @@
 //!   (bat's quasi-quoted text), and `forall` in a type a keyword (bat's a type variable);
 //! - a string's gap (`\` at a line's end, `\` on the next) goes on as the string, and a string's
 //!   control escape is `\^C` (bat's `\^…` takes `^C` anywhere in a string);
+//! - a `"""` string (GHC 9.12) is one, over lines, to its next `"""` (bat reads `""`, then a
+//!   string to the line's end, and the lines after as code);
 //! - a character literal is Haskell's (`'λ'`, `'\65'`, `'\^C'`), and a name's `'` is the name's
 //!   (`x'`, `Foo'`);
 //! - numbers with `_` (`1_000`), binary (`0b101`), hexadecimal floats (`0x1.8p3`);
@@ -560,6 +562,10 @@ const M_QUASI: u8 = 3;
 /// A string's gap, `\` at the line's end: the string goes on after the next line's `\`, its
 /// kind in [`Scan::gap`].
 const M_GAP: u8 = 4;
+/// A `"""` string's text, its kind in [`Scan::gap`].
+const M_LONG: u8 = 5;
+/// A gap in one.
+const M_LONG_GAP: u8 = 6;
 
 // A head the scan is in ([`Scan::head`]): what colors a name there.
 const H_NONE: u8 = 0;
@@ -596,7 +602,7 @@ const Q_SQL: u8 = 2;
 /// A regex: `[re|…|]`, `[rex|…|]` (PCRE).
 const Q_RE: u8 = 3;
 
-// A string's kind across a gap ([`Scan::gap`]).
+// A string's kind across a gap, or a `"""` string's lines ([`Scan::gap`]).
 const S_PLAIN: u8 = 0;
 const S_SQL: u8 = 1;
 const S_RE: u8 = 2;
@@ -705,7 +711,7 @@ struct Scan<'b, 'c, K: Sink> {
     quasi: u8,
     /// An open quasi-quote's or string's SQL context, or its regex's state.
     ctx: u8,
-    /// A string's kind across its gap ([`S_PLAIN`]…).
+    /// A string's kind across its gap, a `"""` one's across its lines ([`S_PLAIN`]…).
     gap: u8,
     /// A SQL call's place the line before ended at ([`C_CALL`], [`C_ARG`]), 0 for none.
     sqlc: u8,
@@ -857,6 +863,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             M_COMMENT => self.comment(base),
             M_PRAGMA => self.pragma(base),
             M_QUASI => self.quasi_rest(base),
+            M_LONG => self.long_rest(base),
             _ => self.gap_rest(base),
         };
         if SHARED {
@@ -1611,6 +1618,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 A_WIDE if is_word_starting(b, p) => wide_name_end(b, p),
                 A_WIDE => p + char_len(c).min(n - p),
                 A_DASH | A_SYM => op_end(b, p),
+                // a type's string, `Proxy @"""…"""`: one over lines would leave them as code
+                A_DQUOTE if text::three_quotes(b, p) => self.long_open(p),
                 _ => p + 1,
             };
         }

@@ -595,6 +595,80 @@ fn sql_and_regexes() {
     );
 }
 
+/// GHC 9.12's `"""` strings: over lines, to the next `"""` that isn't escaped (X-234).
+#[test]
+fn multiline_strings() {
+    let l = [
+        r#"s = """a "b" {- \n"#,
+        r#"  -- c \"""" d"#,
+        r#"t = f """""" e"#,
+        r#"u = """g\  "#,
+        "",
+        r#"   \h""" i"#,
+        r#"q <- query conn """"#,
+        r#"  SELECT "id" FROM t -- "j"#,
+        r#"  WHERE k""" l"#,
+        r#"m = x =~ """[a"]+""" n"#,
+        r#"o = PG."""p""" r"#,
+    ];
+    has(
+        &l,
+        "\"\"\"",
+        "string.quoted.double.haskell punctuation.definition.string.begin.haskell",
+    );
+    has(
+        &l,
+        "\"\"\"",
+        "string.quoted.double.haskell punctuation.definition.string.end.haskell",
+    );
+    has(&l, "a \"b\" {- ", STR);
+    has(&l, "  -- c ", STR);
+    let esc = "string.quoted.double.haskell constant.character.escape.haskell";
+    has(&l, "\\n", esc);
+    has(&l, "\\\"", esc);
+    has(&l, "\\", esc);
+    has(&l, "h", STR);
+    has(&l, "p", STR);
+    for code in ["d", "e", "i", "l", "n", "r"] {
+        plain(&l, code);
+    }
+    let sql = "string.quoted.double.haskell keyword.other.DML.sql";
+    has(&l, "SELECT", sql);
+    has(&l, "WHERE", sql);
+    has(
+        &l,
+        "[",
+        "string.quoted.double.haskell constant.other.character-class.set.regexp \
+         punctuation.definition.character-class.begin.regexp",
+    );
+}
+
+/// A line after a form reads as it does alone (X-234). Add a form that spoiled it here.
+#[test]
+fn what_follows_a_form_reads_as_alone() {
+    const AFTER: &str = "x = foo \"a\" 12 -- it is";
+    let alone = of(&[AFTER]);
+    for form in [
+        "s = \"\"\"\n  {- a\n  \"\"\"",
+        "s = \"\"\"a \" \"\" b\"\"\"",
+        "s = \"\"\"\n  a \\\"\"\" [sql|\n  \\\"\"\"\"",
+        "s = \"\"\"a\\\n\n  \\b {-\"\"\"",
+        "s = \"\"\"a\\\n  b {-\"\"\"",
+        "s = \"\"\"\\\\\"\"\"",
+        "q = query c \"\"\"\n  SELECT 'a /* \" b\n  \"\"\"",
+        "q = query c \"\"\"SELECT\\\n  \\ 'a\"\"\"",
+        "r = y =~ \"\"\"[\"\n(\"\"\"",
+        "p = Proxy @\"\"\"\n  {-\n  \"\"\"",
+        "p :: Proxy \"\"\"\n  {-\n  \"\"\"",
+        "s = f \"\" \"a\" \"\"",
+    ] {
+        let mut l: Vec<&str> = form.split('\n').collect();
+        l.push(AFTER);
+        let got = of(&l);
+        assert!(got.ends_with(&alone), "{form}: {got:#?}");
+    }
+}
+
 #[test]
 fn cpp_lines() {
     let l = ["#if MIN_VERSION_base(4,8,0)", "x = 1", "  #  endif"];
@@ -671,7 +745,9 @@ fn a_block_lexes_as_its_lines() {
         "{deep}\n{}\n{{-# LANGUAGE\n  X #-}}\nf :: Int\n  -> Int\nmodule A (\n (B(\n C)), d\n ) where\n\
          class C a\n  => D a\nx = [sql| SELECT /* a\n */ 'b\n c' |]\ny = [re|(a\n[b|]\n\
          s = \"a \\\n  \\b\"\nq = query c \"SELECT \\\n \\1\" ++ execute\n  conn\n  \"DELETE\"\n\
-         r = x =~ \"(a\\\n \\b)\"\nimport A (\n b)\nt = [d| [e|\n x\n |]\n",
+         r = x =~ \"(a\\\n \\b)\"\nimport A (\n b)\nt = [d| [e|\n x\n |]\n\
+         u = \"\"\"a \"b\" \\\n\n  \\ c\n\n d\\\"\"\"\\n\"\"\" x\nv = query c \"\"\"\n SELECT \"a\" /*\\\n  \\b\n */ -- c\n\
+         FROM \"\"\" d\nw = y =~ \"\"\"(a\\\n\n \\\n [\"\n]\"\"\" z\nq = Proxy @\"\"\"\n a\\\n b\"\"\" z\n",
         "-} ".repeat(300)
     );
     let one = lines(&text);
@@ -695,10 +771,12 @@ fn a_block_lexes_as_its_lines() {
 
 #[test]
 fn spans_stay_in_order_on_every_line() {
+    // the last lines': a gap after a regex's `\\`, which both readers of the string's end step over
     let text = "a = [sql|'x|] ++ \"\\\n\\\" [re|[\n|]\nx = 'λ' ∷ → ⇒ \"∙\" =~ \"∙\"\n>\\k<) (Ꭰ>\\k< `Ꭰx` Ꭰ'\n\
                 {-# A \"b\" #-} `M.f` (,) (∷)\n#\n# x\nq = query c \"a\\SOH\\&\\^\" \"b\"\n\
                 r = s =~ \"a\\\\\\^\\\nq = query c \"SELECT \\^\\\n\
-                  C :: { a :: Int, b, c :: T } -> T\n  , d :: X, e :: Y }\nx = (a :: Int, b)\n";
+                  C :: { a :: Int, b, c :: T } -> T\n  , d :: X, e :: Y }\nx = (a :: Int, b)\n\
+                r = s =~ \"\\\\\\ \\\\\\\\\\^\\\n\\\" x\nr = s =~ \"\"\"\\\\\\ \\\\\\\\\\^\\\n\\ \"\"\" x\n";
     for (l, (spans, _)) in text.lines().zip(lines(text)) {
         let mut at = 0;
         for s in &spans {
@@ -745,6 +823,11 @@ fn long_lines_lex_in_linear_time() {
         "--> ",
         "#",
         "a `b` ",
+        "\"\"\"",
+        "\"\"\"\" ",
+        "\"\"\"\\ \\",
+        "query \"\"\"\" ",
+        "=~ \"\"\"[\"",
     ] {
         let l = unit.repeat(20_000);
         let t = std::time::Instant::now();
