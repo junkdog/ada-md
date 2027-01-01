@@ -23,7 +23,7 @@ use ada_parse::{Rule, diff_hunk};
 use unicode_width::UnicodeWidthChar;
 
 use super::OpenLine;
-use crate::layout::TAB_STOP;
+use crate::layout::{TAB_STOP, expanded_cols};
 use crate::stdin::{Strip, has_escape, has_overstrike, strip};
 use crate::style::{Color, Kind, Modifier, Style};
 
@@ -229,8 +229,9 @@ impl Ansi {
         let fill = shown.fill.map(|bg| self.rule(Style::new().bg(bg)));
         // whole characters only went: a sequence starts and ends on ASCII bytes
         let plain = std::str::from_utf8(&shown.plain).expect("a line without escapes is UTF-8");
-        // where the expanded line is, in bytes and in columns (`expand_tabs`' stops)
-        let (mut x, mut col) = (0u32, 0usize);
+        // where the expanded line is in bytes, and its column after the last tab (`expand_tabs`'
+        // stops), which ends at byte `tab`
+        let (mut x, mut col, mut tab) = (0u32, 0usize, 0usize);
         let mut last = 0;
         let mut changes = marks.iter().peekable();
         let mut change = |x: u32, rule: Rule, cur: &mut Rule, out: &mut OpenLine<'_>| {
@@ -249,16 +250,17 @@ impl Ansi {
                 change(x, rule, &mut cur, &mut out);
                 changes.next();
             }
-            let (bytes, cols) = if c == '\t' {
+            let bytes = if c == '\t' {
+                col += expanded_cols(&plain[tab..i]);
                 let n = TAB_STOP - col % TAB_STOP;
-                (n, n)
+                (col, tab) = (col + n, i + 1);
+                n
             } else if c.is_control() {
-                (1, 1)
+                1
             } else {
-                (c.len_utf8(), c.width().unwrap_or(0))
+                c.len_utf8()
             };
             x += bytes as u32;
-            col += cols;
         }
         for &(_, rule) in changes {
             change(x, rule, &mut cur, &mut out);
@@ -1243,6 +1245,21 @@ mod tests {
                 (" x".into(), fg(Color::GREEN)),
             ]]
         );
+        // tabs after emoji, whose characters add up to other columns than they take (LAY-029)
+        for emoji in ["⚠️", "👍🏽", "👨‍👩‍👧", "1️⃣", "\u{1}❤️"] {
+            let line = format!("{emoji}\t\x1b[31mred\x1b[m\t{emoji}\t\x1b[32mgreen");
+            let got = read(&line);
+            let colored: Vec<_> = got[0]
+                .iter()
+                .filter(|(_, s)| s.is_some())
+                .cloned()
+                .collect();
+            let want = [
+                ("red".into(), fg(Color::RED)),
+                ("green".into(), fg(Color::GREEN)),
+            ];
+            assert_eq!(colored, want, "{line:?}");
+        }
     }
 
     #[test]

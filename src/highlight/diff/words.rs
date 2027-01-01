@@ -23,9 +23,9 @@
 use std::ops::Range;
 
 use unicode_segmentation::GraphemeCursor;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
-use crate::layout::TAB_STOP;
+use crate::layout::{TAB_STOP, expanded_cols};
 
 /// A changed range's end that marks the line's end, past its shown text: a `\r` the pair line
 /// hasn't. The range starts at the shown line's end.
@@ -262,7 +262,8 @@ pub(super) fn shown(line: &str, ranges: &mut [(u32, u32)]) -> u32 {
     }
     // each range's start and end in turn, in order
     let mut at = 0;
-    let (mut shown, mut col) = (0, 0);
+    // the column after the last tab, which ends at byte `tab`
+    let (mut shown, mut col, mut tab) = (0, 0, 0);
     let mut map = |raw: u32, shown: u32| {
         while at < 2 * ranges.len() {
             let (a, b) = &mut ranges[at / 2];
@@ -276,16 +277,17 @@ pub(super) fn shown(line: &str, ranges: &mut [(u32, u32)]) -> u32 {
     };
     for (i, c) in body.char_indices() {
         map(i as u32, shown);
-        let (bytes, cols) = if c == '\t' {
+        let bytes = if c == '\t' {
+            col += expanded_cols(&body[tab..i]);
             let n = TAB_STOP - col % TAB_STOP;
-            (n, n)
+            (col, tab) = (col + n, i + 1);
+            n
         } else if c.is_control() {
-            (1, 1)
+            1
         } else {
-            (c.len_utf8(), UnicodeWidthChar::width(c).unwrap_or(0))
+            c.len_utf8()
         };
         shown += bytes as u32;
-        col += cols;
     }
     map(body.len() as u32, shown);
     map(line.len() as u32, END);
@@ -711,6 +713,12 @@ mod tests {
     fn a_tabs_gap_is_no_change() {
         let got = changed(&["ab\tc", "abc\tc"], 1);
         assert_eq!(got, [vec!["ab"], vec!["abc"]]);
+        // after emoji, whose characters add up to other columns than they take (LAY-029)
+        for emoji in ["⚠️", "👍🏽", "👨‍👩‍👧", "1️⃣"] {
+            let [old, new] = ["old", "new"].map(|word| format!("{emoji}\t{word} {emoji}\tsame"));
+            let got = changed(&[&old, &new], 1);
+            assert_eq!(got, [vec!["old"], vec!["new"]], "{emoji}");
+        }
     }
 
     /// PGR-005: a grapheme stays whole, and a script without spaces is compared a letter at a

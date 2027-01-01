@@ -417,6 +417,16 @@ fn expand_chars_at(line: &str, mut col: usize, out: &mut String) {
     }
 }
 
+/// The columns that `text`, a piece of a line between two tabs, takes as [`expand_tabs`] writes it: for what
+/// maps a line's bytes onto the line as it's shown, and needs them at its tabs alone.
+pub(crate) fn expanded_cols(text: &str) -> usize {
+    let cols = |(_, g, cols): (usize, &str, usize)| match g.starts_with(char::is_control) {
+        true => g.chars().count(),
+        false => cols,
+    };
+    graphemes(text).map(cols).sum()
+}
+
 /// [`expand_chars_at`] of `line` but its first byte, which is written, where that is printable ASCII that what is
 /// after it may join (`1️⃣`).
 fn expand_chars_after(line: &str, col: usize, out: &mut String) {

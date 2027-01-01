@@ -57,8 +57,8 @@ print: a note, 1 MB, a preview at line 2,000, matches	41632055	-
 print: a note, 12 KB	1191674	-
 print: an INSERT in PHP, 150 KB a line	25511289	-
 print: code, 300 KB	52433831	-
-print: colored text, 300 KB	38610615	-
-print: colored text, 300 KB, streamed	37729080	-
+print: colored text, 300 KB	33571839	-
+print: colored text, 300 KB, streamed	31882759	-
 sixel image, 24 rows: scrolled in	24622007	0
 sixel image, 640×480: scrolled past	32859685	620099
 sixel image, 640×480: shown	16246065	402429
