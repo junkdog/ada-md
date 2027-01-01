@@ -597,7 +597,9 @@ impl Diff {
         out: &mut LineRuns,
     ) {
         let context_file = std::mem::take(&mut self.context_file);
-        self.loose(line, ahead, theme);
+        if self.unhunked {
+            self.loose(line, ahead, theme);
+        }
         let (left, unified) = (self.left, self.other.is_none());
         if let Some(body) = self.body(line, ahead) {
             if !SHOWN {
@@ -715,10 +717,13 @@ impl Diff {
     /// ([`State::past_first_line`]): a note's `---` there opens no front matter (PGR-019).
     fn mid_file(&mut self, header: &str) {
         for (side, state) in [(Side::Old, &mut self.old), (Side::New, &mut self.new)] {
-            if let File::Lang(i) = self.files[side as usize]
-                && !from_top(header, side)
-            {
-                *state = State::past_first_line(self.langs[i].lang);
+            let File::Lang(i) = self.files[side as usize] else {
+                continue;
+            };
+            // markdown's alone differs, so only its hunks' headers are read again (PGR-022)
+            let past = State::past_first_line(self.langs[i].lang);
+            if past != State::default() && !from_top(header, side) {
+                *state = past;
             }
         }
     }
@@ -866,9 +871,6 @@ impl Diff {
     /// ([`LOOSE`]), which a line neither changed nor context ends, or a file's `---` and `+++`
     /// headers.
     fn loose(&mut self, line: &str, ahead: &Ahead<'_>, theme: &SyntaxTheme) {
-        if !self.unhunked {
-            return;
-        }
         match self.left {
             Some(LOOSE) => {
                 if file_follows(line, *ahead, true) {
@@ -892,6 +894,9 @@ impl Diff {
     /// line that ends it early (a hunk's lines miscounted, as a patch edited by hand has them:
     /// a line neither side has room for, or a file's `---`, `+++` and `@@`, PGR-006). `ahead`
     /// are the lines after it.
+    // since `Diff::line` has two copies, it's inlined only when told to: a call cost 23 instructions
+    // a line (PGR-022)
+    #[inline(always)]
     fn body(&mut self, line: &str, ahead: &Ahead<'_>) -> Option<Body> {
         if let Some(other) = self.other {
             return self.other_body(other, line);
@@ -1671,9 +1676,14 @@ fn file_follows(line: &str, mut after: Ahead<'_>, loose: bool) -> bool {
 /// Whether the lines of `side` in the hunk `header` starts (`@@ -a,b +c,d @@`, a combined diff's
 /// first parent's for the old one) are from their file's first on.
 fn from_top(header: &str, side: Side) -> bool {
-    let sign = if side == Side::Old { '-' } else { '+' };
-    let range = header.split(' ').find_map(|r| r.strip_prefix(sign));
-    range.is_none_or(|r| matches!(r.split(',').next(), Some("0" | "1")))
+    let sign = if side == Side::Old { b'-' } else { b'+' };
+    // a byte at a time: the range is a few bytes in, and a split by a search cost ~300
+    // instructions (PGR-022)
+    let b = header.as_bytes();
+    let Some(at) = b.windows(2).position(|w| w == [b' ', sign]) else {
+        return true;
+    };
+    matches!(b[at + 2..], [b'0' | b'1'] | [b'0' | b'1', b',' | b' ', ..])
 }
 
 /// Whether a hunk whose lines are `ahead` has one that starts with none of a diff's marks before
@@ -2005,6 +2015,19 @@ fn clipped(open: &mut OpenLine<'_>, runs: &[Run], from: u32, to: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hunk_is_from_the_top_by_its_range() {
+        let sides = |header| [Side::Old, Side::New].map(|side| from_top(header, side));
+        assert_eq!(sides("@@ -1,3 +1,4 @@ fn x"), [true, true]);
+        assert_eq!(sides("@@ -0,0 +1 @@"), [true, true]);
+        assert_eq!(sides("@@ -1 +12,2 @@"), [true, false]);
+        assert_eq!(sides("@@ -10,3 +1,4 @@"), [false, true]);
+        // the first parent's, and a section's ` -1` and ` +1` aren't read
+        assert_eq!(sides("@@@ -7,2 -1,2 +9,3 @@@ a -1 +1"), [false, false]);
+        // no range: a context diff's
+        assert_eq!(sides("***************"), [true, true]);
+    }
 
     #[test]
     fn only_the_c_familys_and_assembly_files_tell_of_the_next() {

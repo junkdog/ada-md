@@ -372,6 +372,10 @@ fn stripe_piece(
 /// The part of `text`, which starts at column `at`, inside columns `from..to`: blanks for a wide
 /// character cut by the left edge, the text, blanks for one cut by the right.
 fn slice(text: &str, at: usize, from: usize, to: usize) -> (usize, &str, usize) {
+    // most are inside whole, told by their bytes, as no text takes more columns than it has
+    if at >= from && at + text.len() <= to {
+        return (0, text, 0);
+    }
     let mut col = at;
     let (mut start, mut end) = (None, text.len());
     let (mut lead, mut trail) = (0, 0);

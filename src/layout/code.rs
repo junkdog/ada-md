@@ -393,33 +393,44 @@ fn expand_into(line: &str, out: &mut String) {
     expand_chars(line, out);
 }
 
-/// [`expand_into`] a grapheme at a time, for a line past ASCII.
+/// [`expand_into`] for a line past ASCII, whose graphemes are measured up to its last tab.
 fn expand_chars(line: &str, out: &mut String) {
     expand_chars_at(line, 0, out);
 }
 
 /// [`expand_chars`] from column `col`.
 fn expand_chars_at(line: &str, mut col: usize, out: &mut String) {
-    for (_, g, cols) in graphemes(line) {
-        if g == "\t" {
-            let n = TAB_STOP - col % TAB_STOP;
-            out.extend(std::iter::repeat_n(' ', n));
-            col += n;
-        } else if g.starts_with(char::is_control) {
-            // a `\r\n` is one
-            let n = g.chars().count();
-            out.extend(std::iter::repeat_n(' ', n));
-            col += n;
-        } else {
-            out.push_str(g);
-            col += cols;
-        }
+    let mut rest = line;
+    while let Some((text, after)) = rest.split_once('\t') {
+        push_spaced(text, out);
+        col += expanded_cols(text);
+        let n = TAB_STOP - col % TAB_STOP;
+        out.extend(std::iter::repeat_n(' ', n));
+        (rest, col) = (after, col + n);
     }
+    // no tab after it, so nobody asks for its columns: measuring each of a comment's `────` cost
+    // assembly 5% of its highlighting (LAY-030)
+    push_spaced(rest, out);
+}
+
+/// `text` onto `out`, a space for each control character.
+fn push_spaced(text: &str, out: &mut String) {
+    let mut from = 0;
+    for (i, c) in text.match_indices(char::is_control) {
+        out.push_str(&text[from..i]);
+        out.push(' ');
+        from = i + c.len();
+    }
+    out.push_str(&text[from..]);
 }
 
 /// The columns that `text`, a piece of a line between two tabs, takes as [`expand_tabs`] writes it: for what
 /// maps a line's bytes onto the line as it's shown, and needs them at its tabs alone.
 pub(crate) fn expanded_cols(text: &str) -> usize {
+    // a column a byte, a control character's space too
+    if text.is_ascii() {
+        return text.len();
+    }
     let cols = |(_, g, cols): (usize, &str, usize)| match g.starts_with(char::is_control) {
         true => g.chars().count(),
         false => cols,
@@ -449,8 +460,8 @@ const ROOM: usize = 64;
 /// tabs and other stops (control characters, bytes past ASCII) are masks; the loop goes from
 /// a run of tabs to the next (an indentation is one run) and to each other stop, a `\n`
 /// costing nothing but where the mask says its line starts. The text between is copied 64
-/// bytes whatever its length, a run's spaces 32 at a time. A line past ASCII is expanded a
-/// character at a time from its first such byte.
+/// bytes whatever its length, a run's spaces 32 at a time. A line past ASCII is expanded
+/// from tab to tab from its first such byte (`expand_chars_at`).
 pub fn expand_block(text: &str, max: usize, out: &mut String) -> Option<usize> {
     debug_assert!(max > 0);
     let b = text.as_bytes();
@@ -919,6 +930,65 @@ mod tests {
         }
         assert_eq!(expand_tabs("\u{85}x\tñ\t"), " x  ñ   ");
         assert_eq!(expand_tabs_in("ñ\u{9f}", &mut buf), "ñ ");
+    }
+
+    /// A line past ASCII expands from tab to tab as a loop over its graphemes expands it, from any
+    /// column.
+    #[test]
+    fn past_ascii_expands_as_graphemes_do() {
+        fn by_graphemes(line: &str, mut col: usize) -> String {
+            let mut out = String::new();
+            for (_, g, cols) in graphemes(line) {
+                let (text, n) = match g {
+                    "\t" => (" ".repeat(TAB_STOP - col % TAB_STOP), None),
+                    // a `\r\n` is one
+                    _ if g.starts_with(char::is_control) => (" ".repeat(g.chars().count()), None),
+                    _ => (g.to_owned(), Some(cols)),
+                };
+                col += n.unwrap_or(text.len());
+                out.push_str(&text);
+            }
+            out
+        }
+        let pieces = [
+            "\t",
+            "\t",
+            "a",
+            "1",
+            " ",
+            "\r",
+            "\n",
+            "\0",
+            "\u{7f}",
+            "\u{85}",
+            "é",
+            "─",
+            "日",
+            "\u{301}",
+            "\u{fe0f}",
+            "\u{200d}",
+            "\u{20e3}",
+            "⚠",
+            "👍",
+            "\u{1f3fd}",
+            "🇸",
+            "🇪",
+            "각",
+            "\u{11a8}",
+        ];
+        let mut seed = 0x2545_f491_u32;
+        for round in 0..if cfg!(miri) { 200 } else { 40_000 } {
+            let mut line = String::new();
+            for _ in 0..round % 12 {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                line.push_str(pieces[seed as usize % pieces.len()]);
+            }
+            let mut out = String::new();
+            expand_chars_at(&line, round % 5, &mut out);
+            assert_eq!(out, by_graphemes(&line, round % 5), "{line:?}");
+        }
     }
 
     /// Up to `max` of `text`'s lines, split and expanded a line at a time as ada-parse's
