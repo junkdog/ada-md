@@ -49,7 +49,16 @@ pub(super) struct Heex {
     pub(super) line: bool,
     /// Where the text the pass read ends.
     end: usize,
+    /// How much the line's templates have read ahead ([`Scan::heex_room`]).
+    pub(super) read: usize,
+    /// The template whose island this one stands in, as far as the line has read it: put back
+    /// where this one closes, so what the line read of it isn't read again (X-260).
+    pub(super) outer: Option<Box<Heex>>,
 }
+
+/// How many times its length a line's templates may read ahead: each one nested in another's
+/// island reads the rest of the line.
+const READS: usize = 8;
 
 impl Heex {
     pub(super) fn new() -> Self {
@@ -62,7 +71,25 @@ impl Heex {
             r_end: R_TEXT,
             line: false,
             end: 0,
+            read: 0,
+            outer: None,
         }
+    }
+
+    /// Ready for a line's start: no more than a store where the line before had no template.
+    #[inline(always)]
+    pub(super) fn start_line(&mut self) {
+        self.line = false;
+        if self.read > 0 {
+            self.end_line();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn end_line(&mut self) {
+        self.read = 0;
+        self.outer = None;
     }
 }
 
@@ -245,19 +272,53 @@ impl<K: Sink> Scan<'_, '_, K> {
     #[cold]
     #[inline(never)]
     pub(super) fn spare_heex(&mut self) {
-        if let Some(h) = self.heex.take() {
+        if let Some(mut h) = self.heex.take() {
+            h.start_line();
             SPARE.with(|s| s.set(Some(h)));
         }
     }
 
-    /// A `~H` sigil opened: a template, HTML's and the reader's state fresh.
+    /// Whether the line has room for one more template ([`READS`]): a `~H` past it is a raw
+    /// sigil's text, as a line of `{~H` read its rest for each (X-260).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn heex_room(&self) -> bool {
+        self.heex
+            .as_ref()
+            .is_none_or(|h| h.read <= READS * self.b.len())
+    }
+
+    /// A `~H` sigil opened: a template, HTML's and the reader's state fresh. One in another's
+    /// island keeps that one ([`Heex::outer`]).
     #[cold]
     #[inline(never)]
     pub(super) fn heex_open(&mut self) {
+        if self.in_template()
+            && let Some(outer) = self.heex.take()
+        {
+            let mut h = Box::new(Heex::new());
+            // (never 0 with one kept: [`Heex::start_line`])
+            h.read = outer.read + 1;
+            h.outer = Some(outer);
+            self.heex = Some(h);
+            return;
+        }
         let h = self.heex();
         h.html = State::default();
         h.r = R_TEXT;
         h.line = false;
+    }
+
+    /// A template's closing delimiter at `q`: the one whose island it stands in goes on as the
+    /// line read it.
+    fn heex_close(&mut self, q: usize, sk: u8) -> usize {
+        let h = self.heex();
+        let read = h.read;
+        if let Some(mut outer) = h.outer.take() {
+            outer.read = read;
+            self.heex = Some(outer);
+        }
+        self.str_close(q, sk)
     }
 
     /// A template's text from `p` of kind `sk`: HTML's spans to the next island (its opener
@@ -290,6 +351,8 @@ impl<K: Sink> Scan<'_, '_, K> {
             // end again (X-237)
             h.end
         } else {
+            // (an island ran past the end the pass read to: the text after it is read anew)
+            h.line = false;
             sigil_end(b, p, CLOSER[usize::from(sk & 7)])
         };
         let mut p = p;
@@ -300,7 +363,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             let Some(e) = find_end(b, p, end, mark) else {
                 self.put(p, end, COMMENT);
                 if end < n {
-                    return (self.str_close(end, sk), false);
+                    return (self.heex_close(end, sk), false);
                 }
                 self.mode = M_STRING;
                 self.suspend(sk);
@@ -325,7 +388,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             return self.island_open(q, sk);
         }
         if end < n {
-            return (self.str_close(end, sk), false);
+            return (self.heex_close(end, sk), false);
         }
         self.mode = M_STRING;
         self.suspend(sk);
@@ -527,6 +590,7 @@ impl<K: Sink> Scan<'_, '_, K> {
         h.buf = buf;
         h.line = true;
         h.end = end;
+        h.read += end - p;
     }
 
     /// The line's HTML in `p..q` written, the text between its tokens plain.

@@ -2096,7 +2096,8 @@ impl Scan<'_, '_, '_, '_> {
     /// the host's next place: its brackets and escapes marked, its text plain, as T-SQL and
     /// SSMS read it (a name, not a string; the user, 2026-11-10). Not after a word, `)` or `]` (PostgreSQL's `a[1]`, `ARRAY[…]`), and
     /// not a list (DuckDB's `[1, 2]`, `['a']`): its text starts with a letter or a `#` (`[#t]`, a
-    /// temporary table's) and holds no `,`, quote or `[`. Where the scan goes on.
+    /// temporary table's) and holds no `,`, quote or `[`, but one apostrophe in a word (`[it's]`,
+    /// X-258). Where the scan goes on.
     fn bracket(&mut self, p: usize) -> usize {
         let b = self.b;
         if (p > 0 && (matches!(b[p - 1], b')' | b']') || is_word_before(b, p)))
@@ -2107,8 +2108,15 @@ impl Scan<'_, '_, '_, '_> {
         }
         let lim = self.host_next(p + 1);
         let mut q = p + 1;
+        let mut apostrophe = false;
         let close = loop {
             q = crate::prim::find_in(b, q, lim, *b"],'\"[");
+            if q < lim && b[q] == b'\'' && !apostrophe && is_word_before(b, q) && is_word(b, q + 1)
+            {
+                apostrophe = true;
+                q += 1;
+                continue;
+            }
             if q >= lim || b[q] != b']' {
                 return p + 1;
             }
@@ -3116,6 +3124,8 @@ impl Scan<'_, '_, '_, '_> {
         }
         // the host's next place (the line's end on its own), where its patterns come first
         let mut lim = self.host_next(p);
+        // where a `#{` was looked at with no `}` after it up to `lim`: none has one before there (X-260)
+        let mut unclosed = 0;
         loop {
             p = crate::prim::find_in(b, p, lim, [quote, other]);
             if p >= lim {
@@ -3152,11 +3162,13 @@ impl Scan<'_, '_, '_, '_> {
                 continue;
             }
             // `(#\{)([^\}]*)(\})`
-            if b.get(p + 1) == Some(&b'{')
-                && p + 2 <= lim
-                && let Some(i) = b[p + 2..lim].iter().position(|&c| c == b'}')
-            {
-                let e = p + 2 + i;
+            if b.get(p + 1) == Some(&b'{') && p + 2 <= lim && unclosed != lim {
+                let e = crate::prim::find_in(b, p + 2, lim, *b"}");
+                if e >= lim {
+                    unclosed = lim;
+                    p += 1;
+                    continue;
+                }
                 self.tok(text, p, string_kind(ctx, TEXT));
                 self.tok(p, p + 2, string_kind(ctx, INTERPOLATION_BEGIN));
                 self.tok(p + 2, e, string_kind(ctx, INTERPOLATION));
@@ -3243,6 +3255,14 @@ impl Scan<'_, '_, '_, '_> {
             i += 1;
         }
         let whole = q >= 2 && b[q - 2] == quote;
+        // a word after a blank: after `'\'`, after a path (`'C:\a\' with init`), or `escape`
+        let word = |i: usize| {
+            i > q + 1
+                && is_word(b, i)
+                && (whole
+                    || is_path(b, q - 1, quote)
+                    || at_ci(b, i, b"escape") && !is_word(b, i + 6))
+        };
         let follows = match b.get(i) {
             None => true,
             Some(b',' | b')' | b';' | b'+' | b'=' | b'<' | b'>' | b']') => true,
@@ -3250,8 +3270,8 @@ impl Scan<'_, '_, '_, '_> {
             Some(b':') => b.get(i + 1) == Some(&b':'),
             Some(b'-') => b.get(i + 1) == Some(&b'-'),
             Some(b'/') => b.get(i + 1) == Some(&b'*'),
-            // `ESCAPE '\' AND`, `THEN '\' ELSE`: a word after a blank
-            Some(_) => i > q + 1 && whole && is_word(b, i),
+            // `ESCAPE '\' AND`, `THEN '\' ELSE`, `'C:\' AS`
+            Some(_) => word(i),
         };
         if !follows {
             return false;
@@ -3356,8 +3376,13 @@ impl Scan<'_, '_, '_, '_> {
         match *b.get(p)? {
             quote @ (b'\'' | b'"' | b'`' | b'[') => {
                 let quote = if quote == b'[' { b']' } else { quote };
+                // (a `[` in a bracketed name ends the look, as [`Scan::bracket`]'s: a line of
+                // `create table [` was read to its end for each, X-260)
+                let stop = if quote == b']' { b'[' } else { quote };
                 let lim = self.host_next(p + 1);
-                let i = b[p + 1..lim].iter().position(|&c| c == quote).or_else(|| {
+                let close = crate::prim::find_in(b, p + 1, lim, [quote, stop]);
+                let close = (close < lim && b[close] == quote).then(|| close - p - 1);
+                let i = close.or_else(|| {
                     (b.get(lim) == Some(&quote) && b[p] == quote && self.declines(lim))
                         .then_some(lim - p - 1)
                 })?;
@@ -3390,6 +3415,18 @@ fn string_kind(ctx: u8, offset: u16) -> u16 {
 
 /// How far [`Scan::quote_ends`] reads on: past any line written by hand.
 const ENDS_WITHIN: usize = 1024;
+
+/// Whether the string whose text ends at `e`, a `\`, is a Windows path by its line: a drive's
+/// (`C:\`), a share's (`\\host\`), or one with a `\` before its last (`data\in\`). Read back to
+/// the quote it opens with, [`ENDS_WITHIN`] bytes at most.
+fn is_path(b: &[u8], e: usize, quote: u8) -> bool {
+    let from = e.saturating_sub(ENDS_WITHIN);
+    let Some(i) = b[from..e].iter().rposition(|&c| c == quote) else {
+        return false;
+    };
+    let text = &b[from + i + 1..e];
+    matches!(text, [d, b':'] if d.is_ascii_alphabetic()) || text.contains(&b'\\')
+}
 
 /// Where `delim` and a `'` stand from `p` on: the end of an Oracle `q'[…]'`.
 fn q_close(b: &[u8], p: usize, delim: u8) -> Option<usize> {
@@ -3454,6 +3491,23 @@ mod tests {
         ] {
             let line = piece.repeat(120_000 / piece.len());
             crate::lex(Lang::Sql, &line, &mut State::default(), &mut spans);
+        }
+        // a `#{` with no `}` after it, `create table [` with no `]` (X-260)
+        for piece in [
+            "%{#{",
+            "%r{#{a",
+            "create table [",
+            "[create table ",
+            "[it's ",
+            r"'a\b\' x ",
+        ] {
+            let run = |n: usize| {
+                let line = piece.repeat(n / piece.len());
+                move || {
+                    crate::lex(Lang::Sql, &line, &mut State::default(), &mut Vec::new());
+                }
+            };
+            crate::tests::assert_linear(piece, run(16_000), run(64_000));
         }
         // in a host's string, each of whose strings and comments ends where that does at most (X-254)
         for (lang, open) in [
@@ -4149,6 +4203,14 @@ mod tests {
             "SELECT q'[it's]', nq'{a'b}', Q'!don't!', q'(\nit's)', 'x';",
             "CREATE TABLE \"a\nb\" (id int);",
             "DECLARE #c CURSOR FOR SELECT #t.[it's] FROM #t; OPEN #c; FETCH #c INTO @x;",
+            // a path before a word, and what only looks like one; an apostrophe in a name (X-258)
+            r"BACKUP DATABASE x TO DISK = 'C:\a\' WITH INIT;",
+            r"SELECT 'C:\' AS x, '\\host\d\' AS y, 'b' FROM t;",
+            r"SELECT * FROM t WHERE a LIKE '%\' ESCAPE '\' AND b = 'c';",
+            r"SELECT 'the dogs\' and cats\' food', 'it\' as x' FROM t;",
+            "SELECT [it's], t.[don't] AS [won't], 'x' FROM t;",
+            "SELECT [it's] FROM t;",
+            "SELECT [a || 'b'], [x, 'y'], [N'z'] FROM t;",
         ] {
             let lines: Vec<&'static str> = form.split('\n').chain([AFTER]).collect();
             let got = kinds(&lines);

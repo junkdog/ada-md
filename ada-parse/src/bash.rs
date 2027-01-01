@@ -401,6 +401,9 @@ const ANSI: u8 = 52;
 const LOCALE: u8 = 53;
 /// `${x/…/…}`'s replacement: [`PARAMC`], but its quotes are quotes in `"…"` too.
 const PARAMR: u8 = 54;
+/// After a `<<` whose line a `\` ends: the here-document's word is the next line's (X-258). Two
+/// of them for `<<-`.
+const HDWORD: u8 = 55;
 /// A here-document's body: `HEREDOC` plus [`HD_TABS`] (`<<-`) and [`HD_RAW`] (a quoted word: no
 /// expansions).
 const HEREDOC: u8 = 56;
@@ -434,6 +437,7 @@ const fn line_ends(c: u8) -> bool {
         || c == LINEMAIN
         || c == CMDONLY
         || c == REGEX
+        || c == HDWORD
         || c & !AWK_BRACED == AWK_GAP
         || c >= BARGS && c < DATA && c != JQ
 }
@@ -443,7 +447,18 @@ const fn line_ends(c: u8) -> bool {
 const fn keeps_bt(c: u8) -> bool {
     matches!(
         c,
-        FUNCBODY | BRACES | CMDONLY | NAME | ARGS | EOO | OPTION | POST | TEST | LET | TARGET
+        FUNCBODY
+            | BRACES
+            | CMDONLY
+            | NAME
+            | ARGS
+            | EOO
+            | OPTION
+            | POST
+            | TEST
+            | LET
+            | TARGET
+            | HDWORD
     ) || matches!(c & !AWK_BRACED, AWK | AWK_GAP)
         || c >= BARGS && c < DATA
 }
@@ -1319,6 +1334,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 DQ | LOCALE => self.dq(p),
                 SQ => self.sq(p),
                 ANSI => self.ansi(p),
+                HDWORD => self.heredoc_word_line(p),
                 c if c & !AWK_BRACED == AWK => self.awk(p),
                 JQ => self.jq(p),
                 c if c & !AWK_BRACED == AWK_GAP || c == JQ_GAP => self.program_gap(p),
@@ -1853,17 +1869,66 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         while q < n && is_space(b[q]) {
             q += 1;
         }
-        let HeredocWord {
-            s,
-            e,
-            end,
-            quote,
-            label,
-        } = heredoc_word(b, q, q == op && d > 0 && is_space(b[d - 1]))?;
+        let word = if q + 1 == n && b[q] == b'\\' {
+            // the word is on the next line
+            None
+        } else {
+            Some(heredoc_word(b, q, q == op && d > 0 && is_space(b[d - 1]))?)
+        };
         if p > d {
             self.put(d, p, k::FD);
         }
         self.put(p, op, k::REDIRECT);
+        let Some(word) = word else {
+            for _ in 0..=usize::from(tabs) {
+                self.push(op, HDWORD);
+            }
+            return Some(op);
+        };
+        Some(self.heredoc_begin(op, q, tabs, &word))
+    }
+
+    /// What follows a `<<` and its line's `\` ([`HDWORD`]), from `p`: blanks, the here-document's
+    /// word, or one more `\`.
+    #[cold]
+    #[inline(never)]
+    fn heredoc_word_line(&mut self, p: usize) -> usize {
+        let b = self.b;
+        let n = b.len();
+        let mut q = p;
+        while q < n && is_space(b[q]) {
+            q += 1;
+        }
+        if q >= n {
+            return n;
+        }
+        if b[q] == b'\\' && q + 1 == n {
+            return self.backslash(q);
+        }
+        self.pop(p);
+        let tabs = self.cur == HDWORD;
+        if tabs {
+            self.pop(p);
+        }
+        // (a digit or a `$` too: a shift isn't read here)
+        match heredoc_word(b, q, true) {
+            Some(word) => self.heredoc_begin(p, q, tabs, &word),
+            None => q,
+        }
+    }
+
+    /// A here-document's `word` at `q`, the blanks before it from `op`: its body pushed below the
+    /// rest of the line, which goes on from the place returned.
+    fn heredoc_begin(&mut self, op: usize, q: usize, tabs: bool, word: &HeredocWord) -> usize {
+        let b = self.b;
+        let n = b.len();
+        let &HeredocWord {
+            s,
+            e,
+            end,
+            quote,
+            ref label,
+        } = word;
         if q > op {
             // the blanks before the word, under the body's scope as its push's token
             self.put(op, q, k::HEREDOC);
@@ -1922,9 +1987,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             q += 1;
         }
         if q > end && q < n && b[q] == b'#' {
-            return Some(self.put(end, q, k::HEREDOC));
+            return self.put(end, q, k::HEREDOC);
         }
-        Some(end)
+        end
     }
 
     /// After `coproc` (at `e`): a coprocess's name and its `{ … }` (bat's `coproc-body`: the
@@ -5088,6 +5153,10 @@ mod tests {
             "  cat <<-EOF",
             "\tbody $x",
             "\tEOF",
+            "  cat <<-\\",
+            "EOF",
+            "\tbody $x",
+            "\tEOF",
             "  ls -la \\",
             "    --color=auto '",
             "  quoted' x=1",
@@ -5362,6 +5431,17 @@ mod tests {
             "cat <<<\"X\"",
             "cat <<<X",
             "cat <<< 'hi' | wc",
+            // a here-document's word on the next line (X-258)
+            "cat <<\\\nEOF\nit's\nEOF",
+            "cat << \\\n  'EOF' | wc\nit's $x\nEOF",
+            "cat <<-\\\n\\\nEOF\n\tit's\n\tEOF",
+            "x=$(cat <<\\\nEOF\nit's\nEOF\n)",
+            "x=`cat <<\\\nEOF\nit's\nEOF\n`",
+            "cat <<\\\nEOF && {\nit's\nEOF\n  foo\n}",
+            "cat <<A <<\\\nB\nit's\nA\nit's\nB",
+            // and none there
+            "cat <<\\\n\nfoo",
+            "cat <<-\\\n; foo",
             // an escape in a `=~` pattern
             r"[[ $m =~ \[skip\] ]]",
             r#"[[ $m =~ a*\"b ]]"#,
@@ -5871,6 +5951,8 @@ mod tests {
             ("${s#*(", "}"),
             ("`#", ""),
             ("`# \\", ""),
+            ("<<\\", ""),
+            ("<<\\\n", ""),
         ] {
             let of = |n: usize| format!("{}{end}", unit.repeat(n / unit.len() + 1));
             let (short, long) = (of(8192), of(32768));

@@ -658,6 +658,10 @@ fn long_lines_are_linear() {
         "sqlite3_exec(db), \"a\", ",
         "std::regex r(\"a\", ",
         "regcomp(&r, \"a\" ",
+        // X-260
+        "@protocol",
+        "@protocol a, ",
+        "@protocol a<",
     ] {
         for lang in [crate::Lang::Cpp, crate::Lang::ObjCpp] {
             let run = |n: usize| {

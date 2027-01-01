@@ -363,7 +363,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             b'r' => K_REGEX,
             b'R' => K_REGEX_RAW,
             b'a'..=b'z' => K_LOWER,
-            b'H' if !SOL && e == p + 2 => {
+            b'H' if !SOL && e == p + 2 && self.heex_room() => {
                 self.heex_open();
                 K_HEEX
             }

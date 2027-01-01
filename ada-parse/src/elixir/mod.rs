@@ -1005,7 +1005,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         self.callw = (0, usize::MAX);
         self.lead = usize::MAX;
         if let Some(h) = self.heex.as_mut() {
-            h.line = false;
+            h.start_line();
         }
         let mut p = 0;
         if self.mode != M_CODE {

@@ -427,6 +427,12 @@ fn arrows_and_templates_lex_in_linear_time() {
         ("~H\"", "{# '{}'}<%#%><% #%>", ""),
         ("~H\"{", "[<<a, #", ""),
         ("<<", "?\", ~s|'|, a::8, ", ""),
+        // templates in templates' islands, unclosed and closed (X-260)
+        ("", "{~H", ""),
+        ("", "{~H[", ""),
+        ("", "<%= ~H", ""),
+        ("~H[", "{~H\"a\"}", "]"),
+        ("~H[", "{\"]\"}", ""),
     ] {
         let run = |n: usize| {
             let line = format!("{head}{}{tail}", unit.repeat(n));
@@ -451,6 +457,19 @@ fn a_line_of_template_comments_keeps_to_the_stack() {
         assert_eq!(st, State::default());
         assert_eq!(v.last().map(|s| s.kind), Some(OP_CONCAT));
     }
+}
+
+/// A template goes on after one in its island as if that were any code: HTML's place in it was
+/// lost (X-260).
+#[test]
+fn a_template_in_a_templates_island() {
+    let t = toks("x = ~H[<p a={~H\"<b>\"} title=\"d\">{~H\"{~H|<i>|}\"}</p>] <> y");
+    assert_eq!(leaf(&t, 0, "title"), "entity.other.attribute-name.html");
+    assert_eq!(leaf(&t, 0, "i"), "entity.name.tag.inline.any.html");
+    assert_eq!(leaf(&t, 0, "<>"), leaf(&toks("a <> b"), 0, "<>"));
+    // over lines, a block as its lines
+    block_as_lines("~H\"\"\"\n<p a={~H\"<b>\"} c={~H[{\n@d\n}]} e=\"f\">\n\"\"\"\nx\n");
+    block_as_lines(&format!("{}\nx }}\n", "{~H[".repeat(40)));
 }
 
 /// A template that starts inside its line reads as one at the line's start does.

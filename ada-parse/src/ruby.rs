@@ -1006,6 +1006,10 @@ const M_DOC: u8 = 1;
 const M_BODY: u8 = 2;
 /// After `__END__`: text to the end.
 const M_DATA: u8 = 3;
+/// Code that goes on past a `\` after a value (Ruby's `EXPR_END`), and after a name that may be a
+/// method call (`EXPR_ARG`): [`Scan::backslash`].
+const M_CONT_END: u8 = 4;
+const M_CONT_ARG: u8 = 5;
 
 // A here-document's flags in the queue: the body's language in the low three bits, an
 // indented closer in the fourth. Whether it interpolates is [`Scan::literal`]'s bit.
@@ -1198,16 +1202,16 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         w.copy_from_slice(&state.withs[6..]);
         self.locals = u64::from_le_bytes(w);
         let arg = state.arg;
-        self.mode = (arg & 3) as u8;
-        let queued = usize::from(arg >> 2 & 3);
+        self.mode = (arg & 7) as u8;
+        let queued = usize::from(arg >> 3 & 3);
         if queued > 0 {
             let mut q = [0u8; Queue::<QUEUED>::BYTES];
             q[..2].copy_from_slice(&state.levels[KEPT..]);
             q[2..].copy_from_slice(&state.withs[..6]);
             self.queue = Queue::load(&q, queued);
-            self.literal = (arg >> 4 & 3) as u8;
-            self.base = ((arg >> 6) as u8 & 31).min(self.depth);
-            self.nested = arg >> 11 & 1 != 0;
+            self.literal = (arg >> 5 & 3) as u8;
+            self.base = ((arg >> 7) as u8 & 31).min(self.depth);
+            self.nested = arg >> 12 & 1 != 0;
         }
     }
 
@@ -1235,10 +1239,10 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             self.queue.save(&mut q);
             s.levels[KEPT..].copy_from_slice(&q[..2]);
             s.withs[..6].copy_from_slice(&q[2..]);
-            arg |= (self.queue.len() as u16) << 2
-                | u16::from(self.literal & 3) << 4
-                | u16::from(base.min(31)) << 6
-                | u16::from(self.nested) << 11;
+            arg |= (self.queue.len() as u16) << 3
+                | u16::from(self.literal & 3) << 5
+                | u16::from(base.min(31)) << 7
+                | u16::from(self.nested) << 12;
         }
         s.arg = arg;
     }
@@ -1360,7 +1364,8 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if f != usize::MAX && self.is_local(&b[f..a]) {
             return None;
         }
-        Some(a < p)
+        // (at 0 the name ended the line before, and its `\` is a blank to Ruby)
+        Some(a < p || a == 0)
     }
 
     /// Whether `name` is a local variable: among [`Scan::locals`], or a block's numbered
@@ -1504,7 +1509,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                     return;
                 }
             }
-            _ => return,
+            M_DATA => return,
+            _ => {
+                self.go_on();
+                0
+            }
         };
         let p = if p > 0 {
             p
@@ -1584,7 +1593,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 A_HASH if self.ruby_interp && matches!(b.get(p + 1), Some(b'{' | b'@' | b'$')) => {
                     self.body_interp(p)
                 }
-                A_BACKSLASH if self.ruby_interp => self.escape(p),
+                A_BACKSLASH => self.backslash(p),
                 A_HASH => {
                     let mut e = p + 1;
                     while e < n && b[e] == b'#' {
@@ -1666,6 +1675,38 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 _ => p + 1,
             };
         }
+    }
+
+    /// A `\` at `p` in code: an escape in a RUBY here-document's line; where it ends its line, what
+    /// it stands after is kept for the next line, which goes on with the statement (`x = total \`
+    /// and `/ count` under it divide, X-258), but where here-documents' bodies come first.
+    #[cold]
+    #[inline(never)]
+    fn backslash(&mut self, p: usize) -> usize {
+        if self.ruby_interp {
+            return self.escape(p);
+        }
+        if p + 1 == self.b.len() && self.queue.is_empty() && !self.beg_before(p) {
+            self.mode = if self.arg_before(p).is_some() {
+                M_CONT_ARG
+            } else {
+                M_CONT_END
+            };
+        }
+        p + 1
+    }
+
+    /// The line goes on after the `\` that ended the one before ([`Scan::backslash`]): no
+    /// expression starts on it, or the argument of the call named before does.
+    #[cold]
+    #[inline(never)]
+    fn go_on(&mut self) {
+        self.regex_at = usize::MAX;
+        if self.mode == M_CONT_ARG {
+            self.arg_at = 0;
+            self.arg_from = usize::MAX;
+        }
+        self.mode = M_CODE;
     }
 
     /// A shell here-document's line on bash's scanner from a fresh state (bat's carries bash's
@@ -4338,6 +4379,20 @@ mod tests {
             "x(<<~A, <<~B)\n  it's\nB\nA\n  it's\nB",
             "puts <<中\n  it's\n中",
             "puts <<A中\n  it's\nA\nA中",
+            // a statement on two lines: a division after the value the `\` stands after (X-258)
+            "x = total \\\n/ count",
+            "x = (a + b.c) \\\n  / 2",
+            "x = \"a\" \\\n  \\\n  / 2",
+            "x = y? \\\n  / 2",
+            "\"#{a \\\n / 2}\"",
+            // and a regex where an expression or a call's argument starts
+            "x = a + \\\n  /it's/",
+            "foo \\\n  /it's/",
+            "foo \\\n/it's/",
+            "foo a, \\\n  /it's/",
+            "foo \\\n  <<~A\n  it's\nA",
+            "x = 1 # a \\\n/it's/",
+            "x = [<<~A, \\\n  it's\nA\n/it's/]",
         ] {
             // a string left open is closed on its next line
             let close = if form.ends_with("= '") { "'" } else { "" };
@@ -4412,7 +4467,7 @@ mod tests {
             "y = f(<<~A, <<B, <<C) do\n  a #{{ \"b\n  c\" }}\nA\nb\nB\nC\n\
              |p, q = [1,\n 2]|\nend\ndef g(a,\n  (b, c),\n  d = {{ e: 1,\n f: 2 }})\n=begin\n=end x\n\
              %w[a [b\nc] d]\ns = <<~RUBY\n  def h(\n    i)\n  #{{ j\n }}\nRUBY\n\
-             x = [<<~RUBY, \"a #{{\n}}\" b\nRUBY\ny = 1\nk\n\
+             x = [<<~RUBY, \"a #{{\n}}\" b\nRUBY\ny = 1 \\\n/ 2\nfoo \\\n/a/\nk\n\
              x = {deep}\n}}\" }}\"\n<<~Z\n"
         );
         let one = lines(&text);
@@ -4429,7 +4484,7 @@ mod tests {
         assert_eq!(state, one.last().unwrap().1);
         // everything before the deep line ends where it should
         let k = text.lines().position(|l| l == "k").unwrap();
-        assert_eq!(one[k].1.arg & 3, u16::from(M_CODE));
+        assert_eq!(one[k].1.arg & 7, u16::from(M_CODE));
         assert_eq!(one[k].1.depth, 0);
     }
 

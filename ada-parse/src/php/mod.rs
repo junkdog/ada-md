@@ -1181,6 +1181,8 @@ struct Scan<'b, 'c, K: Sink> {
     aux: u64,
     /// SQL's place in this line ([`crate::sql::Embedded`]), not kept between lines.
     sql_keep: crate::sql::Embedded,
+    /// Where the line's next `}` is, as last asked for ([`brace_from`]); 0 before it is.
+    next_brace: usize,
     /// HTML's side ([`Host`]), made where a line first needs it: none in pure PHP, whose lines
     /// then set up nothing of it.
     host: Option<Box<Host>>,
@@ -1206,6 +1208,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 is_end: usize::MAX,
                 at: 0,
             },
+            next_brace: 0,
             host: None,
             fresh: false,
             k,
@@ -1487,6 +1490,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let mut p = 0;
         let n = self.b.len();
         self.sql_keep.is_end = usize::MAX;
+        self.next_brace = 0;
         if let Some(h) = self.host.as_mut() {
             h.line = false;
         }
@@ -2610,7 +2614,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 _ => {
                     // `{`: an expression where a `$` follows and a `}` comes later on the line
-                    if b.get(q + 1) == Some(&b'$') && crate::prim::find_in(b, q + 2, n, *b"}") < n {
+                    if b.get(q + 1) == Some(&b'$') && self.brace_after(q + 2) {
                         self.put(at, q, base);
                         self.put(q, q + 1, IN_EXPRESSION);
                         self.open_interp(base);
@@ -2620,6 +2624,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
             }
         }
+    }
+
+    /// Whether a `}` stands on the line from `p` on.
+    #[inline(always)]
+    fn brace_after(&mut self, p: usize) -> bool {
+        brace_from(self.b, p, &mut self.next_brace) < self.b.len()
     }
 
     /// The interpolation frame for a string of `base`'s kinds, the code mode on.
@@ -2659,7 +2669,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 self.put(e, e + 1, IN_VAR_BRACE);
                 return e + 1;
             }
-            if crate::prim::find_in(b, s, n, *b"}") < n {
+            if self.brace_after(s) {
                 self.put(q, s, IN_VAR_BRACE);
                 self.open_interp(base);
                 return s;
@@ -2942,9 +2952,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                             continue;
                         }
                     }
-                    b'{' if b.get(p + 1) == Some(&b'$')
-                        && crate::prim::find_in(b, p + 2, n, *b"}") < n =>
-                    {
+                    b'{' if b.get(p + 1) == Some(&b'$') && self.brace_after(p + 2) => {
                         self.put(p, p + 1, IN_EXPRESSION);
                         self.open_interp(base);
                         return p + 1;
@@ -3099,8 +3107,9 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
             let mut buf = b.to_vec();
             buf[..p].fill(b' ');
             let mut q = p;
+            let mut brace = 0;
             while !now && q < n {
-                let (s, e) = next_interpolation(b, q);
+                let (s, e) = next_interpolation(b, q, &mut brace);
                 if s >= n {
                     break;
                 }
@@ -3112,7 +3121,7 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         let (s, e) = if now {
             (n, n)
         } else {
-            next_interpolation(b, p)
+            next_interpolation(b, p, &mut self.next_brace)
         };
         self.write_html(p, s.min(n));
         if s >= n {
@@ -4157,11 +4166,22 @@ fn php_close(b: &[u8], mut p: usize) -> usize {
     n
 }
 
+/// Where the line's next `}` from `p` (not its start) is, or the line's end or past it: kept in
+/// `next`, 0 at first, for the places asked for after it, as a line of `"{$` was read to its end
+/// for each (X-260). A line's places are asked for in order.
+#[inline(always)]
+fn brace_from(b: &[u8], p: usize, next: &mut usize) -> usize {
+    if p > *next {
+        *next = crate::prim::find_in(b, p, b.len(), *b"}");
+    }
+    *next
+}
+
 /// The next interpolation or escape in a here-document's line from `p` (bat's `interpolation`:
 /// an escape, `{$…}`, `${…}`, `$name` and a member or an index), where it starts and ends; the
 /// line's end where none. Its end is a blanking's, for the markup's scanner: the scan of it
-/// finds its own.
-fn next_interpolation(b: &[u8], mut p: usize) -> (usize, usize) {
+/// finds its own. `brace` is [`brace_from`]'s.
+fn next_interpolation(b: &[u8], mut p: usize, brace: &mut usize) -> (usize, usize) {
     let n = b.len();
     while p < n {
         p = crate::prim::find_in(b, p, n, *b"\\${");
@@ -4176,15 +4196,9 @@ fn next_interpolation(b: &[u8], mut p: usize) -> (usize, usize) {
                 }
                 p += 1;
             }
-            b'{' if b.get(p + 1) == Some(&b'$') => {
-                let e = crate::prim::find_in(b, p, n, *b"}");
-                if e < n {
-                    return (p, e + 1);
-                }
-                p += 1;
-            }
-            b'$' if b.get(p + 1) == Some(&b'{') => {
-                let e = crate::prim::find_in(b, p, n, *b"}");
+            c @ (b'{' | b'$') if b.get(p + 1) == Some(&(b'{' ^ b'$' ^ c)) => {
+                // `{$` or `${`
+                let e = brace_from(b, p + 1, brace);
                 if e < n {
                     return (p, e + 1);
                 }
@@ -4201,8 +4215,12 @@ fn next_interpolation(b: &[u8], mut p: usize) -> (usize, usize) {
                         e += 1;
                     }
                 } else if b.get(e) == Some(&b'[') {
-                    let f = crate::prim::find_in(b, e, n, *b"]");
-                    if f < n {
+                    // an index is a name, a number or a variable: no `]` past other text
+                    let mut f = e + 1 + usize::from(b.get(e + 1) == Some(&b'$'));
+                    while f < n && NAME[usize::from(b[f])] {
+                        f += 1;
+                    }
+                    if b.get(f) == Some(&b']') {
                         e = f + 1;
                     }
                 }
@@ -4777,5 +4795,27 @@ mod tests {
             lines(&l);
             assert!(t.elapsed().as_millis() < 300, "{unit:?}: {:?}", t.elapsed());
         }
+        // a `{$` or `${` with no `}` after it, and an index with no `]` (X-260)
+        for (head, unit) in [
+            ("<?php ", "\"{$"),
+            ("<?php ", "\"{$a}"),
+            ("<?php \"SELECT ", "{$"),
+            ("<?php $a = <<<HTML\n", "{$"),
+            ("<?php $a = <<<HTML\n", "$a ${ "),
+            ("<?php $a = <<<HTML\n", "$a["),
+        ] {
+            let run = |n: usize| {
+                let l = format!("{head}{}", unit.repeat(n));
+                move || drop(lines(&l))
+            };
+            crate::tests::assert_linear(unit, run(20_000), run(80_000));
+        }
+    }
+
+    /// Markup after an index that isn't one stays markup.
+    #[test]
+    fn an_index_in_markup_ends_where_it_can() {
+        let l = ["<?php", "$a = <<<HTML", "<i>$a[ <b>x</b> ]", "HTML;"];
+        has(&l, "b", "- entity.name.tag.inline.any.html");
     }
 }

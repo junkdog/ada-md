@@ -546,9 +546,16 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
             AT_INTERFACE | AT_IMPLEMENTATION => return self.objc_decl::<PP>(e),
             AT_PROTOCOL => {
                 // `@protocol(Name)` an expression, `@protocol A, B;` a forward declaration
-                let q = skip_blanks(b, e);
-                if b.get(q) != Some(&b'(') && !b[q..].contains(&b';') {
-                    return self.objc_decl::<PP>(e);
+                // (its names and commas up to the `;`: a line of `@protocol`s was read to its end
+                // for each, X-260)
+                let mut q = skip_blanks(b, e);
+                if b.get(q) != Some(&b'(') {
+                    while q < b.len() && (b[q] == b',' || CC[usize::from(b[q])] & (NW | SP) != 0) {
+                        q += 1;
+                    }
+                    if b.get(q) != Some(&b';') {
+                        return self.objc_decl::<PP>(e);
+                    }
                 }
             }
             AT_END => {

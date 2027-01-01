@@ -186,7 +186,7 @@ const HEADER: u64 = 3;
 const BODY: u64 = 4;
 
 /// How many flow collections' kinds and pair values the state keeps; one nested deeper reads
-/// as a sequence's, outside a pair's value.
+/// as a sequence's, outside a pair's value, and ends at either closer.
 const KEPT: usize = 16;
 
 /// Lex `b`, a line without its `\n`, from `state`.
@@ -497,7 +497,11 @@ impl Scan<'_, '_, '_> {
             return self.flow_node(p);
         }
         match c {
-            b'}' if self.is_map() => return Some(self.close(p, leaf::MAP_END)),
+            // (past the kinds kept either closer ends the collection: one that no `}` closed held
+            // the lines after it, X-258)
+            b'}' if self.is_map() || self.depth > KEPT => {
+                return Some(self.close(p, leaf::MAP_END));
+            }
             b']' if !self.is_map() => return Some(self.close(p, leaf::SEQ_END)),
             b',' => {
                 let sep = if self.is_map() {
@@ -1182,6 +1186,21 @@ mod tests {
         }
         let m = yaml(&["2020-01-01T00:00:00   X"]);
         assert!(m.iter().all(|t| !t.1.contains("timestamp")), "{m:?}");
+    }
+
+    /// Flow collections nested past the kinds kept close, whichever each is (X-258: the `}` of a
+    /// map 17 deep closed nothing, and the lines after it stayed in the flow).
+    #[test]
+    fn flow_collections_close_however_deep() {
+        let after = yaml(&["key: [a, 'b'] # it's"]);
+        for n in [15, 16, 17, 20, 40, 120] {
+            for (open, close) in [("{a: ", "}"), ("[", "]"), ("[{a: ", "}]"), ("{a: [", "]}")] {
+                let deep = format!("x: {}1{}", open.repeat(n), close.repeat(n));
+                let lines = [deep.leak() as &'static str, "key: [a, 'b'] # it's"];
+                let got = yaml(&lines);
+                assert!(got.ends_with(&after), "{n} {open}: {got:?}");
+            }
+        }
     }
 
     /// A long line of tags that aren't, parted by a space no blank is (`\v`), lexes in linear
