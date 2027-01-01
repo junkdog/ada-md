@@ -968,8 +968,10 @@ static RESOLVED: Mutex<Vec<Resolved>> = Mutex::new(Vec::new());
 /// A language's and a theme's (`SyntaxTheme::id`) rules by kind in [`RESOLVED`].
 type Resolved = (Lang, u64, Arc<[Rule]>);
 
-/// Languages times themes kept in [`RESOLVED`]; past that it starts over.
-const RESOLVED_MAX: usize = 64;
+/// Languages times themes kept in [`RESOLVED`]; past that it starts over. Room for every language
+/// in two themes: with less than one's, `cargo throughput`, which reads them all in a process,
+/// resolved some of them again each round, others when a language was added.
+const RESOLVED_MAX: usize = 2 * Lang::ALL.len();
 
 /// The theme's rule for each kind of an ada-parse language (ADR-40), as `selector` picks it
 /// for the kind's scopes, each the first time a span has it. All of a language's kinds aren't known

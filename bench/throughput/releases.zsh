@@ -10,7 +10,8 @@
 # another, gets v1.5.0's, with releases/TAG.patch over it where its API lacks something. Neither changes any more, so an
 # old release can be built again as it was. The hot code goes first, by the release's own bench/order (ADR-34): its
 # build.rs gives the linker's arguments to the example instead of the binary, so its own `cargo ordered` orders the
-# example. That exits 2 when under 90% of the names are there, as here: the app's aren't in the example.
+# example. That exits 2 when under 90% of the names are there, as here: the app's aren't in the example. One thing of
+# the release's own is changed: how many languages' theme rules it keeps, since every language is read in one process.
 #   work-lock build throughput-releases bench/throughput/releases.zsh build v1.6.0
 #   work-lock bench --cpus 2 throughput-releases bench/throughput/releases.zsh run v1.5.0 v1.6.0
 # A run replaces its releases' columns and leaves the others. Run the release before beside a new one: if its column
@@ -37,6 +38,10 @@ build() {
   if [[ ! -e $t/bench/throughput.tsv ]]; then
     git -C $REPO archive $HARNESS examples/throughput.rs examples/throughput examples/common/counter.rs | tar -x -C $t
     [[ ! -e $H/releases/$tag.patch ]] || patch -s -d $t -p1 < $H/releases/$tag.patch
+  fi
+  # room for every language's rules, as since 1.6: with 64 the bench resolved some again each round, 2% of a `highlight`
+  if grep -qs '^const RESOLVED_MAX: usize = 64;' $t/src/highlight.rs; then
+    rewrite $t/src/highlight.rs 's/^const RESOLVED_MAX: usize = 64;/const RESOLVED_MAX: usize = 256;/'
   fi
   rewrite $t/build.rs 's/rustc-link-arg-bins/rustc-link-arg-examples/'
   order=(cargo ordered)
