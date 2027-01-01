@@ -4,11 +4,13 @@
 //! Each holds text and nothing else, so it is told by how much of it is escaped, not by what it decodes to.
 //! And each may hold what `find` finds: it is around that, as JSON is, not beside it.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use memchr::{memchr, memchr2, memchr2_iter, memmem};
 
 use super::{Decoded, Form, Found, Holds, Room, find, text_of, without_bom};
+use crate::stdin::strip;
 use crate::{json, xml};
 
 /// The fewest line ends between the lines of a string: two lines are read as they are.
@@ -235,7 +237,34 @@ fn percent(part: &str, room: &Room) -> Option<Decoded> {
         None => part.contains('&') && part.contains('='),
     };
     let fields = query.filter(|_| is_query).unwrap_or(part);
-    let held = unpercent(fields, is_query)?;
+    // a name or a value that isn't UTF-8 stays as it is written in a query, and leaves the others theirs (ACT-046)
+    let in_query = |text: &str| unpercent(text, true).unwrap_or_else(|| text.to_owned());
+    let params: Vec<(String, Option<String>)> = match is_query {
+        true => fields
+            .split('&')
+            .filter(|p| !p.is_empty())
+            .map(|param| {
+                // HTML's `&amp;`
+                let param = param.strip_prefix("amp;").unwrap_or(param);
+                match param.split_once('=') {
+                    Some((name, value)) => (in_query(name), Some(in_query(value))),
+                    None => (in_query(param), None),
+                }
+            })
+            .collect(),
+        false => Vec::new(),
+    };
+    let held = match is_query {
+        true => {
+            let parts: Vec<_> = fields.split('&').map(in_query).collect();
+            // none of them is any
+            if parts.iter().map(String::as_str).eq(fields.split('&')) {
+                return None;
+            }
+            parts.join("&")
+        }
+        false => unpercent(fields, false)?,
+    };
     // the escapes of base64 are read with it, by `find`
     let within = find(part, room);
     let apart = memchr::memchr_iter(b'%', b)
@@ -248,18 +277,7 @@ fn percent(part: &str, room: &Room) -> Option<Decoded> {
     let mut decoded = decoded(Form::Percent, held)?;
     if is_query {
         decoded.holds = Holds::Query;
-        let params = fields.split('&').filter(|p| !p.is_empty());
-        decoded.params = params
-            .map(|param| {
-                // HTML's `&amp;`
-                let param = param.strip_prefix("amp;").unwrap_or(param);
-                let (name, value) = match param.split_once('=') {
-                    Some((name, value)) => (name, Some(unpercent(value, true)?)),
-                    None => (param, None),
-                };
-                Some((unpercent(name, true)?, value))
-            })
-            .collect::<Option<_>>()?;
+        decoded.params = params;
     }
     Some(decoded)
 }
@@ -285,12 +303,14 @@ fn unpercent(text: &str, is_query: bool) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// `params` a line each, `name = value`, a value that is JSON or XML pretty-printed.
+/// `params` a line each, `name = value`, a value that is JSON or XML pretty-printed, and the lines of one that has
+/// more under its first. A terminal's colors go, as in every other text.
 pub(super) fn pretty(params: &[(String, Option<String>)]) -> Result<String, json::Error> {
     let mut out = String::new();
     for (name, value) in params {
-        out.push_str(name);
+        out.push_str(&on_lines(&strip(name)));
         if let Some(value) = value {
+            let value = &*strip(value);
             out.push_str(" = ");
             // each is small, but may be nested deep
             let left = json::MAX_PRETTY.saturating_sub(out.len());
@@ -299,12 +319,20 @@ pub(super) fn pretty(params: &[(String, Option<String>)]) -> Result<String, json
             } else if xml::is_value(value) {
                 out.push_str(xml::pretty_to(value, left)?.trim_end());
             } else {
-                out.push_str(value);
+                out.push_str(&on_lines(value));
             }
         }
         out.push('\n');
     }
     Ok(out)
+}
+
+/// `text` with its lines after the first indented, so that none looks like a parameter.
+fn on_lines(text: &str) -> Cow<'_, str> {
+    match memchr(b'\n', text.as_bytes()) {
+        Some(_) => text.replace('\n', "\n    ").into(),
+        None => text.into(),
+    }
 }
 
 #[cfg(test)]
@@ -386,6 +414,17 @@ mod tests {
         // a form's fields, and a fragment's
         assert_eq!(shown("body a=%20x&b=%C3%A9"), "a =  x\nb = é\n");
         assert_eq!(shown("https://x.y/cb#a=%20x&b=y%20"), "a =  x\nb = y \n");
+        // a value of several lines, and one with a terminal's colors in it
+        assert_eq!(
+            shown("?a=x%0Ab%20=%20c&d=%1B%5B31mred&e=1"),
+            "a = x\n    b = c\nd = red\ne = 1\n"
+        );
+        // Latin-1's is as it is written, and with none that is UTF-8 there is nothing to show
+        assert_eq!(
+            shown("?q=caf%E9&lang=%20fr%20&x=%41%42"),
+            "q = caf%E9\nlang =  fr \nx = AB\n"
+        );
+        assert_eq!(found("?q=caf%E9&r=th%E9"), []);
     }
 
     #[test]

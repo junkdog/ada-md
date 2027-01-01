@@ -2796,7 +2796,7 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
     /// `#!` at `p` where it starts a comment: a script's first line (`#!/usr/bin/env racket`,
     /// `#! /usr/bin/scheme`), and Guile's over lines to its `!#`, by the interpreter's name, a
     /// shell's (Guile's scripts that start as the shell's, `exec guile …` on the next line), or
-    /// with nothing after the `#!`. `None` for a directive.
+    /// with nothing or a blank after the `#!`. `None` for a directive (`#!eof`, `#!fold-case`).
     #[cold]
     fn hash_bang(&mut self, p: usize) -> Option<usize> {
         let (b, n) = (self.b, self.b.len());
@@ -2812,7 +2812,7 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 }
                 named(b"guile") || named(b"guild")
             } else {
-                path == n
+                path == n || path > p + 2
             };
         if over_lines {
             self.put(p, p + 2, L::BlockBegin);

@@ -672,6 +672,23 @@ fn long_lines_are_linear() {
     }
 }
 
+/// The spans of a `@property` whose name is missing come in order (X-259).
+#[test]
+fn a_property_named_by_a_keyword() {
+    for line in [
+        "@property enum(f);",
+        "@property struct;",
+        "@property enum A a;",
+    ] {
+        let (mut state, mut spans) = (State::default(), Vec::new());
+        crate::lex(crate::Lang::ObjC, line, &mut state, &mut spans);
+        assert!(
+            spans.windows(2).all(|w| w[0].end <= w[1].start),
+            "{line}: {spans:?}"
+        );
+    }
+}
+
 #[test]
 fn directives_strings_and_branches() {
     let l = [

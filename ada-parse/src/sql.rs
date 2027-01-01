@@ -55,6 +55,8 @@
 //! Oracle's `q'[it's]'` is one string ([`Scan::q_quote`]). In a host's string no token runs past
 //! the host's next place, a quoted name's neither.
 
+use std::cell::Cell;
+
 use crate::heredoc::Label;
 use crate::prim::{WORD, char_len, digit, is_word_starting as is_word, space_len, word_end};
 use crate::strs;
@@ -340,6 +342,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
             is_end: usize::MAX,
             from: 0,
             embed: None,
+            host_at: Cell::new((1, 0)),
             at: 0,
             label,
             in_body: body.is_some(),
@@ -546,6 +549,7 @@ pub(crate) fn embedded(
         is_end: keep.is_end,
         from: p,
         embed: Some(host),
+        host_at: Cell::new((1, 0)),
         at: keep.at,
         label: Label::from_bits(0),
         in_body: false,
@@ -1674,6 +1678,9 @@ struct Scan<'b, 'o, 's, 'e> {
     from: usize,
     /// The host, when embedded.
     embed: Option<&'e Embed<'e>>,
+    /// Embedded: [`Scan::host_next`]'s last answer, `.1`, and the first place it holds from, as
+    /// each string and comment asks (X-254: an `INSERT` of 600 KB took 2 s). None at first.
+    host_at: Cell<(usize, usize)>,
     /// Embedded: where the spans so far end.
     at: usize,
     /// The open dollar-quoted string's tag ([`DOLLAR`]).
@@ -3064,10 +3071,15 @@ impl Scan<'_, '_, '_, '_> {
         if self.embed.is_none() {
             return self.b.len();
         }
+        let (from, at) = self.host_at.get();
+        if (from..=at).contains(&p) {
+            return at;
+        }
         let mut q = p;
         while q < self.b.len() && !self.yields(q) {
             q += 1;
         }
+        self.host_at.set((p, q));
         q
     }
 
@@ -3431,6 +3443,19 @@ mod tests {
         ] {
             let line = piece.repeat(120_000 / piece.len());
             crate::lex(Lang::Sql, &line, &mut State::default(), &mut spans);
+        }
+        // in a host's string, each of whose strings and comments ends where that does at most (X-254)
+        for (lang, open) in [
+            (Lang::Php, "$db->exec(\""),
+            (Lang::Go, "db.Query(\""),
+            (Lang::Java, "s.executeQuery(\""),
+            (Lang::Python, "c.execute(\""),
+        ] {
+            for piece in ["('abcdef', 'ghi'), ", "/* a */ ", "`a` ", "'a''b' "] {
+                let rows = piece.repeat(300_000 / piece.len());
+                let line = format!("{open}INSERT INTO t VALUES {rows}\");");
+                crate::lex(lang, &line, &mut State::default(), &mut spans);
+            }
         }
         assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
         assert_eq!(

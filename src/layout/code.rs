@@ -11,10 +11,10 @@
 
 use std::borrow::Cow;
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use super::file;
-use super::wrap::{cut, text_width};
+use super::wrap::{alone, cut, grapheme, graphemes, text_width};
 use super::{Builder, CodeInfo, RowKind, line_cols};
 use crate::doc::{CodeBlock, LineRange, code_lines};
 use crate::highlight;
@@ -393,26 +393,36 @@ fn expand_into(line: &str, out: &mut String) {
     expand_chars(line, out);
 }
 
-/// [`expand_into`] a character at a time, for a line past ASCII.
+/// [`expand_into`] a grapheme at a time, for a line past ASCII.
 fn expand_chars(line: &str, out: &mut String) {
     expand_chars_at(line, 0, out);
 }
 
 /// [`expand_chars`] from column `col`.
 fn expand_chars_at(line: &str, mut col: usize, out: &mut String) {
-    for c in line.chars() {
-        if c == '\t' {
+    for (_, g, cols) in graphemes(line) {
+        if g == "\t" {
             let n = TAB_STOP - col % TAB_STOP;
             out.extend(std::iter::repeat_n(' ', n));
             col += n;
-        } else if c.is_control() {
-            out.push(' ');
-            col += 1;
+        } else if g.starts_with(char::is_control) {
+            // a `\r\n` is one
+            let n = g.chars().count();
+            out.extend(std::iter::repeat_n(' ', n));
+            col += n;
         } else {
-            out.push(c);
-            col += c.width().unwrap_or(0);
+            out.push_str(g);
+            col += cols;
         }
     }
+}
+
+/// [`expand_chars_at`] of `line` but its first byte, which is written, where that is printable ASCII that what is
+/// after it may join (`1️⃣`).
+fn expand_chars_after(line: &str, col: usize, out: &mut String) {
+    let (len, cols) = grapheme(line);
+    out.push_str(&line[1..len]);
+    expand_chars_at(&line[len..], col - 1 + cols, out);
 }
 
 /// The room [`expand_block`] keeps past what it has written: a gap's copy writes 64 bytes
@@ -491,9 +501,14 @@ pub fn expand_block(text: &str, max: usize, out: &mut String) -> Option<usize> {
                 // `j` is a character's first byte (every byte past ASCII is a stop, and a
                 // line past ASCII is written to its end here); the next step from its `\n`
                 let e = memchr::memchr(b'\n', &b[j..]).map_or(b.len(), |k| j + k);
-                let rest = &text[j..e];
+                // with the character before it, which it may be a part of
+                let joins = o > line && (0x20..0x7f).contains(&b[j - 1]);
+                let rest = &text[j - usize::from(joins)..e];
                 let (rest, cr) = rest.strip_suffix('\r').map_or((rest, false), |r| (r, true));
-                expand_chars_at(rest, o - line, out);
+                match joins {
+                    true => expand_chars_after(rest, o - line, out),
+                    false => expand_chars_at(rest, o - line, out),
+                }
                 if cr {
                     out.push('\r');
                 }
@@ -706,7 +721,7 @@ pub(super) fn chunks(line: &str, first: u16, rest: u16) -> Vec<&str> {
             .collect();
     }
     // past ASCII, a run of printable ASCII still takes a column a byte: taken as far as the
-    // row's room at once, the other characters one at a time by their width (HL-009: one `ø`
+    // row's room at once, the rest a grapheme at a time by its width (HL-009: one `ø`
     // sent huge.json's 3.75 MB line through `char_indices` whole)
     let printable = |x: u8| (0x20..0x7f).contains(&x);
     let b = line.as_bytes();
@@ -719,27 +734,18 @@ pub(super) fn chunks(line: &str, first: u16, rest: u16) -> Vec<&str> {
             .iter()
             .position(|&x| !printable(x))
             .unwrap_or(room.min(b.len() - i));
+        let n = alone(&line[i..], n);
         (i, used) = (i + n, used + n);
         if i == b.len() {
             break;
         }
-        if printable(b[i]) {
-            // the row is full, and the next column starts the next one
-            if i > start {
-                out.push(&line[start..i]);
-                (start, used, width) = (i, 0, usize::from(rest));
-            } else {
-                (i, used) = (i + 1, used + 1);
-            }
-            continue;
-        }
-        let c = line[i..].chars().next().expect("a character starts here");
-        let cw = c.width().unwrap_or(0);
-        if used + cw > width && i > start {
+        // where the row is full, the next column starts the next one
+        let (len, cols) = grapheme(&line[i..]);
+        if used + cols > width && i > start {
             out.push(&line[start..i]);
             (start, used, width) = (i, 0, usize::from(rest));
         }
-        (i, used) = (i + c.len_utf8(), used + cw);
+        (i, used) = (i + len, used + cols);
     }
     out.push(&line[start..]);
     out
@@ -777,14 +783,20 @@ mod tests {
         }
     }
 
-    /// A line past ASCII is cut where the character loop before HL-009 cut it, whatever the
-    /// widths of its characters and wherever they fall against a row's end.
+    /// A line past ASCII is cut where a loop over its graphemes cuts it, whatever their
+    /// widths and wherever they fall against a row's end.
     #[test]
-    fn chunks_cut_as_characters_do() {
-        fn by_chars(line: &str, first: u16, rest: u16) -> Vec<&str> {
+    fn chunks_cut_as_graphemes_do() {
+        fn by_graphemes(line: &str, first: u16, rest: u16) -> Vec<&str> {
             let (mut out, mut start, mut used, mut width) = (Vec::new(), 0, 0u16, first);
-            for (i, c) in line.char_indices() {
-                let cw = c.width().unwrap_or(0) as u16;
+            use unicode_segmentation::UnicodeSegmentation;
+            use unicode_width::UnicodeWidthChar;
+            for (i, g) in line.grapheme_indices(true) {
+                let mut chars = g.chars();
+                let cw = match (chars.next(), chars.next()) {
+                    (Some(c), None) => c.width().unwrap_or(0) as u16,
+                    _ => g.width() as u16,
+                };
                 if used + cw > width && i > start {
                     out.push(&line[start..i]);
                     (start, used, width) = (i, 0, rest);
@@ -803,12 +815,20 @@ mod tests {
             "\u{85}",
             "\u{200b}",
             "\u{1f468}",
+            "\u{fe0f}",
+            "\u{200d}",
+            "\u{1f3fd}",
+            "⚠",
         ];
         let n = pieces.len();
         for len in 1..=6u32 {
             // Miri takes over half an hour for them all: past three pieces, every 41st (odd, so
-            // spread over every piece at every place)
-            let step = if cfg!(miri) && len > 3 { 41 } else { 1 };
+            // spread over every piece at every place); six are three million otherwise
+            let step = match len {
+                4.. if cfg!(miri) => 41,
+                6 => 13,
+                _ => 1,
+            };
             for mut k in (0..n.pow(len)).step_by(step) {
                 let mut s = String::new();
                 for _ in 0..len {
@@ -818,7 +838,7 @@ mod tests {
                 for (first, rest) in [(1, 1), (1, 2), (2, 1), (2, 3), (3, 2), (4, 4), (5, 3)] {
                     assert_eq!(
                         chunks(&s, first, rest),
-                        by_chars(&s, first, rest),
+                        by_graphemes(&s, first, rest),
                         "{s:?} {first} {rest}"
                     );
                 }
@@ -912,8 +932,28 @@ mod tests {
     #[test]
     fn block_expands_as_its_lines_do() {
         let pieces = [
-            "\t", "\t", "\t", "\n", "\n", "\r\n", "\r", "\u{7f}", "\u{1b}", "\0", "é", "日",
-            "\u{85}", "\u{9f}", "ñ\t", "ab", "abc", "abcdefgh", "    ",
+            "\t",
+            "\t",
+            "\t",
+            "\n",
+            "\n",
+            "\r\n",
+            "\r",
+            "\u{7f}",
+            "\u{1b}",
+            "\0",
+            "é",
+            "日",
+            "\u{85}",
+            "\u{9f}",
+            "ñ\t",
+            "ab",
+            "abc",
+            "abcdefgh",
+            "    ",
+            "\u{fe0f}",
+            "⚠\u{fe0f}",
+            "1",
         ];
         let mut seed = 0x2545_f491_u32;
         let mut out = String::new();

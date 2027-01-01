@@ -810,6 +810,21 @@ fn logs(b: &mut Bench) {
             by: ScrollBy::Bottom,
         });
     });
+    // each of its lines is sought from the last one (FEAT-049)
+    let selecting = |v: &mut Viewer| {
+        v.key(Msg::Scroll { by: ScrollBy::Top });
+        let (col, row) = (0, 0);
+        v.key(Msg::Press { col, row, count: 1 });
+        v.key(Msg::Drag { col: 1, row: 1 });
+        v.key(Msg::Scroll {
+            by: ScrollBy::Bottom,
+        });
+        v.key(Msg::Drag { col: 9, row: 9 });
+        v.key(Msg::Release);
+    };
+    b.cell("log, 2 MB: copy it", v, selecting, |v| {
+        v.key(Msg::Yank);
+    });
 }
 
 /// JSON a record a line, lexed as a log is (HL-026).
@@ -1010,6 +1025,16 @@ fn prints(b: &mut Bench) {
     print("print: a note, 1 MB", "a.md", &|| note(820));
     print("print: code, 300 KB", "a.rs", &|| code(1_380));
     print("print: a diff, 300 KB", "a.diff", &|| log_p(460));
+    // the host's string isn't read to its end again for each of the SQL's (X-254)
+    print("print: an INSERT in PHP, 150 KB a line", "a.php", &|| {
+        let rows = "('abcdef', 'ghi'), ".repeat(8_000);
+        format!("<?php\n$db->exec(\"INSERT INTO t (a, b) VALUES {rows}('x', 'y')\");\n")
+    });
+    // a line cut by graphemes (LAY-029)
+    print("print: a log with emoji, 300 KB", "a.log", &|| {
+        let line = "2026-01-01 12:00:00 INFO ⚠️ 進捗 request served 👍🏽 in 12 ms from the cache of café 9\n";
+        line.repeat(3_000)
+    });
     // git's own colors (PGR-014)
     let colored = || {
         let color = |(i, l): (usize, &str)| format!("\x1b[{}m{l}\x1b[m\n", 31 + i % 6);

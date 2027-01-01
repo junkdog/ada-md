@@ -935,6 +935,21 @@ mod tests {
             lang("Python")
         );
         assert_eq!(of("x.cgi", "#!/usr/bin/perl -w\n"), lang("Perl"));
+        // a version at its end (HL-028)
+        for (program, name) in [
+            ("ruby3.2", "ruby"),
+            ("perl5.36", "perl"),
+            ("node20", "node"),
+            ("bash5", "bash"),
+            ("ksh93", "ksh"),
+            ("python3.11", "python"),
+            ("lua5.4", "lua"),
+        ] {
+            let script = |program: &str| of("run", &format!("#!/usr/bin/{program}\nx\n"));
+            assert_eq!(script(program), script(name), "{program}");
+            assert_ne!(script(program), lang("Plain Text"));
+            assert_ne!(script(program), Some(FileType::Text { lang: None }));
+        }
         // without a `#!` line, or with one that says nothing, by the name
         assert_eq!(of("x.cgi", "puts 1\n"), lang("Ruby"));
         assert_eq!(of("env", "A=b\n"), lang("DotENV"));
@@ -985,9 +1000,14 @@ mod tests {
             "\n                     Apache License\n\n   Licensed under the Apache License, Version 2.0\n",
             "- one\n",
             "",
+            // a heading underlined, and a script without capitals (HL-028)
+            "Installation\n------------\n\nmake install\n",
+            "هذا برنامج.\n",
         ] {
             assert_eq!(of("LICENSE", text), FileType::Markdown, "{text:?}");
         }
+        // a table's header, under which every column has its dashes
+        assert_eq!(of("x", "name  size\n----------\na  1\n"), plain);
         assert_eq!(of("x", "    A sentence in a block of code.\n"), plain);
     }
 
@@ -1004,6 +1024,9 @@ mod tests {
         assert_eq!(of("-", "# ada\n\nA viewer.\n"), FileType::Markdown);
         // nothing stands out: stdin stays line for line, a README is still markdown
         assert_eq!(of("-", "Ada is a cat.\n"), FileType::Text { lang: None });
+        // `git log --oneline`, whose subjects look like a Makefile's rules (HL-028)
+        let log = "93f397a perf(bench): keep rules\n7eb3d20 perf(parse): write state\n3482949 fix: read\n".repeat(9);
+        assert_eq!(of("-", &log), FileType::Text { lang: None });
         assert_eq!(of("README", "Ada is a cat.\n"), FileType::Markdown);
         // but help output saved to a file is text (HL-023), and an unknown extension's first
         // line has to be borne out

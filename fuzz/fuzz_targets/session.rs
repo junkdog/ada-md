@@ -1330,9 +1330,11 @@ impl Session<'_> {
         }
         self.reach.tinted += u32::from(self.state.landed_bytes.is_some());
         self.reach.viewed += u32::from(unpacked && self.state.view.is_some());
-        // the input thread hears whether a change in the settings opened the theme list
+        // the input thread hears whether a change in the settings opened the theme list, or a click
+        // closed them
         if listing {
-            self.keymap.theme_list(self.state.outline.is_some());
+            let (list, open) = (self.state.outline.is_some(), self.state.settings.is_some());
+            self.keymap.settings_changed(list, open);
         }
         // what `s` in the settings writes, on reading the file, reads back with nothing left to
         // save

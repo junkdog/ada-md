@@ -76,6 +76,21 @@ pub(crate) fn string_end(text: &str, at: usize) -> Option<usize> {
     (b.get(at) == Some(&b'"')).then(|| string(b, at).ok())?
 }
 
+/// Whether bytes `range` of `text` are in a string, as the quotes on their line pair up: JSON's, or a log's.
+pub(crate) fn is_in_string(text: &str, range: &Range<usize>) -> bool {
+    let mut from = memchr::memrchr(b'\n', &text.as_bytes()[..range.start]).map_or(0, |i| i + 1);
+    while let Some(i) = memchr::memchr(b'"', &text.as_bytes()[from..range.start]) {
+        let start = from + i;
+        match string_end(text, start) {
+            Some(end) if end > range.end => return true,
+            Some(end) if end > range.start => return false,
+            Some(end) => from = end,
+            None => from = start + 1,
+        }
+    }
+    false
+}
+
 /// Where the number, `true`, `false` or `null` at `b[at]` ends.
 fn word(b: &[u8], at: usize) -> Result<usize, Stopped> {
     for w in ["true", "false", "null"] {

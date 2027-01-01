@@ -54,6 +54,12 @@ const TEXT: u16 = 0;
 /// The backtick that opens a template, and the one that ends it: all between them is as it is, code too.
 const OPENS: u16 = 1;
 const ENDS: u16 = 2;
+/// What opens a tag of JSX, `<` or `</`, and what ends one, `>` or `/>`.
+const TAG_OPENS: u16 = 3;
+const TAG_ENDS: u16 = 4;
+/// The braces around code among an element's text, or as an attribute's value.
+const CODE_OPENS: u16 = 5;
+const CODE_ENDS: u16 = 6;
 
 struct Texts {
     lang: Lang,
@@ -81,6 +87,14 @@ impl Rules for Texts {
             OPENS
         } else if is_backtick("end") {
             ENDS
+        } else if any("punctuation.definition.tag.begin.jsx") {
+            TAG_OPENS
+        } else if any("punctuation.definition.tag.end.jsx") {
+            TAG_ENDS
+        } else if any("punctuation.section.embedded.begin.jsx") {
+            CODE_OPENS
+        } else if any("punctuation.section.embedded.end.jsx") {
+            CODE_ENDS
         } else if !is_key && (any("string") || any("comment") || any("constant.character.escape")) {
             TEXT
         } else {
@@ -120,6 +134,8 @@ struct Group {
     braces: bool,
     /// Whether a line ends right in it.
     lines: bool,
+    /// Whether it is code among the text of JSX, which has no blank to spare after it.
+    in_text: bool,
 }
 
 impl Group {
@@ -155,6 +171,13 @@ struct Reader {
     templates: usize,
     /// Whether the last line that isn't blank ends in a text, which may go on.
     in_text: bool,
+    /// The elements of JSX around, in the code of each `{…}` around in their text and outside of it all.
+    elements: Vec<usize>,
+    outer: usize,
+    /// Whether the last tag that opened is one that closes its element.
+    closes: bool,
+    /// Whether the text is CSS, where a `\` has the character after it in a name.
+    is_css: bool,
 }
 
 /// Which of [`Reader::kinds`] a bracket is.
@@ -164,6 +187,11 @@ fn kind(bracket: u8) -> usize {
         b'(' | b')' => 1,
         _ => 2,
     }
+}
+
+/// Whether `run` is a text's or a template's.
+fn is_text(run: Run) -> bool {
+    matches!(run.rule.0, TEXT | OPENS | ENDS)
 }
 
 impl Reader {
@@ -177,8 +205,8 @@ impl Reader {
         let blanks = line.len() - line.trim_start_matches(BLANKS).len();
         // a text that goes on has the line from its first byte on
         let is_text = self.in_text && blanks < line.len() && {
-            let first = runs.first();
-            first.is_some_and(|run| run.rule.0 != Rule::NONE)
+            let first = runs.first().copied();
+            first.is_some_and(is_text)
         };
         if self.templates > 0 || is_text || blanks == line.len() {
             return;
@@ -191,9 +219,17 @@ impl Reader {
 
     /// Bytes `code` of the text, from byte `start` on, which are no text's.
     fn code(&mut self, start: usize, code: &[u8]) {
+        let mut is_escaped = false;
         for (i, &c) in code.iter().enumerate() {
+            let is_name = std::mem::take(&mut is_escaped);
             let mark = match c {
                 b' ' | b'\t' | b'\r' => continue,
+                // `.p-1\,5`
+                _ if is_name => None,
+                b'\\' if self.is_css => {
+                    is_escaped = true;
+                    None
+                }
                 b'{' | b'(' | b'[' => {
                     if c == b'{'
                         && let Some(group) = self.top()
@@ -208,6 +244,7 @@ impl Reader {
                         semicolons: false,
                         braces: false,
                         lines: false,
+                        in_text: false,
                     });
                     self.open.push((group, self.letters + 1));
                     self.kinds[kind(c)] += 1;
@@ -257,6 +294,40 @@ impl Reader {
         Some(group)
     }
 
+    /// The ends of tags `ends`, `>` or `/>` each, one right after another where an element is another's attribute.
+    fn tag_ends(&mut self, ends: &[u8]) {
+        let mut before = 0;
+        for &c in ends {
+            if c == b'>' && before != b'/' {
+                self.outer = match self.closes {
+                    true => self.outer.saturating_sub(1),
+                    false => self.outer + 1,
+                };
+            }
+            before = c;
+        }
+    }
+
+    /// The braces `part`, from byte `start` on, that open or close code in JSX.
+    fn jsx_braces(&mut self, start: usize, part: &[u8]) {
+        for (i, c) in part.iter().enumerate() {
+            match c {
+                b'{' => {
+                    self.code(start + i, b"{");
+                    self.elements.push(std::mem::take(&mut self.outer));
+                }
+                b'}' => {
+                    self.outer = self.elements.pop().unwrap_or(0);
+                    self.code(start + i, b"}");
+                    if let Some(&(_, Mark::Close(group))) = self.tree.marks.last() {
+                        self.tree.groups[group].in_text = self.outer > 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// A line whose first byte is byte `start` of the text, with its runs.
     fn line(&mut self, start: usize, line: &str, runs: &[Run]) {
         if start > 0 {
@@ -270,21 +341,29 @@ impl Reader {
             match run.rule.0 {
                 OPENS => self.templates += 1,
                 ENDS => self.templates = self.templates.saturating_sub(1),
-                Rule::NONE if self.templates == 0 => {
+                // what is in an element is its text, but for the code in braces
+                Rule::NONE if self.templates == 0 && self.outer == 0 => {
                     self.code(start + from, part);
                     from = to;
                     continue;
                 }
+                CODE_OPENS | CODE_ENDS if self.templates == 0 => {
+                    self.jsx_braces(start + from, part);
+                    from = to;
+                    continue;
+                }
+                TAG_OPENS => self.closes = part.ends_with(b"/"),
+                TAG_ENDS => self.tag_ends(part),
                 _ => {}
             }
             self.letters += part.iter().filter(|c| !c.is_ascii_whitespace()).count();
             from = to;
         }
-        if runs.is_empty() && self.templates == 0 {
+        if runs.is_empty() && self.templates == 0 && self.outer == 0 {
             self.code(start, b);
         }
         if !line.trim_matches(BLANKS).is_empty() {
-            self.in_text = runs.last().is_some_and(|run| run.rule.0 != Rule::NONE);
+            self.in_text = runs.last().copied().is_some_and(is_text);
         }
     }
 }
@@ -300,7 +379,10 @@ fn read(lang: Lang, text: &str) -> Tree {
     let (mut spans, mut buf) = (Vec::new(), String::new());
     let (mut runs, mut ends) = (Vec::new(), Vec::new());
     let mut state = State::default();
-    let mut reader = Reader::default();
+    let mut reader = Reader {
+        is_css: lang == Lang::Css,
+        ..Reader::default()
+    };
     let mut from = 0;
     loop {
         runs.clear();
@@ -505,7 +587,9 @@ fn pretty_to(lang: Lang, text: &str, max: usize) -> Result<String, Error> {
             }
             Mark::Close(group) => {
                 to.close(group);
-                let after = b[at] == b'}' && to.is_after_brace(closes_lines, &text[from..]);
+                let after = b[at] == b'}'
+                    && !tree.groups[group].in_text
+                    && to.is_after_brace(closes_lines, &text[from..]);
                 to.wait = after.then_some(Break::Mark);
             }
             Mark::Semicolon => to.wait = to.is_in(b"{").then_some(Break::Mark),
@@ -647,6 +731,51 @@ mod tests {
             "@charset \"a;b\";\na,\nb>c{\n  color:red;\n  font:1px a,b\n}\n@media (min-width:1px){\n  .d{\n    top:0\n  \
              }\n}\n.e{}\n.f{\n  background:url(data:a;b,{)\n}\n/*{*/\n"
         );
+    }
+
+    /// A bracket, a comma or a semicolon after a `\` is a letter of a name's.
+    #[test]
+    fn escapes_in_css() {
+        for rule in [
+            r".\!p-1\,5",
+            r".sm\:p-1\;2",
+            r".x\{y",
+            r".w-\(a\)\}",
+            r".a\\",
+        ] {
+            assert_eq!(
+                css(&format!("{rule}{{top:0;left:0}}b,c{{d:e}}")),
+                format!("{rule}{{\n  top:0;\n  left:0\n}}\nb,\nc{{\n  d:e\n}}\n")
+            );
+        }
+    }
+
+    /// The text of an element is as it is: a line's end in it is no blank.
+    #[test]
+    fn text_in_jsx() {
+        for text in [
+            "a=<p>Hi {name} and {other} are; here {x}</p>",
+            "a=<p>Hi, {name} <b c=\"d\">{e}</b> f; {g} (h</p>",
+            "a=<p><br/>{b}, c<i/>, d</p>",
+            "a=<a b={<c/>}>d; {e} f</a>",
+            "a=<>{b} c; d</>",
+        ] {
+            assert_eq!(js(&format!("{text};b")), format!("{text};\nb\n"));
+        }
+        // the code in it is code
+        assert_eq!(
+            js("a=<p>b; {c(()=>{d;e})} f</p>;g"),
+            "a=<p>b; {c(()=>{\n  d;\n  e\n})} f</p>;\ng\n"
+        );
+    }
+
+    /// A `/` after the brackets of `if` starts a regex.
+    #[test]
+    fn regexes_after_a_condition() {
+        for text in ["if(a)/;/.test(b)", "while(a)/{;/.test(b)"] {
+            assert_eq!(js(&format!("{text};c")), format!("{text};\nc\n"));
+        }
+        assert_eq!(js("a=(b)/c;d=e/f"), "a=(b)/c;\nd=e/f\n");
     }
 
     /// A selection may start and end anywhere.

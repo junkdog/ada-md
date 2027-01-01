@@ -174,14 +174,14 @@ fuzz_target!(|data: &[u8]| {
     let head = rows
         .filter(|_| forced != Some(FileType::Markdown))
         .map(|rows| {
-            let lines = setup.line.map_or(0, usize::from) + rows;
+            let line = setup.line.map_or(0, usize::from);
             Head {
-                lines,
-                bytes: (lines * (usize::from(width) + 1) * 4).max(1 << 16),
+                lines: line + rows,
+                line,
+                bytes: (rows * (usize::from(width) + 1) * 4).max(1 << 16),
             }
         });
     if let Some(head) = head {
-        bytes.truncate(head.bytes);
         let sniffed = || FileType::of(path, &String::from_utf8_lossy(&bytes));
         let markdown = if path == Path::new("-") {
             forced.unwrap_or_else(sniffed) == FileType::Markdown

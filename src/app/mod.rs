@@ -54,7 +54,7 @@ pub use decodable::{AT_ONCE, Decodable, Found, Look};
 pub(crate) use effects::size_past;
 pub use effects::{
     Effects, Head, Load, MAX_DOC_BYTES, Shown, StdinRest, cut_to_head, editor_command, load_doc,
-    load_doc_head, osc52, read_capped,
+    load_doc_head, osc52, read_capped, read_head,
 };
 pub use find::{Listing, Outline, OutlineEntry, Prompt, Search};
 pub(crate) use follow::Compared;

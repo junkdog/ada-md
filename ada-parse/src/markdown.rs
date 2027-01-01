@@ -413,6 +413,8 @@ struct Scan<'a, 'o, K: Sink> {
 struct Memo {
     dq: u32,
     sq: u32,
+    /// The `)` of a title in `(…)`.
+    paren: u32,
     gt: u32,
     ticks: [u32; 8],
 }
@@ -2322,6 +2324,9 @@ impl<K: Sink> Scan<'_, '_, K> {
                 match b[q] {
                     b' ' | b'\t' => break,
                     b'\\' => q += 1,
+                    // as deep as cmark reads them: each `](` of a line of them would be read to
+                    // its end (X-254)
+                    b'(' if depth == 32 => return None,
                     b'(' => depth += 1,
                     b')' if depth == 0 => break,
                     b')' => depth -= 1,
@@ -2346,7 +2351,7 @@ impl<K: Sink> Scan<'_, '_, K> {
         let memo = match close {
             b'"' => bound(self.memo.dq),
             b'\'' => bound(self.memo.sq),
-            _ => usize::MAX,
+            _ => bound(self.memo.paren),
         };
         if t >= memo {
             return None;
@@ -2355,7 +2360,7 @@ impl<K: Sink> Scan<'_, '_, K> {
             match close {
                 b'"' => self.memo.dq = mark(t),
                 b'\'' => self.memo.sq = mark(t),
-                _ => {}
+                _ => self.memo.paren = mark(t),
             }
             return None;
         };

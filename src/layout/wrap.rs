@@ -15,6 +15,7 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::doc::{Doc, InlineStyle, LineRange, LinkId, MathId, Run, RunKind, TextRange, UnitId};
@@ -597,11 +598,98 @@ fn pieced_width(s: &str) -> usize {
     width
 }
 
-/// `s` cut to at most `max` columns, counted a character at a time.
+/// Whether `c` is a grapheme of its own beside another that is: ASCII, and the letters, signs and ideographs that
+/// most text past it is made of. None of them is a mark, a joiner, a jamo or a regional indicator, which join a
+/// neighbor.
+fn stands_alone(c: char) -> bool {
+    matches!(c,
+        '\0'..='\u{7f}'
+        | '\u{a0}'..='\u{ac}'
+        | '\u{ae}'..='\u{2ff}'
+        | '\u{370}'..='\u{482}'
+        | '\u{48a}'..='\u{52f}'
+        | '\u{2010}'..='\u{2027}'
+        | '\u{2030}'..='\u{205e}'
+        | '\u{2190}'..='\u{21ff}'
+        | '\u{2500}'..='\u{25ff}'
+        | '\u{3000}'..='\u{3029}'
+        | '\u{3041}'..='\u{3096}'
+        | '\u{30a0}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{ff01}'..='\u{ff60}')
+}
+
+/// The grapheme that `s`, which isn't empty, starts with: its bytes, and the columns it takes on screen. Those of
+/// its characters by themselves add up to others where one changes another: `⚠️` one short, `👍🏽` two too many,
+/// `👨‍👩‍👧` four (LAY-029). A control character takes none.
+#[inline(always)]
+pub fn grapheme(s: &str) -> (usize, usize) {
+    match s.as_bytes() {
+        [c @ 0..0x80] | [c @ 0..0x80, 0..0x80, ..] => (1, usize::from((0x20..0x7f).contains(c))),
+        _ => past_ascii(s),
+    }
+}
+
+/// [`grapheme`] of a character past ASCII, or before one.
+#[inline]
+fn past_ascii(s: &str) -> (usize, usize) {
+    let mut chars = s.chars();
+    let Some(c) = chars.next() else {
+        return (0, 0);
+    };
+    if stands_alone(c) && chars.next().is_none_or(stands_alone) {
+        return (c.len_utf8(), c.width().unwrap_or(0));
+    }
+    joined(s, c)
+}
+
+/// [`grapheme`], where `c`, which `s` starts with, may have more to it.
+#[inline(never)]
+fn joined(s: &str, c: char) -> (usize, usize) {
+    match s.graphemes(true).next() {
+        Some(g) if g.len() > c.len_utf8() => (g.len(), g.width()),
+        _ => (c.len_utf8(), c.width().unwrap_or(0)),
+    }
+}
+
+/// The graphemes of `s`, each with where it starts and its columns ([`grapheme`]).
+pub fn graphemes(s: &str) -> impl Iterator<Item = (usize, &str, usize)> {
+    let b = s.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let from = at;
+        let &c = b.get(from)?;
+        // as `grapheme` has it, without a slice to ask it with
+        let (len, cols) = match b.get(from + 1) {
+            None | Some(0..0x80) if c < 0x80 => (1, usize::from((0x20..0x7f).contains(&c))),
+            _ => past_ascii(&s[from..]),
+        };
+        at += len;
+        Some((from, &s[from..at], cols))
+    })
+}
+
+/// How many of the first `n` bytes of `s`, printable ASCII, are graphemes whatever is after them: all of them, or
+/// all but the last, which what comes next may join (`1️⃣`).
+pub(super) fn alone(s: &str, n: usize) -> usize {
+    let joins = |c: char| !stands_alone(c);
+    match s.as_bytes().get(n) {
+        Some(0x80..) if s[n..].starts_with(joins) => n.saturating_sub(1),
+        _ => n,
+    }
+}
+
+/// `s` cut to at most `max` columns, counted a grapheme at a time.
 pub fn cut(s: &str, max: usize) -> &str {
+    // no more columns than bytes
+    if s.len() <= max {
+        return s;
+    }
     let mut used = 0;
-    for (i, c) in s.char_indices() {
-        used += c.width().unwrap_or(0);
+    for (i, _, cols) in graphemes(s) {
+        used += cols;
         if used > max {
             return &s[..i];
         }
@@ -1595,11 +1683,9 @@ fn hard_break(p: &mut Packer<'_>, start: u32, end: u32, avail: u16) {
     while at < end {
         let rest = &buf[at as usize..end as usize];
         let len = hard_cut(rest, avail);
-        for (i, c) in rest[..len].char_indices() {
+        for (i, g, _) in graphemes(&rest[..len]) {
             let s = at + i as u32;
-            let e = s + c.len_utf8() as u32;
-            let width = text_width(&buf[s as usize..e as usize]) as u16;
-            p.add(s, e, width, c.is_ascii());
+            p.add(s, s + g.len() as u32, text_width(g) as u16, g.is_ascii());
         }
         at += len as u32;
         if at < end {
@@ -1674,8 +1760,8 @@ fn count(buf: &str, pieces: &[Piece], base: u32, avail: u16) -> usize {
                     while at < end {
                         let rest = &buf[at as usize..end as usize];
                         let len = hard_cut(rest, avail);
-                        width = (rest[..len].char_indices())
-                            .map(|(i, c)| text_width(&rest[i..i + c.len_utf8()]) as u16)
+                        width = graphemes(&rest[..len])
+                            .map(|(_, g, _)| text_width(g) as u16)
                             .fold(0, u16::saturating_add);
                         at += len as u32;
                         lines += usize::from(at < end);
@@ -1689,15 +1775,16 @@ fn count(buf: &str, pieces: &[Piece], base: u32, avail: u16) -> usize {
 }
 
 /// The bytes of `word` that go on a line of `avail` columns: all of it when it fits, otherwise
-/// as many characters as fit (one at least), cut back to the last point that reads as a break
+/// as many graphemes as fit (one at least), cut back to the last point that reads as a break
 /// when that keeps at least half the line (FEAT-015): after a `.`, `_` or `:`, and before a
 /// capital that follows a lowercase letter or a digit. Scans no further than the line, so a
 /// long word is cut in linear time.
 fn hard_cut(word: &str, avail: u16) -> usize {
     let (mut used, mut soft, mut prev) = (0u16, None, None);
-    for (i, c) in word.char_indices() {
-        // `text_width`, not `c.width()`: a pad is a column wide
-        let cw = text_width(&word[i..i + c.len_utf8()]) as u16;
+    for (i, g, _) in graphemes(word) {
+        let c = g.chars().next().unwrap_or_default();
+        // `text_width`, not the grapheme's own columns: a pad is a column wide
+        let cw = text_width(g) as u16;
         if used.saturating_add(cw) > avail && i > 0 {
             return soft.unwrap_or(i);
         }

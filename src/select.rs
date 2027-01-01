@@ -13,10 +13,9 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use unicode_width::UnicodeWidthChar;
-
 use crate::doc::{Align, Block, BlockKind, CodeBlock, CodeId, Doc, Table, Task, UnitId};
 use crate::geom;
+use crate::layout::wrap::{graphemes, text_width};
 use crate::layout::{
     Layout, LineCol, RowKind, SearchSeg, Sideways, TAB_STOP, WindowCol, line_cols, unshifted,
 };
@@ -199,17 +198,10 @@ impl<'a> View<'a> {
             }
             let text = self.seg_text(s);
             let mut x = s.col;
-            let mut chars = text.char_indices().peekable();
-            while let Some((b, ch)) = chars.next() {
-                let w = line_cols(ch.width().unwrap_or(0));
+            for (b, g, cols) in graphemes(text) {
+                let w = line_cols(cols);
                 if w > 0 && c < x.saturating_add(w) {
-                    let off = if after {
-                        // past the character and the marks that combine with it
-                        while chars.next_if(|&(_, n)| n.width() == Some(0)).is_some() {}
-                        chars.peek().map_or(text.len(), |&(n, _)| n)
-                    } else {
-                        b
-                    };
+                    let off = if after { b + g.len() } else { b };
                     return Some(At {
                         seg: i,
                         off: s.start + off as u32,
@@ -479,9 +471,8 @@ impl<'a> View<'a> {
             }
             let text = self.map.unit_text(s.unit);
             let width = |to: u32| {
-                (text.get(s.start as usize..to as usize)).map_or(0, |t| {
-                    line_cols(t.chars().map(|c| c.width().unwrap_or(0)).sum())
-                })
+                // as search marks a match
+                (text.get(s.start as usize..to as usize)).map_or(0, |t| line_cols(text_width(t)))
             };
             let cols = s.col.saturating_add(width(r.start))..s.col.saturating_add(width(r.end));
             let cols = match self.window(*i) {
@@ -526,13 +517,13 @@ impl<'a> View<'a> {
         // read only as far as the window's end, however long the line
         let mut col = s.col;
         let mut shown = None;
-        for (b, c) in self.seg_text(&s).char_indices() {
+        for (b, g, cols) in graphemes(self.seg_text(&s)) {
             if col >= to {
                 break;
             }
-            col += c.width().unwrap_or(0) as u32;
+            col += cols as u32;
             if col > from {
-                let (b, end) = (s.start + b as u32, s.start + (b + c.len_utf8()) as u32);
+                let (b, end) = (s.start + b as u32, s.start + (b + g.len()) as u32);
                 shown = Some(shown.map_or(b, |(a, _)| a)).map(|a| (a, end));
             }
         }
@@ -596,6 +587,7 @@ impl<'a> View<'a> {
                 .filter(|&b| drawn.get(b as usize).copied().unwrap_or(false)),
         };
 
+        let mut lines = CodeLines::of(&codes);
         let mut out = String::new();
         let mut prev: Option<Item> = None;
         let mut k = 0;
@@ -636,7 +628,7 @@ impl<'a> View<'a> {
                     last = self.row(*j);
                     k += 1;
                 }
-                let text = self.unit_text(&roles, &codes, unit, range, !picked.within);
+                let text = self.unit_text(&roles, &mut lines, unit, range, !picked.within);
                 let item = Item {
                     unit: Some(unit),
                     first,
@@ -658,7 +650,7 @@ impl<'a> View<'a> {
     fn unit_text(
         &self,
         roles: &Roles,
-        codes: &[&CodeBlock],
+        lines: &mut CodeLines<'_>,
         unit: UnitId,
         range: Range<u32>,
         lists: bool,
@@ -668,8 +660,7 @@ impl<'a> View<'a> {
             .get(range.start as usize..range.end as usize)
             .unwrap_or("");
         let source = roles.code(unit).and_then(|(block, line)| {
-            let code = codes.get(block as usize)?;
-            let line = code.lines().nth(line as usize)?;
+            let line = lines.line(block, line)?;
             Some(&line[source_range(line, range.clone())])
         });
         let piece = source.unwrap_or(piece);
@@ -719,6 +710,32 @@ impl<'a> View<'a> {
     }
 }
 
+/// The source lines of a document's code blocks, as a copy asks for them: one after another, so each is sought from
+/// the last one, not from its block's first (FEAT-049: 80,000 lines of a log took 30 s).
+struct CodeLines<'a> {
+    codes: &'a [&'a CodeBlock],
+    /// The block read last, the line that is next of it, and those from there on.
+    at: Option<(CodeId, u32, Box<dyn Iterator<Item = &'a str> + 'a>)>,
+}
+
+impl<'a> CodeLines<'a> {
+    fn of(codes: &'a [&'a CodeBlock]) -> Self {
+        Self { codes, at: None }
+    }
+
+    /// Line `line` of block `block`, from 0.
+    fn line(&mut self, block: CodeId, line: u32) -> Option<&'a str> {
+        if !matches!(self.at, Some((of, next, _)) if of == block && next <= line) {
+            let code: &'a CodeBlock = self.codes.get(block as usize)?;
+            self.at = Some((block, 0, Box::new(code.lines())));
+        }
+        let (_, next, lines) = self.at.as_mut()?;
+        let skipped = line - *next;
+        *next = line + 1;
+        lines.nth(skipped as usize)
+    }
+}
+
 /// Something copied, and the layout rows it came from.
 struct Item {
     unit: Option<UnitId>,
@@ -742,18 +759,18 @@ fn source_range(line: &str, range: Range<u32>) -> Range<usize> {
     let (start, end) = (range.start as usize, range.end as usize);
     let (mut from, mut to) = (None, line.len());
     let (mut exp, mut col) = (0, 0);
-    for (i, c) in line.char_indices() {
+    for (i, g, cols) in graphemes(line) {
         if exp >= end {
             to = i;
             break;
         }
-        let (len, width) = match c {
-            '\t' => {
+        let (len, width) = match g {
+            "\t" => {
                 let n = TAB_STOP - col % TAB_STOP;
                 (n, n)
             }
-            c if c.is_control() => (1, 1),
-            c => (c.len_utf8(), c.width().unwrap_or(0)),
+            g if g.starts_with(char::is_control) => (1, 1),
+            g => (g.len(), cols),
         };
         if from.is_none() && exp + len > start {
             from = Some(i);
@@ -1164,8 +1181,7 @@ mod tests {
                     } else {
                         i
                     };
-                    let col: usize = text[..at].chars().map(|c| c.width().unwrap_or(0)).sum();
-                    return (r, col as u16);
+                    return (r, text_width(&text[..at]) as u16);
                 }
             }
             panic!("{needle:?} isn't on screen:\n{}", self.screen());
@@ -1210,6 +1226,45 @@ mod tests {
         );
         // one character: the cell under the press and the release
         assert_eq!(drag(md, 16, "g", "g"), "g");
+    }
+
+    /// LAY-029: the characters of an emoji add up to fewer columns than it takes, or to more.
+    #[test]
+    fn emoji_take_the_columns_they_show_on() {
+        for emoji in ["❤️", "⚠️", "1️⃣", "👍🏽👍🏽", "👨‍👩‍👧", "🇸🇪", "日本", "✅"]
+        {
+            for md in [
+                format!("{emoji} alpha beta gamma\n"),
+                format!("```\n{emoji}\t alpha beta gamma\n```\n"),
+                format!("| a |\n|---|\n| {emoji} alpha beta gamma |\n"),
+            ] {
+                assert_eq!(drag(&md, 60, "beta", "beta"), "beta", "{md}");
+                // from the emoji, whole
+                let all = drag(&md, 60, emoji, "alpha");
+                assert!(all.starts_with(emoji), "{md}: {all}");
+                assert!(all.ends_with("alpha"), "{md}: {all}");
+            }
+        }
+    }
+
+    /// FEAT-049: a selection of a whole log is copied in time by its length.
+    #[test]
+    fn many_lines_are_copied_in_linear_time() {
+        let n = if cfg!(debug_assertions) {
+            20_000
+        } else {
+            80_000
+        };
+        let code: String = (0..n).map(|i| format!("line {i} of a\tlog\n")).collect();
+        let f = Fixture::new(&format!("```\n{code}```\n"), params(60));
+        let start = std::time::Instant::now();
+        let last = format!("line {} of a", n - 1);
+        assert_eq!(f.drag("line 0", &last).lines().count(), n);
+        let took = start.elapsed();
+        assert!(took.as_secs() < 10, "{took:?}");
+        // and back to the lines of another block
+        let f = Fixture::new("```\na\nb\nc\n```\n\n```\nd\ne\n```\n", params(60));
+        assert_eq!(f.drag("a", "e"), "a\nb\nc\n\nd\ne");
     }
 
     #[test]

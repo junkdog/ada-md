@@ -666,6 +666,11 @@ mod tests {
             ("b.md", table),
             ("c.md", note),
             ("a.txt", format!("x\n{PEM}y\n").repeat(20)),
+            // after emoji, whose characters add up to other columns than they take (LAY-029)
+            (
+                "b.log",
+                format!("👍🏽👍🏽 got {{\"a\":1,\"b\":2}} ⚠️ {DER} 👨‍👩‍👧 ok {{\"c\":3}}\n").repeat(9),
+            ),
         ]
     }
 

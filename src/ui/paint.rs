@@ -13,7 +13,7 @@ use crate::app::LinkState;
 use crate::doc::{CodeId, InlineStyle};
 use crate::highlight::{self, Highlights, Lexed, LineLexer, LineSpans, Rule, Run, Unpacked, Words};
 pub use crate::layout::file::Cut;
-use crate::layout::wrap::NBSP;
+use crate::layout::wrap::{NBSP, graphemes};
 use crate::layout::{Layout, LineCol, ReadRow, RowKind, Span};
 use crate::theme::{StyleKey, Theme};
 
@@ -356,7 +356,7 @@ fn stripe_piece(
     let mut start = 0;
     let mut inside = col >= stripe.start && col < stripe.end;
     let mut c = col;
-    for (i, ch) in text.char_indices() {
+    for (i, _, cols) in graphemes(text) {
         let now = c >= stripe.start && c < stripe.end;
         if now != inside {
             let piece = &text[start..i];
@@ -364,7 +364,7 @@ fn stripe_piece(
             start = i;
             inside = now;
         }
-        c = c.saturating_add(ch.width().unwrap_or(0) as u16);
+        c = c.saturating_add(cols as u16);
     }
     emit.text(&text[start..], if inside { striped } else { style });
 }
@@ -375,8 +375,7 @@ fn slice(text: &str, at: usize, from: usize, to: usize) -> (usize, &str, usize) 
     let mut col = at;
     let (mut start, mut end) = (None, text.len());
     let (mut lead, mut trail) = (0, 0);
-    for (i, c) in text.char_indices() {
-        let w = c.width().unwrap_or(0);
+    for (i, _, w) in graphemes(text) {
         if col + w > to {
             end = i;
             trail = to.saturating_sub(col).min(w);
@@ -583,8 +582,9 @@ impl Window {
         let mut start = None;
         let mut end = line.len();
         let mut cut = 0;
-        for (i, c) in line.char_indices() {
-            let cw = c.width().unwrap_or(0);
+        // the columns of what shows
+        let mut cols = 0;
+        for (i, _, cw) in graphemes(line) {
             if start.is_none() {
                 if col < x {
                     cut = (col + cw).saturating_sub(x);
@@ -597,7 +597,7 @@ impl Window {
                 end = i;
                 break;
             }
-            col += cw;
+            (col, cols) = (col + cw, cols + cw);
         }
         let start = start.unwrap_or(line.len());
         let cut = cut.min(width);
@@ -608,7 +608,7 @@ impl Window {
             rest: &line.as_bytes()[start..],
         };
         overlay(piece, start as u32, hl, base, theme, emit);
-        let mut rest = width.saturating_sub(cut + shown.width());
+        let mut rest = width.saturating_sub(cut + cols);
         // a changed line end, on the cell after the text (PGR-005)
         if let Some((_, t)) = hl.words.end()
             && end == line.len()

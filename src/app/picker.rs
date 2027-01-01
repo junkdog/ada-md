@@ -1568,6 +1568,7 @@ impl State {
             let decoded = || encoded::decode(&span).ok_or(json::Error::NotJson);
             let pretty = || match target.is.what {
                 What::Encoded(_) => decoded()?.pretty(),
+                What::Object(_) if made.is_in_string(&doc.text) => object::pretty_in_string(&span),
                 What::Object(_) => object::pretty(&span),
                 What::Xml(_) => xml::pretty(&span),
                 What::Code { lang, .. } => code::pretty(lang, &span),

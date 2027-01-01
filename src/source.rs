@@ -164,8 +164,15 @@ impl Action {
     }
 
     /// The document `name` it makes of `span`, whose escapes are gone, from `file` or, without one,
-    /// from stdin. Showing a commit runs git, and showing bytes `ada-hex`.
-    fn run(self, name: &str, span: &str, file: Option<&Path>) -> Result<String, String> {
+    /// from stdin; `in_string` says whether it was in a string there. Showing a commit runs git, and
+    /// showing bytes `ada-hex`.
+    fn run(
+        self,
+        name: &str,
+        span: &str,
+        in_string: bool,
+        file: Option<&Path>,
+    ) -> Result<String, String> {
         let unwritten = |e| match e {
             json::Error::NotJson => format!("not {}", self.label()),
             json::Error::TooLong => format!("over {} MB written out", json::MAX_PRETTY >> 20),
@@ -173,6 +180,7 @@ impl Action {
         let decoded = || encoded::decode(span).ok_or_else(|| "not encoded".to_owned());
         match self {
             Action::Json => json::pretty(span).map_err(unwritten),
+            Action::Object if in_string => object::pretty_in_string(span).map_err(unwritten),
             Action::Object => object::pretty(span).map_err(unwritten),
             Action::Xml => xml::pretty(span).map_err(unwritten),
             Action::Script => code::pretty(Lang::JavaScript, span).map_err(unwritten),
@@ -232,11 +240,22 @@ impl Derived {
         Ok(stdin::strip(span))
     }
 
+    /// Whether the span, which is still there, is in a string of `text`, the origin's.
+    pub(crate) fn is_in_string(&self, text: &str) -> bool {
+        match &self.span {
+            Span::Whole => false,
+            Span::Bytes { range, .. } => {
+                json::is_in_string(text, &(range.start as usize..range.end as usize))
+            }
+        }
+    }
+
     /// The document's text, made from `text`, the origin's; or why it can't be.
     pub fn derive(&self, text: &str) -> Result<String, String> {
         let (span, name) = (self.span_text(text)?, self.name());
+        let in_string = self.action == Action::Object && self.is_in_string(text);
         self.action
-            .run(&name, &span, self.from.origin().0.file())
+            .run(&name, &span, in_string, self.from.origin().0.file())
             .map_err(|why| format!("{name}: {why}"))
     }
 
@@ -407,6 +426,34 @@ mod tests {
         assert_eq!(second.origin(), (&"logs/app.log".into(), Some(2)));
         assert_eq!(second.name(), "JSON · JSON · app.log:2:2");
         assert_eq!((second.steps(), Source::Stdin.steps()), (2, 0));
+    }
+
+    /// A value in a string is written as the string says it, from the JSON and from a view of that, a line a key.
+    #[test]
+    fn an_object_in_a_string() {
+        let value = r"Bowl(path='C:\\cats', size=3)";
+        let (written, said) = (
+            "Bowl(\n  path='C:\\\\cats',\n  size=3\n)\n",
+            "Bowl(\n  path='C:\\cats',\n  size=3\n)\n",
+        );
+        for (text, is) in [
+            (format!("{{\"n\":1,\"msg\":\"got {value} ok\"}}"), said),
+            (
+                format!("{{\n  \"n\": \"\\\"\",\n  \"msg\": \"{value}\"\n}}\n"),
+                said,
+            ),
+            (format!("12:00 \"a\" {value} \"b\""), written),
+            (format!("\"\n{value}\n\""), written),
+            (value.to_owned(), written),
+        ] {
+            let at = text.find(value).unwrap();
+            let made = Derived {
+                from: "app.log".into(),
+                span: Span::of(&text, at..at + value.len(), 1),
+                action: Action::Object,
+            };
+            assert_eq!(made.derive(&text).unwrap(), is, "{text}");
+        }
     }
 
     #[test]

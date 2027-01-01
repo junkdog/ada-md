@@ -64,7 +64,7 @@ pub fn sniff(text: &str) -> Option<FileType> {
         return lang(Lang::LiterateHaskell);
     }
     // before the line signals: a message's `- ` items would read as a markdown list
-    if is_commit_messages(&lines) {
+    if is_commit_messages(&lines) || is_oneline_log(&lines) {
         return Some(FileType::Text { lang: None });
     }
     match signals::best(&lines) {
@@ -188,11 +188,15 @@ fn first_line(lines: &[&str]) -> Option<&'static str> {
 }
 
 /// The language a script's `#!` line names: its interpreter's, by itself, as the set's regexes take
-/// a word of its arguments too (`bash -euo pipefail` for pip's requirements, HL-022); else what the
-/// whole line reads as (`uv run --script`). `None` for a line without a `#!`.
+/// a word of its arguments too (`bash -euo pipefail` for pip's requirements, HL-022), with its
+/// version (`python3.11`) or without (`ruby3.2`); else what the whole line reads as (`uv run
+/// --script`). `None` for a line without a `#!`.
 pub(crate) fn script(first: &str) -> Option<&'static str> {
     let prog = interpreter(first)?;
-    highlight::first_line_language(&format!("#!/bin/{prog}"))
+    let by_name = |prog: &str| highlight::first_line_language(&format!("#!/bin/{prog}"));
+    let name = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    by_name(prog)
+        .or_else(|| (name != prog).then(|| by_name(name)).flatten())
         .or_else(|| shebang(first).map(Lang::label))
         .or_else(|| highlight::first_line_language(first))
 }
@@ -538,6 +542,21 @@ fn is_commit_messages(lines: &[&str]) -> bool {
         SUBJECT.is_match(l) && lines.get(i + 1).is_none_or(|n| n.trim().is_empty())
     });
     (subject || lines.iter().any(|l| TRAILER.is_match(l))) && !markdown_sure(lines)
+}
+
+/// `git log --oneline`: a hash and a subject on every line, two at least. A conventional commit's
+/// (`93f397a perf(bench): …`) reads as a Makefile's rule (HL-028).
+fn is_oneline_log(lines: &[&str]) -> bool {
+    let is_commit = |line: &str| {
+        line.split_once(' ').is_some_and(|(hash, subject)| {
+            let is_hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+            // two blanks are a checksum's
+            (7..=40).contains(&hash.len())
+                && hash.bytes().all(is_hex)
+                && !subject.starts_with(char::is_whitespace)
+        })
+    };
+    lines.len() >= 2 && lines.iter().all(|l| is_commit(l))
 }
 
 /// Whether `s` starts a JSON object or array, and holds only JSON values as far as it goes: a
@@ -973,15 +992,27 @@ fn has_a_note_line(lines: &[&str]) -> bool {
 
 /// Whether `text`, which [`sniff`] has no type for, may be a note: one of its lines is
 /// ([`has_a_note_line`]), indented as far as markdown's paragraphs may be (Apache's license is, by
-/// three), or it has none yet. A file without an extension is markdown only then (HL-024): `README`
-/// and `LICENSE` have prose, `/etc/services` and `/etc/group` columns.
+/// three), or a heading underlined with dashes, or it has none yet. A file without an extension is
+/// markdown only then (HL-024): `README` and `LICENSE` have prose, `/etc/services` and `/etc/group`
+/// columns.
 pub(crate) fn may_be_a_note(text: &str) -> bool {
     let unindented = |l| {
         let rest = str::trim_start_matches(l, ' ');
         if l.len() - rest.len() < 4 { rest } else { l }
     };
     let lines: Vec<&str> = unmarked_sample(text).lines().map(unindented).collect();
-    has_a_note_line(&lines) || lines.iter().all(|l| l.trim().is_empty())
+    // `=====` is a sure sign of markdown's, before this; a table's header has columns (HL-028)
+    let is_dashed = |pair: &[&str]| {
+        let (title, line) = (pair[0].trim_end(), pair[1].trim_end());
+        line.len() >= 3
+            && line.bytes().all(|b| b == b'-')
+            && title.starts_with(char::is_alphanumeric)
+            && !title.contains(['\t', '|'])
+            && !title.contains("  ")
+    };
+    has_a_note_line(&lines)
+        || lines.windows(2).any(is_dashed)
+        || lines.iter().all(|l| l.trim().is_empty())
 }
 
 /// The language of a `.inc` by its `text`, where that isn't assembly (HL-022): its first line's, or
@@ -1044,7 +1075,8 @@ pub(crate) fn c_ends(text: &str) -> Option<usize> {
 
 /// Whether `line` is a sentence, or the first line of one: words at the margin, most of letters
 /// alone; the first capitalized and four at least, or two that end as a sentence does; or
-/// eight, whatever the first. In a script that puts no spaces between words, a few of its letters.
+/// eight, whatever the first. In a script that puts no spaces between words, a few of its letters;
+/// in one without capitals (Arabic's, Hebrew's), any letter is as good as one.
 fn is_prose(line: &str) -> bool {
     if !line.starts_with(|c: char| c.is_alphabetic() || c == '*' || c == '`') {
         return false;
@@ -1053,7 +1085,7 @@ fn is_prose(line: &str) -> bool {
         return true;
     }
     let first = line.trim_start_matches(['*', '`']);
-    let capital = first.starts_with(|c: char| c.is_uppercase());
+    let capital = first.starts_with(|c: char| c.is_alphabetic() && !c.is_lowercase());
     let least = match line.trim_end().chars().next_back() {
         Some('.' | '!' | '?') => 2,
         Some(':') => 3,

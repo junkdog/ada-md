@@ -10,7 +10,6 @@ use std::{mem, thread};
 use crate::geom::Size;
 use crate::style::{Color, Kind, Modifier, Style};
 use image::DynamicImage;
-use unicode_width::UnicodeWidthChar;
 
 use crate::app;
 use crate::doc::{BlockKind, Doc, LineRange, LinkId};
@@ -18,6 +17,7 @@ use crate::git::LineMarks;
 use crate::highlight::{self, Arriving, Highlighting, Highlights, Rule, SyntaxTheme};
 use crate::images::{self, Probe, Proto};
 use crate::kitty;
+use crate::layout::wrap::graphemes;
 use crate::layout::{
     self, ImageSlot, Layout, LayoutParams, Measure, Part, PieceRoom, Pieces, ReadRow, RowKind, Span,
 };
@@ -846,7 +846,7 @@ impl<'a> Overlay<'a> {
         if tint.is_none() && patches.is_empty() && glyph.is_none() {
             return painter.row(read, emit);
         }
-        // each character's style, patched, in runs of the same
+        // each grapheme's style, patched, in runs of the same
         let mut x = 0u16;
         let mut run = String::new();
         let mut run_style = Style::default();
@@ -857,35 +857,71 @@ impl<'a> Overlay<'a> {
                 run.clear();
             }
         };
-        painter.row(read, &mut |text: &str, style: Style| {
-            for c in text.chars() {
-                let w = c.width().unwrap_or(0) as u16;
-                // a zero-width character joins the one before it
-                let at = if w == 0 { x.saturating_sub(1) } else { x };
-                let mut s = style;
-                if let Some(tint) = tint
-                    && (s.bg.is_none_or(|bg| bg == Color::RESET) || s.bg == block)
-                {
-                    s.bg = Some(tint);
+        // `style` patched at column `at`, and the column up to which that holds
+        let patched = |mut style: Style, at: u16| {
+            let mut until = u16::MAX;
+            for (cols, patch) in &patches {
+                if cols.contains(&at) {
+                    style = style.patch(*patch);
+                    until = until.min(cols.end);
+                } else if cols.start > at {
+                    until = until.min(cols.start);
                 }
-                for (cols, patch) in &patches {
-                    if cols.contains(&at) {
-                        s = s.patch(*patch);
+            }
+            (style, until)
+        };
+        painter.row(read, &mut |text: &str, mut style: Style| {
+            if let Some(tint) = tint
+                && (style.bg.is_none_or(|bg| bg == Color::RESET) || style.bg == block)
+            {
+                style.bg = Some(tint);
+            }
+            // a column a byte: a stretch at a time
+            if text.bytes().all(|c| (0x20..0x7f).contains(&c)) {
+                let mut rest = text;
+                while !rest.is_empty() {
+                    let (s, until) = patched(style, x);
+                    if let (0, Some((glyph, gs))) = (x, glyph) {
+                        flush(&mut run, run_style, &mut emit);
+                        emit(glyph, s.patch(gs));
+                        (x, rest) = (1, &rest[1..]);
+                        continue;
                     }
+                    if s != run_style {
+                        flush(&mut run, run_style, &mut emit);
+                        run_style = s;
+                    }
+                    let (piece, after) = rest.split_at(rest.len().min(usize::from(until - x)));
+                    run.push_str(piece);
+                    (x, rest) = (x + piece.len() as u16, after);
+                }
+                return;
+            }
+            // the text from here on isn't in `run` yet
+            let mut from = 0;
+            let (mut s, mut until) = (style, 0);
+            for (i, g, w) in graphemes(text) {
+                let w = w as u16;
+                // a mark apart from what it is on, in another style, joins that
+                let at = if w == 0 { x.saturating_sub(1) } else { x };
+                if at >= until || i == 0 {
+                    (s, until) = patched(style, at);
                 }
                 if let (0, 1, Some((glyph, gs))) = (x, w, glyph) {
                     flush(&mut run, run_style, &mut emit);
                     emit(glyph, s.patch(gs));
-                    x = 1;
+                    (x, from) = (1, i + g.len());
                     continue;
                 }
                 if s != run_style {
+                    run.push_str(&text[from..i]);
+                    from = i;
                     flush(&mut run, run_style, &mut emit);
                     run_style = s;
                 }
-                run.push(c);
                 x += w;
             }
+            run.push_str(&text[from..]);
         });
         flush(&mut run, run_style, &mut emit);
         // out to the edge, as the viewer tints the whole line; not beside an image, whose
@@ -2131,12 +2167,7 @@ mod tests {
         let sizes: Vec<_> = reserved.iter().map(|r| (r.size, r.rows.clone())).collect();
         assert_eq!(sizes, [(Size::new(6, 2), 0..2), (Size::new(3, 2), 0..2)]);
         let lines: Vec<&str> = out.lines().collect();
-        let width = |l: &str| {
-            plain(l)
-                .chars()
-                .map(|c| c.width().unwrap_or(0))
-                .sum::<usize>()
-        };
+        let width = |l: &str| layout::wrap::text_width(&plain(l));
         for r in &reserved {
             assert!(r.x > 0, "indented by the list and the embed: {r:?}");
             for l in &lines[r.line..r.line + 2] {

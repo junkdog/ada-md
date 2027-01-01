@@ -2076,8 +2076,10 @@ impl<K: Sink> Scan<'_, '_, '_, K> {
                 at = i + 1;
             }
         }
-        self.fill(to);
+        // a substitution may have taken a part of the operator (`define A$$+=`)
+        self.fill(to.max(at));
         if let Some((s, e)) = op {
+            let s = s.max(at);
             self.pop();
             self.put(s, e, mk::ASSIGN);
             self.fill(n);
@@ -2749,6 +2751,13 @@ mod tests {
             "all",
             "meta.function.makefile entity.name.function.makefile"
         )));
+        // a substitution that takes a part of the operator: the spans come in order (X-259)
+        for line in ["define A$$+=", "define A$+=", "define A$$=", "define A +="] {
+            let (mut state, mut spans) = (crate::State::default(), Vec::new());
+            crate::lex(Lang::Makefile, line, &mut state, &mut spans);
+            let in_order = spans.windows(2).all(|w| w[0].end <= w[1].start);
+            assert!(in_order, "{line}: {spans:?}");
+        }
     }
 
     /// A make token is a word in the shell's text, and `$$` its `$` (X-094): a flag after a

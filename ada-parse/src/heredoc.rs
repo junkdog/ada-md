@@ -51,6 +51,8 @@ pub enum Tail {
     /// A `)` right after the label (bash's `EOF)` in a `$(…)`), for labels shorter than
     /// the longest length kept.
     Paren,
+    /// A backtick, likewise (``EOF` `` in a `` `…` ``).
+    Backtick,
 }
 
 /// Where a closing line's label is.
@@ -143,9 +145,10 @@ impl Label {
                 }
                 end
             }
-            Tail::Paren => {
+            Tail::Paren | Tail::Backtick => {
                 let end = start + want as usize;
-                if want == LEN_MAX || b.get(end) != Some(&b')') {
+                let closer = if tail == Tail::Paren { b')' } else { b'`' };
+                if want == LEN_MAX || b.get(end) != Some(&closer) {
                     return None;
                 }
                 end

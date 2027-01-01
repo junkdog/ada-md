@@ -427,24 +427,26 @@ const F_BRACKET: u8 = 4;
 const F_SUBST: u8 = 5;
 /// A JSX expression's `{`, back to the element at its `}`.
 const F_J_EXPR: u8 = 6;
+/// The `(` of `if`, `for`, `while` and `with`: a statement starts after its `)`.
+const F_COND: u8 = 7;
 /// A ternary's `?`, popped at its `:`.
-const F_TERNARY: u8 = 7;
+const F_TERNARY: u8 = 8;
 /// A `case`'s (or `default`'s) expression, popped at its `:`.
-const F_CASE: u8 = 8;
+const F_CASE: u8 = 9;
 /// A function's parameters: a name is a parameter.
-const F_PARAMS: u8 = 9;
+const F_PARAMS: u8 = 10;
 /// A destructuring pattern's `{` or `[` among the parameters.
-const F_PATTERN: u8 = 10;
+const F_PATTERN: u8 = 11;
 /// A parameter's default value: code, popped at a `,` or a closer of the frame below.
-const F_DEFAULT: u8 = 11;
+const F_DEFAULT: u8 = 12;
 /// A class's body: its members.
-const F_CLASS_BODY: u8 = 12;
+const F_CLASS_BODY: u8 = 13;
 /// After `function`: its `*`, its name, its `(`.
-const F_FUNC_HEAD: u8 = 13;
+const F_FUNC_HEAD: u8 = 14;
 /// After `class`: its name, `extends` and what it extends, its `{`.
-const F_CLASS_HEAD: u8 = 14;
+const F_CLASS_HEAD: u8 = 15;
 /// A class field's value: code, popped at its `;`.
-const F_FIELD: u8 = 15;
+const F_FIELD: u8 = 16;
 /// A computed key's `[` at a key's or a member's place: its `]` leaves [`P_KEYED`].
 const F_KEY_BRACKET: u8 = 17;
 /// The first of Flow's type frames ([`Scan::type_turn`]): a type annotation after its `:`, left
@@ -1702,6 +1704,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         if self.prev == P_KEYED {
             return self.open_params(p);
         }
+        if self.prev == P_OP && after_condition_word(self.b, p) {
+            self.push(F_COND);
+            self.prev = P_OP;
+            return self.tok(p, p + 1, ROUND_BEGIN);
+        }
         if self.prev != P_VALUE && self.ngroups < GROUPS {
             let (mut mark, mut asy) = (self.k.mark(self.out), NO_VALUE);
             if self.asy.0 == p {
@@ -1760,6 +1767,11 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 }
                 self.pop();
                 self.tok(p, p + 1, ROUND_END);
+            }
+            F_COND => {
+                self.pop();
+                self.prev = P_START;
+                return self.tok(p, p + 1, ROUND_END);
             }
             F_PARAMS => {
                 self.pop();
@@ -2578,6 +2590,21 @@ pub(crate) fn styled_chain(b: &[u8], e: usize, direct: bool) -> Option<usize> {
     }
 }
 
+/// Whether the keyword before the `(` at `p`, on its line, is one whose brackets a statement follows.
+#[inline(always)]
+fn after_condition_word(b: &[u8], p: usize) -> bool {
+    let mut e = p;
+    while e > 0 && matches!(b[e - 1], b' ' | b'\t') {
+        e -= 1;
+    }
+    matches!(&b[..e], [.., b'i', b'f'])
+        || matches!(&b[..e], [.., b'f', b'o', b'r'])
+        || matches!(
+            &b[..e],
+            [.., b'w', b'h', b'i', b'l', b'e'] | [.., b'w', b'i', b't', b'h']
+        )
+}
+
 fn skip_blanks(b: &[u8], mut p: usize) -> usize {
     while p < b.len() && matches!(b[p], b' ' | b'\t') {
         p += 1;
@@ -3100,8 +3127,9 @@ mod tests {
             "a = b / c / d; e = /re/g.test(f); if (g) /x/;",
             "return { k: 1 }; } catch { h(); }",
             "i = j < k; l = <div>{m}</div>;",
+            "while (n) /y;/.test(o); p = (q) / 2 / (r);",
         ]);
-        // after `)`, `/x/` is division as in Babel's grammar
+        // after the `)` of `if`, a regex as the language has it, where Babel's grammar divides
         assert_eq!(
             m.iter()
                 .filter(|(_, s)| *s == "keyword.operator.arithmetic.js")
@@ -3109,6 +3137,8 @@ mod tests {
             4,
             "{m:?}"
         );
+        has(&m, "x", "string.regexp.js");
+        has(&m, "y;", "string.regexp.js");
         has(&m, "re", "string.regexp.js");
         has(&m, "g", "string.regexp.js keyword.other.js");
         has(

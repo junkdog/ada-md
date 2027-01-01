@@ -1163,10 +1163,13 @@ impl From<Msg> for Load {
 }
 
 /// How much of a code or text file a preview reads: its first `lines` lines, and no more than
-/// `bytes` of them.
+/// `bytes` from line `line` on, which it shows; the lines before that are read however long they
+/// are, or it would show the file's top instead (PRN-022).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Head {
     pub lines: usize,
+    /// From 1, as 0 is.
+    pub line: usize,
     pub bytes: usize,
 }
 
@@ -1254,8 +1257,6 @@ pub fn load_doc_head(
         }
     }
     if let Some(head) = head {
-        // more may have been read to tell what it is
-        bytes.truncate(head.bytes);
         cut_to_head(&mut bytes, head);
     }
     // only its name or only its text says it's markdown
@@ -1342,24 +1343,63 @@ fn fault_in(bytes: &mut Vec<u8>) {
 #[cfg(not(all(target_os = "linux", not(miri))))]
 fn fault_in(_: &mut Vec<u8>) {}
 
-/// The first `head.bytes` of a file, at most [`MAX_DOC_BYTES`], for [`cut_to_head`] to cut, or as many as tell
-/// whether it shows as a view, and whether it does ([`hexview::takes_start`]). Text in UTF-16 comes in UTF-8.
+/// Read `input` onto `bytes`, what was read of it before, as far as `head` goes, at most to [`MAX_DOC_BYTES`], for
+/// [`cut_to_head`] to cut; whether it ended there.
+pub fn read_head(input: &mut dyn Read, bytes: &mut Vec<u8>, head: Head) -> io::Result<bool> {
+    // the line ends before its line, how far they are counted, and where it starts once it's in
+    let (mut left, mut counted) = (head.line.saturating_sub(1), 0);
+    let mut start = None;
+    loop {
+        if start.is_none() {
+            start = start_of_line(&bytes[counted..], &mut left).map(|at| counted + at);
+            counted = bytes.len();
+        }
+        let end = start.unwrap_or(bytes.len()) as u64 + head.bytes as u64;
+        let want = end.min(MAX_DOC_BYTES).saturating_sub(bytes.len() as u64);
+        if want == 0 {
+            return Ok(false);
+        }
+        if (input.take(want).read_to_end(bytes)? as u64) < want {
+            return Ok(true);
+        }
+    }
+}
+
+/// Where the line after `left` line ends starts in `bytes`; where they have fewer, `left` is how many more it is
+/// after.
+fn start_of_line(bytes: &[u8], left: &mut usize) -> Option<usize> {
+    if *left == 0 {
+        return Some(0);
+    }
+    for end in memchr::memchr_iter(b'\n', bytes) {
+        *left -= 1;
+        if *left == 0 {
+            return Some(end + 1);
+        }
+    }
+    None
+}
+
+/// The start of a file as far as `head` goes ([`read_head`]), or as many bytes as tell whether it shows as a
+/// view, and whether it does ([`hexview::takes_start`]). Text in UTF-16 comes in UTF-8.
 fn read_start(path: &Path, head: Head, forced: Option<FileType>) -> io::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
     let mut file = fs::File::open(path)?;
-    let most = (head.bytes as u64).min(MAX_DOC_BYTES);
-    (&mut file).take(most).read_to_end(&mut bytes)?;
+    (&mut file)
+        .take(head.bytes as u64)
+        .read_to_end(&mut bytes)?;
     if let Some(decoder) = Decoder::of(&bytes) {
         let mut text = Utf16::new(io::Cursor::new(bytes).chain(file), decoder);
         let mut bytes = Vec::new();
-        (&mut text).take(most).read_to_end(&mut bytes)?;
+        let ended = read_head(&mut text, &mut bytes, head)?;
         // how long the rest of it is there is no telling
-        let size = Some(bytes.len() as u64).filter(|&read| read < most);
+        let size = ended.then_some(bytes.len() as u64);
         let takes = hexview::takes_start(path, &mut bytes, &mut text, size, forced)?;
         return Ok((bytes, takes));
     }
+    let ended = read_head(&mut file, &mut bytes, head)?;
     let read = bytes.len() as u64;
-    let size = match read < most {
+    let size = match ended {
         true => Some(read),
         false => size_past(&file, read),
     };
@@ -1374,9 +1414,12 @@ pub(crate) fn size_past(file: &fs::File, read: u64) -> Option<u64> {
     Some(meta.len()).filter(|&size| meta.is_file() && size >= read)
 }
 
-/// Cut text read up to `head.bytes` to its first `head.lines` lines, or else to its last whole
-/// character.
+/// Cut text read as far as `head` goes, or further to tell what it is, to its first `head.lines` lines, or else
+/// to its last whole character.
 pub fn cut_to_head(bytes: &mut Vec<u8>, head: Head) {
+    let mut left = head.line.saturating_sub(1);
+    let start = start_of_line(bytes, &mut left).unwrap_or(bytes.len());
+    bytes.truncate(start.saturating_add(head.bytes));
     if let Some((end, _)) = bytes
         .iter()
         .enumerate()
@@ -1993,6 +2036,7 @@ mod tests {
         // a note is read whole even for a preview
         let head = Head {
             lines: 10,
+            line: 0,
             bytes: 1 << 16,
         };
         assert_eq!(error(&note, Some(head)), too_large().to_string());
@@ -2026,10 +2070,16 @@ mod tests {
         };
         let log = dir.join("a.log");
         fs::write(&log, "one\ntwo\nthree\n").unwrap();
-        let head = |lines, bytes| Head { lines, bytes };
+        let from = |line, lines, bytes| Head { lines, line, bytes };
+        let head = |lines, bytes| from(0, lines, bytes);
         assert_eq!(text(&log, head(2, 100)), "one\ntwo\n");
         assert_eq!(text(&log, head(9, 100)), "one\ntwo\nthree\n");
         assert_eq!(text(&log, head(9, 6)), "one\ntw");
+        // from a line on, whatever is before it
+        assert_eq!(text(&log, from(1, 9, 2)), "on");
+        assert_eq!(text(&log, from(3, 9, 2)), "one\ntwo\nth");
+        assert_eq!(text(&log, from(2, 2, 9)), "one\ntwo\n");
+        assert_eq!(text(&log, from(7, 9, 1)), "one\ntwo\nthree\n");
         // cut on a whole character
         fs::write(&log, "ab✓").unwrap();
         assert_eq!(text(&log, head(9, 4)), "ab");
@@ -2057,6 +2107,7 @@ mod tests {
             fs::write(&path, svg).unwrap();
             let head = Some(Head {
                 lines: 9,
+                line: 0,
                 bytes: 99,
             });
             for head in [None, head] {
@@ -2099,7 +2150,9 @@ mod tests {
             assert_eq!(load(&path, None, None), words, "{name}");
         }
         let log = dir.join("a.log");
-        let head = |lines, bytes| Some(Head { lines, bytes });
+        let from = |line, lines, bytes| Some(Head { lines, line, bytes });
+        let head = |lines, bytes| from(0, lines, bytes);
+        assert_eq!(load(&log, from(2, 9, 2), None), "one é 🦀\ntw");
         assert_eq!(load(&log, head(2, 1000), None), "one é 🦀\ntwo\n");
         // inside a character of its UTF-8
         assert_eq!(load(&log, head(9, 9), None), "one é ");
@@ -2143,7 +2196,8 @@ mod tests {
 
         let log = dir.join("a.log");
         fs::write(&log, "\u{feff}one\ntwo\nthr").unwrap();
-        let head = |lines, bytes| Some(Head { lines, bytes });
+        let line = 0;
+        let head = |lines, bytes| Some(Head { lines, line, bytes });
         assert_eq!(load(&log, head(1, 100), None), "one\n");
         assert!(hexview::is_view(&load(&log, None, FileType::named("hex"))));
         let read = |text| lines_past(&log, text, &mut None);
@@ -2200,6 +2254,7 @@ mod tests {
             fs::write(&note, bytes).unwrap();
             let head = Head {
                 lines: 9,
+                line: 0,
                 bytes: 100,
             };
             for head in [None, Some(head)] {

@@ -688,6 +688,10 @@ impl<K: Sink, const O: bool> Scan<'_, '_, K, O> {
         let mut q = skip_blanks(b, q);
         let w = word_end(b, q);
         if matches!(&b[q..w], b"struct" | b"enum" | b"union") {
+            // no name but the word itself (`@property enum(f);`), which is no valid code
+            if s < w {
+                return q;
+            }
             // the type's name after it names nothing here
             self.put::<PP>(q, w, STORAGE_TYPE);
             self.prev = P_OTHER;

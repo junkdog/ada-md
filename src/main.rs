@@ -344,12 +344,8 @@ fn read_stdin_from(
         return view(bytes, stdin).map(shown);
     }
     if let Some(head) = head {
-        let most = (head.bytes as u64).min(app::MAX_DOC_BYTES);
-        (&mut stdin)
-            .take(most.saturating_sub(bytes.len() as u64))
-            .read_to_end(&mut bytes)
-            .map_err(err)?;
-        let size = Some(bytes.len() as u64).filter(|&read| read < most);
+        let ended = app::read_head(&mut stdin, &mut bytes, head).map_err(err)?;
+        let size = ended.then_some(bytes.len() as u64);
         let takes = hexview::takes_start(path, &mut bytes, &mut stdin, size, forced);
         let takes = takes.map_err(err)?;
         // a text that shows as a view is read whole, below: it shows itself when that fails
@@ -359,8 +355,6 @@ fn read_stdin_from(
         let start = &bytes[ada::utf8::mark_len(&bytes)..];
         let sniffed = || FileType::of(path, &String::from_utf8_lossy(start));
         if !takes && forced.unwrap_or_else(sniffed) != FileType::Markdown {
-            // more may have been read to tell what it is
-            bytes.truncate(most as usize);
             app::cut_to_head(&mut bytes, head);
             return text(bytes, None);
         }
@@ -376,7 +370,6 @@ fn read_stdin_from(
         Err(error) if hexview::is_written(path, &shared, forced) => {
             let mut bytes = Arc::unwrap_or_clone(shared);
             if let Some(head) = head {
-                bytes.truncate(head.bytes);
                 app::cut_to_head(&mut bytes, head);
             }
             text(bytes, Some(error))
@@ -536,10 +529,11 @@ fn print_doc(
         .filter(|_| forced != Some(FileType::Markdown))
         .map(|rows| {
             // each line takes a row at least, and a row's text is rarely over 4 bytes a column
-            let lines = args.line.map_or(0, |l| l as usize) + rows;
+            let line = args.line.map_or(0, |l| l as usize);
             Head {
-                lines,
-                bytes: (lines * (usize::from(width) + 1) * 4).max(1 << 16),
+                lines: line + rows,
+                line,
+                bytes: (rows * (usize::from(width) + 1) * 4).max(1 << 16),
             }
         });
     // Images only where they reach a terminal, or when asked for by name.

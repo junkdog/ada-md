@@ -457,13 +457,19 @@ fn find_from(text: &str, json: &[json::Found], nested: bool, shortest: usize) ->
 }
 
 /// `span`, a value [found](find) in a text, two columns a level and a key a line, with a newline at its end. A list
-/// or a call that has no key in it stays on its line when it's short. One from a string is written as the string
-/// says it.
+/// or a call that has no key in it stays on its line when it's short. One whose quotes are escaped is from a string,
+/// and is written as the string says it.
 pub fn pretty(span: &str) -> Result<String, Error> {
-    pretty_to(span, MAX_PRETTY)
+    pretty_to(span, false, MAX_PRETTY)
 }
 
-fn pretty_to(span: &str, max: usize) -> Result<String, Error> {
+/// [`pretty`] of a value that is in a string (`json::is_in_string`), which its own quotes don't show: Python's are
+/// `'`, and Java writes none (ACT-044).
+pub fn pretty_in_string(span: &str) -> Result<String, Error> {
+    pretty_to(span, true, MAX_PRETTY)
+}
+
+fn pretty_to(span: &str, in_string: bool, max: usize) -> Result<String, Error> {
     let span = span.trim();
     let whole = |text: &str| {
         let at = memchr::memchr3(b'{', b'[', b'(', text.as_bytes())?;
@@ -472,7 +478,7 @@ fn pretty_to(span: &str, max: usize) -> Result<String, Error> {
             .filter(|tree| tree.end == text.len())
     };
     let tree = whole(span).ok_or(Error::NotJson)?;
-    if tree.escaped {
+    if tree.escaped || in_string && span.contains('\\') {
         let quoted = format!("\"{span}\"");
         let is_string = json::string_end(&quoted, 0) == Some(quoted.len());
         let said = is_string.then(|| json::unescape(&quoted)).flatten();
@@ -765,6 +771,19 @@ mod tests {
         );
         // the string's end is no part of one
         assert_eq!(found(r#""P { a: \"x\", b: " }"#), Vec::<&str>::new());
+        // one with no `"` of its own is told by where it is
+        let value = r"Bowl(path='C:\\cats', note='it\\nsays \u00e9')";
+        assert_eq!(
+            pretty_in_string(value).unwrap(),
+            "Bowl(\n  path='C:\\cats',\n  note='it\\nsays é'\n)\n"
+        );
+        assert_eq!(
+            pretty(value).unwrap(),
+            "Bowl(\n  path='C:\\\\cats',\n  note='it\\\\nsays \\u00e9'\n)\n"
+        );
+        // not JSON's escapes, so no string of its
+        let value = r"Bowl(a='\x1b', b=2)";
+        assert_eq!(pretty_in_string(value), pretty(value));
     }
 
     /// Written over several lines, as in a selection, it is written the same; and again it is as it was.
@@ -807,7 +826,7 @@ mod tests {
             let text = deep(MAX_DEPTH + more);
             assert_eq!(find(&text, &[], false)[0].start, start);
         }
-        assert_eq!(pretty_to(&deep(100), 1000), Err(Error::TooLong));
+        assert_eq!(pretty_to(&deep(100), false, 1000), Err(Error::TooLong));
         // scaled to the build: CI's Windows runner takes over 20 s for all of it unoptimized
         let size = if cfg!(debug_assertions) {
             256 << 10

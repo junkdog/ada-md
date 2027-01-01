@@ -7,8 +7,9 @@
 //! and now, and the keys typed right after it can't race the main loop. The one mode it can't
 //! know is the confirm box `S` opens, which opens only when saving would change the file: the
 //! input thread waits for the main loop's answer, and [`Keymap::no_confirm`] takes the box back.
-//! Likewise, a change in the settings popup may open the theme list (its theme row): the input
-//! thread waits to hear, and [`Keymap::theme_list`] hands the keys to the list. What the picker
+//! Likewise, a change in the settings popup may open the theme list (its theme row), and a click
+//! may close the popup: the input thread waits to hear, and [`Keymap::settings_changed`] hands the
+//! keys to the list or back. What the picker
 //! shows (ACT-002) hangs on what is on screen: the input thread waits after each of its messages,
 //! and [`Keymap::picking`] says what the next key is for.
 //!
@@ -829,11 +830,17 @@ impl Keymap {
     }
 
     /// The main loop's answer to a change in the settings popup: whether it opened the theme
-    /// list, which then takes the keys until it closes.
-    pub fn theme_list(&mut self, open: bool) {
-        if open && self.mode == Mode::Settings {
+    /// `list`, which then takes the keys until it closes, and whether the popup is still `open`, which
+    /// a click on what its foot has closes (FEAT-048), as `a`, `s` and `Esc` do here.
+    pub fn settings_changed(&mut self, list: bool, open: bool) {
+        if self.mode != Mode::Settings {
+            return;
+        }
+        if list {
             self.mode = Mode::Themes(Input::default());
             self.over_settings = true;
+        } else if !open {
+            self.mode = Mode::Normal;
         }
     }
 
@@ -1544,7 +1551,7 @@ mod tests {
         press(&mut km, KeyCode::F(2));
         // a change that opened no list: still the settings
         press(&mut km, KeyCode::Enter);
-        km.theme_list(false);
+        km.settings_changed(false, true);
         assert_eq!(
             press(&mut km, KeyCode::Down),
             Some(Msg::SettingsMove { by: 1 })
@@ -1552,7 +1559,7 @@ mod tests {
         // one that did: the list's keys, then the settings' again, picked or not
         for out in [KeyCode::Enter, KeyCode::Esc] {
             press(&mut km, KeyCode::Enter);
-            km.theme_list(true);
+            km.settings_changed(true, true);
             assert_eq!(typed(&mut km, "s"), [filter("s")]);
             assert_eq!(
                 ctrl(&mut km, KeyCode::Right),
@@ -1568,7 +1575,22 @@ mod tests {
         press(&mut km, KeyCode::Esc);
         assert_eq!(press(&mut km, KeyCode::Char('q')), Some(Msg::Quit));
         // and an answer outside the settings changes nothing
-        km.theme_list(true);
+        km.settings_changed(true, true);
+        assert_eq!(press(&mut km, KeyCode::Char('q')), Some(Msg::Quit));
+    }
+
+    /// FEAT-048: a click on the foot's `keep`, `save` or `undo` closes the popup, and the keys are the
+    /// document's again.
+    #[test]
+    fn a_click_that_closes_the_settings_gives_the_keys_back() {
+        let mut km = Keymap::default();
+        press(&mut km, KeyCode::Char(','));
+        km.settings_changed(false, true);
+        assert_eq!(
+            press(&mut km, KeyCode::Char('j')),
+            Some(Msg::SettingsMove { by: 1 })
+        );
+        km.settings_changed(false, false);
         assert_eq!(press(&mut km, KeyCode::Char('q')), Some(Msg::Quit));
     }
 

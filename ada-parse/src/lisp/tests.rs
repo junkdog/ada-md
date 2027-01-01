@@ -428,7 +428,11 @@ fn what_follows_a_form_reads_as_alone() {
         (Scheme, "#!/usr/bin/env chibi-scheme"),
         (Scheme, "#! /usr/bin/scheme --program"),
         (Scheme, "#!\n it's \"\n!#"),
+        // after code, and with text on its line (X-258)
+        (Scheme, "(display 1) #! it's \" off !#"),
+        (Scheme, "(a #! it's\n \" !# b)"),
         (Scheme, "#!r6rs"),
+        (Scheme, "#!eof"),
     ] {
         let (mut spans, mut state) = (Vec::new(), State::default());
         for l in form.split('\n') {

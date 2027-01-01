@@ -16,10 +16,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use unicode_width::UnicodeWidthChar;
-
 use super::code::{Columns, TAB_STOP, expand_tabs, expand_tabs_in, needs_expanding};
-use super::wrap::text_width;
+use super::wrap::{alone, grapheme, text_width};
 use super::{
     Builder, Layout, LineCol, NO_LINK, Row, RowKind, SearchSeg, Span, WindowCol, line_cols,
     push_spaced, seek,
@@ -603,7 +601,7 @@ impl FileRows {
         while at < len {
             // printable ASCII copied a run at a time
             let left = written.len().min(i + len - at);
-            let run = plain_run(&written.as_bytes()[i..left]);
+            let run = alone(&written[i..], plain_run(&written.as_bytes()[i..left]));
             if run > 0 {
                 out.push_str(&written[i..i + run]);
                 (i, at, col) = (i + run, at + run, col + run);
@@ -612,17 +610,17 @@ impl FileRows {
             let Some(c) = written[i..].chars().next() else {
                 break;
             };
-            i += c.len_utf8();
             if c == '\t' {
                 let blanks = (TAB_STOP - col % TAB_STOP).min(len - at);
                 out.push_str(&PAD[..blanks]);
-                (at, col) = (at + blanks, col + blanks);
+                (i, at, col) = (i + 1, at + blanks, col + blanks);
             } else if c.is_control() {
                 out.push(' ');
-                (at, col) = (at + 1, col + 1);
+                (i, at, col) = (i + c.len_utf8(), at + 1, col + 1);
             } else {
-                out.push(c);
-                (at, col) = (at + c.len_utf8(), col + c.width().unwrap_or(0));
+                let (bytes, cols) = grapheme(&written[i..]);
+                out.push_str(&written[i..i + bytes]);
+                (i, at, col) = (i + bytes, at + bytes, col + cols);
             }
         }
         let len = out.len();
@@ -736,7 +734,7 @@ fn line_end(b: &[u8]) -> Option<End> {
 }
 
 /// The row of the first `len` bytes of `text`, a file's without its last `\n`, that starts at
-/// `start`: as many characters as fit in `room` columns, one at least; the rest of the line with no
+/// `start`: as many graphemes as fit in `room` columns, one at least; the rest of the line with no
 /// room given. Cut where [`chunks`](super::code) cuts the line as shown.
 fn step((text, len): (&str, usize), start: Start, room: Option<usize>) -> FileRow {
     let b = &text.as_bytes()[start.at as usize..len];
@@ -774,7 +772,7 @@ fn step((text, len): (&str, usize), start: Start, room: Option<usize>) -> FileRo
         if let Some(end) = line_end(&b[n..]) {
             return row(n, n, n, true, Some(end));
         }
-        return step_by_chars(&text[..len], start, usize::MAX, n, row);
+        return step_past_ascii(&text[..len], start, usize::MAX, n, row);
     };
     let n = plain_run(&b[..b.len().min(room + 1)]);
     if n > room {
@@ -783,12 +781,12 @@ fn step((text, len): (&str, usize), start: Start, room: Option<usize>) -> FileRo
     if let Some(end) = line_end(&b[n..]) {
         return row(n, n, n, true, Some(end));
     }
-    step_by_chars(&text[..len], start, room, n, row)
+    step_past_ascii(&text[..len], start, room, n, row)
 }
 
-/// [`step`] past the row's first `n` bytes, printable ASCII that fits.
+/// [`step`] past the row's first `n` bytes, printable ASCII that fits, a grapheme at a time.
 #[inline(never)]
-fn step_by_chars(
+fn step_past_ascii(
     text: &str,
     start: Start,
     room: usize,
@@ -797,6 +795,7 @@ fn step_by_chars(
 ) -> FileRow {
     let rest = &text[start.at as usize..];
     let b = rest.as_bytes();
+    let n = alone(rest, n);
     // bytes read, bytes shown and columns of them
     let (mut i, mut shown, mut used) = (n, n, n);
     let mut as_written = true;
@@ -806,6 +805,7 @@ fn step_by_chars(
         }
         let left = room.saturating_sub(used);
         let run = plain_run(&b[i..b.len().min(i.saturating_add(left))]);
+        let run = alone(&rest[i..], run);
         if run > 0 {
             (i, shown, used) = (i + run, shown + run, used + run);
             continue;
@@ -825,15 +825,18 @@ fn step_by_chars(
             i += 1;
             continue;
         }
-        let (bytes, cols) = match c.is_control() {
-            true => (1, 1),
-            false => (c.len_utf8(), c.width().unwrap_or(0)),
+        let (read, bytes, cols) = match c.is_control() {
+            true => (c.len_utf8(), 1, 1),
+            false => {
+                let (len, cols) = grapheme(&rest[i..]);
+                (len, len, cols)
+            }
         };
         if used + cols > room && shown > 0 {
             return row(i, shown, used, as_written, None);
         }
         as_written &= !c.is_control();
-        (i, shown, used) = (i + c.len_utf8(), shown + bytes, used + cols);
+        (i, shown, used) = (i + read, shown + bytes, used + cols);
     }
 }
 

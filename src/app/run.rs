@@ -475,8 +475,12 @@ fn event_loop(
                 let _ = resume.send(Reply::Back);
             }
             if listing {
-                // and after a change in the settings, to hear whether the theme list opened
-                let _ = resume.send(Reply::Opened(state.outline.is_some()));
+                // and after a change in the settings, to hear whether the theme list opened, or a
+                // click closed them
+                let _ = resume.send(Reply::Settings {
+                    list: state.outline.is_some(),
+                    open: state.settings.is_some(),
+                });
             }
             if picks {
                 // and after the picker's, to hear what it has open
@@ -801,8 +805,10 @@ fn program(name: &OsStr) -> OsString {
 enum Reply {
     /// The terminal is ada's again.
     Back,
-    /// Whether the save box, or the theme list, opened.
+    /// Whether the save box opened.
     Opened(bool),
+    /// Whether the theme list opened over the settings, and whether those are still open.
+    Settings { list: bool, open: bool },
     /// What the picker has open.
     Picking(Picking),
 }
@@ -914,9 +920,9 @@ fn send(msg: Msg, tx: &Sender<Msg>, resume: &Receiver<Reply>, keymap: &mut Keyma
     }
     match resume.recv() {
         Ok(Reply::Back) => {}
-        Ok(Reply::Opened(true)) if save => {}
-        Ok(Reply::Opened(false)) if save => keymap.no_confirm(),
-        Ok(Reply::Opened(open)) => keymap.theme_list(open),
+        Ok(Reply::Opened(true)) => {}
+        Ok(Reply::Opened(false)) => keymap.no_confirm(),
+        Ok(Reply::Settings { list, open }) => keymap.settings_changed(list, open),
         Ok(Reply::Picking(open)) => keymap.picking(open),
         Err(_) => return false,
     }
