@@ -808,6 +808,12 @@ mod tests {
             assert_eq!(find(&text, &[], false)[0].start, start);
         }
         assert_eq!(pretty_to(&deep(100), 1000), Err(Error::TooLong));
+        // scaled to the build: CI's Windows runner takes over 20 s for all of it unoptimized
+        let size = if cfg!(debug_assertions) {
+            256 << 10
+        } else {
+            1 << 20
+        };
         let start = std::time::Instant::now();
         for open in [
             "{",
@@ -829,7 +835,7 @@ mod tests {
             "{a:1,b:2}",
             "A{a:'\\",
         ] {
-            let text = open.repeat((1 << 20) / open.len());
+            let text = open.repeat(size / open.len());
             find(&text, &json::find(&text), false);
         }
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());

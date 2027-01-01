@@ -690,14 +690,22 @@ mod tests {
     /// Lines of brackets that open and close nothing take time by their length.
     #[test]
     fn long_lines_take_no_longer() {
+        // scaled to the build: unoptimized, CI's Windows runner takes over 5 s to indent what opens
+        // and never closes up to all of `MAX_PRETTY`
+        let (size, max) = if cfg!(debug_assertions) {
+            (256 << 10, MAX_PRETTY / 4)
+        } else {
+            (1 << 20, MAX_PRETTY)
+        };
         for text in [
             "(}", "}", "(", "[(", ");", "`", "`${", "{}", "a{b}", "//", "/*", ",\n",
         ] {
-            let long = text.repeat((1 << 20) / text.len());
+            let long = text.repeat(size / text.len());
             for lang in [Lang::JavaScript, Lang::Css] {
                 let start = std::time::Instant::now();
-                let _ = pretty(lang, &long);
-                assert!(start.elapsed().as_secs() < 5, "{text} in {lang:?}");
+                let _ = pretty_to(lang, &long, max);
+                let took = start.elapsed();
+                assert!(took.as_secs() < 5, "{text} in {lang:?}: {took:?}");
             }
         }
     }
