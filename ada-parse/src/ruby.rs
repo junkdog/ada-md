@@ -1046,7 +1046,7 @@ fn line_on<K: Sink, const SHARED: bool>(b: &[u8], state: &mut State, out: &mut O
     s.k.open(s.out, b.len() / 4 + 16);
     s.lex_line::<SHARED>();
     s.k.close(s.out);
-    *state = s.state();
+    s.save(state);
     s.k
 }
 
@@ -1062,7 +1062,7 @@ pub fn block(
     s.out.0.clear();
     s.k.open(s.out, 64);
     let rest = pass(&mut s);
-    *state = s.state();
+    s.save(state);
     rest
 }
 
@@ -1080,7 +1080,7 @@ pub fn block_runs(
     s.out.0.clear();
     s.k.open(s.out, 64);
     let rest = lines.pass(&mut s);
-    *state = s.state();
+    s.save(state);
     rest
 }
 
@@ -1211,11 +1211,12 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
         }
     }
 
-    /// The state the scan's last line left: every field as it is, so a block lexes as its
-    /// lines do one at a time.
+    /// The state the scan's last line left, into `s`: every field as it is, so a block lexes as
+    /// its lines do one at a time. Written in place: one returned was built on the stack and
+    /// copied, ~18 instructions a line (3% of `lex`).
     #[inline(always)]
-    fn state(&self) -> State {
-        let mut s = State::default();
+    fn save(&self, s: &mut State) {
+        *s = State::default();
         let mut d = usize::from(self.depth);
         let mut base = self.base.min(self.depth);
         if d > 0 {
@@ -1240,7 +1241,6 @@ impl<'b, 'c, K: Sink> Scan<'b, 'c, K> {
                 | u16::from(self.nested) << 11;
         }
         s.arg = arg;
-        s
     }
 
     /// `b`, a block's next line, lexed on this scan, its sink closed; the scan's line an empty
