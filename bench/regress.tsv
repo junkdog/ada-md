@@ -1,6 +1,6 @@
 # What each cell of examples/regress.rs takes: its instructions and its heap's peak in bytes.
 # Written by `cargo regress --save`.
-# on rustc 1.100.0 (0ef1bc386 2026-11-09), AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S
+# on rustc 1.101.0 (4fe83d837 2026-12-22), AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S
 JSON, 2 MB: a line down	820772	312
 JSON, 2 MB: a page down	1418736	312
 JSON, 2 MB: open	9324663	379418
@@ -8,7 +8,7 @@ code, 300 KB: highlight	14891488	292870
 code, 300 KB: o	19877287	176348
 code, 300 KB: open	3024050	260750
 code, 300 KB: the next change	4849991	4096
-diagram of 400 messages, drawn: open	13072356	1430554
+diagram of 400 messages, drawn: open	14139916	1430554
 diagram of 400 messages, too big: open	4431110	501568
 diff, 1.5 MB: 20 lines more	13923763	1787941
 diff, 1.5 MB: 20 more, their links	849233	6150
@@ -26,6 +26,7 @@ log, 2 MB, underlined: a line down	825115	312
 log, 2 MB, underlined: a page down	4885271	2288
 log, 2 MB: a line down	410213	312
 log, 2 MB: a page down	946950	312
+log, 2 MB: copy it	699528149	4614434
 log, 2 MB: o	422029	318
 log, 2 MB: open	9978385	363029
 log, 2 MB: search	11887634	345800
@@ -46,13 +47,15 @@ note, 12 KB: open	1406518	264040
 note, 12 KB: whether it's a view	1507	0
 piped code, 8 KB: its type	65098330	1171907
 print: a diff, 300 KB	72348051	-
+print: a log with emoji, 300 KB	64573116	-
 print: a man page, 300 KB, streamed	24844231	-
 print: a man page, struck over, 300 KB	32754757	-
 print: a note, 1 MB	89199042	-
 print: a note, 1 MB, a preview	17850099	-
 print: a note, 1 MB, a preview at line 2,000	26759484	-
-print: a note, 1 MB, a preview at line 2,000, matches	49391713	-
+print: a note, 1 MB, a preview at line 2,000, matches	41632055	-
 print: a note, 12 KB	1191674	-
+print: an INSERT in PHP, 150 KB a line	25511289	-
 print: code, 300 KB	52433831	-
 print: colored text, 300 KB	38610615	-
 print: colored text, 300 KB, streamed	37729080	-

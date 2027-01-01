@@ -342,7 +342,7 @@ pub fn line(b: &[u8], state: &mut State, out: &mut Out) {
             is_end: usize::MAX,
             from: 0,
             embed: None,
-            host_at: Cell::new((1, 0)),
+            host_at: None,
             at: 0,
             label,
             in_body: body.is_some(),
@@ -542,6 +542,7 @@ pub(crate) fn embedded(
     if p > n {
         return None;
     }
+    let host_at = Cell::new((1, 0));
     let mut s = Scan {
         b,
         out,
@@ -549,7 +550,7 @@ pub(crate) fn embedded(
         is_end: keep.is_end,
         from: p,
         embed: Some(host),
-        host_at: Cell::new((1, 0)),
+        host_at: Some(&host_at),
         at: keep.at,
         label: Label::from_bits(0),
         in_body: false,
@@ -1679,8 +1680,9 @@ struct Scan<'b, 'o, 's, 'e> {
     /// The host, when embedded.
     embed: Option<&'e Embed<'e>>,
     /// Embedded: [`Scan::host_next`]'s last answer, `.1`, and the first place it holds from, as
-    /// each string and comment asks (X-254: an `INSERT` of 600 KB took 2 s). None at first.
-    host_at: Cell<(usize, usize)>,
+    /// each string and comment asks (X-254: an `INSERT` of 600 KB took 2 s). Kept outside the scan,
+    /// whose size SQL on its own pays for.
+    host_at: Option<&'e Cell<(usize, usize)>>,
     /// Embedded: where the spans so far end.
     at: usize,
     /// The open dollar-quoted string's tag ([`DOLLAR`]).
@@ -3067,11 +3069,18 @@ impl Scan<'_, '_, '_, '_> {
     }
 
     /// The first place from `p` the host's patterns get, or the line's end.
+    #[inline]
     fn host_next(&self, p: usize) -> usize {
         if self.embed.is_none() {
             return self.b.len();
         }
-        let (from, at) = self.host_at.get();
+        self.host_seek(p)
+    }
+
+    /// [`Scan::host_next`] when embedded, out of line: SQL on its own doesn't pay for it.
+    #[inline(never)]
+    fn host_seek(&self, p: usize) -> usize {
+        let (from, at) = self.host_at.map_or((1, 0), Cell::get);
         if (from..=at).contains(&p) {
             return at;
         }
@@ -3079,7 +3088,9 @@ impl Scan<'_, '_, '_, '_> {
         while q < self.b.len() && !self.yields(q) {
             q += 1;
         }
-        self.host_at.set((p, q));
+        if let Some(host_at) = self.host_at {
+            host_at.set((p, q));
+        }
         q
     }
 
