@@ -3,8 +3,9 @@
 //! change. On/off options are switches, with the word beside them for terminals and eyes where
 //! shape and color aren't enough; one of a few is a row of every choice, the current one filled.
 //! At the right, dimmed, the key that changes the option outside the popup, or `restart` for one
-//! read at start. A row whose value isn't the config file's has a mark. Clicks resolve here too,
-//! against the same geometry ([`hit`]).
+//! read at start. A row whose value isn't the config file's has a mark. Under the popup, a box of its
+//! own says what the focused option does, as tall as the longest of those texts needs, so neither
+//! changes size from row to row. Clicks resolve here too, against the same geometry ([`hit`]).
 
 use crate::geom::Rect;
 use crate::grid::Grid;
@@ -13,6 +14,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{elide_end, popup_frame, put};
 use crate::app::{Hit, MIN_WIDTH, Row, State, Value};
+use crate::layout::wrap::{Wrapped, wrap_plain};
 use crate::theme::{StyleKey, Theme};
 
 /// The widest label, "Keep screen on quit".
@@ -23,6 +25,10 @@ const VALUE: u16 = 44;
 const KEYS: u16 = 7;
 /// The prose width's field, without its padding.
 const NUMBER: usize = 8;
+/// The popup's rows besides its body: a border above and below, the footer and the rule over it.
+const AROUND: u16 = 4;
+/// The fewest lines of the body the help leaves; with less room than that, it isn't shown.
+const MIN_BODY: u16 = 6;
 const MARK: &str = "•";
 const RESTART: &str = "restart";
 
@@ -51,9 +57,25 @@ fn lines() -> Vec<Line> {
     lines
 }
 
+/// What `row` does, wrapped for a help box `width` columns wide.
+fn help_text(row: Row, width: u16) -> Wrapped {
+    // the border, and a blank column inside it, on each side
+    wrap_plain(row.help(), StyleKey::Popup, 0, width.saturating_sub(4))
+}
+
+/// The height of a help box `width` columns wide: the longest help's, whichever row is focused.
+fn help_height(width: u16) -> u16 {
+    let lines = Row::ALL
+        .iter()
+        .map(|&row| help_text(row, width).lines.len());
+    lines.max().unwrap_or(0) as u16 + 2
+}
+
 /// Where the popup goes, and how its columns divide its width.
 struct Frame {
     rect: Rect,
+    /// The box under the popup with the focused row's help, where there is room for it.
+    help: Option<Rect>,
     lines: Vec<Line>,
     /// The first line of the body shown, and how many fit.
     first: usize,
@@ -86,18 +108,20 @@ fn frame(state: &State, area: Rect) -> Option<Frame> {
     let lines = lines();
     let natural = 3 + LABEL + 1 + VALUE + 2 + KEYS + 1;
     let width = (natural + 2).min(area.width.saturating_sub(2));
-    // the body, a border above and below, the footer and the rule over it
-    let height = (lines.len() as u16 + 4).min(area.height.saturating_sub(2));
-    if width < 24 || height < 6 {
+    let room = area.height.saturating_sub(2);
+    if width < 24 || room < AROUND + 2 {
         return None;
     }
+    // the help has its height whichever row is focused, and the popup what it leaves
+    let help = Some(help_height(width)).filter(|help| room >= help + AROUND + MIN_BODY);
+    let height = (lines.len() as u16 + AROUND).min(room - help.unwrap_or(0));
     let inner = width - 2;
     let label = LABEL.min(inner * 2 / 5);
     let value_x = 3 + label + 1;
     let keys = inner >= value_x + 24 + KEYS + 2;
     let value_w = inner - value_x - if keys { KEYS + 2 } else { 1 };
     // the focused row in view, its heading too when it can be
-    let shown = usize::from(height - 4);
+    let shown = usize::from(height - AROUND);
     let at = lines
         .iter()
         .position(|&l| l == Line::Row(popup.row))
@@ -105,13 +129,19 @@ fn frame(state: &State, area: Rect) -> Option<Frame> {
     let first = at
         .saturating_sub(shown.saturating_sub(1) / 2)
         .min(lines.len() - shown.min(lines.len()));
+    let rect = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + 1,
+        width,
+        height,
+    };
     Some(Frame {
-        rect: Rect {
-            x: area.x + (area.width - width) / 2,
-            y: area.y + 1,
-            width,
+        rect,
+        help: help.map(|height| Rect {
+            y: rect.bottom(),
             height,
-        },
+            ..rect
+        }),
         lines,
         first,
         shown,
@@ -325,6 +355,30 @@ pub fn draw(buf: &mut Grid, area: Rect, state: &State) {
     let used: usize = pieces.iter().map(|(t, _)| t.width()).sum();
     let pad = usize::from(inner).saturating_sub(used + 2) / 2;
     put(buf, x + pad as u16, y, usize::from(inner), &pieces);
+
+    if let Some(rect) = frame.help {
+        help_box(buf, rect, popup.focused(), theme);
+    }
+}
+
+/// The box under the popup: what `row` does, titled with its option in the config file.
+fn help_box(buf: &mut Grid, rect: Rect, row: Row, theme: &Theme) {
+    popup_frame(buf, rect, theme);
+    let inner = usize::from(rect.width - 2);
+    let title = format!(" {} ", row.option());
+    let style = theme.style(StyleKey::PopupTitle);
+    buf.set_stringn(rect.x + 2, rect.y, title, inner - 1, style);
+    let text = help_text(row, rect.width);
+    for (y, line) in (rect.y + 1..rect.bottom() - 1).zip(&text.lines) {
+        let segs = text.line_segs(line).iter();
+        let pieces: super::Pieces = segs
+            .map(|seg| {
+                let style = theme.style(StyleKey::Popup);
+                (text.seg_text(seg).to_owned(), style)
+            })
+            .collect();
+        put(buf, rect.x + 2, y, inner - 2, &pieces);
+    }
 }
 
 /// What the screen's cell `col`, `row` shows of the popup.
@@ -383,8 +437,8 @@ mod tests {
     use super::*;
     use crate::app::{Computed, Config, Msg, Size, update};
 
-    /// The popup on a 90×26 screen in `theme`, its theme background as `bg` says, with a mark,
-    /// a switch of each kind and the focus on the tables.
+    /// The popup and its help on a 90×30 screen in `theme`, its theme background as `bg` says, with
+    /// a mark, a switch of each kind and the focus on the tables.
     fn shown(theme: Theme, bg: bool) -> (State, Grid) {
         let config = Config {
             file: Some("c.toml".into()),
@@ -395,7 +449,7 @@ mod tests {
         let mut state = State::new(theme, config);
         for msg in [
             Msg::Init {
-                size: Size { w: 90, h: 26 },
+                size: Size { w: 90, h: 30 },
             },
             Msg::DocLoaded {
                 path: "t.md".into(),
@@ -414,7 +468,7 @@ mod tests {
         ] {
             update(&mut state, msg);
         }
-        let mut grid = Grid::empty(Rect::new(0, 0, 90, 26));
+        let mut grid = Grid::empty(Rect::new(0, 0, 90, 30));
         super::super::view(&state, &mut grid);
         (state, grid)
     }
@@ -442,10 +496,11 @@ mod tests {
             ('B', style(StyleKey::PopupBorder)),
             ('.', popup),
         ];
-        let frame = frame(state, grid.area()).unwrap().rect;
+        let frame = frame(state, grid.area()).unwrap();
+        let (rect, help) = (frame.rect, frame.help.unwrap());
         let mut out = String::new();
-        for y in frame.top()..frame.bottom() {
-            for x in frame.left()..frame.right() {
+        for y in rect.top()..help.bottom() {
+            for x in rect.left()..rect.right() {
                 let cell = &grid[(x, y)];
                 let letter = known
                     .iter()
@@ -478,6 +533,78 @@ mod tests {
                 let (state, grid) = shown(theme, bg);
                 assert_eq!(others(&slots(&state, &grid)), others(&want), "{name}");
             }
+        }
+    }
+
+    /// Whichever row is focused, the popup and the help stay where they are, and the help shows
+    /// whole, on any screen with room for it.
+    #[test]
+    fn the_help_follows_the_focus_and_holds_its_size() {
+        let (mut state, _) = shown(Theme::builtin(), true);
+        for (w, h, helped) in [
+            (200, 60, true),
+            (90, 30, true),
+            (80, 24, true),
+            (50, 24, true),
+            (80, 17, true),
+            (80, 16, false),
+            (26, 24, true),
+            (26, 20, false),
+        ] {
+            let size = Size { w, h };
+            update(&mut state, Msg::Resize { size });
+            update(&mut state, Msg::SettingsMove { by: -99 });
+            // as `view` lays it out: the status bar has the last line
+            let area = Rect::new(0, 0, w, h - 1);
+            let first = frame(&state, area).unwrap();
+            assert_eq!(first.help.is_some(), helped, "{w}×{h}");
+            for row in Row::ALL {
+                let at = format!("{} on {w}×{h}", row.option());
+                assert_eq!(state.settings.as_ref().unwrap().focused(), row);
+                let now = frame(&state, area).unwrap();
+                assert_eq!((now.rect, now.help), (first.rect, first.help), "{at}");
+                if let Some(help) = now.help {
+                    assert_eq!(help.y, now.rect.bottom(), "{at}");
+                    assert!(help.bottom() < area.bottom(), "{at}");
+                    let mut grid = Grid::empty(Rect::new(0, 0, w, h));
+                    super::super::view(&state, &mut grid);
+                    let text = crate::record::frame_text(&grid);
+                    let lines: Vec<&str> = text.lines().skip(usize::from(help.y)).collect();
+                    assert!(lines[0].contains(&format!(" {} ", row.option())), "{text}");
+                    // without the blanks: a line may end at a space, or at a word's hyphen
+                    let letters = |s: &str| s.split_whitespace().collect::<String>();
+                    let inside: String = lines[1..usize::from(help.height) - 1]
+                        .iter()
+                        .map(|l| letters(l.split('│').nth(1).unwrap()))
+                        .collect();
+                    assert_eq!(inside, letters(row.help()), "{at}");
+                    // a click on it changes nothing
+                    assert_eq!(hit(&state, help.x + 3, help.y + 1), None, "{at}");
+                }
+                update(&mut state, Msg::SettingsMove { by: 1 });
+            }
+        }
+        // two lines are enough from 80 columns on
+        assert_eq!(help_height(78), 4);
+        // and no screen is too small to draw it on
+        for (w, h) in (1..=100)
+            .step_by(3)
+            .flat_map(|w| (1..=40).map(move |h| (w, h)))
+        {
+            update(
+                &mut state,
+                Msg::Resize {
+                    size: Size { w, h },
+                },
+            );
+            let area = Rect::new(0, 0, w, h - 1);
+            if let Some(frame) = frame(&state, area) {
+                let bottom = frame.help.unwrap_or(frame.rect).bottom();
+                assert!(bottom < area.bottom(), "{w}×{h}");
+                assert!(frame.rect.right() < area.right(), "{w}×{h}");
+                assert!(frame.shown >= 2, "{w}×{h}");
+            }
+            super::super::view(&state, &mut Grid::empty(Rect::new(0, 0, w, h)));
         }
     }
 

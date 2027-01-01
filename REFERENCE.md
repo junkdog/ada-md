@@ -227,10 +227,11 @@ Command-line flags win. The first interactive run creates the file with every op
 at its default. It's the only file ada writes unasked; an empty file keeps it from coming back.
 
 `F2` or `,` opens the settings: every option with its value, each change shown behind the popup at
-once. `•` marks a value the config file doesn't have; `a` keeps the changes for this session, `s`
-saves them too, and `Esc` undoes them. Image settings take a restart. `S` saves everything in
-effect, the toggles and flags such as `--theme` included, after listing each change as
-`old → new`. Saving changes only the values; comments stay.
+once. A box under them says what the selected option does, on a screen with room for it. `•` marks a
+value the config file doesn't have; `a` keeps the changes for this session, `s` saves them too, and
+`Esc` undoes them. Image settings take a restart. `S` saves everything in effect, the toggles and
+flags such as `--theme` included, after listing each change as `old → new`. Saving changes only the
+values; comments stay.
 
 For example:
 

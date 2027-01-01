@@ -1,7 +1,8 @@
 //! The settings popup (`F2`, `,`): the options `S` saves, each with its value, changed in place
 //! and shown behind the popup at once, as `T` previews themes. `a` keeps the changes for the
 //! session, `s` saves them to the config file too, and `Esc` puts back the settings it opened
-//! with. A row whose value isn't the config file's is marked, so the marks are what `s` saves.
+//! with. A row whose value isn't the config file's is marked, so the marks are what `s` saves. What
+//! the focused option does is told in a box under the popup ([`Row::help`]).
 //!
 //! A change runs the setter the option's own key runs (`B`, `t`, `w`, `#`, `p`, `M`), so the popup
 //! adds no second way to change one; the popup's own messages are what a recording keeps. Images
@@ -107,6 +108,73 @@ impl Row {
             Row::CopyOn => "copy_on",
             Row::LiveReload => "live_reload",
             Row::KeepScreen => "keep_screen",
+        }
+    }
+
+    /// What it does and what its choices mean, for the box under the popup while it is focused. The
+    /// box is as tall as the longest of these, so each is at most two lines of 74 columns.
+    pub fn help(self) -> &'static str {
+        match self {
+            Row::Theme => {
+                "The colors of everything ada shows: a built-in theme, or one of your own from the \
+                 themes folder beside the config file."
+            }
+            Row::ThemeBg => {
+                "Draw the theme's background, or keep the terminal's behind the text. Code blocks, \
+                 popups and the status bar keep theirs either way."
+            }
+            Row::Width => {
+                "Wrap prose at most this many columns wide. Tables that need more room still grow up \
+                 to the terminal's width."
+            }
+            Row::Tables => {
+                "grid draws every table as a grid, records each row as a card of its own, and auto a \
+                 grid when the words fit, otherwise cards."
+            }
+            Row::CodeWrap => {
+                "Wrap long lines of code at the edge of the screen. Off, they are cut there, and \
+                 scroll sideways."
+            }
+            Row::LineNumbers => {
+                "Number rows by their line in the file: code for code and other text files, all for \
+                 markdown too."
+            }
+            Row::Properties => {
+                "A note's front matter, above the note: show has it as rows of keys and values, \
+                 source as it's written in the file."
+            }
+            Row::Images => {
+                "Show images, in terminals that can, or only their text. A change counts from the \
+                 next start, once saved."
+            }
+            Row::Protocol => {
+                "How images are sent: auto asks the terminal what it can show, the others force one. \
+                 A change counts from the next start, once saved."
+            }
+            Row::Diagrams => {
+                "weighted draws what connects heavy, and boxes and frames light; uniform draws every \
+                 line light; theme leaves it to the theme."
+            }
+            Row::Decodable => {
+                "Underline what ada can decode: encoded for base64, hex, JWTs and escaped text, all \
+                 for JSON, minified code and commit hashes too."
+            }
+            Row::Mouse => {
+                "The wheel scrolls, a click follows a link, and a drag selects text. Off leaves the \
+                 mouse to the terminal."
+            }
+            Row::CopyOn => {
+                "When text selected with the mouse is copied: yank waits for the copy key, select \
+                 copies as the selection is made."
+            }
+            Row::LiveReload => {
+                "When the file changes on disk: auto reads it again, notify only marks its name in \
+                 the status bar, off does nothing."
+            }
+            Row::KeepScreen => {
+                "Leave what ada showed in the terminal when it quits, to read or scroll back to. Off \
+                 clears it."
+            }
         }
     }
 

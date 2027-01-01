@@ -4,8 +4,6 @@ expression: frames.last().unwrap()
 ---
    Tables
  ╭─ settings ─────────────────────────────────────────────────────────────────╮
- │   Theme                gruvbox-dark ▸                                    T │
- │   Theme background     ━━● on                                            B │
  │ • Prose width          60         columns                                  │
  │ Content                                                                    │
  │   Tables               auto │ grid │ records                             t │
@@ -19,10 +17,12 @@ expression: frames.last().unwrap()
  │ Behavior                                                                   │
  │   Mouse                ━━● on                                            M │
  │   Copy a selection     yank │ select                                       │
- │   Live reload          auto │ notify │ off                                 │
- │ • Keep screen on quit  ━━● on                                              │
  ├────────────────────────────────────────────────────────────────────────────┤
  │            a keep for this session  s save to config  esc undo             │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ╭─ images ───────────────────────────────────────────────────────────────────╮
+ │ Show images, in terminals that can, or only their text. A change counts    │
+ │ from the next start, once saved.                                           │
  ╰────────────────────────────────────────────────────────────────────────────╯
   │              │       │ lines      │                │ MethodNode,         │
  tests/fixtures/tables.md  images: kitty, once saved and restarted          Top
