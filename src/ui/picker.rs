@@ -6,6 +6,7 @@ use std::ops::Range;
 use crate::app::{Menu, Picker, State, Target};
 use crate::geom::{Rect, cells};
 use crate::grid::Grid;
+use crate::order;
 use crate::style::{Modifier, Style};
 use crate::theme::{StyleKey, Theme};
 use unicode_width::UnicodeWidthStr;
@@ -80,7 +81,9 @@ fn dim<'a>(
     lines: &[(u16, u32)],
 ) {
     let mut kept: Vec<(u16, Range<u16>)> = targets.flat_map(|t| on_lines(t, lines)).collect();
-    kept.sort_by_key(|(y, cols)| (*y, cols.start));
+    order::by_key(&mut kept, |(y, cols)| {
+        order::pair(usize::from(*y), usize::from(cols.start))
+    });
     let style = Style::new().add_modifier(Modifier::DIM);
     let mut kept = kept.into_iter().peekable();
     for y in area.y..area.bottom() {

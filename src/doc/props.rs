@@ -14,6 +14,7 @@ use std::ops::Range;
 use toml::de::{DeTable, DeValue};
 
 use super::front::{self, Lang};
+use crate::order;
 
 /// A property as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -490,7 +491,7 @@ fn toml(body: &str) -> Option<Vec<Prop<'_>>> {
     let line = |at: usize| newlines.partition_point(|&nl| nl < at) as u32;
     // the table is sorted by key: back into the order they're written in
     let mut entries: Vec<_> = table.into_iter().collect();
-    entries.sort_by_key(|(k, _)| k.span().start);
+    order::by_key(&mut entries, |(k, _)| k.span().start as u64);
     let props = entries
         .into_iter()
         .map(|(k, v)| {

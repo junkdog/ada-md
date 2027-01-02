@@ -14,6 +14,7 @@ use super::wrap::{self, Wrapped};
 use super::{Builder, GridRows, RowKind, TableMode, TableRows};
 use crate::doc::{Align, Doc, LineRange, Table, TableRow};
 use crate::geom;
+use crate::order;
 use crate::theme::{Glyphs, StyleKey, TableBorder};
 
 /// A table's border glyphs: every one a column wide (LAY-004: drawn at that width, unmeasured),
@@ -351,7 +352,8 @@ fn share(total: u32, weights: &[u32]) -> Vec<u16> {
         .collect();
     let mut left = total - parts.iter().sum::<u64>();
     let mut order: Vec<usize> = (0..weights.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(total * u64::from(weights[i]) % sum));
+    // the largest first
+    order::by_key(&mut order, |&i| !(total * u64::from(weights[i]) % sum));
     for &i in order.iter().cycle() {
         if left == 0 {
             break;

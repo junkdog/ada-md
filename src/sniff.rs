@@ -329,7 +329,8 @@ pub fn explain(text: &str) -> String {
     });
     let mut out = format!("sniffed: {:?}\n", sniff(text));
     let mut scores: Vec<_> = scores.into_iter().filter(|(_, s)| *s > 0).collect();
-    scores.sort_by_key(|s| std::cmp::Reverse(s.1));
+    // the highest first
+    crate::order::by_key(&mut scores, |s| u64::from(!s.1));
     for (lang, score) in scores {
         let _ = writeln!(out, "  {lang}: {score}");
     }

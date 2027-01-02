@@ -11,7 +11,7 @@ use memchr::{memchr, memchr2, memchr2_iter, memmem};
 
 use super::{Decoded, Form, Found, Holds, Room, find, text_of, without_bom};
 use crate::stdin::strip;
-use crate::{json, xml};
+use crate::{json, order, xml};
 
 /// The fewest line ends between the lines of a string: two lines are read as they are.
 const MIN_BREAKS: usize = 2;
@@ -30,7 +30,7 @@ pub fn texts(text: &str, room: &Room) -> Vec<Found> {
     };
     let more: Vec<_> = percents(text, room).into_iter().filter(apart).collect();
     found.extend(more);
-    found.sort_by_key(|f| f.range.start);
+    order::by_key(&mut found, |f| f.range.start as u64);
     found
 }
 

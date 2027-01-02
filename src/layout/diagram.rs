@@ -16,6 +16,7 @@ use super::{
 use crate::diagram::{self, Canvas, Diagram};
 use crate::doc::{CodeBlock, LineRange, UnitId, code_lines};
 use crate::guard;
+use crate::order;
 use crate::theme::StyleKey;
 
 /// Lay out `diagram`, the drawing of `code`. `false` when it can't be drawn, and the block is
@@ -147,7 +148,7 @@ impl<'a> Lines<'a> {
 /// the drawing order isn't.
 fn found_labels(b: &mut Builder<'_>, lines: &Lines<'_>, canvas: &Canvas, first: u32, x: u16) {
     let mut found: Vec<_> = canvas.found.iter().collect();
-    found.sort_by_key(|f| (f.row, f.col));
+    order::by_key(&mut found, |f| order::pair(f.row as usize, f.col as usize));
     for f in found {
         let Some((unit, at, text)) = lines.unit(f.at, f.len) else {
             continue;

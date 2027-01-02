@@ -630,7 +630,8 @@ fn print_doc(
             Msg::DocFailed { path, error } => {
                 return Err(format!("{}: {error}", path.as_path().display()));
             }
-            other => return Err(format!("unexpected {other:?}")),
+            // not with `{:?}`: it would be all that keeps every message's `Debug` in the binary (BIN-010)
+            _ => return Err("the document didn't load".into()),
         }
     };
     let filetype = FileType::read_as(forced, path, &text);

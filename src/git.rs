@@ -27,6 +27,7 @@ use anpa::tuplify;
 
 use crate::doc::LineRange;
 use crate::layout::Layout;
+use crate::order;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -184,7 +185,10 @@ fn diff_marks(diff: &str) -> Vec<(u32, Kind)> {
 
 /// The strongest mark of each line, in their order: unstaged wins, as the newest edit.
 fn strongest_by_line(mut marks: Vec<(u32, Mark)>) -> Vec<(u32, Mark)> {
-    marks.sort_unstable_by_key(|&(line, mark)| (line, std::cmp::Reverse(mark)));
+    // the strongest of a line's first, in `Mark`'s order
+    order::by_key(&mut marks, |&(line, Mark { stage, kind })| {
+        u64::from(line) << 32 | u64::from(!((stage as u32) << 8 | kind as u32))
+    });
     marks.dedup_by_key(|&mut (line, _)| line);
     marks
 }

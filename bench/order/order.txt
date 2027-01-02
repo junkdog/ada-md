@@ -363,9 +363,6 @@ core::ptr::drop_glue::<std::sync::once_lock::OnceLock<alloc::vec::Vec<(ada::app:
 core::ptr::drop_glue::<[(alloc::borrow::Cow<str>, alloc::borrow::Cow<str>); 6]>
 core::ptr::drop_glue::<[alloc::borrow::Cow<str>; 7]>
 core::ptr::drop_glue::<[alloc::borrow::Cow<str>; 15]>
-core::slice::sort::stable::driftsort_main::<(ada::highlight::selector::Scope, ada_parse::emit::Rule), <[(ada::highlight::selector::Scope, ada_parse::emit::Rule)]>::sort_by_key<core::cmp::Reverse<u32>, <ada::highlight::selector::Selectors>::new::{closure#1}>::{closure#0}, alloc::vec::Vec<(ada::highlight::selector::Scope, ada_parse::emit::Rule)>>
-core::slice::sort::stable::drift::sort::<(ada::highlight::selector::Scope, ada_parse::emit::Rule), <[(ada::highlight::selector::Scope, ada_parse::emit::Rule)]>::sort_by_key<core::cmp::Reverse<u32>, <ada::highlight::selector::Selectors>::new::{closure#1}>::{closure#0}>
-core::slice::sort::stable::quicksort::quicksort::<(ada::highlight::selector::Scope, ada_parse::emit::Rule), <[(ada::highlight::selector::Scope, ada_parse::emit::Rule)]>::sort_by_key<core::cmp::Reverse<u32>, <ada::highlight::selector::Selectors>::new::{closure#1}>::{closure#0}>
 alloc::borrow::Cow::<str>::Borrowed
 <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::str::iter::Split<[char; 2]>, <ada::highlight::selector::Selectors>::add::{closure#1}>, core::option::Option<!>> as core::iter::traits::iterator::Iterator>::next
 <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::str::iter::SplitWhitespace, ada::highlight::selector::stack::{closure#0}>, core::option::Option<!>> as core::iter::traits::iterator::Iterator>::next
@@ -429,6 +426,10 @@ core::ptr::drop_glue::<<alloc::collections::btree::node::NodeRef<alloc::collecti
 <alloc::rcs::arc::Arc<std::thread::thread::Inner, std::alloc::System>>::drop_slow
 std::sys::sync::futex::unix::futex_wait
 std::sys::pal::unix::stack_overflow::handler_signal::make_handler
+core::slice::sort::unstable::ipnsort::<(u64, usize), <(u64, usize) as core::cmp::PartialOrd>::lt>
+core::slice::sort::unstable::quicksort::quicksort::<(u64, usize), <(u64, usize) as core::cmp::PartialOrd>::lt>
+core::slice::sort::shared::smallsort::sort8_stable::<(u64, usize), <(u64, usize) as core::cmp::PartialOrd>::lt>
+ada::layout::code::layout
 <std::io::stdio::StdoutLock as core::io::write::Write>::write_all
 <alloc::string::String as core::fmt::Display>::fmt
 <std::path::Components as core::iter::traits::iterator::Iterator>::next
@@ -904,7 +905,6 @@ ada::app::run::capture_mouse
 <regex_automata::nfa::thompson::builder::Builder>::clear
 <regex_automata::nfa::thompson::builder::Builder>::build
 <regex_syntax::parser::Parser>::parse
-<std::sys::sync::mutex::futex::Mutex>::lock_contended
 core::ptr::drop_glue::<core::option::Option<ada::piped::PipedImage>>
 core::ptr::drop_glue::<regex_automata::util::pool::Pool<regex_automata::meta::regex::Cache, alloc::boxed::Box<dyn core::ops::function::Fn<(), Output = regex_automata::meta::regex::Cache> + core::marker::Send + core::panic::unwind_safe::RefUnwindSafe + core::marker::Sync + core::panic::unwind_safe::UnwindSafe>>>
 core::ptr::drop_glue::<ada::app::decodable::Decodable>
@@ -935,6 +935,7 @@ core::ptr::drop_glue::<alloc::vec::Vec<std::collections::hash::map::HashMap<allo
 <signal_hook_registry::vec_map::VecMap<signal_hook_registry::ActionId, alloc::rcs::arc::Arc<dyn for<'a> core::ops::function::Fn<(&'a libc::new::glibc::sysdeps::unix::linux::bits::types::siginfo_t::siginfo_t,), Output = ()> + core::marker::Send + core::marker::Sync>>>::insert
 <alloc::raw_vec::RawVec<(signal_hook_registry::ActionId, alloc::rcs::arc::Arc<dyn for<'a> core::ops::function::Fn<(&'a libc::new::glibc::sysdeps::unix::linux::bits::types::siginfo_t::siginfo_t,), Output = ()> + core::marker::Send + core::marker::Sync>)>>::grow_one
 <std::time::Instant>::elapsed
+ada::search::sort_by_row
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 std::fs::buffer_capacity_required
 alloc::io::read::default_read_to_end::<&std::fs::File>
@@ -965,7 +966,6 @@ ada::layout::table::border_row
 <ada::layout::table::Header>::cells
 ada::layout::table::grid_row
 ada::layout::table::cells
-core::slice::sort::shared::smallsort::insertion_sort_shift_left::<usize, <[usize]>::sort_by_key<core::cmp::Reverse<u64>, ada::layout::table::share::{closure#2}>::{closure#0}>
 <ada::layout::Builder>::glyph
 ada::layout::table::layout
 <ada::layout::table::distribute::{closure#3} as core::ops::function::FnOnce<(&ada::layout::table::ColMeasure,)>>::call_once
@@ -1038,6 +1038,7 @@ ada::doc::parse::parse_head
 <std::thread::lifecycle::spawn_unchecked<<ada::app::spares::Spares>::run<<ada::app::effects::Effects>::aside<<ada::app::effects::Effects>::run::{closure#2}>::{closure#0}>::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
 <ada::app::Document>::set_link
 <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::fold::flatten::<core::iter::adapters::chain::Chain<core::option::IntoIter<char>, core::iter::adapters::flatten::FlatMap<core::str::iter::Chars, core::char::ToLowercase, <char>::to_lowercase>>, (), core::iter::traits::iterator::Iterator::for_each::call<char, <core::iter::adapters::flatten::FlatMap<core::iter::adapters::enumerate::Enumerate<core::str::iter::SplitWhitespace>, core::iter::adapters::chain::Chain<core::option::IntoIter<char>, core::iter::adapters::flatten::FlatMap<core::str::iter::Chars, core::char::ToLowercase, <char>::to_lowercase>>, ada::doc::slug::key_chars::{closure#0}> as alloc::string::SpecExtendChars>::spec_extend_into::{closure#0}>::{closure#0}>::{closure#0}
+<std::sys::sync::mutex::futex::Mutex>::lock_contended
 <ada_parse::lang::Lang>::alias
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
@@ -1072,10 +1073,9 @@ ada_parse::kotlin::text::regex_string
 <ada_parse::java::Scan<ada_parse::emit::Runs>>::brace
 <ada_parse::java::Scan<ada_parse::emit::Runs>>::rbrace_rest
 <ada_parse::java::Scan<ada_parse::emit::Runs>>::member
-<alloc::collections::vec_deque::VecDeque<crossterm::event::InternalEvent>>::grow
-<alloc::raw_vec::RawVec<crossterm::event::InternalEvent>>::grow_one
-crossterm::event::sys::unix::parse::parse_csi_modifier_key_code
-crossterm::event::sys::unix::parse::parse_csi_primary_device_attributes
+core::ptr::drop_glue::<ada::app::keymap::Keymap>
+core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::run::Reply>>
+core::ptr::drop_glue::<std::sync::mpmc::counter::Counter<std::sync::mpmc::list::Channel<ada::app::run::Reply>>>
 <alloc::raw_vec::RawVec<usize>>::grow_one
 <ada::crew::Crew>::finish
 core::ptr::drop_glue::<ada::layout::Kept>
@@ -1165,10 +1165,8 @@ ada::diagram::graph::place::route::{closure#2}
 ada::diagram::graph::place::assign_tracks
 ada::diagram::graph::place::card_widths
 <core::iter::adapters::flatten::FlatMap<core::slice::iter::Iter<u32>, core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<ada::diagram::Text>>, ada::diagram::graph::place::level::{closure#2}> as core::iter::traits::iterator::Iterator>::next
-<[usize]>::sort_by_key::<(usize, usize), ada::diagram::graph::place::level::{closure#6}>::{closure#0}
 <alloc::vec::Vec<(usize, bool)> as alloc::vec::spec_from_elem::SpecFromElem>::from_elem::<alloc::alloc::Global>
 ada::diagram::graph::place::route::{closure#4}
-core::slice::sort::shared::smallsort::insertion_sort_shift_left::<usize, <[usize]>::sort_by_key<usize, ada::diagram::graph::place::route::{closure#2}::{closure#0}>::{closure#0}>
 ada::diagram::graph::place::route::{closure#3}
 ada::diagram::wrap
 <core::slice::iter::Iter<ada::diagram::Text> as core::iter::traits::iterator::Iterator>::fold::<usize, &mut &mut &mut &mut core::iter::adapters::map::map_fold<&ada::diagram::Text, usize, usize, ada::diagram::graph::draw::{closure#2}, <usize as core::cmp::Ord>::max>::{closure#0}>
@@ -1189,7 +1187,6 @@ ada::diagram::plain
 ada::diagram::graph::flowchart::head
 ada::diagram::graph::topo::level
 ada::diagram::graph::topo::level::{closure#1}
-core::slice::sort::shared::smallsort::insertion_sort_shift_left::<u32, <[u32]>::sort_by_key<bool, ada::diagram::graph::topo::level::{closure#10}>::{closure#0}>
 <alloc::vec::Vec<(u32, f64, f64)> as alloc::vec::spec_from_elem::SpecFromElem>::from_elem::<alloc::alloc::Global>
 ada::diagram::graph::topo::crossings
 <hashbrown::map::HashMap<u32, u32, std::hash::random::RandomState>>::insert
@@ -1408,19 +1405,14 @@ ada::doc::file::dest
 zune_jpeg::upsampler::avx2::upsample_hv_avx2
 ceil
 zune_jpeg::upsampler::avx2::upsample_horizontal_avx2
-<ada::print::Drawn>::new
 ada::layout::wrap::wrap_unit
 <alloc::io::buffered::bufreader::BufReader<std::fs::File> as alloc::io::read::Read>::read_buf
-ada::images::probe
-<image::io::image_reader_type::ImageReader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::with_guessed_format
-<image::io::image_reader_type::ImageReader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::into_decoder
 <ada::pixels::Shrink>::new
 <ada::pixels::Shrink>::push
 <ada::pixels::Shrink>::finish
 <ada::pixels::HalfBlock>::of::{closure#0}
 <ada::pixels::Shrink>::flush
 <ada::pixels::Shrink>::fold
-<image::io::image_reader_type::ImageReader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::open_impl
 core::ptr::drop_glue::<image::images::dynimage::DynamicImage>
 image::io::free_functions::guess_format_impl
 ada::links::split_frag
@@ -1429,12 +1421,8 @@ image::images::dynimage::decoder_to_image::<alloc::boxed::Box<dyn image::io::dec
 ada::pixels::turn
 image::io::free_functions::decoder_to_vec::<u8, alloc::boxed::Box<dyn image::io::decoder::ImageDecoder>>
 <alloc::io::buffered::bufreader::BufReader<std::fs::File> as alloc::io::read::Read>::read_to_end
-<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::default
 <zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::decode_headers_internal
 core::ptr::drop_glue::<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>
-<image::codecs::jpeg::decoder::JpegDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>> as image::io::decoder::ImageDecoder>::total_bytes
-<image::codecs::jpeg::decoder::JpegDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>> as image::io::decoder::ImageDecoder>::read_image_boxed
-<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::decode_into
 <zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&alloc::vec::Vec<u8>>>>::default
 <zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&alloc::vec::Vec<u8>>>>::decode_headers
 core::ptr::drop_glue::<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&alloc::vec::Vec<u8>>>>
@@ -1448,12 +1436,6 @@ core::ptr::drop_glue::<alloc::vec::Vec<zune_jpeg::components::Components>>
 <alloc::vec::Vec<zune_jpeg::components::Components>>::push_mut
 <zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]> as alloc::io::read::Read>::read
 <zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]> as core::io::seek::Seek>::seek
-core::ptr::drop_glue::<image::codecs::jpeg::decoder::JpegDecoder<core::io::cursor::Cursor<&[u8]>>>
-<image::codecs::jpeg::decoder::JpegDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::dimensions
-<image::codecs::jpeg::decoder::JpegDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::color_type
-<image::codecs::jpeg::decoder::JpegDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::exif_metadata
-<image::codecs::jpeg::decoder::JpegDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::orientation
-<image::codecs::jpeg::decoder::JpegDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::set_limits
 <zune_jpeg::bitstream::BitStream>::decode_mcu_block::<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>
 <zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::decode_mcu_ycbcr_baseline
 zune_jpeg::misc::setup_component_params::<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>
@@ -1463,7 +1445,6 @@ zune_jpeg::misc::setup_component_params::<zune_core::bytestream::reader::no_std_
 <zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::post_process::{closure#1}
 <image::images::dynimage::DynamicImage>::apply_orientation
 zune_jpeg::idct::scalar::idct_int_1x1
-image::codecs::jpeg::decoder::new_zune_decoder
 <zune_jpeg::huffman::HuffmanTable>::new
 zune_jpeg::color_convert::avx::ycbcr_to_rgb_avx2
 zune_jpeg::color_convert::avx::ycbcr_to_rgb_avx2_1
@@ -1476,6 +1457,23 @@ zune_jpeg::upsampler::avx2::upsample_vertical_avx2
 <zune_jpeg::upsampler::choose_hv_samp_function::{closure#0} as core::ops::function::FnOnce<(&[i16], &[i16], &[i16], &mut [i16], &mut [i16])>>::call_once
 <alloc::raw_vec::RawVecInner>::try_allocate_in
 <ada::images::Proto>::parse
+<image::io::image_reader_type::ImageReader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::with_guessed_format
+ada::images::header
+<image::io::image_reader_type::ImageReader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::into_decoder
+core::ptr::drop_glue::<image::codecs::jpeg::decoder::JpegDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>
+<image::codecs::jpeg::decoder::JpegDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::dimensions
+<image::codecs::jpeg::decoder::JpegDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::color_type
+<image::codecs::jpeg::decoder::JpegDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::exif_metadata
+<image::codecs::jpeg::decoder::JpegDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::orientation
+<image::codecs::jpeg::decoder::JpegDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::total_bytes
+<image::codecs::jpeg::decoder::JpegDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::set_limits
+<image::codecs::jpeg::decoder::JpegDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::read_image_boxed
+ada::pixels::reader
+ada::pixels::open
+core::ptr::drop_glue::<alloc::io::buffered::bufreader::BufReader<std::fs::File>>
+<alloc::io::buffered::bufreader::BufReader<std::fs::File> as core::io::seek::Seek>::seek
+<alloc::io::buffered::bufreader::BufReader<std::fs::File> as core::io::seek::Seek>::stream_position
+<image::io::format::ImageFormat>::from_extension::inner
 <std::sync::once::Once>::call_once::<ada::guard::catch<core::result::Result<image::images::dynimage::DynamicImage, alloc::string::String>, core::panic::unwind_safe::AssertUnwindSafe<ada::pixels::decode_to<ada::pixels::decode::{closure#0}>::{closure#0}>>::{closure#0}>::{closure#0}
 ada::pixels::decode
 <&png::encoder::FormatError as core::fmt::Display>::fmt
@@ -1488,49 +1486,39 @@ crc32fast::baseline::update_fast_16
 <png::encoder::PartialInfo>::raw_row_length
 <png::encoder::PartialInfo>::bpp_in_prediction
 <png::encoder::PartialInfo>::raw_row_length_from_width
-png::filter::filter
 png::filter::filter_internal
 <core::io::error::Error as core::convert::From<png::encoder::EncodingError>>::from
 <png::encoder::EncodingError as core::fmt::Display>::fmt
 simd_adler32::imp::avx2::imp::update
 simd_adler32::imp::avx2::imp::update_imp
-<ada::kitty::Chunks<dyn core::io::write::Write> as core::io::write::Write>::write_all
-<ada::kitty::Chunks<dyn core::io::write::Write>>::send
-png::encoder::write_chunk::<&mut &mut ada::kitty::Chunks<dyn core::io::write::Write>>
-<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>::write_header
-core::ptr::drop_glue::<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>
-<png::encoder::Wrapper<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>::from_level
-<png::encoder::StreamWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>> as core::io::write::Write>::write_all
-<png::encoder::StreamWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>::finish_mut
-core::ptr::drop_glue::<png::encoder::StreamWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>
-<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>> as core::io::write::Write>::write
-<fdeflate::compress::Compressor<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>>::finish
-<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>> as core::io::write::Write>::write_all
-<fdeflate::compress::Compressor<png::encoder::ChunkWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>>::write_run
 <alloc::io::buffered::bufwriter::BufWriter<std::io::stdio::StdoutRaw>>::write_cold
 <[char; 3] as alloc::string::SpecExtendChars>::spec_extend_into
 <crc32fast::Hasher>::internal_new_specialized
+ada::kitty::transmit
+ada::kitty::png
+png::encoder::write_chunk::<&mut &mut dyn core::io::write::Write>
+<png::encoder::ChunkWriter<&mut dyn core::io::write::Write>>::write_header
+core::ptr::drop_glue::<png::encoder::ChunkWriter<&mut dyn core::io::write::Write>>
+<png::encoder::Wrapper<&mut dyn core::io::write::Write>>::from_level
+<png::encoder::StreamWriter<&mut dyn core::io::write::Write> as core::io::write::Write>::write_all
+<png::encoder::StreamWriter<&mut dyn core::io::write::Write>>::finish_mut
+core::ptr::drop_glue::<png::encoder::StreamWriter<&mut dyn core::io::write::Write>>
+<png::encoder::ChunkWriter<&mut dyn core::io::write::Write> as core::io::write::Write>::write
+<fdeflate::compress::Compressor<png::encoder::ChunkWriter<&mut dyn core::io::write::Write>>>::finish
+<png::encoder::ChunkWriter<&mut dyn core::io::write::Write> as core::io::write::Write>::write_all
+<fdeflate::compress::Compressor<png::encoder::ChunkWriter<&mut dyn core::io::write::Write>>>::write_run
+<ada::kitty::Chunks as core::io::write::Write>::write_all
+<ada::kitty::Chunks>::send
+<ada::kitty::Chunks as core::io::write::Write>::write_vectored
+<ada::kitty::Chunks as core::io::write::Write>::flush
+<crc32fast::Hasher>::update
+<std::time::SystemTime>::now
 <fdeflate::decompress::Decompressor>::new
-<png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::next_interlaced_row
-<png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::read_until_image_data
-<png::decoder::read_decoder::ReadDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::decode_next
-<png::decoder::Decoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::read_info
-core::ptr::drop_glue::<png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>
-<png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::output_color_type
 <alloc::string::String>::from_utf8
-<png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::next_interlaced_row_impl
-core::ptr::drop_glue::<image::codecs::png::PngDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>
-<image::codecs::png::PngDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>> as image::io::decoder::ImageDecoder>::dimensions
-<image::codecs::png::PngDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>> as image::io::decoder::ImageDecoder>::orientation
-<image::codecs::png::PngDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>> as image::io::decoder::ImageDecoder>::set_limits
 <fdeflate::decompress::Decompressor>::read
 fdeflate::huffman::build_table
-<png::decoder::unfiltering_buffer::UnfilteringBuffer>::shift_buffer_left
-<png::decoder::unfiltering_buffer::UnfilteringBuffer>::unfilter_curr_row_in_place
 png::filter::unfilter
-<png::decoder::unfiltering_buffer::UnfilteringBuffer>::new
 png::text_metadata::decode_iso_8859_1
-<png::decoder::SubframeInfo>::new
 <alloc::raw_vec::RawVec<png::text_metadata::ITXtChunk>>::grow_one
 <alloc::raw_vec::RawVec<png::text_metadata::TEXtChunk>>::grow_one
 <png::decoder::stream::StreamingDecoder>::new
@@ -1539,24 +1527,25 @@ core::ptr::drop_glue::<core::option::Option<png::common::Info>>
 <png::decoder::stream::StreamingDecoder>::parse_u32
 <png::text_metadata::ITXtChunk>::decode
 <alloc::vec::Vec<png::text_metadata::ITXtChunk>>::push_mut
-png::decoder::transform::create_transform_fn
 <png::decoder::transform::copy_row as core::ops::function::Fn<(&[u8], &mut [u8], &png::common::Info)>>::call
-<png::decoder::interlace_info::InterlaceInfoIter as core::iter::traits::iterator::Iterator>::next
-core::ptr::drop_glue::<gif::reader::Decoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>
+<png::decoder::read_decoder::ReadDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::read_header_info
+<png::decoder::Decoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::read_info
+core::ptr::drop_glue::<png::decoder::read_decoder::ReadDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>
+core::ptr::drop_glue::<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>
+core::ptr::drop_glue::<image::codecs::png::PngDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>
+<image::codecs::png::PngDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::dimensions
+<image::codecs::png::PngDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::orientation
+<image::codecs::png::PngDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::set_limits
+<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::output_color_type
+<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::read_until_image_data
+<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::next_interlaced_row_impl
+<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::finish_decoding
+<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::next_interlaced_row
+<alloc::io::buffered::bufreader::BufReader<std::fs::File> as alloc::io::buf_read::BufRead>::fill_buf
+<alloc::io::buffered::bufreader::BufReader<std::fs::File> as alloc::io::buf_read::BufRead>::consume
 core::ptr::drop_glue::<gif::reader::decoder::StreamingDecoder>
-<gif::reader::decoder::StreamingDecoder>::update
 <weezl::decode::Decoder>::new
-<gif::reader::Decoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::fill_buffer::{closure#0}
-<gif::reader::ReadDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::decode_next_bytes
-<gif::reader::Decoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::next_frame_info
-<image::codecs::gif::GifDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>> as image::io::decoder::ImageDecoder>::dimensions
-<image::codecs::gif::GifDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>> as image::io::decoder::ImageDecoder>::set_limits
-<gif::reader::DecodeOptions>::read_info::<alloc::io::buffered::bufreader::BufReader<std::fs::File>>
-<gif::reader::ReadDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::decode_next
-core::ptr::drop_glue::<image::codecs::gif::GifDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>
-<image::codecs::gif::GifDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::orientation
 <gif::reader::converter::PixelConverter>::fill_buffer
-<gif::reader::decoder::LzwReader>::reset
 <gif::reader::decoder::LzwReader>::decode_bytes
 weezl::assert_decode_size
 core::ptr::drop_glue::<weezl::decode::DecodeState<weezl::decode::LsbBuffer, <weezl::decode::Decoder>::from_configuration::NoYield>>
@@ -1566,3 +1555,13 @@ core::ptr::drop_glue::<weezl::decode::DecodeState<weezl::decode::LsbBuffer, <wee
 <weezl::decode::DecodeState<weezl::decode::LsbBuffer, <weezl::decode::Decoder>::from_configuration::NoYield> as weezl::decode::Stateful>::advance
 <weezl::decode::DecodeState<weezl::decode::LsbBuffer, <weezl::decode::Decoder>::from_configuration::NoYield> as weezl::decode::Stateful>::has_ended
 <weezl::decode::LsbBuffer as weezl::decode::CodeBuffer>::next_symbol
+<gif::reader::DecodeOptions>::read_info::<alloc::boxed::Box<dyn ada::pixels::Seekable>>
+core::ptr::drop_glue::<gif::reader::Decoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>
+core::ptr::drop_glue::<image::codecs::gif::GifDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>
+<image::codecs::gif::GifDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::dimensions
+<image::codecs::gif::GifDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::orientation
+<image::codecs::gif::GifDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::set_limits
+<gif::reader::Decoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::next_frame_info
+<gif::reader::ReadDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::decode_next_bytes
+<gif::reader::ReadDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::decode_next
+<gif::reader::Decoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::fill_buffer::{closure#0}

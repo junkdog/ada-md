@@ -21,6 +21,7 @@ use crate::config::Underline;
 use crate::doc::{CodeId, LineRange, UnitId};
 use crate::encoded::Room;
 use crate::layout::{self, Layout, RowKind, WindowCol, wrap};
+use crate::order;
 use crate::search::{self, Cells, UnitTexts};
 
 /// The most text looked in between two frames, in bytes: ~0.15 ms of one-line JSON, the slowest. A screen of
@@ -364,7 +365,7 @@ impl Decodable {
             if let Some(line) = of_block {
                 let beside = found.iter().map(|r| r.start as usize..r.end as usize);
                 let mut both: Vec<Range<usize>> = beside.chain([line]).collect();
-                both.sort_by_key(|range| range.start);
+                order::by_key(&mut both, |range| range.start as u64);
                 found = joined(both.into_iter());
             }
             self.units.insert(unit, Some(found));

@@ -15,7 +15,7 @@ use crate::kitty;
 /// Send `image` to fill `cols` × `rows` cells from the cursor, stretched to them: the caller
 /// sizes it to those cells already. The cursor stays where it was (`doNotMoveCursor`, which
 /// terminals that don't know it ignore, so the caller places the cursor after it either way).
-pub fn transmit(w: &mut impl Write, image: &DynamicImage, cols: u16, rows: u16) -> io::Result<()> {
+pub fn transmit(w: &mut dyn Write, image: &DynamicImage, cols: u16, rows: u16) -> io::Result<()> {
     let mut png = Vec::new();
     kitty::png(image, &mut png)?;
     let mut out = Vec::with_capacity(png.len() / 3 * 4 + 128);

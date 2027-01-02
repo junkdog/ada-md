@@ -25,6 +25,7 @@ use file::Lines;
 
 use crate::doc::{Block, BlockKind, CodeBlock, Doc, Inlines, LinkId, LinkKind, UnitId, code_lines};
 use crate::layout::{self, Layout, LineCol, Row, RowKind, WindowCol, expand_tabs_onto, wrap};
+use crate::order;
 
 /// Matches past this many are dropped: a pattern like `.` shouldn't stall the UI. A search in the
 /// viewer keeps those around its screen ([`Around`]). Under Miri 2,000, so the tests that reach it
@@ -103,7 +104,7 @@ impl SearchMap {
     fn of(texts: Texts, doc: &Doc, links: Range<usize>) -> Self {
         let (mut map, mut math) = texts.finish();
         // footnotes come last, wherever they're defined
-        math.sort_by_key(|&(unit, ..)| unit);
+        order::by_key(&mut math, |&(unit, ..)| u64::from(unit));
         let hiding = &doc.links[links.clone()];
         for (unit, id, range) in math {
             let Some(tex) = doc.math.get(id as usize) else {
@@ -865,12 +866,11 @@ fn cells_in<const FROM_FIRST: bool>(
     cells
 }
 
-/// Sort `cells` by row and column, where they aren't yet. Out of [`cells_in`], whose two kinds would each have a
-/// sort of their own (5 KB).
+/// Sort `cells` by row and column, where they aren't yet.
 fn sort_by_row(cells: &mut [Cells]) {
-    let by = |c: &Cells| (c.row, c.cols.start);
+    let by = |c: &Cells| order::pair(c.row as usize, c.cols.start as usize);
     if !cells.is_sorted_by_key(by) {
-        cells.sort_by_key(by);
+        order::by_key(cells, by);
     }
 }
 
@@ -995,7 +995,7 @@ fn hit_cells(
     cells: &mut Vec<Cells>,
 ) {
     let mut by_link: Vec<u32> = (0..layout.hits.len() as u32).collect();
-    by_link.sort_by_key(|&i| layout.hits[i as usize].link);
+    order::by_key(&mut by_link, |&i| u64::from(layout.hits[i as usize].link));
     for at in which {
         let unit = map.units.get(matches[at as usize].unit as usize);
         let Some(UnitKind::Hidden { owner }) = unit.map(|u| u.kind) else {

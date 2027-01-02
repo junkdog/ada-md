@@ -23,7 +23,6 @@
 .rodata.<ada_parse::bash::Scan<ada_parse::emit::Runs>>::holder
 .rodata.<ada_parse::bash::Scan<ada_parse::emit::Runs>>::cmd
 .rodata.ada_parse::lex_lines_runs
-.rodata.<ada_parse::haskell::Scan<ada_parse::emit::Runs> as ada_parse::CarryRuns>::next
 .rodata.<ada_parse::bash::Scan<ada_parse::emit::Runs> as ada_parse::CarryRuns>::next
 .rodata.<ada_parse::lang::Lang>::scopes
 .rodata.unlikely.<std::sys::sync::once::futex::Once>::call
@@ -249,7 +248,6 @@
 .rodata..Lanon.af63f54c86021707
 .rodata..Lanon.af63e84c860200f0
 .rodata..Lanon.af64084c86023750
-.rodata..Lanon.0222185c9d71446b
 .rodata.unicode_width::tables::WIDTH_ROOT
 .rodata.unicode_width::tables::WIDTH_LEAVES
 .rodata.unicode_width::tables::WIDTH_MIDDLE
@@ -276,10 +274,10 @@
 .rodata..Lanon.fb5c8cec60d83ab1
 .rodata..Lanon.5659c5c97c396eb0
 .rodata..Lanon.b1424355b175d65b
-.rodata..Lanon.0798d21252c6e28a
-.rodata..Lswitch.table.ada::theme::load::load_str.3583.rel
-.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3584.rel
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3683.rel
+.rodata..Lswitch.table.ada::theme::load::load_str.3433.rel
+.rodata..Lswitch.table.<ada::theme::Glyphs as core::default::Default>::default.3434.rel
+.rodata..Lswitch.table.<ada::theme::StyleKey>::path.3436.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::base.3533.rel
 .rodata.core::ptr::drop_glue::<ada::app::Cmd>
 .rodata.<unicode_segmentation::grapheme::GraphemeCursor>::next_boundary
 .rodata.core::ptr::drop_glue::<ada::doc::BlockKind>
@@ -384,7 +382,6 @@
 .rodata.ada::app::update_msg
 .rodata..Lanon.163043a09420e985
 .rodata..Lswitch.table.<ada::app::keymap::Keymap>::map
-.rodata.<&alloc::boxed::Box<aho_corasick::util::error::MatchErrorKind> as core::fmt::Debug>::fmt
 .rodata.<regex_automata::nfa::thompson::builder::Builder>::build
 .rodata..Lanon.a4ccf5e7df3a8683
 .rodata..Lanon.8dab03db3c69fe4f
@@ -457,7 +454,6 @@
 .rodata.<ada_parse::java::Scan<ada_parse::emit::Runs>>::rparen_rest
 .rodata.<ada_parse::java::Scan<ada_parse::emit::Runs>>::brace
 .rodata.<ada_parse::java::Scan<ada_parse::emit::Runs>>::rbrace_rest
-.rodata.crossterm::event::sys::unix::parse::parse_csi
 .rodata.ada_parse::java::ACT
 .rodata.ada_parse::java::words::INFO
 .rodata.ada_parse::java::words::WORDS
@@ -665,6 +661,7 @@
 .rodata.ada_parse::jq::INFO
 .rodata.ada_parse::jq::WORDS
 .rodata.ada_parse::jq::LEAVES
+.rodata..Lswitch.table.<ada_parse::perl::Scan<ada_parse::emit::Runs>>::code_shared
 .rodata..Lswitch.table.<ada_parse::perl::Scan<ada_parse::emit::Runs>>::pod_text
 .rodata.<ada_parse::rust::Scan<ada_parse::emit::Runs>>::number::{closure#2}
 .rodata..Lanon.2df154b8455316b6
@@ -677,7 +674,7 @@
 .rodata..Lanon.78c65519574d251f
 .rodata..Lanon.78c66b19574d4a81
 .rodata..Lanon.08d59007b575ded5
-.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3684.rel
+.rodata..Lswitch.table.<ada_parse::lang::Lang>::label.3534.rel
 .rodata..Lanon.78da2a19575d8518
 .rodata..Lanon.77b96619566844a9
 .rodata..Lanon.002b1c19132cdff6
@@ -748,7 +745,6 @@
 .rodata.image::images::dynimage::decoder_to_image::<alloc::boxed::Box<dyn image::io::decoder::ImageDecoder>>
 .rodata.<ada::pixels::HalfBlock>::of::{closure#0}
 .rodata.<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::decode_headers_internal
-.rodata.<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::decode_into
 .rodata.<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&alloc::vec::Vec<u8>>>>::decode_headers
 .rodata.core::ptr::drop_glue::<zune_jpeg::errors::DecodeErrors>
 .rodata.<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::decode_mcu_ycbcr_baseline
@@ -772,9 +768,9 @@
 .rodata..Lswitch.table.<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&alloc::vec::Vec<u8>>>>::decode_headers
 .rodata..Lswitch.table.<zune_jpeg::marker::Marker>::from_u8
 .rodata..Lswitch.table.ada::print::write_with
+.rodata.<gif::reader::ReadDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::decode_next
+.rodata.<image::codecs::jpeg::decoder::JpegDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::read_image_boxed
 .rodata.ada::kitty::DIACRITICS
-.rodata.<ada::print::Drawn>::new
-.rodata.<png::encoder::StreamWriter<&mut ada::kitty::Chunks<dyn core::io::write::Write>>>::finish_mut
 .rodata.png::filter::filter_internal
 .rodata.<png::encoder::EncodingError as core::fmt::Display>::fmt
 .rodata.<&png::encoder::FormatError as core::fmt::Display>::fmt
@@ -790,10 +786,8 @@
 .rodata..Lswitch.table.<png::encoder::PartialInfo>::raw_row_length
 .rodata..Lswitch.table.<png::encoder::PartialInfo>::bpp_in_prediction
 .rodata..Lswitch.table.<png::encoder::PartialInfo>::raw_row_length_from_width
-.rodata.png::decoder::transform::create_transform_fn
-.rodata.<image::io::image_reader_type::ImageReader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::into_decoder
-.rodata..Lswitch.table.<png::decoder::SubframeInfo>::new
-.rodata.<png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::output_color_type
+.rodata.ada::kitty::png
+.rodata.<png::encoder::StreamWriter<&mut dyn core::io::write::Write>>::finish_mut
 .rodata.<fdeflate::decompress::Decompressor>::read
 .rodata.png::filter::unfilter
 .rodata.<png::decoder::stream::StreamingDecoder>::parse_u32
@@ -804,12 +798,16 @@
 .rodata..Lanon.0c3cbe53da13a727
 .rodata..Lanon.2fb1ccb0692f0996
 .rodata..Lanon.a5f0a7bc38ee6c46
-.rodata..Lswitch.table.<png::decoder::Decoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::read_info
-.rodata..Lswitch.table.<png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::next_interlaced_row
-.rodata..Lswitch.table.<png::decoder::Reader<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::read_until_image_data
+.rodata.<image::io::image_reader_type::ImageReader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::into_decoder
+.rodata.<png::decoder::Decoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::read_info
+.rodata.<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::output_color_type
+.rodata.<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::next_interlaced_row_impl
+.rodata.<core::io::error::Error>::kind
+.rodata.ada::print::write_with
+.rodata..Lswitch.table.<png::decoder::Decoder<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::read_info
+.rodata..Lswitch.table.zune_jpeg::headers::parse_app14::<zune_core::bytestream::reader::no_std_readers::ZCursor<&alloc::vec::Vec<u8>>>
+.rodata..Lswitch.table.<image::codecs::png::PngDecoder<alloc::boxed::Box<dyn ada::pixels::Seekable>> as image::io::decoder::ImageDecoder>::original_color_type
+.rodata..Lswitch.table.<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::read_until_image_data
+.rodata..Lswitch.table.<png::decoder::Reader<alloc::boxed::Box<dyn ada::pixels::Seekable>>>::next_interlaced_row
 .rodata..Lswitch.table.<zune_jpeg::decoder::JpegDecoder<zune_core::bytestream::reader::no_std_readers::ZCursor<&[u8]>>>::decode_headers_internal
-.rodata..Lswitch.table.<png::decoder::unfiltering_buffer::UnfilteringBuffer>::new
-.rodata.<png::decoder::Decoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>>>::read_info
-.rodata.<image::codecs::png::PngDecoder<alloc::io::buffered::bufreader::BufReader<std::fs::File>> as image::io::decoder::ImageDecoder>::read_image_boxed
-.rodata.<gif::reader::DecodeOptions>::read_info::<alloc::io::buffered::bufreader::BufReader<std::fs::File>>
-.rodata.<gif::reader::decoder::StreamingDecoder>::update
+.rodata.<gif::reader::DecodeOptions>::read_info::<alloc::boxed::Box<dyn ada::pixels::Seekable>>

@@ -30,6 +30,7 @@ pub mod kitty;
 pub mod layout;
 pub mod links;
 pub mod object;
+mod order;
 pub mod pager;
 pub mod piped;
 pub mod pixels;

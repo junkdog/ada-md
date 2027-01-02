@@ -16,6 +16,7 @@
 use std::borrow::Cow;
 
 use super::Rule;
+use crate::order;
 use crate::theme::Str;
 
 /// syntect's `ATOM_LEN_BITS`: each scope deeper in the stack weighs 2³ times as much.
@@ -150,8 +151,7 @@ impl Selectors {
             }
         }
         // stable: equal lengths keep the theme's order
-        out.singles
-            .sort_by_key(|(scope, _)| std::cmp::Reverse(scope.atoms));
+        order::by_key(&mut out.singles, |(scope, _)| u64::from(!scope.atoms));
         out
     }
 

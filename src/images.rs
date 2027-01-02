@@ -13,7 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::fs;
-use std::io::{BufRead, Cursor, Seek, Write};
+use std::io::{Cursor, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use image::metadata::Orientation;
 use image::{ImageDecoder, ImageReader};
 
 use crate::grid::{Carry, Grid};
-use crate::pixels::{self, HalfBlock};
+use crate::pixels::{self, HalfBlock, Input};
 use crate::sixel::{self, Dither};
 use crate::{filetype, guard, iterm, kitty, probe};
 
@@ -353,7 +353,7 @@ pub enum Probe {
 pub fn probe(path: &Path) -> Probe {
     // the time first: a file written meanwhile has a newer one at the next probe
     let mtime = mtime_of(path);
-    match reader(path).and_then(header) {
+    match pixels::reader(path).and_then(header) {
         Ok((w, h)) => Probe::Image { w, h, mtime },
         Err(e) => Probe::Failed(e),
     }
@@ -362,7 +362,7 @@ pub fn probe(path: &Path) -> Probe {
 /// The upright size of the image `bytes` hold, from its header: a piped image is checked by it
 /// before it's written anywhere.
 pub fn header_of(bytes: &[u8]) -> Result<(u32, u32), String> {
-    ImageReader::new(Cursor::new(bytes))
+    ImageReader::new(Box::new(Cursor::new(bytes)) as Input<'_>)
         .with_guessed_format()
         .map_err(|e| e.to_string())
         .and_then(header)
@@ -410,7 +410,7 @@ fn jpeg_ends(bytes: &[u8]) -> bool {
 }
 
 /// The upright size `reader`'s header gives, which has to be some pixels.
-fn header<R: BufRead + Seek>(reader: ImageReader<R>) -> Result<(u32, u32), String> {
+fn header(reader: ImageReader<Input<'_>>) -> Result<(u32, u32), String> {
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 {
@@ -437,12 +437,6 @@ pub fn mtime_of(path: &Path) -> Option<u64> {
     let mixed = (since.as_nanos() as u64).wrapping_add(meta.len().wrapping_mul(SPREAD));
     // a recording's integers are `i64`s
     Some(mixed & i64::MAX as u64)
-}
-
-fn reader(path: &Path) -> Result<ImageReader<std::io::BufReader<fs::File>>, String> {
-    ImageReader::open(path)
-        .and_then(ImageReader::with_guessed_format)
-        .map_err(|e| e.to_string())
 }
 
 /// The cells an image of `px` pixels takes: its natural size at the font's `cell` size, scaled

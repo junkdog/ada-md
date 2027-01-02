@@ -12,7 +12,6 @@
 //! value broken over two lines, unless it's PEM) isn't offered.
 
 use std::borrow::Cow;
-use std::cmp::Reverse;
 use std::iter::from_fn;
 use std::ops::Range;
 use std::sync::Arc;
@@ -29,6 +28,7 @@ use crate::highlight::{Syntax, find_syntax};
 use crate::json::{self, Found};
 use crate::layout::RowKind;
 use crate::object;
+use crate::order;
 use crate::select::{self, Selection, cut_copy};
 use crate::source::{Action, Derived, MAX_STEPS, Source, Span};
 use crate::stdin::Strip;
@@ -925,7 +925,7 @@ pub(super) fn underlined(
     let told = encoded::find(text, room).into_iter();
     let told = told.filter(|bytes| bytes.is_told() || is_pem(bytes));
     found.extend(told.map(|bytes| (bytes.range.clone(), is_pem(&bytes))));
-    found.sort_by_key(|(range, _)| (range.start, Reverse(range.end)));
+    order::by_key(&mut found, |(range, _)| order::outer_first(range));
     found
 }
 
@@ -959,7 +959,7 @@ fn around(text: &str, why: For, room: &Room) -> Vec<What> {
     found.extend(objects.into_iter().map(What::Object));
     found.extend(xml.into_iter().map(What::Xml));
     found.extend(texts.into_iter().map(What::Encoded));
-    found.sort_by_key(|what| (what.range().start, Reverse(what.range().end)));
+    order::by_key(&mut found, |what| order::outer_first(what.range()));
     if nested {
         return found;
     }
@@ -1213,7 +1213,7 @@ fn seen_in(
     if let Some((r, c)) = at {
         // a block of PEM, or code, is there by any of its lines
         targets.retain(|t| t.is_at(r, c));
-        targets.sort_by_key(|t| t.is.what.range().len());
+        order::by_key(&mut targets, |t| t.is.what.range().len() as u64);
     }
     (targets, skipped)
 }

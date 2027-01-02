@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use super::{ClusterId, End, Graph, Line, Mark, NodeId};
+use crate::order;
 
 /// Barycenter sweeps per level, alternately down and up.
 const SWEEPS: usize = 16;
@@ -402,7 +403,7 @@ fn level(
     }
     // the title leads its layer
     for layer in &mut by_layer {
-        layer.sort_by_key(|&i| items[i as usize].kind != Kind::Title);
+        order::by_key(layer, |&i| u64::from(items[i as usize].kind != Kind::Title));
     }
     let lv = Level {
         cluster,
@@ -585,26 +586,21 @@ fn order(mut lv: Level, levels: &[Level]) -> Level {
         };
         for l in range {
             let nbrs = if downward { &up } else { &down };
-            let mut keyed: Vec<(f64, u32)> = lv.layers[l]
-                .iter()
-                .map(|&x| {
-                    if lv.items[x as usize].kind == Kind::Title {
-                        return (f64::NEG_INFINITY, x);
-                    }
-                    let ns = &nbrs[x as usize];
-                    if ns.is_empty() {
-                        return (pos[x as usize], x);
-                    }
-                    let sum: f64 = ns
-                        .iter()
-                        .map(|&(o, fo, fm)| pos[o as usize] + fo - fm)
-                        .sum();
-                    (sum / ns.len() as f64, x)
-                })
-                .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (i, &(_, x)) in keyed.iter().enumerate() {
-                lv.layers[l][i] = x;
+            order::by_key(&mut lv.layers[l], |&x| {
+                if lv.items[x as usize].kind == Kind::Title {
+                    return order::float(f64::NEG_INFINITY);
+                }
+                let ns = &nbrs[x as usize];
+                if ns.is_empty() {
+                    return order::float(pos[x as usize]);
+                }
+                let sum: f64 = ns
+                    .iter()
+                    .map(|&(o, fo, fm)| pos[o as usize] + fo - fm)
+                    .sum();
+                order::float(sum / ns.len() as f64)
+            });
+            for (i, &x) in lv.layers[l].iter().enumerate() {
                 pos[x as usize] = i as f64;
             }
         }

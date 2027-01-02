@@ -13,6 +13,7 @@ use std::ops::Range;
 use super::{MAX_MATCHES, Match, Regex, SearchMap, Unit, UnitKind, pieces};
 use crate::doc::{LinkId, UnitId};
 use crate::layout::Layout;
+use crate::order;
 
 /// The bytes searched at a time going back from the screen: the matches nearest it are the last of
 /// a piece, so each is searched to its end, and has fewer than are kept.
@@ -284,7 +285,7 @@ pub fn merge(matches: &mut Vec<Match>, near: &[Match]) {
         }
     }
     if matches.len() > had {
-        matches.sort_by_key(key);
+        order::by_key(matches, |m| order::pair(m.unit as usize, m.start as usize));
     }
 }
 

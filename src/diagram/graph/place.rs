@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use super::topo::{Kind, Level, Topo};
 use super::{Dir, Graph, Line, Mark, Shape, longest_piece};
 use crate::diagram::{MAX_CELLS, Text, width, wrap, wrap_each};
+use crate::order;
 
 /// The label widths tried in turn until the drawing fits.
 pub(super) const CAPS: &[usize] = &[48, 36, 28, 22, 16, 12];
@@ -459,7 +460,10 @@ fn level(
                 (at[a as usize], oa)
             }
         };
-        list.sort_by_key(|&s| other(s));
+        order::by_key(&mut list, |&s| {
+            let (pos, port) = other(s);
+            order::pair(pos, port)
+        });
         let groups = sharing(&list, |s| shared_end(g, lv, &segs[s], out), |s| other(s).0);
         let it = &geo[item as usize];
         let fork = matches!(kinds[item as usize], Kind::Node(nd) if g.nodes[nd as usize].shape == Shape::Fork);
@@ -547,7 +551,7 @@ fn rows_of_parts(g: &Graph, t: &Topo, p: &Placed, l: usize, avail: usize) -> Opt
         }
         parts.push((c, i));
     }
-    parts.sort_unstable();
+    order::by_key(&mut parts, |&(c, _)| u64::from(c));
     let mut items = vec![ItemGeo::default(); lv.items.len()];
     let (mut r, mut c, mut tallest, mut cs) = (0, 0, 0, 0);
     for (_, i) in parts {
@@ -905,7 +909,7 @@ fn sharing(
             }
         }
     }
-    groups.sort_by_key(|group| mean(group, &other));
+    order::by_key(&mut groups, |group| mean(group, &other) as u64);
     Some(groups)
 }
 
@@ -1001,7 +1005,7 @@ fn route(
                   other: &dyn Fn(usize) -> usize| {
         for (&item, ss) in list {
             let mut ss = ss.clone();
-            ss.sort_by_key(|&s| other(s));
+            order::by_key(&mut ss, |&s| other(s) as u64);
             let groups = sharing(&ss, |s| shared_end(g, lv, &segs[s], exits), other);
             let (lo, hi) = port_range(kinds[item as usize], g, &geo[item as usize]);
             let m = groups.as_ref().map_or(ss.len(), Vec::len);

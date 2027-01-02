@@ -66,7 +66,7 @@ pub fn pixels(
 /// into. Nothing is asked of the terminal and every reply is suppressed (`q=2`): under fzf, a
 /// reply would arrive as keystrokes.
 pub fn transmit(
-    w: &mut (impl Write + ?Sized),
+    w: &mut dyn Write,
     id: u32,
     payload: &Payload,
     cols: u16,
@@ -169,8 +169,9 @@ fn shm_query_name() -> String {
 /// `image`, RGB or RGBA, as a PNG streamed to `w`. png's fast level (fdeflate) behind the Paeth
 /// filter: 3–4× faster than zlib's fast level on the pixels and, on photos, smaller (experiment
 /// 24). An image whose every pixel is gray goes as gray: fdeflate, unlike zlib, doesn't fold
-/// the gray's three copies back into one.
-pub(crate) fn png(image: &DynamicImage, w: impl Write) -> io::Result<()> {
+/// the gray's three copies back into one. `w` is a `dyn`, as png compiles its encoder once a type of
+/// writer (BIN-010).
+pub(crate) fn png(image: &DynamicImage, w: &mut dyn Write) -> io::Result<()> {
     use png::ColorType;
     let alpha = image.color().has_alpha();
     let ch = if alpha { 4 } else { 3 };
@@ -245,15 +246,15 @@ fn diacritic(n: u16) -> char {
 /// An APC stream of base64 chunks: the first carries `header`, every one but the last says more
 /// follow (`m=1`). A full chunk is held until the next byte arrives, so the last one is never
 /// empty.
-struct Chunks<'w, W: Write + ?Sized> {
-    w: &'w mut W,
+struct Chunks<'w> {
+    w: &'w mut dyn Write,
     header: Option<String>,
     buf: Vec<u8>,
     b64: Vec<u8>,
 }
 
-impl<'w, W: Write + ?Sized> Chunks<'w, W> {
-    fn new(w: &'w mut W, header: String) -> Self {
+impl<'w> Chunks<'w> {
+    fn new(w: &'w mut dyn Write, header: String) -> Self {
         Chunks {
             w,
             header: Some(header),
@@ -284,7 +285,7 @@ impl<'w, W: Write + ?Sized> Chunks<'w, W> {
     }
 }
 
-impl<W: Write + ?Sized> Write for Chunks<'_, W> {
+impl Write for Chunks<'_> {
     fn write(&mut self, mut data: &[u8]) -> io::Result<usize> {
         let n = data.len();
         while !data.is_empty() {

@@ -19,6 +19,7 @@ use crate::doc::Flavor;
 use crate::images::{ImageMode, Proto};
 use crate::layout::{LineNumbers, PropertiesMode, TableMode};
 use crate::links::{self, Roots};
+use crate::order;
 use crate::select::CopyOn;
 use crate::theme::{BUILTIN, DiagramLines, Theme};
 use crate::toml_walk::{self, Cx};
@@ -800,7 +801,7 @@ fn rewrite(text: &str, root: &DeTable<'_>, changes: &[(&str, String, String)]) -
         edits.push((at..at, added));
     }
     // an insertion goes before a line edit that starts where it does
-    edits.sort_by_key(|(span, _)| (span.start, span.end));
+    order::by_key(&mut edits, |(span, _)| order::pair(span.start, span.end));
     let mut out = String::with_capacity(text.len() + 64);
     let mut from = 0;
     for (span, value) in edits {

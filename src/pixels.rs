@@ -4,7 +4,7 @@
 //! JPEG is held once, as decoded. Both TUI images and printed ones go through here.
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{self, BufRead, BufReader, Seek};
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
@@ -12,6 +12,28 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage};
 
 use crate::guard;
+
+/// What an image is read from: a file, or bytes in memory. One type for both, as the decoders are compiled once
+/// for each type they read (BIN-010). They read through the buffer in it, so the calls are few.
+pub type Input<'a> = Box<dyn Seekable + 'a>;
+
+/// A buffered reader that seeks.
+pub trait Seekable: BufRead + Seek {}
+
+impl<T: BufRead + Seek> Seekable for T {}
+
+fn open(path: &Path) -> io::Result<Input<'static>> {
+    Ok(Box::new(BufReader::new(File::open(path)?)))
+}
+
+/// A reader of the image at `path`, in the format its first bytes tell, else the one its name does.
+pub fn reader(path: &Path) -> Result<ImageReader<Input<'static>>, String> {
+    let mut reader = ImageReader::new(open(path).map_err(|e| e.to_string())?);
+    if let Ok(format) = ImageFormat::from_path(path) {
+        reader.set_format(format);
+    }
+    reader.with_guessed_format().map_err(|e| e.to_string())
+}
 
 /// The largest size, in pixels, that fits `max` keeping `px`'s aspect ratio, and no larger than
 /// `px`: images are only ever shrunk.
@@ -44,9 +66,7 @@ fn decode_file(
     path: &Path,
     size: impl FnOnce((u32, u32)) -> (u32, u32),
 ) -> Result<DynamicImage, String> {
-    let reader = ImageReader::open(path)
-        .and_then(ImageReader::with_guessed_format)
-        .map_err(|e| e.to_string())?;
+    let reader = reader(path)?;
     match reader.format() {
         Some(ImageFormat::Png) => return png(path, size),
         Some(ImageFormat::Gif) => return gif(path, size),
@@ -132,10 +152,10 @@ impl HalfBlock {
 /// Whether `path` is a PNG that shows as it's stored, with no EXIF turn: a terminal that decodes
 /// PNG can be sent the file itself. Only the header is read.
 pub fn is_plain_png(path: &Path) -> bool {
-    let Ok(file) = File::open(path) else {
+    let Ok(file) = open(path) else {
         return false;
     };
-    let Ok(reader) = png::Decoder::new(BufReader::new(file)).read_info() else {
+    let Ok(reader) = png::Decoder::new(file).read_info() else {
         return false;
     };
     let orientation = reader
@@ -158,8 +178,7 @@ const JPEG_PX_PER_BYTE: u64 = 8 * 64;
 
 /// A PNG, a row at a time: only the rows being summed are held, never the whole image.
 fn png(path: &Path, size: impl FnOnce((u32, u32)) -> (u32, u32)) -> Result<DynamicImage, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let mut decoder = png::Decoder::new(BufReader::new(file));
+    let mut decoder = png::Decoder::new(open(path).map_err(|e| e.to_string())?);
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
     let info = reader.info();
@@ -209,12 +228,10 @@ fn png(path: &Path, size: impl FnOnce((u32, u32)) -> (u32, u32)) -> Result<Dynam
 /// transparent, and the part of the frame past the screen is cut, as `image` composes it. An
 /// interlaced frame comes in four passes, so it's held whole, alone, before it's shrunk.
 fn gif(path: &Path, size: impl FnOnce((u32, u32)) -> (u32, u32)) -> Result<DynamicImage, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+    let file = open(path).map_err(|e| e.to_string())?;
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = options
-        .read_info(BufReader::new(file))
-        .map_err(|e| e.to_string())?;
+    let mut decoder = options.read_info(file).map_err(|e| e.to_string())?;
     let (w, h) = (u32::from(decoder.width()), u32::from(decoder.height()));
     if w == 0 || h == 0 {
         return Err("the image is empty".into());
