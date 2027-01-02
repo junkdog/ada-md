@@ -38,11 +38,10 @@ in all. The `a` key unpacks much more, tables sort by what their cells mean, and
 - The end of a big log, diff or JSON file is colored at once.
 - Java is highlighted 1.6 times as fast.
 - Copying 80,000 lines: 34 → 0.1 s.
-- The binary is 0.2 MB larger.
 
 ### Changes
 
-- SVG files open as text.
+- SVG files open as their XML, not as an image ada can't draw.
 - Files without an extension show line for line unless they read as a note (`/etc/services`).
 
 ### Fixes
