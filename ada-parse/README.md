@@ -67,12 +67,13 @@ cargo run -p ada-parse --example incremental
 Code inside code is lexed in its own language, its scopes inside the host's: SQL and regexes in
 other languages' strings (each regex in its engine's dialect, `keyword.other.DML.sql` inside a
 Python string's scopes), HTML's styles and scripts, Vue's and Svelte's by their `lang` and the
-expressions in their markup as TypeScript, `awk '…'` programs and `jq '…'` filters in shell scripts, PHP's HTML, C++, HTML, JavaScript and CSS in R's
-strings by the call that takes them, a Dockerfile's `RUN` and Nix's build phases as shell, Nix's
-writers' scripts in their language (Fish's `writeFish` among them), Fish's `string match -r` and
-`string replace -r` patterns as PCRE2's, nginx's Lua blocks, an HTTP message's body by its
-`Content-Type` (GraphQL's queries too) and a `.http` file's scripts as TypeScript, GraphQL in
-JavaScript's and TypeScript's `gql` and `graphql` templates.
+expressions in their markup as TypeScript, `awk '…'` programs and `jq '…'` filters in shell
+scripts, PHP's HTML, C++, HTML, JavaScript and CSS in R's strings by the call that takes them, a
+Dockerfile's `RUN` and Nix's build phases as shell, Nix's writers' scripts in their language
+(Fish's `writeFish` among them), Fish's `string match -r` and `string replace -r` patterns as
+PCRE2's, nginx's Lua blocks, an HTTP message's body by its `Content-Type` (GraphQL's queries too)
+and a `.http` file's scripts as TypeScript, GraphQL in JavaScript's and TypeScript's `gql` and
+`graphql` templates.
 
 ## Performance
 
@@ -81,12 +82,13 @@ engine and no backtracking, its spans written into the caller's vector, reused f
 line. `State` is 32 bytes and `Copy`, so keeping one per line to restart from costs next to
 nothing.
 
-Single-threaded, on an AMD Ryzen AI MAX+ PRO 395 (November 2026):
+Single-threaded, on an AMD Ryzen AI MAX+ PRO 395, over up to 1 MB of real files a language
+(January 2027; the comparisons are from November 2026):
 
-- **Code:** 370–790 MB/s, most languages between 450 and 730 (Scheme and Racket are the
-  slowest, PHP the fastest).
-- **Config and data:** 0.45–7.7 GB/s, most above 0.8 (JSON 1.4, TOML 1.2, YAML 0.9, diff
-  7.7); Makefile, mostly shell, is the slowest.
+- **Code:** 310–1,080 MB/s, most languages between 450 and 690 (Vue and Svelte are the
+  slowest, Fish the fastest).
+- **Config and data:** 0.39–5.4 GB/s, most above 0.7 (JSON 1.1, TOML 1.0, YAML 0.8, diff
+  5.4); Makefile, mostly shell, is the slowest.
 - **Against syntect** on bat's grammars, which ada used before: 100–400× faster for most
   languages, from 19× (Racket) up.
 - **Against other engines:** faster than Lexilla (Scintilla's lexers) and KSyntaxHighlighting
@@ -94,7 +96,7 @@ Single-threaded, on an AMD Ryzen AI MAX+ PRO 395 (November 2026):
   token-only [logos](https://crates.io/crates/logos) lexer on JSON and Rust, which gives
   tokens where ada-parse gives scopes.
 
-Code size is the trade: every language is compiled in, about 4.5 MB of ada's release binary
+Code size is the trade: every language is compiled in, about 4.6 MB of ada's release binary
 (x86_64, fat LTO, stripped).
 
 ## Stability

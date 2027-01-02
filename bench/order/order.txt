@@ -420,8 +420,6 @@ core::ptr::drop_glue::<<alloc::collections::btree::node::NodeRef<alloc::collecti
 <alloc::rcs::arc::Arc<alloc::vec::Vec<(u64, alloc::boxed::Box<str>, ada::text::Text)>>>::drop_slow
 <alloc::rcs::arc::Arc<ada::highlight::SyntaxTheme>>::drop_slow
 <std::sync::mpmc::list::Channel<core::result::Result<alloc::vec::Vec<u8>, core::io::error::Error>>>::recv::{closure#1}
-<alloc::raw_vec::RawVec<crossterm::event::KeyEvent>>::grow_one
-<alloc::raw_vec::RawVec<ada_hex::view::To>>::grow_one
 <core::byte_str::ByteStr as core::fmt::Display>::fmt
 <alloc::rcs::arc::Arc<std::thread::thread::Inner, std::alloc::System>>::drop_slow
 std::sys::sync::futex::unix::futex_wait
@@ -430,6 +428,8 @@ core::slice::sort::unstable::ipnsort::<(u64, usize), <(u64, usize) as core::cmp:
 core::slice::sort::unstable::quicksort::quicksort::<(u64, usize), <(u64, usize) as core::cmp::PartialOrd>::lt>
 core::slice::sort::shared::smallsort::sort8_stable::<(u64, usize), <(u64, usize) as core::cmp::PartialOrd>::lt>
 ada::layout::code::layout
+<alloc::raw_vec::RawVec<ada::doc::Inlines>>::grow_one
+<alloc::raw_vec::RawVec<ada::doc::Property>>::grow_one
 <std::io::stdio::StdoutLock as core::io::write::Write>::write_all
 <alloc::string::String as core::fmt::Display>::fmt
 <std::path::Components as core::iter::traits::iterator::Iterator>::next
@@ -936,6 +936,7 @@ core::ptr::drop_glue::<alloc::vec::Vec<std::collections::hash::map::HashMap<allo
 <alloc::raw_vec::RawVec<(signal_hook_registry::ActionId, alloc::rcs::arc::Arc<dyn for<'a> core::ops::function::Fn<(&'a libc::new::glibc::sysdeps::unix::linux::bits::types::siginfo_t::siginfo_t,), Output = ()> + core::marker::Send + core::marker::Sync>)>>::grow_one
 <std::time::Instant>::elapsed
 ada::search::sort_by_row
+<std::sys::sync::mutex::futex::Mutex>::lock_contended
 <&std::fs::File as alloc::io::read::Read>::read_to_string
 std::fs::buffer_capacity_required
 alloc::io::read::default_read_to_end::<&std::fs::File>
@@ -1038,7 +1039,8 @@ ada::doc::parse::parse_head
 <std::thread::lifecycle::spawn_unchecked<<ada::app::spares::Spares>::run<<ada::app::effects::Effects>::aside<<ada::app::effects::Effects>::run::{closure#2}>::{closure#0}>::{closure#0}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
 <ada::app::Document>::set_link
 <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::fold::flatten::<core::iter::adapters::chain::Chain<core::option::IntoIter<char>, core::iter::adapters::flatten::FlatMap<core::str::iter::Chars, core::char::ToLowercase, <char>::to_lowercase>>, (), core::iter::traits::iterator::Iterator::for_each::call<char, <core::iter::adapters::flatten::FlatMap<core::iter::adapters::enumerate::Enumerate<core::str::iter::SplitWhitespace>, core::iter::adapters::chain::Chain<core::option::IntoIter<char>, core::iter::adapters::flatten::FlatMap<core::str::iter::Chars, core::char::ToLowercase, <char>::to_lowercase>>, ada::doc::slug::key_chars::{closure#0}> as alloc::string::SpecExtendChars>::spec_extend_into::{closure#0}>::{closure#0}>::{closure#0}
-<std::sys::sync::mutex::futex::Mutex>::lock_contended
+core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::load::Job>>
+core::ptr::drop_glue::<ada::app::watch::Watcher>
 <ada_parse::lang::Lang>::alias
 <ada_parse::emit::Runs>::grow
 ada::layout::wrap::hard_break
@@ -1076,6 +1078,10 @@ ada_parse::kotlin::text::regex_string
 core::ptr::drop_glue::<ada::app::keymap::Keymap>
 core::ptr::drop_glue::<std::sync::mpsc::Receiver<ada::app::run::Reply>>
 core::ptr::drop_glue::<std::sync::mpmc::counter::Counter<std::sync::mpmc::list::Channel<ada::app::run::Reply>>>
+<alloc::collections::vec_deque::VecDeque<crossterm::event::InternalEvent>>::grow
+<alloc::raw_vec::RawVec<crossterm::event::InternalEvent>>::grow_one
+crossterm::event::sys::unix::parse::parse_csi_modifier_key_code
+crossterm::event::sys::unix::parse::parse_csi_primary_device_attributes
 <alloc::raw_vec::RawVec<usize>>::grow_one
 <ada::crew::Crew>::finish
 core::ptr::drop_glue::<ada::layout::Kept>
@@ -1322,6 +1328,7 @@ ada::layout::wrap::joined
 <alloc::vec::Vec<alloc::vec::Vec<usize>> as alloc::vec::spec_extend_with::SpecExtendWith<alloc::vec::Vec<usize>>>::spec_extend_with
 <alloc::raw_vec::RawVec<ada::app::nav::Entry>>::grow_one
 <ada_parse::bash::Scan<ada_parse::emit::Runs>>::bang
+<std::sync::mpmc::waker::SyncWaker>::unregister
 ada::layout::code::layout_file
 core::ptr::drop_glue::<std::sync::mpsc::SyncSender<alloc::vec::Vec<u8>>>
 ada_parse::rust::colon_paren
@@ -1360,6 +1367,7 @@ std::thread::current::current_or_unnamed
 <ada_tlv::Format>::of_start
 ada::layout::file::step_past_ascii::<ada::layout::file::step::{closure#0}>
 <std::sync::mpmc::array::Channel<core::result::Result<alloc::vec::Vec<u8>, core::io::error::Error>>>::send::{closure#0}
+<std::sync::mpmc::array::Channel<core::result::Result<alloc::vec::Vec<u8>, core::io::error::Error>>>::recv::{closure#1}
 ada_parse::lines_scanned
 <ada_parse::scanner<false>::{closure#2} as core::ops::function::FnOnce<(&str, &mut ada_parse::State, &mut alloc::vec::Vec<ada_parse::Span>)>>::call_once
 ada_parse::logs::datetime

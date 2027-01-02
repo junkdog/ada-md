@@ -24,10 +24,9 @@ ada-hex --view -s 0x800000 firmware.bin | ada             # past the first 8 MB 
 - **CBOR** and **COSE**: header parameters, algorithms, keys and CWT claims by name, and what byte strings hold.
   Messages and claims are told by their shape where no tag says what they are; `-f cwt` reads any CBOR as a CWT.
 - **PEM**, whatever text is around it, and base64 and hex of any of these, in UTF-16 too: decoded first, and the
-  title says from what (`CBOR in hex`). A broken block shows as
-  far as it can be read, with the line it breaks at; one that isn't ASN.1 (an OpenSSH key, an SSH signature) or
-  is encrypted, as hex under its label. With the format named (`-f asn1`, `-f cbor`, `-f cwt`), base64 and hex
-  that are cut or broken show as far as they go too.
+  title says from what (`CBOR in hex`). A broken block shows as far as it can be read, with the line it breaks
+  at; one that isn't ASN.1 (an OpenSSH key, an SSH signature) or is encrypted, as hex under its label. With the
+  format named (`-f asn1`, `-f cbor`, `-f cwt`), base64 and hex that are cut or broken show as far as they go too.
 - **Anything else** as hex, colored by the kind of byte.
 
 Up to 1 MB of input shows as a tree; more is hex alone. It shows what is there and verifies none of it: no

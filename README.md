@@ -32,7 +32,7 @@ Take the [feature tour](https://junkdog.github.io/ada-md/) or jump into the
   Unicode text, plus search that sees through markup (`foo bar` finds `**foo** _bar_`).
 - **Tables and Mermaid:** unit-aware sorting (`350 µs`, `1m 30s`, `€420`), responsive cards, sticky
   headers, and sequence, flowchart, state, class and gantt diagrams drawn as text.
-- **Code and logs:** highlighting for 83 languages, source outlines, a git gutter, JSON and log
+- **Code and logs:** highlighting for 85 languages, source outlines, a git gutter, JSON and log
   styling, and follow mode for growing input.
 - **Git and pager integration:** replace less, bat and delta; render diffs and blame in each file's
   language, page man pages and pipes, and preview files in fzf.
