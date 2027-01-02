@@ -635,6 +635,7 @@ fn modules_and_concepts() {
 
 /// The lookaheads for attributes, paths, macros and names stay short, or are taken once a line.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_are_linear() {
     for unit in [
         "struct A(",

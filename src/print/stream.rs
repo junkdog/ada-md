@@ -1097,12 +1097,13 @@ mod tests {
     fn carried(plain: &str, open: &str, inside: &str, close: &str, reps: usize) -> String {
         let mut out = String::new();
         for r in 0..reps {
-            for i in 0..40 {
+            // Miri takes minutes for the longer ones; its `LINES` are fewer too
+            for i in 0..if cfg!(miri) { 10 } else { 40 } {
                 let _ = writeln!(out, "{}", plain.replace('#', &(r * 100 + i).to_string()));
             }
             out.push_str(open);
             out.push('\n');
-            for i in 0..LINES + if cfg!(miri) { 60 } else { 300 } {
+            for i in 0..LINES + if cfg!(miri) { 10 } else { 300 } {
                 let tab = if (r + i) % 97 == 0 { "\t" } else { "" };
                 let _ = writeln!(out, "{tab}{}", inside.replace('#', &i.to_string()));
             }
@@ -1149,7 +1150,7 @@ mod tests {
         }
         let lang = Some("Diff");
         same(text.as_bytes(), lang, 100, LineNumbers::Code);
-        for limits in [
+        let limits = [
             SMALL,
             Limits {
                 piece: 64,
@@ -1159,13 +1160,21 @@ mod tests {
                 piece: 4000,
                 lines: 2,
             },
-        ] {
-            same_at(text.as_bytes(), lang, 80, LineNumbers::Off, limits);
+        ];
+        // Miri takes minutes for each of them: the first cuts by lines and by bytes
+        for limits in &limits[..if cfg!(miri) { 1 } else { 3 }] {
+            same_at(text.as_bytes(), lang, 80, LineNumbers::Off, *limits);
         }
-        // PGR-005: a diff without `@@`, its lines' `\r`s, tabs and blanks told apart, its
-        // files' headers ending its blocks
+    }
+
+    /// PGR-005: a diff without `@@`, its lines' `\r`s, tabs and blanks told apart, its files' headers
+    /// ending its blocks, reads across pieces as the whole.
+    #[test]
+    fn a_diff_without_hunks_reads_across_pieces() {
+        let lang = Some("Diff");
         let mut text = String::new();
-        for h in 0..30 {
+        // Miri takes minutes for 30; twelve still have a second file, and every ending
+        for h in 0..if cfg!(miri) { 12 } else { 30 } {
             if h % 6 == 0 {
                 let _ = writeln!(text, "--- a/m{h}.rs\n+++ b/m{h}.rs");
             }

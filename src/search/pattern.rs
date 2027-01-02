@@ -276,8 +276,11 @@ mod tests {
         }
     }
 
-    /// Written out, a pattern finds what the `regex` crate finds for it.
+    /// Written out, a pattern finds what the `regex` crate finds for it. Not under Miri, nor
+    /// [`a_pattern_past_the_limit`]: a quarter of an hour isn't enough, and none of it is ada's
+    /// `unsafe`, only the regex crate's building and matching.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn a_pattern_finds_what_the_regex_crate_does() {
         let text = "Task ſet, \u{212a}elvin kelvin KISS kiß MASSE Größe GRÖSSE größe\r\n\
                     Поиск ПОИСК поиск, é É e\u{301} ÅÄÖ åäö a\u{a0}b a\u{2003}b a b a\tb\n\
@@ -377,6 +380,7 @@ mod tests {
     /// A class repeated until it passes the size limit written out compiles as it was; what is
     /// too large either way, or no regex, says so in a line.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn a_pattern_past_the_limit() {
         let long = "s{40000}";
         let hir = without_map(&parsed(long)).unwrap();

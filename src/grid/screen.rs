@@ -1874,10 +1874,12 @@ mod tests {
     #[test]
     fn an_image_moves_with_its_rows() {
         let tops: Vec<u16> = (0..10).chain((0..9).rev()).collect();
-        for image in [
-            images::tests::sixels((5, 6), 0),
-            images::tests::iterms((5, 6), 0),
-        ] {
+        // Miri takes over a quarter of an hour with the sixels, decoded again each frame
+        let mut kinds = vec![images::tests::iterms((5, 6), 0)];
+        if !cfg!(miri) {
+            kinds.push(images::tests::sixels((5, 6), 0));
+        }
+        for image in kinds {
             let moves = |carry| {
                 let frames = scrolled_past(&image, carry, &tops);
                 (
@@ -1907,7 +1909,12 @@ mod tests {
             seed ^= seed << 17;
             (seed % n as u64) as usize
         };
-        use images::tests::{iterms, sixels};
+        use images::tests::iterms;
+        // as above, no sixels under Miri
+        let sixels = match cfg!(miri) {
+            true => iterms,
+            false => images::tests::sixels,
+        };
         // each one's first row in the document, and its column
         let mut images = [
             (3, 2, sixels((5, 4), 0)),

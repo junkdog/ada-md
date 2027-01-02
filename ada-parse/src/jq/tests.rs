@@ -502,6 +502,7 @@ fn a_hosted_program() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_are_linear() {
     for piece in [
         "\"",

@@ -410,6 +410,7 @@ fn escapes() {
 
 /// Lines of one form over and over take time in proportion to their length.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn long_lines_stay_linear() {
     for form in [
         "(",

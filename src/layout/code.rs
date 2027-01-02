@@ -843,10 +843,13 @@ mod tests {
         ];
         let n = pieces.len();
         for len in 1..=6u32 {
-            // Miri takes over half an hour for them all: past three pieces, every 41st (odd, so
-            // spread over every piece at every place); six are three million otherwise
+            // Miri takes over half an hour for them all: past three pieces, about 500 of each length
+            // (steps that share no factor with the pieces' number, so spread over every piece at
+            // every place); six are three million otherwise
             let step = match len {
-                4.. if cfg!(miri) => 41,
+                4 if cfg!(miri) => 41,
+                5 if cfg!(miri) => 499,
+                6 if cfg!(miri) => 5987,
                 6 => 13,
                 _ => 1,
             };
