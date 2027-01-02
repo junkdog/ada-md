@@ -197,10 +197,14 @@ impl Reader<'_> {
             [b'=', ..] if key != Key::Symbol => 1,
             // a path, an assignment, a URL
             [b':', b':' | b'=', ..] | [b':', b'/', b'/', ..] => 0,
+            // nothing after it, told by the bracket past any blanks: written out it has a line of its own. A `}`
+            // ends an entry without a value, the others mostly a slice (`x[1:]`)
+            [b':', rest @ ..] if matches!(rest.get(blanks(rest, 0)), Some(b'}' | b')' | b']')) => {
+                usize::from(rest[blanks(rest, 0)] == b'}' && key != Key::Symbol)
+            }
+            [b':', b',', ..] => 0,
             // `12:30`
             [b':', c, ..] if key == Key::Number && !is_blank(*c) => 0,
-            // nothing after it
-            [b':', b',' | b'}' | b')' | b']', ..] => 0,
             [b':', ..] if key != Key::Symbol => 1,
             _ => 0,
         };
@@ -799,6 +803,22 @@ mod tests {
             assert_eq!(shown(&once), once, "{text}");
             let letters = |t: &str| t.replace([' ', '\n'], "");
             assert_eq!(letters(&once), letters(text));
+        }
+        // a last key with no value, whose bracket goes to a line of its own (fuzz round 22)
+        for (text, is) in [
+            ("{a:1,b:[2],c:}", "{\n  a:1,\n  b:[2],\n  c:\n}\n"),
+            ("{a:1,b:2,c: }", "{\n  a:1,\n  b:2,\n  c:\n}\n"),
+            ("{a:1,b:2,12:}", "{\n  a:1,\n  b:2,\n  12:\n}\n"),
+            // no key in these, as a slice has none
+            ("B(a=1,b=2,c:)", "B(\n  a=1,\n  b=2,c:\n)\n"),
+            ("B[a=1,b=2,c: ]", "B[\n  a=1,\n  b=2,c:\n]\n"),
+            (
+                "{a:1,b:x[12:],c:y[d:]}",
+                "{\n  a:1,\n  b:x[12:],\n  c:y[d:]\n}\n",
+            ),
+        ] {
+            assert_eq!(shown(text), is, "{text}");
+            assert_eq!(pretty(is).as_deref(), Ok(is), "{text}");
         }
         assert_eq!(pretty("x"), Err(Error::NotJson));
         assert_eq!(pretty("{a: 1} x"), Err(Error::NotJson));
