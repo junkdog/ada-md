@@ -5,6 +5,34 @@ The important changes in each release of ada-parse, newest first. ada-parse is v
 [changelog](https://github.com/junkdog/ada-md/blob/main/CHANGELOG.md). Items under `#[doc(hidden)]` are ada's and may
 change in any release.
 
+## [1.6.0](https://github.com/junkdog/ada-md/compare/v1.5.0..v1.6.0) (unreleased)
+
+85 languages, up from 83: AWK and jq. Many valid forms that colored the lines after them wrong now lex right.
+
+### Languages
+
+- AWK (`.awk`, `#!` lines), and `awk '…'` programs in shell scripts.
+- jq (`.jq`, `#!` lines), and `jq '…'` filters in shell scripts.
+
+### Behavior
+
+- Java has a new lexer, 1.9 times as fast, with records, sealed types and switch patterns.
+- C and C++: types behind attributes, `extern "C"` prototypes, and C11 to C++20's keywords.
+- Bash: here-strings, more here-document delimiters, and quotes in `[[ … =~ … ]]`.
+- Ruby's endless methods; PHP's `fn`, `match`, `<<<"EOT"` and files that start as HTML.
+- SQL: backslashes in strings, `#>>`, nested comments, and names cut off by their host's string.
+- YAML's empty block scalars; Makefile's quotes, `$$(…)` and `undefine`; nginx's comments; INI's continued values.
+- Kotlin's `$$"…"`, Haskell's `"""`, Racket's here-strings and Guile's `#! … !#`.
+- Elixir's comments and characters in `<<…>>`, and HEEx's comments.
+- Markdown: lists follow CommonMark, and a fence keeps its language's state in every language.
+- Long lines lex in linear time in more languages.
+- `Lang::line_by_line` is false for INI, whose values can continue on the next line.
+- Kind numbers changed in Dart, Go, Java, Makefile, man pages, Nix, Perl, PHP, Python, R, Ruby, Rust, Scala and Zig.
+
+### API
+
+- `Lang::Awk` and `Lang::Jq`.
+
 ## [1.5.0](https://github.com/junkdog/ada-md/compare/v1.4.0..v1.5.0) (2026-12-25)
 
 83 languages, up from 80: GraphQL, Fish and batch files.

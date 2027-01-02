@@ -3,6 +3,67 @@
 The important changes in each release of ada, newest first. A release includes the changes of the pre-releases
 before it.
 
+## [1.6.0](https://github.com/junkdog/ada-md/compare/v1.5.0..v1.6.0) (unreleased)
+
+ada 1.6 colors code right that earlier versions got wrong, in over twenty languages. AWK and jq are new, 85 languages
+in all. The `a` key unpacks much more, tables sort by what their cells mean, and images scroll as smoothly as text.
+
+### Highlighting
+
+- New languages: AWK and jq, also in shell scripts (`awk '…'`, `jq '…'`).
+- Java: records, sealed types and switch patterns.
+- C and C++: types behind attributes, `extern "C"` prototypes and newer keywords.
+- Word diffs, and scripts in diffs, in their file's language.
+
+### Encoded data
+
+- `a` pretty-prints XML, and objects as Rust, Python, JavaScript and Java print them.
+- `a` breaks minified JavaScript and CSS into lines.
+- `a` decompresses gzip and zlib in base64 or hex, and shows images in base64.
+- `a` decodes URL queries and escaped strings of several lines, such as stack traces.
+- `underline_decodable` underlines what `a` can decode; off by default.
+
+### Tables and settings
+
+- Columns sort by values in text (`20 MB of text`), low/medium/high, S/M/L, months and weekdays.
+- Totals stay last, and `a → b` columns sort by either value.
+- The settings explain the selected option.
+
+### Performance
+
+- Scrolling past images sends far less to kitty, Ghostty, xterm, WezTerm and foot (sixel: 179 → 6 KB a line).
+- Printing a small piped note or code file: 16 → 8 ms.
+- Printing 20 MB of colored text: 146 → 45 ms, in a sixth of the memory.
+- Searching an 80 MB log from its end: 5.9 → 1.1 ms.
+- The end of a big log, diff or JSON file is colored at once.
+- Java is highlighted 1.6 times as fast.
+- Copying 80,000 lines: 34 → 0.1 s.
+- The binary is 0.2 MB larger.
+
+### Changes
+
+- SVG files open as text.
+- Files without an extension show line for line unless they read as a note (`/etc/services`).
+
+### Fixes
+
+- Valid strings and comments no longer miscolor what follows in Bash, SQL, Ruby, PHP, Makefiles and a dozen others.
+- Big crontabs and SSH configs print in color.
+- Perl `.cgi`, C++ `.inc` and scripts without an extension are highlighted as what they are.
+- Wrapped code no longer loses text after an emoji such as ⚠️.
+- With wrapping off, lines wider than 65,535 columns scroll to their end.
+- A preview's `--line` works in files with very long lines.
+- Embeds with parentheses in their path show the note.
+- New lines of a followed file take the theme you switched to.
+- Going back from a view or a link restores the selection.
+- A click on the settings' buttons no longer leaves the keyboard dead.
+- A failed save no longer cuts the config file short.
+- ada no longer keeps a core busy once its terminal is gone.
+
+### Library
+
+- Pin the library with `=1.6.0`.
+
 ## [1.5.0](https://github.com/junkdog/ada-md/compare/v1.4.0..v1.5.0) (2026-12-25)
 
 ada 1.5 opens binary files: certificates, keys and CBOR as a tree, anything else as hex. The new `a` key finds JSON,
