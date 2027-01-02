@@ -633,13 +633,15 @@ enum Scale {
 
 /// Scales of words, lowest first, the words of a rank apart by commas. Sizes in capitals are
 /// taken in capitals only.
-const SCALE_LIST: [&str; 9] = [
+const SCALE_LIST: [&str; 10] = [
     "none<info,informational<very low,lowest,minimal<low<medium,med,moderate,mid,normal<high\
      <very high,highest<critical,urgent",
     "XXS<XS<S<M<L<XL<XXL<XXXL",
     "tiny<small<medium<large<huge,extra large",
     "trivial<easy<medium,moderate<hard,difficult<very hard",
     "info,informational<trivial<minor<moderate<major<critical<blocker",
+    "trace,verbose<debug<info,information,informational<notice<warn,warning<error,err,severe\
+     <critical,crit,fatal<alert<emergency,emerg,panic",
     "hourly<daily<weekly<monthly<quarterly<yearly,annually,annual",
     "never<rarely,rare<sometimes,occasionally<often,frequently<always",
     "poor,bad<fair,ok,okay,average<good<very good,great<excellent",
@@ -687,7 +689,8 @@ impl Scale {
     /// it, which can't be another word (`High volume`). A range is halfway (`S–M`, `low to
     /// medium`), but of months and days, which go by the first.
     fn rank(self, s: &str) -> Option<(f64, &str)> {
-        let s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+        // `ℹ` is a letter to Unicode
+        let s = s.trim_start_matches(|c: char| !c.is_alphanumeric() || c == 'ℹ');
         let (rank, rest) = self.word(s)?;
         let to = rest.trim_start();
         let range = ["–", "—", "-", "/", "to "]
@@ -710,7 +713,8 @@ impl Scale {
                     let rest = past(s, word)?;
                     let exact =
                         !word.starts_with(|c: char| c.is_ascii_uppercase()) || s.starts_with(word);
-                    exact.then_some((rank as f64, rest))
+                    // `warning` isn't `warn`, but may be a word further on
+                    (exact && !rest.starts_with(in_word)).then_some((rank as f64, rest))
                 }),
             Scale::Months => month(s).map(|(m, rest)| (f64::from(m), rest)),
             Scale::Weekdays => name(s, &WEEKDAYS).map(|(d, rest)| (d as f64, rest)),
@@ -2376,6 +2380,16 @@ mod tests {
             &["daily", "weekly", "monthly"],
             &["Mon", "Tue–Thu", "Wednesday", "Sunday (late)"],
             &["January", "Feb.", "March", "Dec"],
+            &["debug", "info", "warn", "error"],
+            &["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"],
+            &[
+                "debug", "info", "notice", "warning", "err", "crit", "alert", "emerg",
+            ],
+            &["ℹ️ Info", "⚠️ Warning", "❌ Error (x)", "Critical"],
+            // a word that starts with a lower rank's, or with another of its own
+            &["lowest", "low", "high", "highest"],
+            &["informational", "low", "medium", "high"],
+            &["bad", "okay", "good", "great"],
             // one in four may be something else, and goes after
             &["low", "medium", "high", "it depends"],
             &["low", "high", "-"],
