@@ -1,4 +1,4 @@
-# B2 print mode at ada 34299a3: hyperfine medians, ms (peak RSS in MiB); written by bench/b2/plot.py
+# B2 print mode at ada 2e67431: hyperfine medians, ms (peak RSS in MiB); written by bench/b2/plot.py
 # print to a pipe, wall
 # doc ada leaf mdcat rich mcat glow bat lowdown
 S 0.531043 3.17885 4.94394 65.2883 5.9216 8.38265 59.7526 0.64287

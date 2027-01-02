@@ -1,4 +1,4 @@
-# B2 previewer files at ada 34299a3: hyperfine medians, ms (peak RSS in MiB); cap at 120 s; written by bench/b2/plot.py
+# B2 previewer files at ada 2e67431: hyperfine medians, ms (peak RSS in MiB); cap at 120 s; written by bench/b2/plot.py
 # previewer, a preview, wall
 # doc ada bat rich
 code-s.py 0.564347 10.0738 64.8999

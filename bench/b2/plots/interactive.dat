@@ -1,4 +1,4 @@
-# B2 at ada 34299a3: medians, ms (peak RSS in MiB); ada first in 80 of 84 ranked measurements; written by bench/b2/plot.py
+# B2 at ada 2e67431: medians, ms (peak RSS in MiB); ada first in 80 of 84 ranked measurements; written by bench/b2/plot.py
 # first paint
 # doc ada leaf mdfried mdtui treemd-head glow basalt ekphos emeraldian
 S 1.11924 4.63339 101.832 21.4976 7.85582 28.2128 5.14144 8.27034 3.5959
