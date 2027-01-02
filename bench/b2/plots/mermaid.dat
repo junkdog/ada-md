@@ -1,35 +1,35 @@
-# B2 mermaid at ada d9f4c99: parse and draw, best of runs, pinned; µs (the 120-node flowchart: ms); written by bench/diagrams/compare
+# B2 mermaid at ada 34299a3: parse and draw, best of runs, pinned; µs (the 120-node flowchart: ms); written by bench/diagrams/compare
 # mermaid, sequence diagrams
 # doc ada mermaid-text mmdflux
 # of work seq
-all 17.271000 26.374000 42.634000
+all 17.558000 26.230000 45.372000
 
 
 # mermaid, flowcharts
 # doc ada mermaid-text mmdflux
 # of vault1 vault2 vault3 vault4 ci flow_sub lr_wide
-all 230.652000 6328.179000 1734.198000
+all 233.259000 6358.849000 1740.412000
 
 
 # mermaid, state diagrams
 # doc ada mermaid-text mmdflux
 # of state state2
-all 23.898000 340.184000 228.402000
+all 23.859000 342.608000 226.699000
 
 
 # mermaid, gantt charts
 # doc ada mermaid-text mmdflux
 # of gantt-probe gantt-mermaid
-all 4.406000 5.667000 ?
+all 4.393000 5.574000 ?
 
 
 # mermaid, class diagrams
 # doc ada mermaid-text mmdflux
 # of class_docs class_atlas class_terminal
-all 62.996000 ? 589.209000
+all 60.965000 ? 586.583000
 
 
 # mermaid, a 120-node flowchart
 # doc ada mermaid-text mmdflux
 # of flow120
-all 5.743862 16757.121929 6444.493812
+all 5.794522 16732.802136 6413.965495

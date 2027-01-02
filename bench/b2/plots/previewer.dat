@@ -1,39 +1,39 @@
-# B2 previewer files at ada d9f4c99: hyperfine medians, ms (peak RSS in MiB); cap at 120 s; written by bench/b2/plot.py
+# B2 previewer files at ada 34299a3: hyperfine medians, ms (peak RSS in MiB); cap at 120 s; written by bench/b2/plot.py
 # previewer, a preview, wall
 # doc ada bat rich
-code-s.py 0.558817 10.0386 64.6889
-code-m.clj 0.790694 11.3314 174.825
-code-l.rs 0.967143 29.5985 196.554
-log.log 1.39348 81.9755 237.992
-huge.json 2.58012 72.0414 4357.65
-huge.log 1.64581 82.2426 9342.72
+code-s.py 0.564347 10.0738 64.8999
+code-m.clj 0.799671 11.3661 174.516
+code-l.rs 0.979497 29.5941 195.94
+log.log 1.37908 81.8973 237.77
+huge.json 2.59285 71.902 4358.94
+huge.log 1.62639 82.7148 9197.8
 
 
 # previewer, the whole file, wall
 # doc ada bat rich mcat
-code-s.py 0.552168 10.1051 64.7894 9.8443
-code-m.clj 0.777139 11.2718 173.522 12.1036
-code-l.rs 1.65727 143.628 522.016 38.1717
-log.log 2.84023 246.184 394.197 3253.03
-huge.json 10.9759 71.508 4301.48 cap
-huge.log 98.1885 18908.5 24293.5 cap
+code-s.py 0.556612 10.1828 64.7763 9.82024
+code-m.clj 0.783802 11.3003 173.123 12.1077
+code-l.rs 1.66155 143.354 518.545 38.0414
+log.log 2.80498 246.18 391.369 3260.59
+huge.json 10.7491 71.5963 4297.42 cap
+huge.log 91.6016 19005.8 24303.4 cap
 
 
 # previewer, a preview, peak RSS
 # doc ada bat rich
-code-s.py 5.9375 11.6602 24.7617
-code-m.clj 6.38086 10.3926 45.502
-code-l.rs 6.75586 11.8301 46.7031
-log.log 6.18359 10.6074 48.418
-huge.json 7.64453 17.6777 577.359
-huge.log 6.11133 10.7109 348.531
+code-s.py 5.58594 11.5645 24.7207
+code-m.clj 6.63477 10.5781 45.4121
+code-l.rs 6.82227 11.6992 46.6328
+log.log 5.94336 10.5078 48.4766
+huge.json 7.68555 17.5566 577.205
+huge.log 6.20117 10.6445 348.201
 
 
 # previewer, the whole file, peak RSS
 # doc ada bat rich mcat
-code-s.py 5.43945 11.6152 24.8203 17.0566
-code-m.clj 6.12109 10.7637 45.1855 16.8066
-code-l.rs 7.12305 11.8887 63.8906 21.2734
-log.log 7.89062 10.7168 54.0938 35.1172
-huge.json 18.8359 17.707 577.945 cap
-huge.log 15.2422 10.6797 899.008 cap
+code-s.py 5.73828 11.6172 24.7207 16.9785
+code-m.clj 6.06445 10.6211 45.1367 16.9219
+code-l.rs 8.25391 11.7363 63.7754 21.2129
+log.log 7.95703 10.5371 53.8789 34.8809
+huge.json 19.0117 17.7383 577.512 cap
+huge.log 14.875 10.6914 898.582 cap
